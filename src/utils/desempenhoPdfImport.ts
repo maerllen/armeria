@@ -880,32 +880,36 @@ function extractValueForColumn(
   }
 
   if (col.family === 'ABDOMINAL' || col.family === 'FLEXAO_BRACO') {
+    const midX = (col.xStart + col.xEnd) / 2;
     const sub = pickSubColumn(
       col,
-      n => n.includes('QUANTIDADE') || n.includes('REPETIC'),
+      n => n.includes('QUANTIDADE') || n.includes('REPETIC') || n.includes('REPETICOES'),
       0
     );
-    if (sub) {
-      const lines = reconstructLinesFromItems(
-        getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
-      );
-      for (const line of lines) {
-        for (const inner of extractParenthesizedContents(line)) {
-          if (/^x$/i.test(inner)) continue;
-          const num = parseNumericToken(inner, false);
-          if (num !== null) {
-            return { valorMarca: num, rawExtracted: num };
-          }
+    const leftXStart = sub ? sub.xStart : col.xStart;
+    const leftXEnd = sub ? sub.xEnd : midX;
+
+    const itemsInBox = getItemsInBox(items, leftXStart, leftXEnd, dataTop, dataBottom);
+    const lines = reconstructLinesFromItems(itemsInBox);
+
+    for (const line of lines) {
+      for (const inner of extractParenthesizedContents(line)) {
+        if (/^x$/i.test(inner)) continue;
+        if (/ponto|pt|pts/i.test(inner)) continue;
+        const num = parseNumericToken(inner, false);
+        if (num !== null) {
+          return { valorMarca: num, rawExtracted: num };
         }
       }
     }
-    // Fallback: search entire test column width
-    const linesAll = reconstructLinesFromItems(
-      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
-    );
-    for (const line of linesAll) {
+
+    // Fallback: search left half of the column
+    const itemsInLeftHalf = getItemsInBox(items, col.xStart, midX, dataTop, dataBottom);
+    const linesLeft = reconstructLinesFromItems(itemsInLeftHalf);
+    for (const line of linesLeft) {
       for (const inner of extractParenthesizedContents(line)) {
         if (/^x$/i.test(inner)) continue;
+        if (/ponto|pt|pts/i.test(inner)) continue;
         const num = parseNumericToken(inner, false);
         if (num !== null) {
           return { valorMarca: num, rawExtracted: num };
