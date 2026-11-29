@@ -128,7 +128,7 @@ function stripHeaderSuffixes(norm: string): string {
     .trim();
 }
 
-function detectTestFamily(rawText: string): TestFamily | null {
+export function detectTestFamily(rawText: string): TestFamily | null {
   const norm = normalizeTextForMatch(rawText);
   if (!norm) return null;
   if (norm.includes('BARRA FIXA') || (norm.includes('BARRA') && norm.includes('FIXA'))) {

@@ -11,6 +11,7 @@ import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
 import { buildStandardDocumentTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
+import { detectTestFamily } from '../utils/desempenhoPdfImport';
 import {
   Award,
   TrendingUp,
@@ -212,14 +213,15 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
   const markerSummaries = useMemo<MarkerSummaryBar[]>(() => {
     const byMarker = new Map<string, DesempenhoResultado[]>();
     for (const r of filteredResultados) {
-      const key = r.marcadorId || r.marcadorNome;
+      const family = detectTestFamily(r.marcadorNome);
+      const key = family && family !== 'GENERIC' ? `family_${family}` : (r.marcadorId || r.marcadorNome);
       const list = byMarker.get(key) || [];
       list.push(r);
       byMarker.set(key, list);
     }
 
     const list: MarkerSummaryBar[] = [];
-    for (const [marcadorId, items] of byMarker.entries()) {
+    for (const [keyGroup, items] of byMarker.entries()) {
       const sorted = [...items].sort((a, b) =>
         String(a.dataAvaliacao || '').localeCompare(String(b.dataAvaliacao || ''))
       );
@@ -234,9 +236,24 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
       const firstPct = calcPercent(first.notaObtida, first.notaMaxRef);
       const approvalPct = calcPercent(latest.notaAprovacaoRef, latest.notaMaxRef);
 
+      const resolvedName =
+        keyGroup.startsWith('family_FLEXAO_BRACO')
+          ? 'Teste Flexão de Braço'
+          : keyGroup.startsWith('family_BARRA_FIXA')
+          ? 'Teste Barra Fixa'
+          : keyGroup.startsWith('family_ABDOMINAL')
+          ? 'Teste Abdominal'
+          : keyGroup.startsWith('family_COOPER')
+          ? 'Teste de Cooper'
+          : keyGroup.startsWith('family_NATACAO')
+          ? 'Teste de Natação'
+          : keyGroup.startsWith('family_CORRIDA')
+          ? 'Teste de Corrida'
+          : latest.marcadorNome;
+
       list.push({
-        marcadorId,
-        marcadorNome: latest.marcadorNome,
+        marcadorId: keyGroup,
+        marcadorNome: resolvedName,
         categoria: latest.categoria,
         tipoMarca: latest.tipoMarca,
         unidadeMedida: latest.unidadeMedida,
@@ -335,7 +352,11 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
         });
     }
 
-    const items = filteredResultados.filter(r => (r.marcadorId || r.marcadorNome) === selectedMarkerId);
+    const items = filteredResultados.filter(r => {
+      const family = detectTestFamily(r.marcadorNome);
+      const key = family && family !== 'GENERIC' ? `family_${family}` : (r.marcadorId || r.marcadorNome);
+      return key === selectedMarkerId || r.marcadorId === selectedMarkerId || r.marcadorNome === selectedMarkerId;
+    });
     return items.map(r => {
       const scoreLabel = r.ausente
         ? 'Ausente'
