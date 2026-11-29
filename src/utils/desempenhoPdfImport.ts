@@ -122,6 +122,7 @@ export function normalizeQuotes(raw: string): string {
 function stripHeaderSuffixes(norm: string): string {
   return norm
     .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+-\s+(?:CORE|CAP|CAT|COC|COE|TAF|MARÇO|JULHO|NOVEMBRO).*$/i, '')
     .replace(/\s+-\s+.*$/, '')
     .replace(/[^A-Z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -131,13 +132,12 @@ function stripHeaderSuffixes(norm: string): string {
 export function detectTestFamily(rawText: string): TestFamily | null {
   const norm = normalizeTextForMatch(rawText);
   if (!norm) return null;
+  let family: TestFamily | null = null;
   if (norm.includes('BARRA FIXA') || (norm.includes('BARRA') && norm.includes('FIXA')) || norm.includes('BARRA') || norm.includes('30')) {
-    return 'BARRA_FIXA';
-  }
-  if (norm.includes('ABDOMINAL') || norm.includes('ABDOMINAIS') || norm.includes('ABDOM') || norm === '20') {
-    return 'ABDOMINAL';
-  }
-  if (
+    family = 'BARRA_FIXA';
+  } else if (norm.includes('ABDOMINAL') || norm.includes('ABDOMINAIS') || norm.includes('ABDOM') || norm === '20') {
+    family = 'ABDOMINAL';
+  } else if (
     norm.includes('FLEXAO DE BRACO') ||
     norm.includes('FLEXAO BRACO') ||
     (norm.includes('FLEXAO') && norm.includes('BRACO')) ||
@@ -145,18 +145,16 @@ export function detectTestFamily(rawText: string): TestFamily | null {
     norm.includes('BRACO') ||
     norm === '15'
   ) {
-    return 'FLEXAO_BRACO';
+    family = 'FLEXAO_BRACO';
+  } else if (norm.includes('COOPER') || norm.includes('DISTANCIA') || norm.includes('METROS') || norm.includes('1200')) {
+    family = 'COOPER';
+  } else if (norm.includes('NATACAO') || norm.includes('FLUTUACAO') || norm.includes('50 METROS LIVRES')) {
+    family = 'NATACAO';
+  } else if (norm.includes('CORRIDA') || norm.includes('5 KM') || norm.includes('5KM') || norm.includes('TEMPO')) {
+    family = 'CORRIDA';
   }
-  if (norm.includes('COOPER') || norm.includes('DISTANCIA') || norm.includes('METROS') || norm.includes('1200')) {
-    return 'COOPER';
-  }
-  if (norm.includes('NATACAO') || norm.includes('FLUTUACAO') || norm.includes('50 METROS LIVRES')) {
-    return 'NATACAO';
-  }
-  if (norm.includes('CORRIDA') && !norm.includes('COOPER')) {
-    return 'CORRIDA';
-  }
-  return null;
+  console.log(`[PDF Scan] detectTestFamily raw: "${rawText}" -> norm: "${norm}" -> family: ${family}`);
+  return family;
 }
 
 function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | null {
@@ -234,8 +232,8 @@ export function parseQuotedTimeToSeconds(inner: string): number | null {
   const clean = normalizeQuotes(inner).replace(/\s+/g, '');
   if (!clean) return null;
 
-  // Format: 25'18" or 25'18 or 25'
-  const minSecMatch = clean.match(/^(\d{1,3})'(?:(\d{1,2})"?)?$/);
+  // Format: 25'18" or 25'18'' or 25'18 or 25'
+  const minSecMatch = clean.match(/^(\d{1,3})'(?:(\d{1,2})(?:"|''|′′)?)?$/);
   if (minSecMatch) {
     const mins = Number(minSecMatch[1]);
     const secs = minSecMatch[2] ? Number(minSecMatch[2]) : 0;
@@ -244,8 +242,8 @@ export function parseQuotedTimeToSeconds(inner: string): number | null {
     }
   }
 
-  // Format: 30" or 18"
-  const secOnlyMatch = clean.match(/^(\d{1,4})"$/);
+  // Format: 30" or 18" or 30''
+  const secOnlyMatch = clean.match(/^(\d{1,4})(?:"|''|′′)$/);
   if (secOnlyMatch) {
     const secs = Number(secOnlyMatch[1]);
     if (Number.isFinite(secs)) return secs;
@@ -880,6 +878,7 @@ function extractValueForColumn(
   rawExtracted: string;
 } | null {
   if (col.family === 'BARRA_FIXA' || col.family === 'ABDOMINAL' || col.family === 'FLEXAO_BRACO') {
+    console.log(`[PDF Extract] family: ${col.family}, rawHeader: "${col.rawHeader}", dataTop: ${dataTop}, dataBottom: ${dataBottom}`);
     const subRep = col.subColumns[0];
     const boxXStart = subRep ? subRep.xStart : col.xStart;
     const boxXEnd = subRep ? subRep.xEnd : (col.xStart + col.xEnd) / 2;
@@ -941,18 +940,27 @@ function extractValueForColumn(
   }
 
   if (col.family === 'CORRIDA') {
-    const sub = pickSubColumn(col, n => n.includes('PONTUACAO'), 1);
-    if (!sub) return null;
-    const lines = reconstructLinesFromItems(
-      getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
+    const subTempo = col.subColumns[0] || { xStart: col.xStart, xEnd: (col.xStart + col.xEnd) / 2 };
+    const linesSub = reconstructLinesFromItems(
+      getItemsInBox(items, subTempo.xStart, subTempo.xEnd, dataTop, dataBottom)
     );
-    for (const line of lines) {
+    const linesCol = reconstructLinesFromItems(
+      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
+    );
+    const allLines = [...linesSub, ...linesCol];
+
+    for (const line of allLines) {
       for (const inner of extractParenthesizedContents(line)) {
         if (/^x$/i.test(inner)) continue;
+        if (/ponto|pt|pts/i.test(inner)) continue;
         const secs = parseQuotedTimeToSeconds(inner);
         if (secs !== null) {
           const mmss = formatSecondsToMMSS(secs);
           return { tempoInput: mmss, rawExtracted: mmss };
+        }
+        const num = parseNumericToken(inner, false);
+        if (num !== null) {
+          return { valorMarca: num, rawExtracted: num };
         }
       }
     }
@@ -1120,9 +1128,11 @@ export function parseTafPdfPages(
       const physicalMarcadores = marcadores.filter(m => m.categoria === 'FISICO');
       const matchedTestCols = layout.testCols
         .map((col, colIdx) => {
-          let markerMatches = findMatchingGroupMarkers(col, marcadores);
-          if (markerMatches.length === 0 && physicalMarcadores[colIdx]) {
+          let markerMatches: { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] = [];
+          if (physicalMarcadores[colIdx]) {
             markerMatches = [{ marker: physicalMarcadores[colIdx] }];
+          } else {
+            markerMatches = findMatchingGroupMarkers(col, marcadores);
           }
           return {
             col,
@@ -1216,6 +1226,7 @@ export function parseTafPdfPages(
         const maspText = maspLines.join(' ').trim();
 
         const matchedUser = matchParticipant(policialText, maspText, participantes);
+        console.log(`[PDF Participant] Policial: "${policialText}", MASP: "${maspText}" -> Matched: ${matchedUser?.usuarioNome || 'NONE'}`);
         if (!matchedUser) continue;
 
         for (const { col, markerMatches } of matchedTestCols) {

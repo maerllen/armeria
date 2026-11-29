@@ -31,7 +31,7 @@ import {
   normalizeModoAvaliacao,
   normalizeTempoAprovacaoModo
 } from '../utils/desempenhoScoring';
-import { extractTafPdfFromBuffer, PdfImportSummary } from '../utils/desempenhoPdfImport';
+import { extractTafPdfFromBuffer, detectTestFamily, PdfImportSummary } from '../utils/desempenhoPdfImport';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { TopLayerAlert } from './TopLayerAlert';
 import {
@@ -1445,14 +1445,31 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
       const markersById = new Map<string, DesempenhoMarcador>(
         activeGroup.marcadores.map(m => [m.id, m])
       );
+      const groupMarkersByFamily = new Map<string, DesempenhoMarcador>();
+      const groupMarkersByName = new Map<string, DesempenhoMarcador>();
+      for (const gm of activeGroup.marcadores) {
+        const fam = detectTestFamily(gm.nome);
+        if (fam && fam !== 'GENERIC') {
+          groupMarkersByFamily.set(fam, gm);
+        }
+        groupMarkersByName.set(String(gm.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim(), gm);
+      }
       const usersWithImportedData = new Set<string>();
 
       setDraftCells(prev => {
         const next = { ...prev };
 
         for (const entry of summary.entries) {
-          const m = markersById.get(entry.marcadorId);
-          if (!m) continue;
+          const entryMarker = marcadores.find(m => m.id === entry.marcadorId);
+          const entryFamily = entryMarker ? detectTestFamily(entryMarker.nome) : null;
+          const matchedGroupMarker =
+            markersById.get(entry.marcadorId) ||
+            (entryFamily ? groupMarkersByFamily.get(entryFamily) : null) ||
+            (entryMarker ? groupMarkersByName.get(String(entryMarker.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim()) : null) ||
+            activeGroup.marcadores[0];
+
+          if (!matchedGroupMarker) continue;
+          const m = matchedGroupMarker;
 
           const key = `${entry.usuarioId}__${m.id}`;
           const prevCell: DraftResultCell = next[key] || {
