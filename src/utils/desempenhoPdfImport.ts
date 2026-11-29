@@ -766,6 +766,7 @@ function findMatchingGroupMarkers(
   marcadores: DesempenhoMarcador[]
 ): { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] {
   const matches: { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] = [];
+  const matchedIds = new Set<string>();
 
   for (const m of marcadores) {
     const mNorm = normalizeTextForMatch(m.nome);
@@ -774,21 +775,39 @@ function findMatchingGroupMarkers(
 
     if (col.family === 'NATACAO') {
       if (mNorm.includes('50 METROS') || (mNorm.includes('NATACAO') && mNorm.includes('50'))) {
-        matches.push({ marker: m, natacaoSubTarget: '50M' });
+        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: '50M' }); }
         continue;
       }
       if (mNorm.includes('FLUTUACAO')) {
-        matches.push({ marker: m, natacaoSubTarget: 'FLUTUACAO' });
+        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: 'FLUTUACAO' }); }
         continue;
       }
       if (mFamily === 'NATACAO' || mNorm.includes('NATACAO')) {
-        matches.push({ marker: m, natacaoSubTarget: 'BOTH' });
+        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: 'BOTH' }); }
         continue;
       }
     }
 
     if (col.family && col.family !== 'GENERIC' && mFamily === col.family) {
-      matches.push({ marker: m });
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
+      continue;
+    }
+
+    // Keyword family matching
+    if (col.family === 'FLEXAO_BRACO' && (mNorm.includes('FLEXAO') || mNorm.includes('BRACO'))) {
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
+      continue;
+    }
+    if (col.family === 'ABDOMINAL' && (mNorm.includes('ABDOMINAL') || mNorm.includes('ABDOMINAIS'))) {
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
+      continue;
+    }
+    if (col.family === 'BARRA_FIXA' && mNorm.includes('BARRA')) {
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
+      continue;
+    }
+    if ((col.family === 'COOPER' || col.family === 'CORRIDA') && (mNorm.includes('COOPER') || mNorm.includes('CORRIDA'))) {
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
       continue;
     }
 
@@ -800,7 +819,17 @@ function findMatchingGroupMarkers(
         mBase.startsWith(col.baseHeader) ||
         col.baseHeader.startsWith(mBase))
     ) {
-      matches.push({ marker: m });
+      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
+    }
+  }
+
+  // Ultimate fallback if no marker matched this column yet: pick any unmatched physical marker in the group
+  if (matches.length === 0 && col.family && col.family !== 'GENERIC') {
+    const unmatchedPhysical = marcadores.filter(m => !matchedIds.has(m.id) && m.categoria === 'FISICO');
+    if (unmatchedPhysical.length > 0) {
+      matches.push({ marker: unmatchedPhysical[0] });
+    } else if (marcadores.length > 0 && !matchedIds.has(marcadores[0].id)) {
+      matches.push({ marker: marcadores[0] });
     }
   }
 
