@@ -848,21 +848,14 @@ function extractValueForColumn(
   flutuacao5m?: ResultadoAptoInapto | null;
   rawExtracted: string;
 } | null {
-  if (col.family === 'BARRA_FIXA') {
-    const sub = pickSubColumn(
-      col,
-      n => n.includes('QUANTIDADE') || n.includes('REPETIC'),
-      0
+  if (col.family === 'BARRA_FIXA' || col.family === 'ABDOMINAL' || col.family === 'FLEXAO_BRACO') {
+    const linesAll = reconstructLinesFromItems(
+      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
     );
-    if (!sub) return null;
-    const lines = reconstructLinesFromItems(
-      getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
-    );
-    for (const line of lines) {
+    for (const line of linesAll) {
       for (const inner of extractParenthesizedContents(line)) {
-        // Ignore pure mark X
         if (/^x$/i.test(inner)) continue;
-        // If followed by double quotes (or quoted minute/second time), treat as time (seconds)
+        if (/ponto|pt|pts/i.test(inner)) continue;
         if (inner.includes('"') || inner.includes("'")) {
           const secs = parseQuotedTimeToSeconds(inner);
           if (secs !== null) {
@@ -879,69 +872,14 @@ function extractValueForColumn(
     return null;
   }
 
-  if (col.family === 'ABDOMINAL' || col.family === 'FLEXAO_BRACO') {
-    const midX = (col.xStart + col.xEnd) / 2;
-    const sub = pickSubColumn(
-      col,
-      n => n.includes('QUANTIDADE') || n.includes('REPETIC') || n.includes('REPETICOES'),
-      0
-    );
-    const leftXStart = sub ? sub.xStart : col.xStart;
-    const leftXEnd = sub ? sub.xEnd : midX;
-
-    const itemsInBox = getItemsInBox(items, leftXStart, leftXEnd, dataTop, dataBottom);
-    const lines = reconstructLinesFromItems(itemsInBox);
-
-    for (const line of lines) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        const num = parseNumericToken(inner, false);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-
-    // Fallback: search left half of the column
-    const itemsInLeftHalf = getItemsInBox(items, col.xStart, midX, dataTop, dataBottom);
-    const linesLeft = reconstructLinesFromItems(itemsInLeftHalf);
-    for (const line of linesLeft) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        const num = parseNumericToken(inner, false);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-    return null;
-  }
-
   if (col.family === 'COOPER') {
-    const sub = pickSubColumn(col, n => n.includes('PONTUACAO'), 1);
-    if (sub) {
-      const lines = reconstructLinesFromItems(
-        getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
-      );
-      for (const line of lines) {
-        for (const inner of extractParenthesizedContents(line)) {
-          if (/^x$/i.test(inner)) continue;
-          const num = parseNumericToken(inner, true);
-          if (num !== null) {
-            return { valorMarca: num, rawExtracted: num };
-          }
-        }
-      }
-    }
-    // Fallback: search entire test column width
     const linesAll = reconstructLinesFromItems(
       getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
     );
     for (const line of linesAll) {
       for (const inner of extractParenthesizedContents(line)) {
         if (/^x$/i.test(inner)) continue;
+        if (/ponto|pt|pts/i.test(inner)) continue;
         const num = parseNumericToken(inner, true);
         if (num !== null) {
           return { valorMarca: num, rawExtracted: num };
