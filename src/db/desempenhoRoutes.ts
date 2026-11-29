@@ -413,6 +413,10 @@ function isValidIsoDate(val: any): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(val || '').trim());
 }
 
+function isValidYear(val: any): boolean {
+  return /^\d{4}$/.test(String(val || '').trim());
+}
+
 function isValidTimeHHMM(val: any): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(val || '').trim());
 }
@@ -1258,8 +1262,8 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       }
 
       const dataAtividade = String(req.body?.dataAtividade || '').trim();
-      if (!isValidIsoDate(dataAtividade)) {
-        return res.status(400).json({ error: 'Data da atividade inválida.' });
+      if (!isValidYear(dataAtividade)) {
+        return res.status(400).json({ error: 'Ano da atividade inválido (informe um ano com 4 dígitos, ex: 2026).' });
       }
 
       const horaAtividade = String(req.body?.horaAtividade || '08:00').trim();
@@ -1367,8 +1371,8 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       }
 
       const dataAtividade = String(req.body?.dataAtividade || '').trim();
-      if (!isValidIsoDate(dataAtividade)) {
-        return res.status(400).json({ error: 'Data da atividade inválida.' });
+      if (!isValidYear(dataAtividade)) {
+        return res.status(400).json({ error: 'Ano da atividade inválido (informe um ano com 4 dígitos, ex: 2026).' });
       }
 
       const horaAtividade = String(req.body?.horaAtividade || '08:00').trim();

@@ -453,7 +453,7 @@ function findSubHeaderBands(items: PdfTextItem[], minTop: number, maxBottom: num
     if (line.textNorm.includes('FLUTUACAO')) hits++;
     // Also count multiple occurrences of PONTUACAO or QUANTIDADE on the same line
     const multiCount = (line.textNorm.match(/PONTUACAO|QUANTIDADE|REPETICOES|DISTANCIA|PERCORRIDA|LIVRES|FLUTUACAO/g) || []).length;
-    return hits >= 2 || multiCount >= 2;
+    return hits >= 1 || multiCount >= 1;
   });
 
   // Merge stacked 2-line sub-headers (e.g. "Quantidade" line + "de repetições" line within 18pt)
@@ -885,11 +885,25 @@ function extractValueForColumn(
       n => n.includes('QUANTIDADE') || n.includes('REPETIC'),
       0
     );
-    if (!sub) return null;
-    const lines = reconstructLinesFromItems(
-      getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
+    if (sub) {
+      const lines = reconstructLinesFromItems(
+        getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
+      );
+      for (const line of lines) {
+        for (const inner of extractParenthesizedContents(line)) {
+          if (/^x$/i.test(inner)) continue;
+          const num = parseNumericToken(inner, false);
+          if (num !== null) {
+            return { valorMarca: num, rawExtracted: num };
+          }
+        }
+      }
+    }
+    // Fallback: search entire test column width
+    const linesAll = reconstructLinesFromItems(
+      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
     );
-    for (const line of lines) {
+    for (const line of linesAll) {
       for (const inner of extractParenthesizedContents(line)) {
         if (/^x$/i.test(inner)) continue;
         const num = parseNumericToken(inner, false);
@@ -903,11 +917,25 @@ function extractValueForColumn(
 
   if (col.family === 'COOPER') {
     const sub = pickSubColumn(col, n => n.includes('PONTUACAO'), 1);
-    if (!sub) return null;
-    const lines = reconstructLinesFromItems(
-      getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
+    if (sub) {
+      const lines = reconstructLinesFromItems(
+        getItemsInBox(items, sub.xStart, sub.xEnd, dataTop, dataBottom)
+      );
+      for (const line of lines) {
+        for (const inner of extractParenthesizedContents(line)) {
+          if (/^x$/i.test(inner)) continue;
+          const num = parseNumericToken(inner, true);
+          if (num !== null) {
+            return { valorMarca: num, rawExtracted: num };
+          }
+        }
+      }
+    }
+    // Fallback: search entire test column width
+    const linesAll = reconstructLinesFromItems(
+      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
     );
-    for (const line of lines) {
+    for (const line of linesAll) {
       for (const inner of extractParenthesizedContents(line)) {
         if (/^x$/i.test(inner)) continue;
         const num = parseNumericToken(inner, true);

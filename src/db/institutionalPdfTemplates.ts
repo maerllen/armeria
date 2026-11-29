@@ -5772,7 +5772,7 @@ export async function generateSystemFichaDesempenhoUnidadePdf(
       summaryPage.drawRectangle({ x: marginX, y: rb, width: contentWidth, height: rh, color: i % 2 === 1 ? PCMG_COLORS.grayRow : PCMG_COLORS.white });
       summaryPage.drawLine({ start: { x: marginX, y: rb }, end: { x: pageWidth - marginX, y: rb }, thickness: 0.4, color: PCMG_COLORS.slate200 });
 
-      const dtStr = `${fmtIsoDateBrPdf(a.dataAtividade)}${a.horaAtividade ? ` ${String(a.horaAtividade).slice(0, 5)}` : ''}`;
+      const dtStr = `Ano: ${a.dataAtividade}`;
       summaryPage.drawText(fitTextToWidth(dtStr, fontRegular, 6.5, aCol1 - 6), { x: marginX + 5, y: y - 11, size: 6.5, font: fontRegular, color: PCMG_COLORS.slate700 });
       summaryPage.drawText(fitTextToWidth(a.nome, fontBold, 6.8, aCol2 - 8), { x: marginX + aCol1 + 5, y: y - 11, size: 6.8, font: fontBold, color: PCMG_COLORS.ink });
 

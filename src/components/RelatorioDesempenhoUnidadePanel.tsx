@@ -266,7 +266,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
   const [aCategoria, setACategoria] = useState<CategoriaDesempenho>('FISICO');
   const [aNome, setANome] = useState('');
-  const [aData, setAData] = useState(getTodayIsoBr());
+  const [aData, setAData] = useState(String(new Date().getFullYear()));
   const [aHora, setAHora] = useState('08:00');
   const [aDescricao, setADescricao] = useState('');
   const [aMarcadoresIds, setAMarcadoresIds] = useState<string[]>([]);
@@ -743,7 +743,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     setEditingActivityId(null);
     setACategoria(defaultCat || 'FISICO');
     setANome('');
-    setAData(getTodayIsoBr());
+    setAData(String(new Date().getFullYear()));
     setAHora('08:00');
     setADescricao('');
     setAMarcadoresIds([]);
@@ -754,7 +754,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     setEditingActivityId(a.id);
     setACategoria(a.categoria);
     setANome(a.nome || '');
-    setAData(a.dataAtividade || getTodayIsoBr());
+    setAData(a.dataAtividade || String(new Date().getFullYear()));
     setAHora(a.horaAtividade || '08:00');
     setADescricao(a.descricao || '');
     setAMarcadoresIds([...(a.marcadoresIds || [])]);
@@ -1914,9 +1914,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                         </span>
                         <span className="text-[11px] text-slate-400 flex items-center space-x-1">
                           <Calendar className="w-3 h-3" />
-                          <span>
-                            {formatDateBr(a.dataAtividade)} {a.horaAtividade}
-                          </span>
+                          <span>Ano: {a.dataAtividade}</span>
                         </span>
                       </div>
 
@@ -4380,23 +4378,15 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-bold text-slate-300 mb-1">Data da Realização *</label>
+                <div className="sm:col-span-3">
+                  <label className="block font-bold text-slate-300 mb-1">Ano de Referência *</label>
                   <input
-                    type="date"
+                    type="text"
                     required
+                    maxLength={4}
                     value={aData}
-                    onChange={e => setAData(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-300 mb-1">Hora *</label>
-                  <input
-                    type="time"
-                    required
-                    value={aHora}
-                    onChange={e => setAHora(e.target.value)}
+                    onChange={e => setAData(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="Ex: 2026"
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -4550,11 +4540,6 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                     onChange={e => {
                       const id = e.target.value;
                       setGAtividadeId(id);
-                      const found = atividades.find(a => a.id === id);
-                      if (found && !editingGroupId) {
-                        setGData(found.dataAtividade);
-                        setGHora(found.horaAtividade);
-                      }
                     }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
                   >
@@ -4568,7 +4553,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                       )}
                     {atividades.map(a => (
                       <option key={a.id} value={a.id}>
-                        [{a.categoria === 'FISICO' ? 'FÍSICO' : 'TÁTICO'}] {a.nome} ({formatDateBr(a.dataAtividade)}) —{' '}
+                        [{a.categoria === 'FISICO' ? 'FÍSICO' : 'TÁTICO'}] {a.nome} (Ano: {a.dataAtividade}) —{' '}
                         {a.marcadoresIds.length} marcador(es)
                       </option>
                     ))}
