@@ -384,6 +384,16 @@ export const ModalImportarCronogramaPdf: React.FC<ModalImportarCronogramaPdfProp
     };
   }, [lessons, validationsByUid]);
 
+  const canConfirmImport = useMemo(() => {
+    if (!/^\d{4}$/.test(effectiveYear.replace(/\D/g, ''))) return false;
+    const y = Number(effectiveYear.replace(/\D/g, ''));
+    if (y < 1900 || y > 2100) return false;
+    if (selectedCareers.length === 0) return false;
+    if (summaryStats.includedCount === 0) return false;
+    if (summaryStats.includedWithErrors > 0) return false;
+    return true;
+  }, [effectiveYear, selectedCareers, summaryStats]);
+
   if (!isOpen) return null;
 
   const resetAll = () => {
@@ -744,16 +754,6 @@ export const ModalImportarCronogramaPdf: React.FC<ModalImportarCronogramaPdfProp
     }
     return null;
   };
-
-  const canConfirmImport = useMemo(() => {
-    if (!/^\d{4}$/.test(effectiveYear.replace(/\D/g, ''))) return false;
-    const y = Number(effectiveYear.replace(/\D/g, ''));
-    if (y < 1900 || y > 2100) return false;
-    if (selectedCareers.length === 0) return false;
-    if (summaryStats.includedCount === 0) return false;
-    if (summaryStats.includedWithErrors > 0) return false;
-    return true;
-  }, [effectiveYear, selectedCareers, summaryStats]);
 
   const handleRequestConfirm = () => {
     setSaveError('');
