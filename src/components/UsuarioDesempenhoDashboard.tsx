@@ -298,58 +298,62 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
   const bestMarker = markerSummaries.length > 0 ? markerSummaries[0] : null;
   const lowestMarker = markerSummaries.length > 1 ? markerSummaries[markerSummaries.length - 1] : null;
 
+  // General Evolution Series (Aproveitamento Geral por sessão cronológica)
+  const generalEvolutionSeries = useMemo(() => {
+    const bySession = new Map<string, DesempenhoResultado[]>();
+    for (const r of filteredResultados) {
+      const key = `${r.dataAvaliacao}__${r.grupoId}`;
+      const arr = bySession.get(key) || [];
+      arr.push(r);
+      bySession.set(key, arr);
+    }
+    return Array.from(bySession.values())
+      .sort((a, b) => String(a[0].dataAvaliacao).localeCompare(String(b[0].dataAvaliacao)))
+      .map(items => {
+        const avgPct =
+          items.reduce((s, x) => s + calcPercent(x.notaObtida, x.notaMaxRef), 0) / items.length;
+        const approvedCount = items.filter(x => x.aprovado).length;
+        const ref = items[0];
+        const scoredItems = items.filter(
+          x =>
+            !x.ausente &&
+            x.modoAvaliacaoRef !== 'APTO_INAPTO' &&
+            x.notaObtida != null &&
+            Number.isFinite(Number(x.notaObtida))
+        );
+        const aptoItems = items.filter(x => !x.ausente && x.modoAvaliacaoRef === 'APTO_INAPTO');
+        const totalObtido =
+          Math.round(scoredItems.reduce((s, x) => s + Number(x.notaObtida || 0), 0) * 100) / 100;
+        const totalMaximo =
+          Math.round(scoredItems.reduce((s, x) => s + Number(x.notaMaxRef || 0), 0) * 100) / 100;
+        const allAbsent = items.length > 0 && items.every(x => x.ausente);
+        const scoreLabel = allAbsent
+          ? 'Ausente'
+          : scoredItems.length > 0 && totalMaximo > 0
+          ? `${formatNumberBr(totalObtido)}/${formatNumberBr(totalMaximo)}`
+          : aptoItems.length > 0
+          ? `${aptoItems.filter(x => x.aprovado).length}/${aptoItems.length} Apto`
+          : null;
+        return {
+          key: `${ref.dataAvaliacao}-${ref.grupoId}`,
+          date: ref.dataAvaliacao,
+          label: formatDateBr(ref.dataAvaliacao),
+          valuePct: Math.round(avgPct * 10) / 10,
+          approvalPct: Math.round(calcPercent(ref.notaAprovacaoRef, ref.notaMaxRef)),
+          title: ref.atividadeNome || ref.grupoNome || 'Avaliação',
+          subtitle: `${items.length} marcador(es) • ${approvedCount}/${items.length} aprovado(s)`,
+          detail: items.map(i => `${i.marcadorNome}: ${formatResultadoResumo(i)}`).join(' | '),
+          aprovado: approvedCount === items.length,
+          categoria: ref.categoria,
+          scoreLabel
+        };
+      });
+  }, [filteredResultados]);
+
   // Data series for Evolution Curve SVG
   const evolutionSeries = useMemo(() => {
     if (selectedMarkerId === 'GERAL') {
-      // Group by dataAvaliacao + grupoId (chronological training sessions)
-      const bySession = new Map<string, DesempenhoResultado[]>();
-      for (const r of filteredResultados) {
-        const key = `${r.dataAvaliacao}__${r.grupoId}`;
-        const arr = bySession.get(key) || [];
-        arr.push(r);
-        bySession.set(key, arr);
-      }
-      return Array.from(bySession.values())
-        .sort((a, b) => String(a[0].dataAvaliacao).localeCompare(String(b[0].dataAvaliacao)))
-        .map(items => {
-          const avgPct =
-            items.reduce((s, x) => s + calcPercent(x.notaObtida, x.notaMaxRef), 0) / items.length;
-          const approvedCount = items.filter(x => x.aprovado).length;
-          const ref = items[0];
-          const scoredItems = items.filter(
-            x =>
-              !x.ausente &&
-              x.modoAvaliacaoRef !== 'APTO_INAPTO' &&
-              x.notaObtida != null &&
-              Number.isFinite(Number(x.notaObtida))
-          );
-          const aptoItems = items.filter(x => !x.ausente && x.modoAvaliacaoRef === 'APTO_INAPTO');
-          const totalObtido =
-            Math.round(scoredItems.reduce((s, x) => s + Number(x.notaObtida || 0), 0) * 100) / 100;
-          const totalMaximo =
-            Math.round(scoredItems.reduce((s, x) => s + Number(x.notaMaxRef || 0), 0) * 100) / 100;
-          const allAbsent = items.length > 0 && items.every(x => x.ausente);
-          const scoreLabel = allAbsent
-            ? 'Ausente'
-            : scoredItems.length > 0 && totalMaximo > 0
-            ? `${formatNumberBr(totalObtido)}/${formatNumberBr(totalMaximo)}`
-            : aptoItems.length > 0
-            ? `${aptoItems.filter(x => x.aprovado).length}/${aptoItems.length} Apto`
-            : null;
-          return {
-            key: `${ref.dataAvaliacao}-${ref.grupoId}`,
-            date: ref.dataAvaliacao,
-            label: formatDateBr(ref.dataAvaliacao),
-            valuePct: Math.round(avgPct * 10) / 10,
-            approvalPct: Math.round(calcPercent(ref.notaAprovacaoRef, ref.notaMaxRef)),
-            title: ref.atividadeNome || ref.grupoNome || 'Avaliação',
-            subtitle: `${items.length} marcador(es) • ${approvedCount}/${items.length} aprovado(s)`,
-            detail: items.map(i => `${i.marcadorNome}: ${formatResultadoResumo(i)}`).join(' | '),
-            aprovado: approvedCount === items.length,
-            categoria: ref.categoria,
-            scoreLabel
-          };
-        });
+      return generalEvolutionSeries;
     }
 
     const items = filteredResultados.filter(r => {
@@ -381,7 +385,7 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
         scoreLabel
       };
     });
-  }, [filteredResultados, selectedMarkerId]);
+  }, [filteredResultados, generalEvolutionSeries, selectedMarkerId]);
 
   const evolutionDelta = useMemo(() => {
     if (evolutionSeries.length < 2) return null;
@@ -396,6 +400,7 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
       departments.find(d => d.id === (issuerUnit?.departmentId || currentUser.departmentId)) || userDept;
     const logoUrl = getSystemLogo(issuerUnit, issuerDept);
     const docTitle = buildStandardDocumentTitle('FICHA DE ÍNDICES DE DESEMPENHO INDIVIDUAL');
+    const emittedAt = new Date().toLocaleString('pt-BR');
 
     const barsHtml = markerSummaries
       .map(m => {
@@ -456,8 +461,147 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
       )
       .join('');
 
+    // Build printable vector SVG for "CURVA DE EVOLUÇÃO HISTÓRICA (APROVEITAMENTO GERAL)" on Page 2
+    const pSvgW = 780;
+    const pSvgH = 290;
+    const pPadL = 52;
+    const pPadR = 28;
+    const pPadT = 28;
+    const pPadB = 48;
+    const pPlotW = pSvgW - pPadL - pPadR;
+    const pPlotH = pSvgH - pPadT - pPadB;
+
+    const pPoints = generalEvolutionSeries.map((pt, idx) => {
+      const x =
+        generalEvolutionSeries.length === 1
+          ? pPadL + pPlotW / 2
+          : pPadL + (idx / (generalEvolutionSeries.length - 1)) * pPlotW;
+      const y = pPadT + pPlotH - (Math.max(0, Math.min(100, pt.valuePct)) / 100) * pPlotH;
+      return { ...pt, x, y };
+    });
+
+    const generalDelta =
+      generalEvolutionSeries.length >= 2
+        ? Math.round(
+            (generalEvolutionSeries[generalEvolutionSeries.length - 1].valuePct -
+              generalEvolutionSeries[0].valuePct) *
+              10
+          ) / 10
+        : null;
+
+    const pGridLinesSvg = [0, 25, 50, 75, 100]
+      .map(pct => {
+        const y = pPadT + pPlotH - (pct / 100) * pPlotH;
+        return `
+          <line x1="${pPadL}" x2="${pSvgW - pPadR}" y1="${y}" y2="${y}" stroke="${pct === 0 ? '#94a3b8' : '#cbd5e1'}" stroke-width="1" ${pct === 0 ? '' : 'stroke-dasharray="4 4"'} />
+          <text x="${pPadL - 10}" y="${y + 4}" text-anchor="end" font-size="11" fill="#475569" font-weight="700">${pct}%</text>
+        `;
+      })
+      .join('');
+
+    const pPolylinePoints = pPoints.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const pAreaPath =
+      pPoints.length > 1
+        ? `M ${pPoints[0].x.toFixed(1)},${pPadT + pPlotH} ` +
+          pPoints.map(p => `L ${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') +
+          ` L ${pPoints[pPoints.length - 1].x.toFixed(1)},${pPadT + pPlotH} Z`
+        : '';
+
+    const pDotsSvg = pPoints
+      .map((pt, idx) => {
+        const showLabel =
+          pPoints.length <= 10 ||
+          idx === 0 ||
+          idx === pPoints.length - 1 ||
+          idx % Math.ceil(pPoints.length / 8) === 0;
+        const dotFill = pt.aprovado ? '#059669' : '#d97706';
+        return `
+          <circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="5.5" fill="${dotFill}" stroke="#ffffff" stroke-width="2" />
+          <text x="${pt.x.toFixed(1)}" y="${(pt.y - 11).toFixed(1)}" text-anchor="middle" font-size="11" fill="#0f172a" font-weight="800">${Math.round(pt.valuePct)}%</text>
+          ${
+            showLabel
+              ? `<text x="${pt.x.toFixed(1)}" y="${pSvgH - 16}" text-anchor="middle" font-size="10.5" fill="#475569" font-weight="700">${escapeHtmlText(pt.label)}</text>`
+              : ''
+          }
+        `;
+      })
+      .join('');
+
+    const evolutionSvgHtml =
+      pPoints.length > 0
+        ? `
+          <div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:14px 12px 10px 12px;margin-bottom:16px;">
+            <svg viewBox="0 0 ${pSvgW} ${pSvgH}" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block;">
+              <defs>
+                <linearGradient id="printEvolAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#10b981" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="#10b981" stop-opacity="0.03" />
+                </linearGradient>
+              </defs>
+              ${pGridLinesSvg}
+              ${pPoints.length > 1 ? `<path d="${pAreaPath}" fill="url(#printEvolAreaGrad)" />` : ''}
+              ${
+                pPoints.length > 1
+                  ? `<polyline fill="none" stroke="#059669" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" points="${pPolylinePoints}" />`
+                  : ''
+              }
+              ${pDotsSvg}
+            </svg>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;color:#475569;">
+              <div style="display:flex;align-items:center;gap:14px;">
+                <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#059669;margin-right:4px;vertical-align:middle;"></span>Aprovado em todos os índices da sessão</span>
+                <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#d97706;margin-right:4px;vertical-align:middle;"></span>Abaixo da meta em algum índice / ausência</span>
+              </div>
+              <div><strong>${pPoints.length}</strong> sessão(ões) avaliada(s)</div>
+            </div>
+          </div>
+        `
+        : `
+          <div style="border:1px dashed #cbd5e1;border-radius:10px;background:#f8fafc;padding:28px;text-align:center;font-size:12px;color:#64748b;margin-bottom:16px;">
+            Nenhum dado disponível para traçar a Curva de Evolução Histórica nos filtros selecionados.
+          </div>
+        `;
+
+    const evolutionTableRowsHtml = generalEvolutionSeries
+      .map(
+        pt => `
+          <tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;white-space:nowrap;font-weight:700;">${escapeHtmlText(pt.label)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#0f172a;">
+              ${escapeHtmlText(pt.title)}
+              <div style="font-size:10px;font-weight:500;color:#64748b;">${escapeHtmlText(pt.subtitle)}</div>
+            </td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:10px;color:#334155;">${escapeHtmlText(pt.detail || '—')}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:700;white-space:nowrap;">${escapeHtmlText(pt.scoreLabel || '—')}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:800;white-space:nowrap;color:${pt.aprovado ? '#059669' : '#d97706'};">${pt.valuePct}%</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    const filterSummaryLabel = [
+      categoryFilter === 'TODOS'
+        ? 'Categoria: Todas (Físico e Tático)'
+        : categoryFilter === 'FISICO'
+        ? 'Categoria: Físico'
+        : 'Categoria: Técnico / Tático',
+      yearFilter === 'TODOS' ? 'Período: Todos os Anos' : `Período: Ano ${yearFilter}`
+    ].join(' • ');
+
     const safePrintPhoto = getSafeProfilePhotoUrl(targetUser.fotoUrl);
     const html = `
+      <style>
+        @media print {
+          * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .print-second-page {
+            page-break-before: always !important;
+            break-before: page !important;
+          }
+        }
+      </style>
       <div style="font-family:Inter,Arial,sans-serif;color:#0f172a;padding:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
           <div style="display:flex;align-items:center;gap:12px;">
@@ -469,7 +613,7 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
             </div>
           </div>
           <div style="text-align:right;font-size:11px;color:#475569;">
-            <div><strong>Emitido em:</strong> ${escapeHtmlText(new Date().toLocaleString('pt-BR'))}</div>
+            <div><strong>Emitido em:</strong> ${escapeHtmlText(emittedAt)}</div>
             <div><strong>Emissor:</strong> ${escapeHtmlText(currentUser.name)}${issuerUnit?.name ? ` (${escapeHtmlText(issuerUnit.name)})` : ''}</div>
           </div>
         </div>
@@ -514,6 +658,69 @@ export const UsuarioDesempenhoDashboard: React.FC<UsuarioDesempenhoDashboardProp
           </thead>
           <tbody>${historyRowsHtml || '<tr><td colspan="6" style="padding:10px;text-align:center;color:#64748b;">Nenhum registro encontrado.</td></tr>'}</tbody>
         </table>
+
+        <div class="footer-note" style="margin-top:16px;padding-top:8px;border-top:1px solid #cbd5e1;font-size:9.5px;color:#64748b;display:flex;justify-content:space-between;align-items:center;">
+          <span>Ficha de Índices de Desempenho Individual • ${escapeHtmlText(targetUser.name)}</span>
+          <span>Folha 1 de 2</span>
+        </div>
+      </div>
+
+      <!-- SEGUNDA FOLHA: CURVA DE EVOLUÇÃO HISTÓRICA (APROVEITAMENTO GERAL) -->
+      <div class="print-second-page" style="font-family:Inter,Arial,sans-serif;color:#0f172a;padding:12px;page-break-before:always;break-before:page;">
+        <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            ${logoUrl ? `<img src="${escapeHtmlText(logoUrl)}" style="width:46px;height:46px;object-fit:contain;" />` : ''}
+            <div>
+              <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#475569;">Polícia Civil de Minas Gerais</div>
+              <div style="font-size:15px;font-weight:800;color:#0f172a;">CURVA DE EVOLUÇÃO HISTÓRICA (APROVEITAMENTO GERAL)</div>
+              <div style="font-size:11px;color:#475569;">${escapeHtmlText(targetUser.name)} • MASP ${escapeHtmlText(formatMasp(targetUser.masp || '') || '—')} • ${escapeHtmlText(userUnit?.name || '—')}</div>
+            </div>
+          </div>
+          <div style="text-align:right;font-size:10.5px;color:#475569;">
+            <div><strong>Emitido em:</strong> ${escapeHtmlText(emittedAt)}</div>
+            <div>${escapeHtmlText(filterSummaryLabel)}</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <h3 style="font-size:13px;font-weight:800;margin:0;text-transform:uppercase;color:#0f172a;">
+            Gráfico — Curva de Evolução Histórica (Aproveitamento Geral)
+          </h3>
+          ${
+            generalDelta !== null
+              ? `<span style="padding:4px 10px;border-radius:6px;font-size:11px;font-weight:800;border:1px solid ${generalDelta >= 0 ? '#10b981' : '#f43f5e'};background:${generalDelta >= 0 ? '#ecfdf5' : '#fff1f2'};color:${generalDelta >= 0 ? '#047857' : '#be123c'};">Variação no período: ${generalDelta >= 0 ? '+' : ''}${generalDelta}%</span>`
+              : ''
+          }
+        </div>
+
+        ${evolutionSvgHtml}
+
+        ${
+          generalEvolutionSeries.length > 0
+            ? `
+              <h3 style="font-size:12px;font-weight:800;margin:14px 0 8px;text-transform:uppercase;color:#0f172a;">
+                Detalhamento dos Pontos da Curva de Evolução (${generalEvolutionSeries.length})
+              </h3>
+              <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
+                <thead>
+                  <tr style="background:#f1f5f9;text-align:left;">
+                    <th style="padding:6px 8px;border-bottom:2px solid #cbd5e1;">Data</th>
+                    <th style="padding:6px 8px;border-bottom:2px solid #cbd5e1;">Avaliação / Grupo</th>
+                    <th style="padding:6px 8px;border-bottom:2px solid #cbd5e1;">Índices Registrados</th>
+                    <th style="padding:6px 8px;border-bottom:2px solid #cbd5e1;text-align:center;">Pontuação</th>
+                    <th style="padding:6px 8px;border-bottom:2px solid #cbd5e1;text-align:center;">Aproveitamento</th>
+                  </tr>
+                </thead>
+                <tbody>${evolutionTableRowsHtml}</tbody>
+              </table>
+            `
+            : ''
+        }
+
+        <div class="footer-note" style="margin-top:16px;padding-top:8px;border-top:1px solid #cbd5e1;font-size:9.5px;color:#64748b;display:flex;justify-content:space-between;align-items:center;">
+          <span>Curva de Evolução Histórica (Aproveitamento Geral) • ${escapeHtmlText(targetUser.name)}</span>
+          <span>Folha 2 de 2</span>
+        </div>
       </div>
     `;
 
