@@ -547,6 +547,8 @@ export interface AcademyCourse {
   departmentId?: string;
   moduleSchedule?: CftpModuleScheduleRow[];
   scheduleFileName?: string;
+  lessonPlanId?: string;
+  lessonPlanName?: string;
   // Ensino Continuado specific:
   teachingDepartmentName?: string;
   teachingDepartmentId?: string;

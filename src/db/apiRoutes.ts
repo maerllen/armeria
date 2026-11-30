@@ -4144,39 +4144,98 @@ const syncHorarioModuloCftpTable = async (
   }
 };
 
+let academyCoursesLessonPlanSchemaEnsured = false;
+async function ensureAcademyCoursesLessonPlanSchema(pool: any) {
+  if (academyCoursesLessonPlanSchemaEnsured) return;
+  try {
+    const missingCols: Array<[string, string]> = [
+      [
+        'PLANO_AULA_ID_CURSOS_ACADEMIA',
+        'ALTER TABLE `CURSOS_ACADEMIA` ADD COLUMN `PLANO_AULA_ID_CURSOS_ACADEMIA` VARCHAR(64) DEFAULT NULL AFTER `HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA`'
+      ],
+      [
+        'PLANO_AULA_NOME_CURSOS_ACADEMIA',
+        'ALTER TABLE `CURSOS_ACADEMIA` ADD COLUMN `PLANO_AULA_NOME_CURSOS_ACADEMIA` VARCHAR(255) DEFAULT NULL AFTER `PLANO_AULA_ID_CURSOS_ACADEMIA`'
+      ]
+    ];
+    for (const [colName, ddl] of missingCols) {
+      const [colCheck]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'CURSOS_ACADEMIA' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (!colCheck?.[0]?.cnt) {
+        await pool.query(ddl);
+      }
+    }
+    academyCoursesLessonPlanSchemaEnsured = true;
+  } catch (err) {
+    console.warn('[Aviso schema CURSOS_ACADEMIA plano de aula]', err);
+  }
+}
+
+async function resolveValidatedLessonPlan(pool: any, rawLessonPlanId: any): Promise<{
+  id: string;
+  name: string;
+  type: string;
+  subject: string | null;
+} | null> {
+  const cleanId = String(rawLessonPlanId || '').trim();
+  if (!cleanId) return null;
+  const [rows]: any = await pool.query(
+    `SELECT ID_PLANOS_AULA as id, NOME_PLANOS_AULA as name, TIPO_PLANOS_AULA as type
+     FROM PLANOS_AULA
+     WHERE ID_PLANOS_AULA = ? LIMIT 1`,
+    [cleanId]
+  );
+  const row = rows?.[0];
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    name: String(row.name || '').trim(),
+    type: String(row.type || ''),
+    subject: null
+  };
+}
+
 apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
+    await ensureAcademyCoursesLessonPlanSchema(pool);
     let rows: any[] = [];
     try {
       const [resRows]: any = await pool.query(`
         SELECT 
-          ID_CURSOS_ACADEMIA as id,
-          NOME_CURSOS_ACADEMIA as name,
-          TIPO_CURSOS_ACADEMIA as type,
-          CARREIRA_CURSOS_ACADEMIA as career,
-          CARREIRAS_CURSOS_ACADEMIA as careers_json,
-          CODIGO_CURSOS_ACADEMIA as code,
-          DATAS_CURSOS_ACADEMIA as dates,
-          NOME_DEPARTAMENTO_CURSOS_ACADEMIA as department_name,
-          DATA_INICIO_CURSOS_ACADEMIA as start_date,
-          DATA_FIM_CURSOS_ACADEMIA as end_date,
-          NUMERO_MODULO_CURSOS_ACADEMIA as module_number,
-          MODULO_CURSOS_ACADEMIA as module,
-          NOME_DEPARTAMENTO_ENSINO_CURSOS_ACADEMIA as teaching_department_name,
-          DEPARTAMENTO_ENSINO_ID_CURSOS_ACADEMIA as teaching_department_id,
-          NOME_DEPARTAMENTO_LOCALIZACAO_CURSOS_ACADEMIA as location_department_name,
-          DEPARTAMENTO_LOCALIZACAO_ID_CURSOS_ACADEMIA as location_department_id,
-          DURACAO_DIAS_CURSOS_ACADEMIA as duration_days,
-          DISCIPLINA_CURSOS_ACADEMIA as subject,
-          HORARIO_MODULO_CURSOS_ACADEMIA as module_schedule_json,
-          HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA as schedule_file_name,
-          QUANTIDADE_AULAS_CURSOS_ACADEMIA as lesson_count,
-          DADOS_AULAS_CURSOS_ACADEMIA as lessons_data,
-          DEPARTAMENTO_ID_CURSOS_ACADEMIA as department_id,
-          UNIDADE_ID_CURSOS_ACADEMIA as unit_id,
-          DATA_CRIACAO_CURSOS_ACADEMIA as created_at
-        FROM CURSOS_ACADEMIA ORDER BY DATA_CRIACAO_CURSOS_ACADEMIA DESC
+          c.ID_CURSOS_ACADEMIA as id,
+          c.NOME_CURSOS_ACADEMIA as name,
+          c.TIPO_CURSOS_ACADEMIA as type,
+          c.CARREIRA_CURSOS_ACADEMIA as career,
+          c.CARREIRAS_CURSOS_ACADEMIA as careers_json,
+          c.CODIGO_CURSOS_ACADEMIA as code,
+          c.DATAS_CURSOS_ACADEMIA as dates,
+          c.NOME_DEPARTAMENTO_CURSOS_ACADEMIA as department_name,
+          c.DATA_INICIO_CURSOS_ACADEMIA as start_date,
+          c.DATA_FIM_CURSOS_ACADEMIA as end_date,
+          c.NUMERO_MODULO_CURSOS_ACADEMIA as module_number,
+          c.MODULO_CURSOS_ACADEMIA as module,
+          c.NOME_DEPARTAMENTO_ENSINO_CURSOS_ACADEMIA as teaching_department_name,
+          c.DEPARTAMENTO_ENSINO_ID_CURSOS_ACADEMIA as teaching_department_id,
+          c.NOME_DEPARTAMENTO_LOCALIZACAO_CURSOS_ACADEMIA as location_department_name,
+          c.DEPARTAMENTO_LOCALIZACAO_ID_CURSOS_ACADEMIA as location_department_id,
+          c.DURACAO_DIAS_CURSOS_ACADEMIA as duration_days,
+          c.DISCIPLINA_CURSOS_ACADEMIA as subject,
+          c.HORARIO_MODULO_CURSOS_ACADEMIA as module_schedule_json,
+          c.HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA as schedule_file_name,
+          c.PLANO_AULA_ID_CURSOS_ACADEMIA as lesson_plan_id,
+          c.PLANO_AULA_NOME_CURSOS_ACADEMIA as lesson_plan_name,
+          lp.NOME_PLANOS_AULA as lesson_plan_live_name,
+          c.QUANTIDADE_AULAS_CURSOS_ACADEMIA as lesson_count,
+          c.DADOS_AULAS_CURSOS_ACADEMIA as lessons_data,
+          c.DEPARTAMENTO_ID_CURSOS_ACADEMIA as department_id,
+          c.UNIDADE_ID_CURSOS_ACADEMIA as unit_id,
+          c.DATA_CRIACAO_CURSOS_ACADEMIA as created_at
+        FROM CURSOS_ACADEMIA c
+        LEFT JOIN PLANOS_AULA lp ON lp.ID_PLANOS_AULA = c.PLANO_AULA_ID_CURSOS_ACADEMIA
+        ORDER BY c.DATA_CRIACAO_CURSOS_ACADEMIA DESC
       `);
       rows = resRows || [];
     } catch {
@@ -4202,6 +4261,9 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
           DISCIPLINA_CURSOS_ACADEMIA as subject,
           NULL as module_schedule_json,
           NULL as schedule_file_name,
+          NULL as lesson_plan_id,
+          NULL as lesson_plan_name,
+          NULL as lesson_plan_live_name,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA as lesson_count,
           DADOS_AULAS_CURSOS_ACADEMIA as lessons_data,
           DEPARTAMENTO_ID_CURSOS_ACADEMIA as department_id,
@@ -4287,6 +4349,8 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
         subject: r.subject || undefined,
         moduleSchedule: parsedSchedule,
         scheduleFileName: r.schedule_file_name || undefined,
+        lessonPlanId: r.lesson_plan_id || undefined,
+        lessonPlanName: r.lesson_plan_live_name || r.lesson_plan_name || undefined,
         lessonCount: r.lesson_count || 1,
         lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
         departmentId: r.department_id || undefined,
@@ -4305,24 +4369,53 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
     const {
       name, type, career, careers, code, dates, departmentName, startDate, endDate, moduleNumber, module,
       teachingDepartmentName, teachingDepartmentId, locationDepartmentName, locationDepartmentId,
-      durationDays, subject, moduleSchedule, scheduleFileName, lessonCount, lessonsData, departmentId, unitId, actor
+      durationDays, subject, moduleSchedule, scheduleFileName, lessonPlanId, lessonCount, lessonsData,
+      departmentId, unitId, actor
     } = req.body;
+    const pool = getPool();
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed) {
+      return res.status(auth.error === 'Usuário não autenticado.' ? 401 : 403).json({ error: auth.error });
+    }
     if (!name || !name.trim()) return res.status(400).json({ error: 'Nome do curso é obrigatório' });
     if (!code || !code.trim()) return res.status(400).json({ error: 'Código do curso é obrigatório' });
+
+    const resolvedType = type || 'Formação';
+    let resolvedLessonPlanId: string | null = null;
+    let resolvedLessonPlanName: string | null = null;
+    const cleanPlanId = String(lessonPlanId || '').trim();
+    if (resolvedType === 'Formação') {
+      if (!cleanPlanId) {
+        return res.status(400).json({ error: 'Selecione qual Plano de Aula o Curso de Formação irá utilizar.' });
+      }
+      const validatedPlan = await resolveValidatedLessonPlan(pool, cleanPlanId);
+      if (!validatedPlan) {
+        return res.status(400).json({ error: 'Plano de Aula selecionado não encontrado.' });
+      }
+      resolvedLessonPlanId = validatedPlan.id;
+      resolvedLessonPlanName = validatedPlan.name;
+    } else if (cleanPlanId) {
+      const validatedPlan = await resolveValidatedLessonPlan(pool, cleanPlanId);
+      if (!validatedPlan) {
+        return res.status(400).json({ error: 'Plano de Aula selecionado não encontrado.' });
+      }
+      resolvedLessonPlanId = validatedPlan.id;
+      resolvedLessonPlanName = validatedPlan.name;
+    }
 
     const careersArray: string[] = Array.isArray(careers)
       ? careers.map((c: any) => String(c).trim()).filter(Boolean)
       : (career ? String(career).split(',').map(s => s.trim()).filter(Boolean) : []);
     const careerJoined = career ? String(career) : (careersArray.length > 0 ? careersArray.join(', ') : null);
     const sanitizedSchedule = sanitizeCftpScheduleRows(moduleSchedule);
-    const scheduleDateRange = (type || 'Formação') === 'Formação' ? extractCftpScheduleDateRange(sanitizedSchedule) : null;
+    const scheduleDateRange = resolvedType === 'Formação' ? extractCftpScheduleDateRange(sanitizedSchedule) : null;
     const resolvedStartDate = scheduleDateRange ? scheduleDateRange.firstIso : (startDate || null);
     const resolvedEndDate = scheduleDateRange ? scheduleDateRange.lastIso : (endDate || null);
     const resolvedDates = scheduleDateRange
       ? [scheduleDateRange.firstIso, scheduleDateRange.lastIso]
       : (dates || []);
 
-    const pool = getPool();
+    await ensureAcademyCoursesLessonPlanSchema(pool);
     const id = `acad-crs-${Date.now()}`;
 
     try {
@@ -4334,12 +4427,13 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
           DEPARTAMENTO_ENSINO_ID_CURSOS_ACADEMIA, NOME_DEPARTAMENTO_LOCALIZACAO_CURSOS_ACADEMIA,
           DEPARTAMENTO_LOCALIZACAO_ID_CURSOS_ACADEMIA, DURACAO_DIAS_CURSOS_ACADEMIA, DISCIPLINA_CURSOS_ACADEMIA,
           HORARIO_MODULO_CURSOS_ACADEMIA, HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA,
+          PLANO_AULA_ID_CURSOS_ACADEMIA, PLANO_AULA_NOME_CURSOS_ACADEMIA,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA, DADOS_AULAS_CURSOS_ACADEMIA, DEPARTAMENTO_ID_CURSOS_ACADEMIA, UNIDADE_ID_CURSOS_ACADEMIA, DATA_CRIACAO_CURSOS_ACADEMIA
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [
           id,
           name.trim(),
-          type || 'Formação',
+          resolvedType,
           careerJoined,
           JSON.stringify(careersArray),
           code.trim(),
@@ -4357,6 +4451,8 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
           subject || null,
           JSON.stringify(sanitizedSchedule),
           scheduleFileName || null,
+          resolvedLessonPlanId,
+          resolvedLessonPlanName,
           lessonCount || 1,
           JSON.stringify(lessonsData || []),
           departmentId || null,
@@ -4371,7 +4467,7 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
         [
           id,
           name.trim(),
-          type || 'Formação',
+          resolvedType,
           careerJoined ? careerJoined.slice(0, 64) : null,
           code.trim(),
           JSON.stringify(resolvedDates),
@@ -4392,11 +4488,11 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       await syncHorarioModuloCftpTable(pool, id, sanitizedSchedule);
     }
 
-    await insertAuditLog('Cursos', 'Criar', `Cadastrado curso da academia: ${name} (${type} - Cód: ${code})`, actor, req.ip);
+    await insertAuditLog('Cursos', 'Criar', `Cadastrado curso da academia: ${name} (${resolvedType} - Cód: ${code})`, actor, req.ip);
     return res.json({
       id,
       name,
-      type,
+      type: resolvedType,
       career: careerJoined,
       careers: careersArray,
       code,
@@ -4414,6 +4510,8 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       subject,
       moduleSchedule: sanitizedSchedule,
       scheduleFileName,
+      lessonPlanId: resolvedLessonPlanId || undefined,
+      lessonPlanName: resolvedLessonPlanName || undefined,
       lessonCount,
       lessonsData,
       departmentId,
@@ -4431,24 +4529,53 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
     const {
       name, type, career, careers, code, dates, departmentName, startDate, endDate, moduleNumber, module,
       teachingDepartmentName, teachingDepartmentId, locationDepartmentName, locationDepartmentId,
-      durationDays, subject, moduleSchedule, scheduleFileName, lessonCount, lessonsData, departmentId, unitId, actor
+      durationDays, subject, moduleSchedule, scheduleFileName, lessonPlanId, lessonCount, lessonsData,
+      departmentId, unitId, actor
     } = req.body;
+    const pool = getPool();
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed) {
+      return res.status(auth.error === 'Usuário não autenticado.' ? 401 : 403).json({ error: auth.error });
+    }
     if (!name || !name.trim()) return res.status(400).json({ error: 'Nome do curso é obrigatório' });
     if (!code || !code.trim()) return res.status(400).json({ error: 'Código do curso é obrigatório' });
+
+    const resolvedType = type || 'Formação';
+    let resolvedLessonPlanId: string | null = null;
+    let resolvedLessonPlanName: string | null = null;
+    const cleanPlanId = String(lessonPlanId || '').trim();
+    if (resolvedType === 'Formação') {
+      if (!cleanPlanId) {
+        return res.status(400).json({ error: 'Selecione qual Plano de Aula o Curso de Formação irá utilizar.' });
+      }
+      const validatedPlan = await resolveValidatedLessonPlan(pool, cleanPlanId);
+      if (!validatedPlan) {
+        return res.status(400).json({ error: 'Plano de Aula selecionado não encontrado.' });
+      }
+      resolvedLessonPlanId = validatedPlan.id;
+      resolvedLessonPlanName = validatedPlan.name;
+    } else if (cleanPlanId) {
+      const validatedPlan = await resolveValidatedLessonPlan(pool, cleanPlanId);
+      if (!validatedPlan) {
+        return res.status(400).json({ error: 'Plano de Aula selecionado não encontrado.' });
+      }
+      resolvedLessonPlanId = validatedPlan.id;
+      resolvedLessonPlanName = validatedPlan.name;
+    }
 
     const careersArray: string[] = Array.isArray(careers)
       ? careers.map((c: any) => String(c).trim()).filter(Boolean)
       : (career ? String(career).split(',').map(s => s.trim()).filter(Boolean) : []);
     const careerJoined = career ? String(career) : (careersArray.length > 0 ? careersArray.join(', ') : null);
     const sanitizedSchedule = sanitizeCftpScheduleRows(moduleSchedule);
-    const scheduleDateRange = (type || 'Formação') === 'Formação' ? extractCftpScheduleDateRange(sanitizedSchedule) : null;
+    const scheduleDateRange = resolvedType === 'Formação' ? extractCftpScheduleDateRange(sanitizedSchedule) : null;
     const resolvedStartDate = scheduleDateRange ? scheduleDateRange.firstIso : (startDate || null);
     const resolvedEndDate = scheduleDateRange ? scheduleDateRange.lastIso : (endDate || null);
     const resolvedDates = scheduleDateRange
       ? [scheduleDateRange.firstIso, scheduleDateRange.lastIso]
       : (dates || []);
 
-    const pool = getPool();
+    await ensureAcademyCoursesLessonPlanSchema(pool);
 
     try {
       await pool.query(
@@ -4472,6 +4599,8 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
           DISCIPLINA_CURSOS_ACADEMIA = ?,
           HORARIO_MODULO_CURSOS_ACADEMIA = ?,
           HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA = ?,
+          PLANO_AULA_ID_CURSOS_ACADEMIA = ?,
+          PLANO_AULA_NOME_CURSOS_ACADEMIA = ?,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA = ?,
           DADOS_AULAS_CURSOS_ACADEMIA = ?,
           DEPARTAMENTO_ID_CURSOS_ACADEMIA = ?,
@@ -4479,7 +4608,7 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
          WHERE ID_CURSOS_ACADEMIA = ?`,
         [
           name.trim(),
-          type,
+          resolvedType,
           careerJoined,
           JSON.stringify(careersArray),
           code.trim(),
@@ -4497,6 +4626,8 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
           subject || null,
           JSON.stringify(sanitizedSchedule),
           scheduleFileName || null,
+          resolvedLessonPlanId,
+          resolvedLessonPlanName,
           lessonCount || 1,
           JSON.stringify(lessonsData || []),
           departmentId || null,
@@ -4530,7 +4661,7 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
          WHERE ID_CURSOS_ACADEMIA = ?`,
         [
           name.trim(),
-          type,
+          resolvedType,
           careerJoined ? careerJoined.slice(0, 64) : null,
           code.trim(),
           JSON.stringify(resolvedDates),
@@ -4570,6 +4701,10 @@ apiRouter.delete('/academy-courses/:id', async (req: Request, res: Response) => 
     const { id } = req.params;
     const actor = req.body.actor;
     const pool = getPool();
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed) {
+      return res.status(auth.error === 'Usuário não autenticado.' ? 401 : 403).json({ error: auth.error });
+    }
 
     try {
       await pool.query('DELETE FROM HORARIO_MODULO_CFTP WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?', [id]);
