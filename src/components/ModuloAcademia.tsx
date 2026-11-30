@@ -282,10 +282,14 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   const formatLessonPlanSelectLabel = (plan: LessonPlan): string => {
     const subj = String(plan.subject || 'MEAF').toUpperCase().trim();
     const lessonsTotal = plan.lessonCount || (Array.isArray(plan.lessonsData) ? plan.lessonsData.length : 0);
-    const vigPart = plan.effectiveDate
-      ? `Vigência: ${plan.effectiveDate.split('-').reverse().join('/')}`
-      : `Ano ${plan.year || new Date().getFullYear()}`;
-    const careerPart = plan.career ? ` • ${plan.career}` : '';
+    const rawYear = plan.year
+      ? String(plan.year)
+      : (String(plan.effectiveDate || '').match(/\d{4}/)?.[0] || String(new Date().getFullYear()));
+    const vigPart = `Ano Vigente: ${rawYear}`;
+    const careersDisplay = Array.isArray(plan.careers) && plan.careers.length > 0
+      ? plan.careers.join(', ')
+      : (plan.career || '');
+    const careerPart = careersDisplay ? ` • ${careersDisplay}` : '';
     return `[${subj}] ${plan.name}${careerPart} (${vigPart} · ${lessonsTotal} aula${lessonsTotal === 1 ? '' : 's'})`;
   };
 
@@ -6477,21 +6481,27 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           const chosenPlan = formacaoLessonPlans.find(p => p.id === cftpLessonPlanId);
                           if (!chosenPlan) return null;
                           const lessonsArr = Array.isArray(chosenPlan.lessonsData) ? chosenPlan.lessonsData : [];
-                          const estandeCount = lessonsArr.filter(l => l.environment === 'Estande').length;
+                          const estandeCount = lessonsArr.filter(l => String(l.environment || '').toUpperCase() === 'ESTANDE').length;
                           const salaCount = Math.max(0, (chosenPlan.lessonCount || lessonsArr.length) - estandeCount);
+                          const careersLabel = Array.isArray(chosenPlan.careers) && chosenPlan.careers.length > 0
+                            ? chosenPlan.careers.join(', ')
+                            : (chosenPlan.career || '');
+                          const planYear = chosenPlan.year
+                            ? String(chosenPlan.year)
+                            : (String(chosenPlan.effectiveDate || '').match(/\d{4}/)?.[0] || '');
                           return (
                             <div className="rounded-lg border border-sky-500/30 bg-sky-950/20 px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300">
                               <span>
                                 Matéria: <strong className="text-sky-300">{String(chosenPlan.subject || 'MEAF').toUpperCase()}</strong>
                               </span>
-                              {chosenPlan.career && (
+                              {careersLabel && (
                                 <span>
-                                  Carreira: <strong className="text-white">{chosenPlan.career}</strong>
+                                  Carreira(s): <strong className="text-white">{careersLabel}</strong>
                                 </span>
                               )}
                               <span>
-                                Vigência: <strong className="text-white font-mono">
-                                  {chosenPlan.effectiveDate ? chosenPlan.effectiveDate.split('-').reverse().join('/') : String(chosenPlan.year || '')}
+                                Ano Vigente: <strong className="text-white font-mono">
+                                  {planYear}
                                 </strong>
                               </span>
                               <span>

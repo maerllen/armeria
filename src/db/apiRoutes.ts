@@ -4736,6 +4736,7 @@ async function ensureLessonPlansSchema(pool: any) {
   try {
     const missingCols: Array<[string, string]> = [
       ['MATERIA_PLANOS_AULA', "ALTER TABLE `PLANOS_AULA` ADD COLUMN `MATERIA_PLANOS_AULA` VARCHAR(32) NOT NULL DEFAULT 'MEAF' AFTER `NOME_PLANOS_AULA`"],
+      ['CARREIRAS_PLANOS_AULA', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `CARREIRAS_PLANOS_AULA` JSON DEFAULT NULL AFTER `CARREIRA_PLANOS_AULA`'],
       ['DATA_VIGENTE_PLANOS_AULA', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `DATA_VIGENTE_PLANOS_AULA` VARCHAR(10) DEFAULT NULL AFTER `ANO_PLANOS_AULA`'],
       ['CRIADO_POR_ID', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `UNIDADE_ID_PLANOS_AULA`'],
       ['CRIADO_POR_NOME', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `CRIADO_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `CRIADO_POR_ID`']
@@ -4750,6 +4751,9 @@ async function ensureLessonPlansSchema(pool: any) {
         await pool.query(alterSql);
       }
     }
+    try {
+      await pool.query('ALTER TABLE `PLANOS_AULA` MODIFY COLUMN `CARREIRA_PLANOS_AULA` TEXT NOT NULL');
+    } catch (_) {}
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`PLANOS_AULA_CFTP_ARMAS\` (
@@ -4853,6 +4857,9 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
   if (rawLessons.length > 50) {
     return { valid: false, error: 'Quantidade máxima de 50 aulas por plano.', items: [] };
   }
+  const formatWeaponSpecLabel = (tipo: string, modelo: string, calibre: string) =>
+    [tipo, modelo, calibre].map(s => String(s || '').trim()).filter(Boolean).join(' - ');
+
   const sanitized: any[] = [];
   for (let i = 0; i < rawLessons.length; i++) {
     const raw = rawLessons[i] || {};
@@ -4877,6 +4884,7 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           title: title || `Aula ${lessonNumber}`,
           environment: 'SALA_DE_AULA',
           rangeActivityType: null,
+          weapons: [],
           weaponCatalogId: '',
           weaponType: '',
           weaponModel: '',
@@ -4887,16 +4895,58 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           description: desc
         });
       } else {
-        const weaponUsed = String(raw.weaponUsed || '').trim().slice(0, 220);
-        const weaponType = String(raw.weaponType || '').trim().slice(0, 80);
-        const weaponModel = String(raw.weaponModel || '').trim().slice(0, 120);
-        const caliberName = String(raw.caliberName || '').trim().slice(0, 80);
-        const weaponCatalogId = String(raw.weaponCatalogId || '').trim().slice(0, 64);
+        const sanitizedWeapons: Array<{
+          catalogId: string;
+          weaponType: string;
+          weaponModel: string;
+          caliberName: string;
+          label: string;
+        }> = [];
+        const seenWeaponKeys = new Set<string>();
 
-        if (!weaponUsed && (!weaponType || !weaponModel)) {
+        if (Array.isArray(raw.weapons) && raw.weapons.length > 0) {
+          for (const rw of raw.weapons.slice(0, 20)) {
+            if (!rw || typeof rw !== 'object') continue;
+            const wt = String(rw.weaponType || rw.tipoArma || '').trim().slice(0, 80);
+            const wm = String(rw.weaponModel || rw.modelo || '').trim().slice(0, 120);
+            const wc = String(rw.caliberName || rw.calibre || '').trim().slice(0, 80);
+            const cid = String(rw.catalogId || '').trim().slice(0, 64);
+            const lbl = String(rw.label || formatWeaponSpecLabel(wt, wm, wc)).trim().slice(0, 220);
+            if (!lbl && (!wt || !wm)) continue;
+            const dedupKey = `${wt.toLowerCase()}|${wm.toLowerCase()}|${wc.toLowerCase()}|${lbl.toLowerCase()}`;
+            if (seenWeaponKeys.has(dedupKey)) continue;
+            seenWeaponKeys.add(dedupKey);
+            sanitizedWeapons.push({
+              catalogId: cid,
+              weaponType: wt,
+              weaponModel: wm,
+              caliberName: wc,
+              label: lbl || formatWeaponSpecLabel(wt, wm, wc)
+            });
+          }
+        }
+
+        if (sanitizedWeapons.length === 0) {
+          const weaponUsed = String(raw.weaponUsed || '').trim().slice(0, 220);
+          const weaponType = String(raw.weaponType || '').trim().slice(0, 80);
+          const weaponModel = String(raw.weaponModel || '').trim().slice(0, 120);
+          const caliberName = String(raw.caliberName || '').trim().slice(0, 80);
+          const weaponCatalogId = String(raw.weaponCatalogId || '').trim().slice(0, 64);
+          if (weaponUsed || (weaponType && weaponModel)) {
+            sanitizedWeapons.push({
+              catalogId: weaponCatalogId,
+              weaponType,
+              weaponModel,
+              caliberName,
+              label: weaponUsed || formatWeaponSpecLabel(weaponType, weaponModel, caliberName)
+            });
+          }
+        }
+
+        if (sanitizedWeapons.length === 0) {
           return {
             valid: false,
-            error: `Selecione uma arma cadastrada para a Aula ${lessonNumber} (Estande).`,
+            error: `Selecione ao menos uma arma cadastrada para a Aula ${lessonNumber} (Estande).`,
             items: []
           };
         }
@@ -4914,35 +4964,49 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
         let instructorShots = 0;
         if (actType === 'TIRO') {
           const sps = Math.trunc(Number(raw.shotsPerStudent));
-          const ins = Math.trunc(Number(raw.instructorShots));
           if (!Number.isFinite(sps) || sps < 1 || sps > 10000) {
             return {
               valid: false,
-              error: `Informe a quantidade de tiros por aluno (mínimo 1) na Aula ${lessonNumber}.`,
-              items: []
-            };
-          }
-          if (!Number.isFinite(ins) || ins < 0 || ins > 10000) {
-            return {
-              valid: false,
-              error: `Informe uma quantidade válida de tiros permitidos para o professor na Aula ${lessonNumber}.`,
+              error: `Informe a quantidade de tiros por aluno (número inteiro mínimo 1) na Aula ${lessonNumber}.`,
               items: []
             };
           }
           shotsPerStudent = sps;
-          instructorShots = ins;
+          const rawInsStr = raw.instructorShots === undefined || raw.instructorShots === null
+            ? ''
+            : String(raw.instructorShots).trim();
+          if (rawInsStr === '') {
+            instructorShots = Math.ceil(sps / 2);
+          } else {
+            const ins = Math.trunc(Number(rawInsStr));
+            if (!Number.isFinite(ins) || ins < 0 || ins > 10000) {
+              return {
+                valid: false,
+                error: `Informe uma quantidade inteira válida de tiros permitidos para o professor na Aula ${lessonNumber}.`,
+                items: []
+              };
+            }
+            instructorShots = ins;
+          }
         }
+
+        const primaryWeapon = sanitizedWeapons[0];
+        const joinedTypes = Array.from(new Set(sanitizedWeapons.map(w => w.weaponType).filter(Boolean))).join(', ').slice(0, 120);
+        const joinedModels = Array.from(new Set(sanitizedWeapons.map(w => w.weaponModel).filter(Boolean))).join(', ').slice(0, 180);
+        const joinedCalibers = Array.from(new Set(sanitizedWeapons.map(w => w.caliberName).filter(Boolean))).join(', ').slice(0, 120);
+        const joinedLabels = sanitizedWeapons.map(w => w.label).join(' / ').slice(0, 500);
 
         sanitized.push({
           lessonNumber,
           title: title || `Aula ${lessonNumber}`,
           environment: 'ESTANDE',
           rangeActivityType: actType,
-          weaponCatalogId,
-          weaponType,
-          weaponModel,
-          weaponUsed: weaponUsed || `${weaponType} • ${weaponModel}${caliberName ? ` • ${caliberName}` : ''}`,
-          caliberName,
+          weapons: sanitizedWeapons,
+          weaponCatalogId: primaryWeapon.catalogId || '',
+          weaponType: joinedTypes || primaryWeapon.weaponType,
+          weaponModel: joinedModels || primaryWeapon.weaponModel,
+          weaponUsed: joinedLabels,
+          caliberName: joinedCalibers || primaryWeapon.caliberName,
           shotsPerStudent,
           instructorShots,
           description: desc
@@ -5085,6 +5149,7 @@ apiRouter.get('/lesson-plans', async (_req: Request, res: Response) => {
         NOME_PLANOS_AULA as name,
         MATERIA_PLANOS_AULA as subject,
         CARREIRA_PLANOS_AULA as career,
+        CARREIRAS_PLANOS_AULA as careers_json,
         ANO_PLANOS_AULA as year,
         DATA_VIGENTE_PLANOS_AULA as effective_date,
         TIPO_PLANOS_AULA as type,
@@ -5099,23 +5164,39 @@ apiRouter.get('/lesson-plans', async (_req: Request, res: Response) => {
       FROM PLANOS_AULA ORDER BY DATA_CRIACAO_PLANOS_AULA DESC
     `);
 
-    const mapped = (rows || []).map((r: any) => ({
-      id: r.id,
-      name: r.name,
-      subject: r.subject || 'MEAF',
-      effectiveDate: r.effective_date || undefined,
-      turmaCode: r.turma_code || undefined,
-      career: r.career,
-      year: r.year,
-      type: r.type || 'curso de formação',
-      lessonCount: r.lesson_count || 1,
-      lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
-      departmentId: r.department_id || undefined,
-      unitId: r.unit_id || undefined,
-      createdById: r.created_by_id || undefined,
-      createdByName: r.created_by_name || undefined,
-      createdAt: r.created_at
-    }));
+    const mapped = (rows || []).map((r: any) => {
+      let parsedCareers: string[] = [];
+      if (typeof r.careers_json === 'string') {
+        try {
+          const arr = JSON.parse(r.careers_json);
+          if (Array.isArray(arr)) parsedCareers = arr.map((x: any) => String(x).trim()).filter(Boolean);
+        } catch {}
+      } else if (Array.isArray(r.careers_json)) {
+        parsedCareers = r.careers_json.map((x: any) => String(x).trim()).filter(Boolean);
+      }
+      if (parsedCareers.length === 0 && r.career) {
+        parsedCareers = String(r.career).split(',').map((s: string) => s.trim()).filter(Boolean);
+      }
+
+      return {
+        id: r.id,
+        name: r.name,
+        subject: r.subject || 'MEAF',
+        effectiveDate: r.effective_date || (r.year ? String(r.year) : undefined),
+        turmaCode: r.turma_code || undefined,
+        career: r.career || parsedCareers.join(', '),
+        careers: parsedCareers,
+        year: r.year,
+        type: r.type || 'curso de formação',
+        lessonCount: r.lesson_count || 1,
+        lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
+        departmentId: r.department_id || undefined,
+        unitId: r.unit_id || undefined,
+        createdById: r.created_by_id || undefined,
+        createdByName: r.created_by_name || undefined,
+        createdAt: r.created_at
+      };
+    });
 
     return res.json(mapped);
   } catch (err: any) {
@@ -5123,9 +5204,87 @@ apiRouter.get('/lesson-plans', async (_req: Request, res: Response) => {
   }
 });
 
+function parseLessonPlanYearAndCareers(body: any): {
+  valid: boolean;
+  error?: string;
+  planYear: number;
+  cleanEffectiveYear: string;
+  careersArray: string[];
+  planCareerJoined: string;
+} {
+  const rawEff = body?.effectiveDate !== undefined && body?.effectiveDate !== null ? String(body.effectiveDate).trim() : '';
+  const rawYear = body?.year !== undefined && body?.year !== null ? String(body.year).trim() : '';
+
+  let yearStr = '';
+  if (/^\d{4}$/.test(rawYear)) {
+    yearStr = rawYear;
+  } else if (/^\d{4}$/.test(rawEff)) {
+    yearStr = rawEff;
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(rawEff)) {
+    yearStr = rawEff.slice(0, 4);
+  }
+
+  if (!yearStr || !/^\d{4}$/.test(yearStr)) {
+    return {
+      valid: false,
+      error: 'Informe um Ano Vigente válido com exatamente 4 dígitos (ex: 2026).',
+      planYear: 0,
+      cleanEffectiveYear: '',
+      careersArray: [],
+      planCareerJoined: ''
+    };
+  }
+  const planYear = Number(yearStr);
+  if (!Number.isInteger(planYear) || planYear < 1900 || planYear > 2100) {
+    return {
+      valid: false,
+      error: 'Informe um Ano Vigente válido entre 1900 e 2100.',
+      planYear: 0,
+      cleanEffectiveYear: '',
+      careersArray: [],
+      planCareerJoined: ''
+    };
+  }
+
+  let careersArray: string[] = [];
+  if (Array.isArray(body?.careers) && body.careers.length > 0) {
+    careersArray = Array.from(
+      new Set(body.careers.map((c: any) => String(c || '').trim().slice(0, 80)).filter(Boolean))
+    );
+  } else if (body?.career) {
+    careersArray = Array.from(
+      new Set(
+        String(body.career)
+          .split(',')
+          .map((s: string) => s.trim().slice(0, 80))
+          .filter(Boolean)
+      )
+    );
+  }
+
+  if (careersArray.length === 0) {
+    return {
+      valid: false,
+      error: 'Selecione pelo menos uma Carreira para o Plano de Aula.',
+      planYear,
+      cleanEffectiveYear: yearStr,
+      careersArray: [],
+      planCareerJoined: ''
+    };
+  }
+
+  return {
+    valid: true,
+    planYear,
+    cleanEffectiveYear: yearStr,
+    careersArray,
+    planCareerJoined: careersArray.join(', ')
+  };
+}
+
 apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
   try {
-    const { name, subject, effectiveDate, turmaCode, career, year, type, lessonCount, lessonsData, departmentId, unitId, actor } = req.body || {};
+    const { name, subject, effectiveDate, turmaCode, career, careers, year, type, lessonsData, departmentId, unitId, actor } = req.body || {};
     const pool = getPool();
     await ensureLessonPlansSchema(pool);
 
@@ -5149,15 +5308,11 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
         : (auth.user.linkedSubject || 'MEAF');
     }
 
-    const cleanEffectiveDate = effectiveDate ? String(effectiveDate).trim() : null;
-    if (cleanEffectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEffectiveDate)) {
-      return res.status(400).json({ error: 'Data vigente inválida. Utilize o formato AAAA-MM-DD.' });
+    const meta = parseLessonPlanYearAndCareers({ effectiveDate, year, career, careers });
+    if (!meta.valid) {
+      return res.status(400).json({ error: meta.error });
     }
 
-    const planCareer = String(career || '').trim().slice(0, 64) || 'Delegado de Polícia';
-    const planYear = cleanEffectiveDate
-      ? Number(cleanEffectiveDate.slice(0, 4))
-      : (Number(year) || new Date().getFullYear());
     const planType = String(type || 'curso de formação').trim().slice(0, 64);
 
     const validation = validateAndSanitizeLessonItems(lessonsData);
@@ -5170,24 +5325,25 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
     const id = `plano-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const planName =
       String(name || '').trim().slice(0, 255) ||
-      `Plano de Aula ${planSubject} — ${planCareer} (${cleanEffectiveDate ? cleanEffectiveDate.split('-').reverse().join('/') : planYear})`;
+      `Plano de Aula ${planSubject} — ${meta.planCareerJoined} (${meta.cleanEffectiveYear})`.slice(0, 255);
 
     await pool.query(
       `INSERT INTO PLANOS_AULA (
         ID_PLANOS_AULA, NOME_PLANOS_AULA, MATERIA_PLANOS_AULA, CODIGO_TURMA_PLANOS_AULA,
-        CARREIRA_PLANOS_AULA, ANO_PLANOS_AULA, DATA_VIGENTE_PLANOS_AULA, TIPO_PLANOS_AULA,
+        CARREIRA_PLANOS_AULA, CARREIRAS_PLANOS_AULA, ANO_PLANOS_AULA, DATA_VIGENTE_PLANOS_AULA, TIPO_PLANOS_AULA,
         QUANTIDADE_AULAS_PLANOS_AULA, DADOS_AULAS_PLANOS_AULA,
         DEPARTAMENTO_ID_PLANOS_AULA, UNIDADE_ID_PLANOS_AULA,
         CRIADO_POR_ID, CRIADO_POR_NOME, DATA_CRIACAO_PLANOS_AULA
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         planName,
         planSubject,
         turmaCode || null,
-        planCareer,
-        planYear,
-        cleanEffectiveDate,
+        meta.planCareerJoined,
+        JSON.stringify(meta.careersArray),
+        meta.planYear,
+        meta.cleanEffectiveYear,
         planType,
         planLessonCount,
         JSON.stringify(lessonsList),
@@ -5198,15 +5354,16 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
       ]
     );
 
-    await insertAuditLog('Cursos', 'Criar', `Cadastrado plano de aula: ${planName} (${planSubject} - ${planCareer} - ${planType})`, actor, req.ip);
+    await insertAuditLog('Cursos', 'Criar', `Cadastrado plano de aula: ${planName} (${planSubject} - ${meta.planCareerJoined} - ${planType})`, actor, req.ip);
     return res.json({
       id,
       name: planName,
       subject: planSubject,
-      effectiveDate: cleanEffectiveDate || undefined,
+      effectiveDate: meta.cleanEffectiveYear,
       turmaCode,
-      career: planCareer,
-      year: planYear,
+      career: meta.planCareerJoined,
+      careers: meta.careersArray,
+      year: meta.planYear,
       type: planType,
       lessonCount: planLessonCount,
       lessonsData: lessonsList,
@@ -5225,7 +5382,7 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
 apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, subject, effectiveDate, turmaCode, career, year, type, lessonsData, departmentId, unitId, actor } = req.body || {};
+    const { name, subject, effectiveDate, turmaCode, career, careers, year, type, lessonsData, departmentId, unitId, actor } = req.body || {};
     const pool = getPool();
     await ensureLessonPlansSchema(pool);
 
@@ -5256,15 +5413,11 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
       planSubject = ALLOWED_LESSON_SUBJECTS.has(reqSubject) ? reqSubject : existingSubject;
     }
 
-    const cleanEffectiveDate = effectiveDate ? String(effectiveDate).trim() : null;
-    if (cleanEffectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEffectiveDate)) {
-      return res.status(400).json({ error: 'Data vigente inválida. Utilize o formato AAAA-MM-DD.' });
+    const meta = parseLessonPlanYearAndCareers({ effectiveDate, year, career, careers });
+    if (!meta.valid) {
+      return res.status(400).json({ error: meta.error });
     }
 
-    const planCareer = String(career || '').trim().slice(0, 64) || 'Delegado de Polícia';
-    const planYear = cleanEffectiveDate
-      ? Number(cleanEffectiveDate.slice(0, 4))
-      : (Number(year) || new Date().getFullYear());
     const planType = String(type || 'curso de formação').trim().slice(0, 64);
 
     const validation = validateAndSanitizeLessonItems(lessonsData);
@@ -5275,13 +5428,14 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
     const planLessonCount = lessonsList.length;
     const planName =
       String(name || '').trim().slice(0, 255) ||
-      `Plano de Aula ${planSubject} — ${planCareer} (${cleanEffectiveDate ? cleanEffectiveDate.split('-').reverse().join('/') : planYear})`;
+      `Plano de Aula ${planSubject} — ${meta.planCareerJoined} (${meta.cleanEffectiveYear})`.slice(0, 255);
 
     await pool.query(
       `UPDATE PLANOS_AULA SET
          NOME_PLANOS_AULA = ?,
          MATERIA_PLANOS_AULA = ?,
          CARREIRA_PLANOS_AULA = ?,
+         CARREIRAS_PLANOS_AULA = ?,
          ANO_PLANOS_AULA = ?,
          DATA_VIGENTE_PLANOS_AULA = ?,
          TIPO_PLANOS_AULA = ?,
@@ -5294,9 +5448,10 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
       [
         planName,
         planSubject,
-        planCareer,
-        planYear,
-        cleanEffectiveDate,
+        meta.planCareerJoined,
+        JSON.stringify(meta.careersArray),
+        meta.planYear,
+        meta.cleanEffectiveYear,
         planType,
         turmaCode || null,
         planLessonCount,

@@ -8,6 +8,7 @@ import {
   LessonEnvironment,
   LessonPlan,
   LessonPlanItem,
+  LessonPlanWeaponSpec,
   LessonRangeActivityType,
   Unit,
   User,
@@ -60,7 +61,7 @@ const SUBJECT_META: Record<SubjectCode, { sigla: SubjectCode; fullName: string }
 };
 
 const DEFAULT_WEAPON_TYPES = ['Pistola', 'Fuzil', 'Espingarda', 'Carabina', 'Submetralhadora', 'Revólver'];
-const DEFAULT_CALIBERS = ['9x19mm', '.40 S&W', '5,56x45mm', '7,62x51mm', '.12', '.38 SPL', '.380 ACP'];
+const DEFAULT_CALIBERS = ['9x19mm', '.40S&W', '5,56x45mm', '7,62x51mm', '.12', '.38 SPL', '.380 ACP'];
 
 interface SelectableWeaponOption {
   key: string;
@@ -69,38 +70,83 @@ interface SelectableWeaponOption {
   calibre: string;
   modelo: string;
   label: string;
-  source: 'CATALOGO' | 'ACERVO';
+  source: 'MEAF' | 'CATALOGO';
 }
 
 interface DraftCftpLesson {
   lessonNumber: number;
   title: string;
   environment: LessonEnvironment;
-  weaponKey: string;
-  weaponCatalogId: string;
-  weaponType: string;
-  weaponModel: string;
-  caliberName: string;
-  weaponUsed: string;
+  selectedWeapons: SelectableWeaponOption[];
   rangeActivityType: LessonRangeActivityType;
   shotsPerStudent: string;
   instructorShots: string;
   description: string;
 }
 
-function getTodayIsoBr(): string {
+function getCurrentYearStr(): string {
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric' })
+      .format(new Date())
+      .slice(0, 4);
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return String(new Date().getFullYear());
   }
 }
 
-function formatDateBr(iso?: string | null): string {
-  const s = String(iso || '').trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-  return s || '—';
+function extractPlanYearStr(plan: { year?: number; effectiveDate?: string | null }): string {
+  const eff = String(plan.effectiveDate || '').trim();
+  if (/^\d{4}$/.test(eff)) return eff;
+  if (/^\d{4}-\d{2}-\d{2}/.test(eff)) return eff.slice(0, 4);
+  if (plan.year && /^\d{4}$/.test(String(plan.year))) return String(plan.year);
+  return getCurrentYearStr();
+}
+
+function extractPlanCareers(plan: { career?: string; careers?: string[] }): string[] {
+  if (Array.isArray(plan.careers) && plan.careers.length > 0) {
+    return Array.from(new Set(plan.careers.map(c => String(c || '').trim()).filter(Boolean)));
+  }
+  if (plan.career) {
+    return Array.from(
+      new Set(
+        String(plan.career)
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean)
+      )
+    );
+  }
+  return [];
+}
+
+function normalizeMatchText(value?: string | null): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+}
+
+function isAcadepolMeafUnit(unit: Unit, deptMap: Map<string, Department>): boolean {
+  if (!unit) return false;
+  if (String(unit.id || '').toLowerCase() === 'unit-acad-meaf') return true;
+  const normUnit = normalizeMatchText(unit.name);
+  const dept = unit.departmentId ? deptMap.get(unit.departmentId) : undefined;
+  const normDept = normalizeMatchText(dept?.name);
+  const normDeptCode = normalizeMatchText(dept?.code);
+
+  const hasMeaf = /\bMEAF\b/.test(normUnit) || normUnit.includes('MEAF');
+  const isAcademia =
+    normUnit.includes('ACADEMIA') ||
+    normUnit.includes('ACADEPOL') ||
+    normDept.includes('ACADEMIA') ||
+    normDept.includes('ACADEPOL') ||
+    normDeptCode.includes('ACADEPOL');
+
+  if (hasMeaf && isAcademia) return true;
+  if (normUnit === 'MEAF') return true;
+  return false;
 }
 
 function createEmptyLesson(lessonNumber: number): DraftCftpLesson {
@@ -108,27 +154,39 @@ function createEmptyLesson(lessonNumber: number): DraftCftpLesson {
     lessonNumber,
     title: '',
     environment: 'SALA_DE_AULA',
-    weaponKey: '',
-    weaponCatalogId: '',
-    weaponType: '',
-    weaponModel: '',
-    caliberName: '',
-    weaponUsed: '',
+    selectedWeapons: [],
     rangeActivityType: 'MANEJO',
     shotsPerStudent: '',
-    instructorShots: '0',
+    instructorShots: '',
     description: ''
   };
 }
 
 function buildWeaponLabel(tipo: string, modelo: string, calibre: string): string {
-  const parts = [tipo.trim(), modelo.trim()].filter(Boolean);
-  const base = parts.join(' • ');
-  return calibre.trim() ? `${base} • Calibre ${calibre.trim()}` : base;
+  return [tipo.trim(), modelo.trim(), calibre.trim()].filter(Boolean).join(' - ');
 }
 
-function normalizeSpecKey(tipo: string, calibre: string, modelo: string): string {
-  return `${tipo.trim().toLowerCase()}|${calibre.trim().toLowerCase()}|${modelo.trim().toLowerCase()}`;
+function normalizeSpecKey(tipo: string, modelo: string, calibre: string): string {
+  const clean = (s: string) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .trim();
+  return `${clean(tipo)}|${clean(modelo)}|${clean(calibre)}`;
+}
+
+function getLessonWeaponLabels(lesson: LessonPlanItem): string[] {
+  if (Array.isArray(lesson.weapons) && lesson.weapons.length > 0) {
+    return lesson.weapons
+      .map(w => w.label || buildWeaponLabel(w.weaponType || '', w.weaponModel || '', w.caliberName || ''))
+      .filter(Boolean);
+  }
+  const single =
+    lesson.weaponUsed ||
+    buildWeaponLabel(lesson.weaponType || '', lesson.weaponModel || '', lesson.caliberName || '');
+  return single ? [single] : [];
 }
 
 export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
@@ -187,55 +245,70 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     loadCatalogWeapons();
   }, []);
 
-  // Lista combinada e deduplicada de armas selecionáveis (Catálogo + Armas já cadastradas na armeria)
+  // Armas cadastradas na unidade "ACADEMIA DE POLICIA CIVIL, MEAF" (deduplicadas por Tipo - Modelo - Calibre)
+  const acadepolMeafWeapons = useMemo<Weapon[]>(() => {
+    const allSystemWeapons = storage.getAllWeapons();
+    const sourceList = allSystemWeapons.length > 0 ? allSystemWeapons : weapons;
+    const deptMap = new Map<string, Department>();
+    departments.forEach(d => deptMap.set(d.id, d));
+
+    const matchingUnitIds = new Set<string>(
+      units.filter(u => isAcadepolMeafUnit(u, deptMap)).map(u => u.id)
+    );
+
+    if (matchingUnitIds.size === 0) return [];
+    return sourceList.filter(w => Boolean(w.unitId && matchingUnitIds.has(w.unitId)));
+  }, [weapons, units, departments]);
+
+  // Lista deduplicada: apenas 1 de cada Tipo - Modelo - Calibre da unidade ACADEMIA DE POLICIA CIVIL, MEAF (+ catálogo auxiliar)
   const selectableWeapons = useMemo<SelectableWeaponOption[]>(() => {
     const seen = new Set<string>();
     const options: SelectableWeaponOption[] = [];
 
+    for (const w of acadepolMeafWeapons) {
+      const tipo = String(w.type || '').trim();
+      const mod = String(w.model || '').trim();
+      const cal = String(w.caliber || '').trim();
+      if (!tipo && !mod) continue;
+      const specKey = normalizeSpecKey(tipo, mod, cal);
+      if (seen.has(specKey)) continue;
+      seen.add(specKey);
+      options.push({
+        key: `meaf:${specKey}`,
+        tipoArma: tipo,
+        modelo: mod,
+        calibre: cal,
+        label: buildWeaponLabel(tipo, mod, cal),
+        source: 'MEAF'
+      });
+    }
+
     for (const cw of catalogWeapons) {
       const tipo = String(cw.tipoArma || '').trim();
-      const cal = String(cw.calibre || '').trim();
       const mod = String(cw.modelo || '').trim();
+      const cal = String(cw.calibre || '').trim();
       if (!tipo && !mod) continue;
-      const specKey = normalizeSpecKey(tipo, cal, mod);
+      const specKey = normalizeSpecKey(tipo, mod, cal);
       if (seen.has(specKey)) continue;
       seen.add(specKey);
       options.push({
         key: `catalog:${cw.id}`,
         catalogId: cw.id,
         tipoArma: tipo,
-        calibre: cal,
         modelo: mod,
+        calibre: cal,
         label: buildWeaponLabel(tipo, mod, cal),
         source: 'CATALOGO'
       });
     }
 
-    for (const w of weapons) {
-      const tipo = String(w.type || '').trim();
-      const cal = String(w.caliber || '').trim();
-      const mod = String(w.model || '').trim();
-      if (!tipo || !mod) continue;
-      const specKey = normalizeSpecKey(tipo, cal, mod);
-      if (seen.has(specKey)) continue;
-      seen.add(specKey);
-      options.push({
-        key: `armory:${specKey}`,
-        tipoArma: tipo,
-        calibre: cal,
-        modelo: mod,
-        label: buildWeaponLabel(tipo, mod, cal),
-        source: 'ACERVO'
-      });
-    }
-
     return options.sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
-  }, [catalogWeapons, weapons]);
+  }, [acadepolMeafWeapons, catalogWeapons]);
 
   // Estado do formulário do Plano de Aula CFTP
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
-  const [effectiveDate, setEffectiveDate] = useState<string>(getTodayIsoBr());
-  const [career, setCareer] = useState<string>(CFTP_CAREERS_LIST[0]);
+  const [effectiveYear, setEffectiveYear] = useState<string>(getCurrentYearStr());
+  const [selectedCareers, setSelectedCareers] = useState<string[]>([]);
   const [lessonCount, setLessonCount] = useState<number>(1);
   const [lessons, setLessons] = useState<DraftCftpLesson[]>([createEmptyLesson(1)]);
   const [savingPlan, setSavingPlan] = useState(false);
@@ -332,39 +405,49 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     );
   };
 
-  const handleSelectWeaponForLesson = (index: number, key: string) => {
+  const toggleCareerSelection = (careerName: string) => {
+    setSelectedCareers(prev =>
+      prev.includes(careerName) ? prev.filter(c => c !== careerName) : [...prev, careerName]
+    );
+  };
+
+  const handleAddWeaponToLesson = (index: number, key: string) => {
+    if (!key) return;
     const opt = selectableWeapons.find(w => w.key === key);
+    if (!opt) return;
+    const targetSpec = normalizeSpecKey(opt.tipoArma, opt.modelo, opt.calibre);
     setLessons(prev =>
       prev.map((item, idx) => {
         if (idx !== index) return item;
-        if (!opt) {
-          return {
-            ...item,
-            weaponKey: '',
-            weaponCatalogId: '',
-            weaponType: '',
-            weaponModel: '',
-            caliberName: '',
-            weaponUsed: ''
-          };
-        }
+        const alreadyExists = item.selectedWeapons.some(
+          sw => normalizeSpecKey(sw.tipoArma, sw.modelo, sw.calibre) === targetSpec
+        );
+        if (alreadyExists) return item;
         return {
           ...item,
-          weaponKey: opt.key,
-          weaponCatalogId: opt.catalogId || '',
-          weaponType: opt.tipoArma,
-          weaponModel: opt.modelo,
-          caliberName: opt.calibre,
-          weaponUsed: opt.label
+          selectedWeapons: [...item.selectedWeapons, opt]
         };
       })
     );
   };
 
+  const handleRemoveWeaponFromLesson = (index: number, weaponKey: string) => {
+    setLessons(prev =>
+      prev.map((item, idx) =>
+        idx === index
+          ? {
+              ...item,
+              selectedWeapons: item.selectedWeapons.filter(w => w.key !== weaponKey)
+            }
+          : item
+      )
+    );
+  };
+
   const resetForm = () => {
     setEditingPlanId(null);
-    setEffectiveDate(getTodayIsoBr());
-    setCareer(CFTP_CAREERS_LIST[0]);
+    setEffectiveYear(getCurrentYearStr());
+    setSelectedCareers([]);
     setLessonCount(1);
     setLessons([createEmptyLesson(1)]);
   };
@@ -407,21 +490,28 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     );
 
     if (weaponModalTargetLessonIdx !== null) {
-      const createdLabel = buildWeaponLabel(created.tipoArma, created.modelo, created.calibre);
+      const createdOption: SelectableWeaponOption = {
+        key: `catalog:${created.id}`,
+        catalogId: created.id,
+        tipoArma: created.tipoArma,
+        modelo: created.modelo,
+        calibre: created.calibre,
+        label: buildWeaponLabel(created.tipoArma, created.modelo, created.calibre),
+        source: 'CATALOGO'
+      };
+      const targetSpec = normalizeSpecKey(created.tipoArma, created.modelo, created.calibre);
       setLessons(prev =>
-        prev.map((item, idx) =>
-          idx === weaponModalTargetLessonIdx
-            ? {
-                ...item,
-                weaponKey: `catalog:${created.id}`,
-                weaponCatalogId: created.id,
-                weaponType: created.tipoArma,
-                weaponModel: created.modelo,
-                caliberName: created.calibre,
-                weaponUsed: createdLabel
-              }
-            : item
-        )
+        prev.map((item, idx) => {
+          if (idx !== weaponModalTargetLessonIdx) return item;
+          const exists = item.selectedWeapons.some(
+            sw => normalizeSpecKey(sw.tipoArma, sw.modelo, sw.calibre) === targetSpec
+          );
+          if (exists) return item;
+          return {
+            ...item,
+            selectedWeapons: [...item.selectedWeapons, createdOption]
+          };
+        })
       );
     }
 
@@ -442,12 +532,18 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
   const handleSaveLessonPlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveDate || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
-      onError('Informe uma Data Vigente válida.');
+    const cleanYear = effectiveYear.replace(/\D/g, '');
+    if (!/^\d{4}$/.test(cleanYear)) {
+      onError('Informe o Ano Vigente com exatamente 4 dígitos (ex: 2026).');
       return;
     }
-    if (!career.trim()) {
-      onError('Selecione a Carreira.');
+    const planYear = Number(cleanYear);
+    if (planYear < 1900 || planYear > 2100) {
+      onError('Informe um Ano Vigente válido entre 1900 e 2100.');
+      return;
+    }
+    if (selectedCareers.length === 0) {
+      onError('Selecione pelo menos uma Carreira.');
       return;
     }
 
@@ -471,6 +567,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           title: l.title.trim() || `Aula ${num}`,
           environment: 'SALA_DE_AULA',
           rangeActivityType: null,
+          weapons: [],
           weaponCatalogId: '',
           weaponType: '',
           weaponModel: '',
@@ -481,36 +578,52 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           description: desc
         });
       } else {
-        if (!l.weaponUsed && (!l.weaponType || !l.weaponModel)) {
-          onError(`Selecione uma arma cadastrada para a Aula ${num} (Estande).`);
+        if (l.selectedWeapons.length === 0) {
+          onError(`Selecione ao menos uma arma para a Aula ${num} (Estande).`);
           return;
         }
         let sps = 0;
         let ins = 0;
         if (l.rangeActivityType === 'TIRO') {
           const parsedStudent = Math.trunc(Number(l.shotsPerStudent));
-          const parsedProf = Math.trunc(Number(l.instructorShots));
           if (!Number.isFinite(parsedStudent) || parsedStudent < 1) {
-            onError(`Informe a quantidade de tiros por aluno (mínimo 1) na Aula ${num}.`);
-            return;
-          }
-          if (!Number.isFinite(parsedProf) || parsedProf < 0) {
-            onError(`Informe a quantidade permitida para uso do professor na Aula ${num}.`);
+            onError(`Informe a quantidade de tiros por aluno (número inteiro mínimo 1) na Aula ${num}.`);
             return;
           }
           sps = parsedStudent;
-          ins = parsedProf;
+          const rawProf = l.instructorShots.trim();
+          if (rawProf === '') {
+            ins = Math.ceil(sps / 2);
+          } else {
+            const parsedProf = Math.trunc(Number(rawProf));
+            if (!Number.isFinite(parsedProf) || parsedProf < 0) {
+              onError(`Informe uma quantidade inteira válida de tiros para o professor na Aula ${num}.`);
+              return;
+            }
+            ins = parsedProf;
+          }
         }
+
+        const weaponSpecs: LessonPlanWeaponSpec[] = l.selectedWeapons.map(w => ({
+          catalogId: w.catalogId || '',
+          weaponType: w.tipoArma,
+          weaponModel: w.modelo,
+          caliberName: w.calibre,
+          label: w.label
+        }));
+        const primary = weaponSpecs[0];
+
         payloadLessons.push({
           lessonNumber: num,
           title: l.title.trim() || `Aula ${num}`,
           environment: 'ESTANDE',
           rangeActivityType: l.rangeActivityType,
-          weaponCatalogId: l.weaponCatalogId || '',
-          weaponType: l.weaponType || '',
-          weaponModel: l.weaponModel || '',
-          weaponUsed: l.weaponUsed || buildWeaponLabel(l.weaponType, l.weaponModel, l.caliberName),
-          caliberName: l.caliberName || '',
+          weapons: weaponSpecs,
+          weaponCatalogId: primary.catalogId || '',
+          weaponType: Array.from(new Set(weaponSpecs.map(w => w.weaponType).filter(Boolean))).join(', '),
+          weaponModel: Array.from(new Set(weaponSpecs.map(w => w.weaponModel).filter(Boolean))).join(', '),
+          weaponUsed: weaponSpecs.map(w => w.label).join(' / '),
+          caliberName: Array.from(new Set(weaponSpecs.map(w => w.caliberName).filter(Boolean))).join(', '),
           shotsPerStudent: sps,
           instructorShots: ins,
           description: desc
@@ -518,16 +631,17 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
       }
     }
 
-    const planYear = Number(effectiveDate.slice(0, 4)) || new Date().getFullYear();
-    const autoName = `Plano de Aula ${selectedSubject} — ${career} (${formatDateBr(effectiveDate)})`;
+    const careerJoined = selectedCareers.join(', ');
+    const autoName = `Plano de Aula ${selectedSubject} — ${careerJoined} (${cleanYear})`.slice(0, 255);
 
     setSavingPlan(true);
     const res = await storage.saveLessonPlan({
       id: editingPlanId || undefined,
       name: autoName,
       subject: selectedSubject,
-      effectiveDate,
-      career,
+      effectiveDate: cleanYear,
+      career: careerJoined,
+      careers: selectedCareers,
       year: planYear,
       type: 'curso de formação',
       lessonCount: payloadLessons.length,
@@ -544,8 +658,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
     onSuccess(
       editingPlanId
-        ? `Plano de Aula (${selectedSubject} — ${career}) atualizado com sucesso!`
-        : `Plano de Aula (${selectedSubject} — ${career}) salvo com sucesso!`
+        ? `Plano de Aula (${selectedSubject} — ${careerJoined} · ${cleanYear}) atualizado com sucesso!`
+        : `Plano de Aula (${selectedSubject} — ${careerJoined} · ${cleanYear}) salvo com sucesso!`
     );
     resetForm();
     onRefresh();
@@ -557,8 +671,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
       setSelectedSubject(subj);
     }
     setEditingPlanId(plan.id);
-    setEffectiveDate(plan.effectiveDate || `${plan.year || new Date().getFullYear()}-01-01`);
-    setCareer(plan.career || CFTP_CAREERS_LIST[0]);
+    setEffectiveYear(extractPlanYearStr(plan));
+    setSelectedCareers(extractPlanCareers(plan));
 
     const items = Array.isArray(plan.lessonsData) && plan.lessonsData.length > 0
       ? plan.lessonsData
@@ -567,10 +681,12 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     setLessonCount(items.length);
     setLessons(
       items.map((item, idx) => {
+        const hasAnyWeapon =
+          (Array.isArray(item.weapons) && item.weapons.length > 0) || Boolean(item.weaponUsed);
         const env: LessonEnvironment =
           item.environment === 'ESTANDE' || item.environment === 'SALA_DE_AULA'
             ? item.environment
-            : item.shotsPerStudent > 0 || item.weaponUsed
+            : item.shotsPerStudent > 0 || hasAnyWeapon
             ? 'ESTANDE'
             : 'SALA_DE_AULA';
         const act: LessonRangeActivityType =
@@ -580,39 +696,74 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
             ? 'TIRO'
             : 'MANEJO';
 
-        // Tenta casar com uma arma na lista selecionável
-        let matchedKey = '';
-        if (item.weaponCatalogId) {
-          const byId = selectableWeapons.find(w => w.catalogId === item.weaponCatalogId);
-          if (byId) matchedKey = byId.key;
-        }
-        if (!matchedKey && item.weaponType && item.weaponModel) {
-          const targetSpec = normalizeSpecKey(item.weaponType, item.caliberName || '', item.weaponModel);
-          const bySpec = selectableWeapons.find(
-            w => normalizeSpecKey(w.tipoArma, w.calibre, w.modelo) === targetSpec
-          );
-          if (bySpec) matchedKey = bySpec.key;
-        }
-        if (!matchedKey && item.weaponUsed) {
-          const byLabel = selectableWeapons.find(
-            w => w.label.toLowerCase() === String(item.weaponUsed || '').toLowerCase()
-          );
-          if (byLabel) matchedKey = byLabel.key;
+        const restoredWeapons: SelectableWeaponOption[] = [];
+        const seenSpecs = new Set<string>();
+
+        const pushMatchedOrLegacy = (spec: {
+          catalogId?: string;
+          weaponType?: string;
+          weaponModel?: string;
+          caliberName?: string;
+          label?: string;
+        }) => {
+          const wt = String(spec.weaponType || '').trim();
+          const wm = String(spec.weaponModel || '').trim();
+          const wc = String(spec.caliberName || '').trim();
+          const lbl = String(spec.label || buildWeaponLabel(wt, wm, wc)).trim();
+          if (!lbl && (!wt || !wm)) return;
+
+          let matched: SelectableWeaponOption | undefined;
+          if (spec.catalogId) {
+            matched = selectableWeapons.find(w => w.catalogId === spec.catalogId);
+          }
+          if (!matched && wt && wm) {
+            const targetKey = normalizeSpecKey(wt, wm, wc);
+            matched = selectableWeapons.find(
+              w => normalizeSpecKey(w.tipoArma, w.modelo, w.calibre) === targetKey
+            );
+          }
+          if (!matched && lbl) {
+            matched = selectableWeapons.find(w => w.label.toLowerCase() === lbl.toLowerCase());
+          }
+
+          const finalOpt: SelectableWeaponOption = matched || {
+            key: `legacy:${normalizeSpecKey(wt, wm, wc) || lbl.toLowerCase()}`,
+            catalogId: spec.catalogId || undefined,
+            tipoArma: wt,
+            modelo: wm,
+            calibre: wc,
+            label: lbl,
+            source: 'MEAF'
+          };
+          const dedup = normalizeSpecKey(finalOpt.tipoArma, finalOpt.modelo, finalOpt.calibre) || finalOpt.label.toLowerCase();
+          if (seenSpecs.has(dedup)) return;
+          seenSpecs.add(dedup);
+          restoredWeapons.push(finalOpt);
+        };
+
+        if (Array.isArray(item.weapons) && item.weapons.length > 0) {
+          item.weapons.forEach(w => pushMatchedOrLegacy(w));
+        } else if (item.weaponUsed || (item.weaponType && item.weaponModel)) {
+          pushMatchedOrLegacy({
+            catalogId: item.weaponCatalogId,
+            weaponType: item.weaponType,
+            weaponModel: item.weaponModel,
+            caliberName: item.caliberName,
+            label: item.weaponUsed
+          });
         }
 
         return {
           lessonNumber: item.lessonNumber || idx + 1,
           title: item.title && item.title !== `Aula ${idx + 1}` ? item.title : '',
           environment: env,
-          weaponKey: matchedKey || (item.weaponUsed ? '__legacy__' : ''),
-          weaponCatalogId: item.weaponCatalogId || '',
-          weaponType: item.weaponType || '',
-          weaponModel: item.weaponModel || '',
-          caliberName: item.caliberName || '',
-          weaponUsed: item.weaponUsed || '',
+          selectedWeapons: restoredWeapons,
           rangeActivityType: act,
           shotsPerStudent: item.shotsPerStudent ? String(item.shotsPerStudent) : '',
-          instructorShots: String(item.instructorShots ?? 0),
+          instructorShots:
+            act === 'TIRO' && item.instructorShots !== undefined && item.instructorShots !== null
+              ? String(item.instructorShots)
+              : '',
           description: item.description || item.content || ''
         };
       })
@@ -647,21 +798,24 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     const totalShotsStudent = (plan.lessonsData || []).reduce((acc, l) => acc + (Number(l.shotsPerStudent) || 0), 0);
     const totalShotsProf = (plan.lessonsData || []).reduce((acc, l) => acc + (Number(l.instructorShots) || 0), 0);
 
+    const planYearStr = extractPlanYearStr(plan);
+    const planCareersList = extractPlanCareers(plan);
+    const planCareersStr = planCareersList.join(', ') || plan.career || '—';
+
     const rowsHtml = (plan.lessonsData || [])
       .map((l, idx) => {
+        const weaponLabels = getLessonWeaponLabels(l);
         const isEstande =
-          l.environment === 'ESTANDE' || (!l.environment && (l.shotsPerStudent > 0 || Boolean(l.weaponUsed)));
+          l.environment === 'ESTANDE' || (!l.environment && (l.shotsPerStudent > 0 || weaponLabels.length > 0));
         const actLabel = isEstande
           ? l.rangeActivityType === 'TIRO' || (!l.rangeActivityType && l.shotsPerStudent > 0)
             ? 'Tiro'
             : 'Manejo'
           : '—';
         const armaInfo = isEstande
-          ? escapeHtmlText(
-              l.weaponUsed ||
-                buildWeaponLabel(l.weaponType || '', l.weaponModel || '', l.caliberName || '') ||
-                '—'
-            )
+          ? weaponLabels.length > 0
+            ? weaponLabels.map(lbl => `<div style="margin-bottom:2px;">${escapeHtmlText(lbl)}</div>`).join('')
+            : '—'
           : '—';
         const tirosInfo =
           isEstande && actLabel === 'Tiro'
@@ -677,7 +831,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
             <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:12%;font-weight:700;">${
               isEstande ? 'Estande' : 'Sala de Aula'
             }${isEstande ? `<div style="font-size:10px;color:#b45309;margin-top:2px;">${actLabel}</div>` : ''}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:22%;">${armaInfo}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:24%;">${armaInfo}</td>
             <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:13%;text-align:center;">${tirosInfo}</td>
             <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;white-space:pre-wrap;line-height:1.4;">${escapeHtmlText(
               l.description || l.content || '—'
@@ -689,8 +843,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
     const docTitle = buildStandardDocumentTitle(
       `Plano de Aula CFTP (${subjCode})`,
-      plan.career || '',
-      formatDateBr(plan.effectiveDate) !== '—' ? formatDateBr(plan.effectiveDate) : String(plan.year)
+      planCareersStr,
+      planYearStr
     );
 
     const html = `<!DOCTYPE html>
@@ -717,8 +871,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           </div>
         </div>
         <div style="text-align:right;font-size:11px;color:#334155;">
-          <div><strong>Data Vigente:</strong> ${escapeHtmlText(formatDateBr(plan.effectiveDate) !== '—' ? formatDateBr(plan.effectiveDate) : String(plan.year))}</div>
-          <div><strong>Carreira:</strong> ${escapeHtmlText(plan.career || '—')}</div>
+          <div><strong>Ano Vigente:</strong> ${escapeHtmlText(planYearStr)}</div>
+          <div><strong>Carreira(s):</strong> ${escapeHtmlText(planCareersStr)}</div>
           <div><strong>Total de Aulas:</strong> ${plan.lessonCount || (plan.lessonsData || []).length}</div>
         </div>
       </div>
@@ -728,7 +882,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           <tr style="background:#f1f5f9;text-align:left;">
             <th style="padding:8px;border:1px solid #cbd5e1;">Aula</th>
             <th style="padding:8px;border:1px solid #cbd5e1;">Local / Tipo</th>
-            <th style="padding:8px;border:1px solid #cbd5e1;">Arma Selecionada</th>
+            <th style="padding:8px;border:1px solid #cbd5e1;">Armas Selecionadas</th>
             <th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">Tiros</th>
             <th style="padding:8px;border:1px solid #cbd5e1;">Descrição da Aula</th>
           </tr>
@@ -851,42 +1005,23 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           </span>
         </div>
 
-        {/* Dados Gerais: Data Vigente, Carreira, Quantidade de Aulas */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        {/* Dados Gerais: Ano Vigente (4 dígitos) e Quantidade de Aulas */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div>
             <label className="block font-bold text-slate-300 mb-1.5">
-              Data Vigente *
+              Ano Vigente * <span className="text-[10px] font-normal text-slate-400">(4 dígitos)</span>
             </label>
-            <div className="relative">
-              <input
-                type="date"
-                required
-                value={effectiveDate}
-                onChange={e => setEffectiveDate(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-amber-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-bold text-slate-300 mb-1.5">
-              Carreira *
-            </label>
-            <select
+            <input
+              type="text"
+              inputMode="numeric"
               required
-              value={career}
-              onChange={e => setCareer(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 font-semibold focus:outline-none focus:border-amber-500"
-            >
-              {CFTP_CAREERS_LIST.map(c => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-              {career && !CFTP_CAREERS_LIST.includes(career as any) && (
-                <option value={career}>{career}</option>
-              )}
-            </select>
+              maxLength={4}
+              pattern="\d{4}"
+              value={effectiveYear}
+              onChange={e => setEffectiveYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="Ex: 2026"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 font-mono font-extrabold tracking-widest focus:outline-none focus:border-amber-500"
+            />
           </div>
 
           <div>
@@ -922,6 +1057,41 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                 <Plus className="w-4 h-4" />
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Carreiras (pode selecionar mais de uma) */}
+        <div className="space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <label className="block font-bold text-slate-300">
+              Carreira(s) * <span className="text-[10px] font-normal text-slate-400">(selecione uma ou mais)</span>
+            </label>
+            <span className="text-[11px] font-mono tabular-nums text-amber-300 font-bold">
+              {selectedCareers.length} selecionada(s)
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {Array.from(new Set([...CFTP_CAREERS_LIST, ...selectedCareers])).map(careerOpt => {
+              const checked = selectedCareers.includes(careerOpt);
+              return (
+                <label
+                  key={careerOpt}
+                  className={`flex items-center space-x-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition ${
+                    checked
+                      ? 'bg-amber-500/15 border-amber-500/60 text-white font-semibold'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleCareerSelection(careerOpt)}
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                  <span className="text-xs">{careerOpt}</span>
+                </label>
+              );
+            })}
           </div>
         </div>
 
@@ -996,32 +1166,44 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                   {/* Campos Exclusivos de Estande */}
                   {isEstande && (
                     <div className="bg-slate-900/90 border border-amber-500/25 rounded-xl p-3.5 space-y-3.5">
-                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-                        {/* Seleção de Arma Específica */}
-                        <div className="lg:col-span-8">
-                          <label className="block font-bold text-slate-200 mb-1.5">
-                            Arma Específica (Cadastradas) *
-                          </label>
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+                        {/* Seleção de Armas (Unidade Academia de Polícia Civil, MEAF — múltiplas por aula) */}
+                        <div className="lg:col-span-8 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <label className="block font-bold text-slate-200">
+                              Armas (Academia de Polícia Civil, MEAF) *
+                            </label>
+                            <span className="text-[10px] font-mono text-amber-300 font-bold">
+                              {lesson.selectedWeapons.length} selecionada(s)
+                            </span>
+                          </div>
                           <div className="flex flex-col sm:flex-row gap-2">
                             <select
-                              required
-                              value={lesson.weaponKey}
-                              onChange={e => handleSelectWeaponForLesson(idx, e.target.value)}
+                              value=""
+                              onChange={e => {
+                                handleAddWeaponToLesson(idx, e.target.value);
+                              }}
                               className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-semibold focus:outline-none focus:border-amber-500"
                             >
                               <option value="">
                                 {loadingWeapons
-                                  ? 'Carregando armas cadastradas...'
-                                  : '-- Selecione uma arma cadastrada --'}
+                                  ? 'Carregando armas da unidade MEAF...'
+                                  : selectableWeapons.length === 0
+                                  ? '-- Nenhuma arma cadastrada na unidade Academia de Polícia Civil, MEAF --'
+                                  : '-- Selecionar arma para adicionar à aula (pode adicionar mais de uma) --'}
                               </option>
-                              {selectableWeapons.map(w => (
-                                <option key={w.key} value={w.key}>
-                                  {w.label}
-                                </option>
-                              ))}
-                              {lesson.weaponKey === '__legacy__' && lesson.weaponUsed && (
-                                <option value="__legacy__">{lesson.weaponUsed}</option>
-                              )}
+                              {selectableWeapons.map(w => {
+                                const alreadyAdded = lesson.selectedWeapons.some(
+                                  sw =>
+                                    normalizeSpecKey(sw.tipoArma, sw.modelo, sw.calibre) ===
+                                    normalizeSpecKey(w.tipoArma, w.modelo, w.calibre)
+                                );
+                                return (
+                                  <option key={w.key} value={w.key} disabled={alreadyAdded}>
+                                    {w.label}{alreadyAdded ? ' (já adicionada)' : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                             <button
                               type="button"
@@ -1032,6 +1214,32 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                               <span>Cadastrar Arma</span>
                             </button>
                           </div>
+
+                          {/* Armas selecionadas para esta aula */}
+                          {lesson.selectedWeapons.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {lesson.selectedWeapons.map(sw => (
+                                <span
+                                  key={sw.key}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-bold"
+                                >
+                                  <span>{sw.label}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveWeaponFromLesson(idx, sw.key)}
+                                    className="text-amber-300 hover:text-rose-400 transition cursor-pointer"
+                                    title="Remover arma desta aula"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-400 italic">
+                              Selecione uma ou mais armas cadastradas na unidade Academia de Polícia Civil, MEAF (ex: Pistola - PT 940 - .40S&amp;W).
+                            </p>
+                          )}
                         </div>
 
                         {/* Manejo ou Tiro */}
@@ -1069,40 +1277,58 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                       </div>
 
                       {/* Campos de Munição quando for Tiro */}
-                      {isTiro && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800">
-                          <div>
-                            <label className="block font-bold text-rose-200 mb-1">
-                              Quantidade de Tiros por Aluno *
-                            </label>
-                            <input
-                              type="number"
-                              required
-                              min={1}
-                              max={10000}
-                              value={lesson.shotsPerStudent}
-                              onChange={e => updateLessonField(idx, 'shotsPerStudent', e.target.value)}
-                              placeholder="Ex: 30"
-                              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-400 font-mono font-extrabold focus:outline-none focus:border-amber-500"
-                            />
+                      {isTiro && (() => {
+                        const parsedStudentPreview = Math.trunc(Number(lesson.shotsPerStudent));
+                        const autoProfShots =
+                          Number.isFinite(parsedStudentPreview) && parsedStudentPreview > 0
+                            ? Math.ceil(parsedStudentPreview / 2)
+                            : null;
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800">
+                            <div>
+                              <label className="block font-bold text-rose-200 mb-1">
+                                Quantidade de Tiros por Aluno *
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                required
+                                value={lesson.shotsPerStudent}
+                                onChange={e =>
+                                  updateLessonField(idx, 'shotsPerStudent', e.target.value.replace(/\D/g, '').slice(0, 5))
+                                }
+                                placeholder="Ex: 15"
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-400 font-mono font-extrabold focus:outline-none focus:border-amber-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-emerald-200 mb-1">
+                                Quantidade Permitida para Uso do Professor{' '}
+                                <span className="text-[10px] font-normal text-slate-400">(opcional)</span>
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={lesson.instructorShots}
+                                onChange={e =>
+                                  updateLessonField(idx, 'instructorShots', e.target.value.replace(/\D/g, '').slice(0, 5))
+                                }
+                                placeholder={
+                                  autoProfShots !== null
+                                    ? `Em branco = ${autoProfShots} (metade arred. p/ cima)`
+                                    : 'Em branco = metade dos tiros do aluno (arred. p/ cima)'
+                                }
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-400 font-mono font-extrabold focus:outline-none focus:border-emerald-500"
+                              />
+                              {lesson.instructorShots.trim() === '' && autoProfShots !== null && (
+                                <p className="text-[10px] text-emerald-400/90 mt-1 font-mono">
+                                  Em branco: será preenchido automaticamente com <strong>{autoProfShots}</strong> tiro(s) (metade de {parsedStudentPreview}, arredondado para cima).
+                                </p>
+                              )}
+                            </div>
                           </div>
-                          <div>
-                            <label className="block font-bold text-emerald-200 mb-1">
-                              Quantidade Permitida para Uso do Professor *
-                            </label>
-                            <input
-                              type="number"
-                              required
-                              min={0}
-                              max={10000}
-                              value={lesson.instructorShots}
-                              onChange={e => updateLessonField(idx, 'instructorShots', e.target.value)}
-                              placeholder="Ex: 10"
-                              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-400 font-mono font-extrabold focus:outline-none focus:border-emerald-500"
-                            />
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -1210,12 +1436,14 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                         <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
                           {plan.subject || 'MEAF'}
                         </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px] font-bold">
-                          {plan.career}
-                        </span>
+                        {extractPlanCareers(plan).map(car => (
+                          <span key={car} className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px] font-bold">
+                            {car}
+                          </span>
+                        ))}
                         <span className="text-[11px] text-slate-400 flex items-center gap-1 font-mono">
                           <Calendar className="w-3 h-3 text-amber-400" />
-                          Vigente: {plan.effectiveDate ? formatDateBr(plan.effectiveDate) : plan.year}
+                          Ano Vigente: {extractPlanYearStr(plan)}
                         </span>
                       </div>
                       <div className="font-bold text-sm text-white truncate">{plan.name}</div>
@@ -1354,13 +1582,25 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                               )}
                             </div>
 
-                            {isEst && (l.weaponUsed || l.weaponModel) && (
-                              <div className="text-[11px] text-slate-300">
-                                <strong className="text-slate-400">Arma:</strong>{' '}
-                                {l.weaponUsed ||
-                                  buildWeaponLabel(l.weaponType || '', l.weaponModel || '', l.caliberName || '')}
-                              </div>
-                            )}
+                            {isEst && (() => {
+                              const wLabels = getLessonWeaponLabels(l);
+                              if (wLabels.length === 0) return null;
+                              return (
+                                <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-1.5">
+                                  <strong className="text-slate-400">
+                                    {wLabels.length > 1 ? 'Armas:' : 'Arma:'}
+                                  </strong>
+                                  {wLabels.map((lbl, wIdx) => (
+                                    <span
+                                      key={wIdx}
+                                      className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-200 font-semibold"
+                                    >
+                                      {lbl}
+                                    </span>
+                                  ))}
+                                </div>
+                              );
+                            })()}
 
                             {(l.description || l.content) && (
                               <p className="text-slate-300 whitespace-pre-wrap leading-relaxed">

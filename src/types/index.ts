@@ -469,11 +469,20 @@ export interface CftpLessonWeapon {
   createdAt?: string;
 }
 
+export interface LessonPlanWeaponSpec {
+  catalogId?: string;
+  weaponType: string;
+  weaponModel: string;
+  caliberName: string;
+  label: string;
+}
+
 export interface LessonPlanItem {
   lessonNumber: number;
   title?: string;
   environment?: LessonEnvironment;
   rangeActivityType?: LessonRangeActivityType | null;
+  weapons?: LessonPlanWeaponSpec[];
   weaponCatalogId?: string;
   weaponType?: string;
   weaponModel?: string;
@@ -490,9 +499,10 @@ export interface LessonPlan {
   id: string;
   name: string;
   subject?: 'MEAF' | 'TAP' | 'DP' | string;
-  effectiveDate?: string; // YYYY-MM-DD (Data Vigente)
+  effectiveDate?: string; // AAAA (Ano Vigente) ou legado AAAA-MM-DD
   turmaCode?: string;
   career: AcademyCareer | string;
+  careers?: string[];
   year: number;
   type: 'curso de formação' | 'curso ensino continuado';
   lessonCount: number;
