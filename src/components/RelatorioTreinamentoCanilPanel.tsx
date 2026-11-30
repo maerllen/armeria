@@ -2898,6 +2898,9 @@ ${infoTableHtml}
                         setEditingTopicoId(null);
                         setConfirmDeleteTopicoId(null);
                         setShowManageTopicosModal(true);
+                        storage.refreshTopicosTreinamentoCanil().then(() => {
+                          setLocalVersion(v => v + 1);
+                        });
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-500/40 text-amber-300 font-bold text-[11px] flex items-center space-x-1.5 transition"
                       title="Inserir, editar ou excluir tópicos de treinamento K9 (Administrador COE)"
@@ -4845,7 +4848,17 @@ ${infoTableHtml}
                               type="text"
                               value={editingTopicoNome}
                               onChange={e => setEditingTopicoNome(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (!topicoBusy) handleUpdateTopico(item);
+                                } else if (e.key === 'Escape') {
+                                  setEditingTopicoId(null);
+                                  setEditingTopicoNome('');
+                                }
+                              }}
                               maxLength={80}
+                              autoFocus
                               className="flex-1 bg-slate-900 border border-amber-500/60 rounded-lg px-2.5 py-1 text-xs text-slate-100 uppercase focus:outline-none"
                             />
                             <button

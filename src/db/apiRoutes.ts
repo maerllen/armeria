@@ -13113,11 +13113,11 @@ async function verifyAdminCoeOrGeral(pool: any, actorId: string): Promise<{ allo
   }
   const [rows]: any = await pool.query(
     `SELECT u.ID_USUARIOS as id, u.NOME_USUARIOS as name, u.PERFIL_USUARIOS as role, u.ROLES_USUARIOS as rolesJson,
-            un.SIGLA_UNIDADES as unitCode, un.NOME_UNIDADES as unitName,
-            d.SIGLA_DEPARTAMENTOS as deptCode, d.NOME_DEPARTAMENTOS as deptName
+            un.NOME_UNIDADES as unitName,
+            d.CODIGO_DEPARTAMENTOS as deptCode, d.NOME_DEPARTAMENTOS as deptName
      FROM USUARIOS u
      LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
-     LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = COALESCE(u.DEPARTAMENTO_ID_USUARIOS, un.DEPARTAMENTO_ID_UNIDADES)
+     LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = COALESCE(NULLIF(u.DEPARTAMENTO_ID_USUARIOS, ''), un.DEPARTAMENTO_ID_UNIDADES)
      WHERE u.ID_USUARIOS = ? LIMIT 1`,
     [cleanId]
   );
@@ -13137,7 +13137,7 @@ async function verifyAdminCoeOrGeral(pool: any, actorId: string): Promise<{ allo
     return { allowed: true, user: u };
   }
   const isAdmin = normRoles.includes('administrador');
-  const linkedCoe = isCoeLabel(u.unitCode, u.unitName) || isCoeLabel(u.deptCode, u.deptName);
+  const linkedCoe = isCoeLabel(null, u.unitName) || isCoeLabel(u.deptCode, u.deptName);
   if (isAdmin && linkedCoe) {
     return { allowed: true, user: u };
   }
@@ -13395,7 +13395,7 @@ async function ensureRelatoriosTreinamentoSchema(pool: any) {
       CREATE TABLE IF NOT EXISTS \`RELATORIOS_TREINAMENTO_CANIL_TOPICOS_K9\` (
         \`ID_TOPICO_K9\` VARCHAR(64) NOT NULL,
         \`ID_REL_TREINAMENTO\` VARCHAR(64) NOT NULL,
-        \`TOPICO\` VARCHAR(64) NOT NULL,
+        \`TOPICO\` VARCHAR(80) NOT NULL,
         \`DATA_TREINAMENTO\` VARCHAR(10) NOT NULL,
         \`HORA_TREINAMENTO\` VARCHAR(5) NOT NULL DEFAULT '00:00',
         \`CONDUTOR_ID\` VARCHAR(64) NOT NULL,
@@ -13468,6 +13468,10 @@ async function ensureRelatoriosTreinamentoSchema(pool: any) {
        SET TOPICOS_TREINAMENTO_JSON = REPLACE(TOPICOS_TREINAMENTO_JSON, '"PADERE"', '"PAREDE"')
        WHERE TOPICOS_TREINAMENTO_JSON LIKE '%"PADERE"%'`
     );
+
+    try {
+      await pool.query('ALTER TABLE `RELATORIOS_TREINAMENTO_CANIL_TOPICOS_K9` MODIFY COLUMN `TOPICO` VARCHAR(80) NOT NULL');
+    } catch (_) {}
 
     relatoriosTreinamentoSchemaEnsured = true;
   } catch (err) {
@@ -13620,10 +13624,11 @@ apiRouter.delete('/topicos-treinamento-canil/:id', async (req: Request, res: Res
   try {
     const { id } = req.params;
     const { actor } = req.body || {};
+    const actorId = String(actor?.id || req.body?.actorId || req.query?.actorId || '').trim();
     const pool = getPool();
     await ensureRelatoriosTreinamentoSchema(pool);
 
-    const auth = await verifyAdminCoeOrGeral(pool, actor?.id);
+    const auth = await verifyAdminCoeOrGeral(pool, actorId);
     if (!auth.allowed) {
       return res.status(403).json({ error: auth.error || 'Sem permissão para excluir tópicos.' });
     }

@@ -3825,6 +3825,20 @@ class StorageService {
     return this.state.topicosTreinamentoCanil || [];
   }
 
+  public async refreshTopicosTreinamentoCanil(): Promise<TopicoTreinamentoCanilConfig[]> {
+    try {
+      const res = await fetch('/api/topicos-treinamento-canil');
+      if (res.ok) {
+        const rows = await res.json();
+        if (Array.isArray(rows)) {
+          this.state.topicosTreinamentoCanil = rows;
+          return rows;
+        }
+      }
+    } catch {}
+    return this.state.topicosTreinamentoCanil || [];
+  }
+
   public async createTopicoTreinamentoCanil(
     nome: string
   ): Promise<{ success: boolean; error?: string; data?: TopicoTreinamentoCanilConfig }> {
@@ -3836,6 +3850,7 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao cadastrar tópico.' };
+      await this.refreshTopicosTreinamentoCanil();
       await this.refreshFromServer();
       return { success: true, data };
     } catch (err: any) {
@@ -3855,6 +3870,7 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao editar tópico.' };
+      await this.refreshTopicosTreinamentoCanil();
       await this.refreshFromServer();
       return { success: true };
     } catch (err: any) {
@@ -3866,13 +3882,17 @@ class StorageService {
     id: string
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await fetch(`/api/topicos-treinamento-canil/${encodeURIComponent(id)}`, {
+      const qs = this.state.currentUser?.id
+        ? `?actorId=${encodeURIComponent(this.state.currentUser.id)}`
+        : '';
+      const res = await fetch(`/api/topicos-treinamento-canil/${encodeURIComponent(id)}${qs}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actor: this.state.currentUser })
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir tópico.' };
+      await this.refreshTopicosTreinamentoCanil();
       await this.refreshFromServer();
       return { success: true };
     } catch (err: any) {
