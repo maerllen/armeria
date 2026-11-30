@@ -469,12 +469,18 @@ export interface CftpLessonWeapon {
   createdAt?: string;
 }
 
+export type LessonContentClassification = 'TEORICA' | 'MANEJO' | 'TIRO';
+
 export interface LessonPlanWeaponSpec {
+  weaponId?: string;
   catalogId?: string;
   weaponType: string;
+  weaponManufacturer?: string;
   weaponModel: string;
   caliberName: string;
   label: string;
+  departmentId?: string;
+  unitId?: string;
 }
 
 export interface LessonPlanItem {
@@ -482,6 +488,7 @@ export interface LessonPlanItem {
   name?: string;
   title?: string;
   environment?: LessonEnvironment;
+  classification?: LessonContentClassification;
   rangeActivityType?: LessonRangeActivityType | null;
   weapons?: LessonPlanWeaponSpec[];
   weaponCatalogId?: string;
@@ -490,10 +497,65 @@ export interface LessonPlanItem {
   weaponUsed?: string;
   content?: string;
   description?: string;
+  studentsCount?: number;
   shotsPerStudent: number;
   caliberId?: string;
   caliberName: string;
   instructorShots?: number;
+  totalShots?: number;
+}
+
+export interface MeafWeaponCatalogItem {
+  weaponId: string;
+  tipoArma: string;
+  fabricante: string;
+  modelo: string;
+  calibre: string;
+  fullName: string;
+  displayLabel: string;
+  departmentId: string;
+  departmentName: string;
+  unitId: string;
+  unitName: string;
+  vaultQuantity: number;
+}
+
+export interface ScheduleWeaponMatchResult {
+  mention: string;
+  status: 'MATCHED' | 'AMBIGUOUS' | 'NOT_FOUND';
+  selectedWeapon: MeafWeaponCatalogItem | null;
+  candidates: Array<MeafWeaponCatalogItem & { score: number }>;
+  reason: string;
+}
+
+export interface AiParsedScheduleLesson {
+  lessonNumber: number;
+  name: string;
+  title: string;
+  environment: LessonEnvironment;
+  classification: LessonContentClassification;
+  description: string;
+  weaponMentions: string[];
+  weaponMatches: ScheduleWeaponMatchResult[];
+  shotsPerStudent: number | null;
+  instructorShots: number | null;
+  studentsCount: number | null;
+  totalShots: number | null;
+  rawTotalShotsMentioned: number | null;
+  ammoIsTotalOnly: boolean;
+  hasExplicitAmmoMention: boolean;
+  aiNotes?: string;
+}
+
+export interface AiScheduleAnalysisResponse {
+  pagesDetected: number;
+  modelUsed: string;
+  suggestedPlanName: string;
+  suggestedYear: string;
+  suggestedCareers: string[];
+  suggestedStudentsCount: number | null;
+  meafWeapons: MeafWeaponCatalogItem[];
+  lessons: AiParsedScheduleLesson[];
 }
 
 export interface LessonPlan {

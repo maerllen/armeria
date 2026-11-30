@@ -3,6 +3,10 @@ import { getPool, dbConfig } from './mysql';
 import { registerWhatsappRoutes } from './whatsappRoutes';
 import { registerDesempenhoRoutes } from './desempenhoRoutes';
 import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
+import {
+  analyzeLessonSchedulePdfWithGemini,
+  fetchAcadepolMeafWeapons
+} from '../server/lessonSchedulePdfAiExtractor';
 import crypto from 'crypto';
 
 export const apiRouter = Router();
@@ -4870,22 +4874,48 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
     const title = String(raw.title || '').trim().slice(0, 150);
     const lessonName = rawName || `Aula ${lessonNumber}`;
     const desc = String(raw.description || '').trim();
-    if (desc.length > 600) {
+    if (desc.length > 4000) {
       return {
         valid: false,
-        error: `A descrição da Aula ${lessonNumber} excede o limite de 600 caracteres.`,
+        error: `A descrição da Aula ${lessonNumber} excede o limite de 4000 caracteres.`,
         items: []
       };
     }
 
+    const rawStudents =
+      raw.studentsCount !== undefined && raw.studentsCount !== null && String(raw.studentsCount).trim() !== ''
+        ? Math.trunc(Number(raw.studentsCount))
+        : null;
+    const studentsCount =
+      rawStudents !== null && Number.isFinite(rawStudents) && rawStudents > 0 && rawStudents <= 5000
+        ? rawStudents
+        : undefined;
+
     const envRaw = String(raw.environment || '').toUpperCase().trim();
+    const classRaw = String(raw.classification || '').toUpperCase().trim();
     if (envRaw === 'SALA_DE_AULA' || envRaw === 'ESTANDE') {
       if (envRaw === 'SALA_DE_AULA') {
+        if (classRaw === 'MANEJO' || classRaw === 'TIRO') {
+          return {
+            valid: false,
+            error: `Inconsistência na Aula ${lessonNumber}: aulas de ${classRaw} devem ter modalidade ESTANDE.`,
+            items: []
+          };
+        }
+        const spsSala =
+          raw.shotsPerStudent !== undefined && raw.shotsPerStudent !== null && String(raw.shotsPerStudent).trim() !== ''
+            ? Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0))
+            : 0;
+        const insSala = spsSala > 0 ? Math.ceil(spsSala / 2) : 0;
+        const totalSala =
+          spsSala > 0 && studentsCount ? studentsCount * spsSala + insSala : undefined;
+
         sanitized.push({
           lessonNumber,
           name: lessonName,
           title,
           environment: 'SALA_DE_AULA',
+          classification: 'TEORICA',
           rangeActivityType: null,
           weapons: [],
           weaponCatalogId: '',
@@ -4893,38 +4923,59 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           weaponModel: '',
           weaponUsed: '',
           caliberName: '',
-          shotsPerStudent: 0,
-          instructorShots: 0,
+          studentsCount: spsSala > 0 ? studentsCount : undefined,
+          shotsPerStudent: spsSala,
+          instructorShots: insSala,
+          totalShots: totalSala,
           description: desc
         });
       } else {
+        if (classRaw === 'TEORICA') {
+          return {
+            valid: false,
+            error: `Inconsistência na Aula ${lessonNumber}: aulas TEÓRICAS devem ter modalidade SALA DE AULA.`,
+            items: []
+          };
+        }
         const sanitizedWeapons: Array<{
+          weaponId?: string;
           catalogId: string;
           weaponType: string;
+          weaponManufacturer?: string;
           weaponModel: string;
           caliberName: string;
           label: string;
+          departmentId?: string;
+          unitId?: string;
         }> = [];
         const seenWeaponKeys = new Set<string>();
 
         if (Array.isArray(raw.weapons) && raw.weapons.length > 0) {
           for (const rw of raw.weapons.slice(0, 20)) {
             if (!rw || typeof rw !== 'object') continue;
+            const wid = String(rw.weaponId || '').trim().slice(0, 64);
             const wt = String(rw.weaponType || rw.tipoArma || '').trim().slice(0, 80);
+            const wfab = String(rw.weaponManufacturer || rw.fabricante || '').trim().slice(0, 120);
             const wm = String(rw.weaponModel || rw.modelo || '').trim().slice(0, 120);
             const wc = String(rw.caliberName || rw.calibre || '').trim().slice(0, 80);
             const cid = String(rw.catalogId || '').trim().slice(0, 64);
+            const wDeptId = String(rw.departmentId || '').trim().slice(0, 64);
+            const wUnitId = String(rw.unitId || '').trim().slice(0, 64);
             const lbl = String(rw.label || formatWeaponSpecLabel(wt, wm, wc)).trim().slice(0, 220);
             if (!lbl && (!wt || !wm)) continue;
-            const dedupKey = `${wt.toLowerCase()}|${wm.toLowerCase()}|${wc.toLowerCase()}|${lbl.toLowerCase()}`;
+            const dedupKey = `${wid.toLowerCase()}|${wt.toLowerCase()}|${wm.toLowerCase()}|${wc.toLowerCase()}|${lbl.toLowerCase()}`;
             if (seenWeaponKeys.has(dedupKey)) continue;
             seenWeaponKeys.add(dedupKey);
             sanitizedWeapons.push({
+              ...(wid ? { weaponId: wid } : {}),
               catalogId: cid,
               weaponType: wt,
+              ...(wfab ? { weaponManufacturer: wfab } : {}),
               weaponModel: wm,
               caliberName: wc,
-              label: lbl || formatWeaponSpecLabel(wt, wm, wc)
+              label: lbl || formatWeaponSpecLabel(wt, wm, wc),
+              ...(wDeptId ? { departmentId: wDeptId } : {}),
+              ...(wUnitId ? { unitId: wUnitId } : {})
             });
           }
         }
@@ -4954,7 +5005,7 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           };
         }
 
-        const actType = String(raw.rangeActivityType || '').toUpperCase().trim();
+        const actType = String(raw.rangeActivityType || (classRaw === 'TIRO' || classRaw === 'MANEJO' ? classRaw : '')).toUpperCase().trim();
         if (actType !== 'MANEJO' && actType !== 'TIRO') {
           return {
             valid: false,
@@ -4965,6 +5016,7 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
 
         let shotsPerStudent = 0;
         let instructorShots = 0;
+        let totalShots: number | undefined = undefined;
         if (actType === 'TIRO') {
           const sps = Math.trunc(Number(raw.shotsPerStudent));
           if (!Number.isFinite(sps) || sps < 1 || sps > 10000) {
@@ -4991,6 +5043,22 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
             }
             instructorShots = ins;
           }
+          if (studentsCount) {
+            totalShots = studentsCount * shotsPerStudent + instructorShots;
+          }
+        } else {
+          // MANEJO com eventual previsão expressa de munição
+          const spsManejo =
+            raw.shotsPerStudent !== undefined && raw.shotsPerStudent !== null && String(raw.shotsPerStudent).trim() !== ''
+              ? Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0))
+              : 0;
+          if (spsManejo > 0) {
+            shotsPerStudent = spsManejo;
+            instructorShots = Math.ceil(spsManejo / 2);
+            if (studentsCount) {
+              totalShots = studentsCount * shotsPerStudent + instructorShots;
+            }
+          }
         }
 
         const primaryWeapon = sanitizedWeapons[0];
@@ -5004,15 +5072,18 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           name: lessonName,
           title,
           environment: 'ESTANDE',
+          classification: actType,
           rangeActivityType: actType,
           weapons: sanitizedWeapons,
-          weaponCatalogId: primaryWeapon.catalogId || '',
+          weaponCatalogId: primaryWeapon.catalogId || primaryWeapon.weaponId || '',
           weaponType: joinedTypes || primaryWeapon.weaponType,
           weaponModel: joinedModels || primaryWeapon.weaponModel,
           weaponUsed: joinedLabels,
           caliberName: joinedCalibers || primaryWeapon.caliberName,
+          studentsCount: actType === 'TIRO' || shotsPerStudent > 0 ? studentsCount : undefined,
           shotsPerStudent,
           instructorShots,
+          totalShots,
           description: desc
         });
       }
@@ -5031,6 +5102,59 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
     }
   }
   return { valid: true, items: sanitized };
+}
+
+async function validateWeaponsBelongToAcadepolMeaf(
+  pool: any,
+  lessonsList: any[]
+): Promise<{ valid: boolean; error?: string }> {
+  const referencedIds = new Set<string>();
+  for (const l of lessonsList) {
+    if (Array.isArray(l?.weapons)) {
+      for (const w of l.weapons) {
+        if (w?.weaponId && String(w.weaponId).trim()) {
+          referencedIds.add(String(w.weaponId).trim());
+        }
+      }
+    }
+  }
+  if (referencedIds.size === 0) return { valid: true };
+
+  const meafWeapons = await fetchAcadepolMeafWeapons(pool);
+  const allowedIds = new Set(meafWeapons.map(w => w.weaponId));
+
+  // Também aceita qualquer ID_ARMAS real pertencente a uma unidade MEAF da Academia de Polícia Civil
+  // mesmo quando deduplicado com outro exemplar do mesmo modelo no cofre.
+  const missingIds = Array.from(referencedIds).filter(id => !allowedIds.has(id));
+  if (missingIds.length > 0) {
+    const placeholders = missingIds.map(() => '?').join(',');
+    const [dbRows]: any = await pool.query(
+      `SELECT a.ID_ARMAS as id, a.DEPARTAMENTO_ID_ARMAS as deptId, a.UNIDADE_ID_ARMAS as unitId,
+              d.NOME_DEPARTAMENTOS as deptName, u.NOME_UNIDADES as unitName
+       FROM ARMAS a
+       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = a.UNIDADE_ID_ARMAS
+       LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = COALESCE(a.DEPARTAMENTO_ID_ARMAS, u.DEPARTAMENTO_ID_UNIDADES)
+       WHERE a.ID_ARMAS IN (${placeholders})`,
+      missingIds
+    );
+    const validExtraIds = new Set<string>();
+    for (const r of dbRows || []) {
+      const uNorm = String(r.unitName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+      const dNorm = String(r.deptName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+      const isMeaf =
+        String(r.unitId || '').toLowerCase() === 'unit-acad-meaf' ||
+        (uNorm.includes('MEAF') && (dNorm.includes('ACADEMIA') || dNorm.includes('ACADEPOL') || uNorm.includes('ACADEMIA') || uNorm === 'MEAF'));
+      if (isMeaf) validExtraIds.add(String(r.id));
+    }
+    const invalidIds = missingIds.filter(id => !validExtraIds.has(id));
+    if (invalidIds.length > 0) {
+      return {
+        valid: false,
+        error: 'Uma ou mais armas selecionadas não pertencem ao cadastro oficial do módulo ARMAS da unidade MEAF (Academia de Polícia Civil).'
+      };
+    }
+  }
+  return { valid: true };
 }
 
 // Catálogo de Armas para Planos de Aula CFTP (Tipo de Arma, Calibre, Modelo)
@@ -5288,6 +5412,46 @@ function parseLessonPlanYearAndCareers(body: any): {
   };
 }
 
+// Importação Inteligente de Cronograma de Aulas via PDF (IA + associação com módulo ARMAS - Acadepol/MEAF)
+apiRouter.post('/lesson-plans/import-pdf-analyze', async (req: Request, res: Response) => {
+  try {
+    const { pdfBase64, fileName, subject, actor } = req.body || {};
+    const pool = getPool();
+    await ensureLessonPlansSchema(pool);
+
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed || !auth.user) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para importar cronograma de aulas.' });
+    }
+
+    const reqSubject = String(subject || '').toUpperCase().trim();
+    const effectiveSubject = !auth.user.isGeral && auth.user.linkedSubject
+      ? auth.user.linkedSubject
+      : (ALLOWED_LESSON_SUBJECTS.has(reqSubject) ? reqSubject : (auth.user.linkedSubject || 'MEAF'));
+
+    const result = await analyzeLessonSchedulePdfWithGemini(pool, pdfBase64, {
+      subject: effectiveSubject
+    });
+
+    const cleanFile = String(fileName || 'cronograma.pdf').trim().slice(0, 140);
+    await insertAuditLog(
+      'Cursos',
+      'Analisar PDF Cronograma',
+      `Analisado PDF "${cleanFile}" (${effectiveSubject}): ${result.lessons.length} aula(s) identificada(s), ${result.meafWeapons.length} especificação(ões) de armas MEAF consultadas.`,
+      actor,
+      req.ip
+    );
+
+    return res.json(result);
+  } catch (err: any) {
+    const status = Number(err?.statusCode || 500);
+    console.error('Erro em POST /lesson-plans/import-pdf-analyze:', err);
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: err?.message || 'Erro ao analisar o cronograma em PDF.'
+    });
+  }
+});
+
 apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
   try {
     const { name, subject, effectiveDate, turmaCode, career, careers, year, type, lessonsData, departmentId, unitId, actor } = req.body || {};
@@ -5327,6 +5491,10 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
     }
 
     const lessonsList = validation.items;
+    const weaponOwnership = await validateWeaponsBelongToAcadepolMeaf(pool, lessonsList);
+    if (!weaponOwnership.valid) {
+      return res.status(400).json({ error: weaponOwnership.error });
+    }
     const planLessonCount = lessonsList.length;
     const id = `plano-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const planName =
@@ -5431,6 +5599,10 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ error: validation.error });
     }
     const lessonsList = validation.items;
+    const weaponOwnership = await validateWeaponsBelongToAcadepolMeaf(pool, lessonsList);
+    if (!weaponOwnership.valid) {
+      return res.status(400).json({ error: weaponOwnership.error });
+    }
     const planLessonCount = lessonsList.length;
     const planName =
       String(name || '').trim().slice(0, 255) ||

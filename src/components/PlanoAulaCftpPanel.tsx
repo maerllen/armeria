@@ -17,6 +17,7 @@ import {
 } from '../types';
 import { storage } from '../services/storage';
 import { buildStandardDocumentTitle, escapeHtmlText, printDocumentInPage } from '../utils/printHelper';
+import { ModalImportarCronogramaPdf } from './ModalImportarCronogramaPdf';
 import {
   BookOpen,
   Calendar,
@@ -26,6 +27,7 @@ import {
   Crosshair,
   Edit2,
   FileText,
+  FileUp,
   GraduationCap,
   Lock,
   Minus,
@@ -222,6 +224,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
   const isSubjectLocked = !isGeral && Boolean(userLinkedSubject);
   const [selectedSubject, setSelectedSubject] = useState<SubjectCode>(userLinkedSubject || 'MEAF');
+  const [pdfImportModalOpen, setPdfImportModalOpen] = useState(false);
 
   useEffect(() => {
     if (isSubjectLocked && userLinkedSubject && selectedSubject !== userLinkedSubject) {
@@ -558,8 +561,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
         onError(`Informe a descrição da Aula ${num}.`);
         return;
       }
-      if (desc.length > 600) {
-        onError(`A descrição da Aula ${num} excede 600 caracteres.`);
+      if (desc.length > 4000) {
+        onError(`A descrição da Aula ${num} excede 4000 caracteres.`);
         return;
       }
 
@@ -973,6 +976,15 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPdfImportModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center space-x-1.5 shadow-md transition cursor-pointer"
+          >
+            <FileUp className="w-4 h-4" />
+            <span>Importar Cronograma (PDF)</span>
+          </button>
+
           {!isSubjectLocked && (
             <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-lg text-xs font-bold">
               {(['MEAF', 'TAP', 'DP'] as SubjectCode[]).map(subj => (
@@ -1377,7 +1389,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                     </div>
                   )}
 
-                  {/* Descrição da Aula (até 600 caracteres) */}
+                  {/* Descrição da Aula */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="font-bold text-slate-300">
@@ -1385,25 +1397,25 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                       </label>
                       <span
                         className={`text-[11px] font-mono font-bold ${
-                          descLen >= 600
+                          descLen >= 4000
                             ? 'text-rose-400'
-                            : descLen >= 520
+                            : descLen >= 3500
                             ? 'text-amber-400'
                             : 'text-slate-400'
                         }`}
                       >
-                        {descLen} / 600 caracteres
+                        {descLen} / 4000 caracteres
                       </span>
                     </div>
                     <textarea
                       required
                       rows={3}
-                      maxLength={600}
+                      maxLength={4000}
                       value={lesson.description}
                       onChange={e =>
-                        updateLessonField(idx, 'description', e.target.value.slice(0, 600))
+                        updateLessonField(idx, 'description', e.target.value.slice(0, 4000))
                       }
-                      placeholder={`Descreva os objetivos, conteúdo programático e execução da Aula ${idx + 1} (até 600 caracteres)...`}
+                      placeholder={`Descreva os objetivos, conteúdo programático e execução da Aula ${idx + 1}...`}
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 resize-y"
                     />
                   </div>
@@ -1824,6 +1836,17 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           </div>
         </div>
       )}
+
+      <ModalImportarCronogramaPdf
+        isOpen={pdfImportModalOpen}
+        onClose={() => setPdfImportModalOpen(false)}
+        currentUser={currentUser}
+        selectedSubject={selectedSubject}
+        existingPlans={lessonPlans}
+        onCompleted={() => {
+          onRefresh();
+        }}
+      />
     </div>
   );
 };
