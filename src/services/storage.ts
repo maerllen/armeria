@@ -5880,6 +5880,53 @@ class StorageService {
     }
   }
 
+  public async analyzeTafPdfWithAi(
+    grupoId: string,
+    pdfBase64: string
+  ): Promise<{
+    success: boolean;
+    mode?: 'AI';
+    modelUsed?: string;
+    pagesDetected?: number;
+    records?: Array<{
+      policialNome: string;
+      masp: string;
+      pagina: number;
+      bateriaOuUnidade?: string;
+      resultados: Array<{
+        exercicio: string;
+        valorBruto: string;
+        tipoValor: 'NUMERICO' | 'TEMPO' | 'APTO_INAPTO' | 'ILEGIVEL' | 'VAZIO';
+        colunaOrigem: string;
+        origemPontuacaoOuReferencia: boolean;
+        observacao?: string;
+      }>;
+    }>;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(
+        `/api/desempenho/grupos/${encodeURIComponent(grupoId)}/analisar-pdf-ia`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pdfBase64, actor: this.state.currentUser })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao analisar PDF por IA.' };
+      return {
+        success: true,
+        mode: 'AI',
+        modelUsed: data.modelUsed,
+        pagesDetected: data.pagesDetected,
+        records: Array.isArray(data.records) ? data.records : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de rede ao analisar PDF por IA.' };
+    }
+  }
+
   public async encerrarDesempenhoGrupo(grupoId: string): Promise<{ success: boolean; error?: string }> {
     try {
       const res = await fetch(`/api/desempenho/grupos/${encodeURIComponent(grupoId)}/encerrar`, {

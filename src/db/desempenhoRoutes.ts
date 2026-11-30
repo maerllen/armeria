@@ -14,6 +14,7 @@ import {
   parseRegrasDistribuicao,
   ResultadoAptoInapto
 } from '../utils/desempenhoScoring';
+import { extractTafResultsWithGemini } from '../server/tafPdfAiExtractor';
 
 interface DesempenhoRoutesDeps {
   getPool: () => any;
@@ -2482,6 +2483,79 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       return res.json({ resultados: (rows || []).map(mapResultadoRow) });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Erro ao consultar resultados de desempenho.' });
+    }
+  });
+
+  // Análise efêmera de PDF de TAF via IA (Gemini server-side) — nunca grava o arquivo em disco/BD
+  router.post('/desempenho/grupos/:id/analisar-pdf-ia', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensureDesempenhoSchema(pool);
+
+      const actor = await resolveActorFromDb(pool, req.body?.actor?.id || req.body?.actorId);
+      if (!actor) {
+        return res.status(401).json({ error: 'Usuário não autenticado.' });
+      }
+      if (!actor.canAccessUnitPerformance) {
+        return res.status(403).json({
+          error: 'Apenas perfis Administrador, Geral e Armeiro podem importar resultados por PDF.'
+        });
+      }
+
+      const grupoId = String(req.params.id || '').trim();
+      if (!grupoId) {
+        return res.status(400).json({ error: 'Identificador do grupo é obrigatório.' });
+      }
+
+      const [grpRows]: any = await pool.query(
+        'SELECT ID_GRUPO, ID_ATIVIDADE, NOME_GRUPO, STATUS FROM DESEMPENHO_GRUPOS WHERE ID_GRUPO = ? LIMIT 1',
+        [grupoId]
+      );
+      if (!grpRows || grpRows.length === 0) {
+        return res.status(404).json({ error: 'Grupo não encontrado.' });
+      }
+      const grp = grpRows[0];
+      if (String(grp.STATUS) === 'ENCERRADO') {
+        return res.status(400).json({
+          error: 'Este grupo já foi encerrado e arquivado; não é possível importar novos resultados.'
+        });
+      }
+
+      const pdfBase64 = typeof req.body?.pdfBase64 === 'string' ? req.body.pdfBase64 : '';
+      if (!pdfBase64.trim()) {
+        return res.status(400).json({ error: 'Arquivo PDF não recebido para análise.' });
+      }
+
+      const [partRows]: any = await pool.query(
+        'SELECT USUARIO_NOME FROM DESEMPENHO_GRUPO_USUARIOS WHERE ID_GRUPO = ?',
+        [grupoId]
+      );
+      const [marcRows]: any = await pool.query(
+        `SELECT m.NOME
+           FROM DESEMPENHO_ATIVIDADE_MARCADORES am
+           JOIN DESEMPENHO_MARCADORES m ON m.ID_MARCADOR = am.ID_MARCADOR
+          WHERE am.ID_ATIVIDADE = ?`,
+        [grp.ID_ATIVIDADE]
+      );
+
+      const extraction = await extractTafResultsWithGemini(pdfBase64, {
+        targetParticipantNames: (partRows || []).map((r: any) => String(r.USUARIO_NOME || '')).filter(Boolean),
+        groupMarkerNames: (marcRows || []).map((r: any) => String(r.NOME || '')).filter(Boolean)
+      });
+
+      return res.json({
+        success: true,
+        mode: 'AI',
+        modelUsed: extraction.modelUsed,
+        pagesDetected: extraction.pagesDetected,
+        records: extraction.records
+      });
+    } catch (err: any) {
+      const status = Number(err?.statusCode || err?.status || 500);
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
+        success: false,
+        error: err?.message || 'Erro ao analisar o PDF de TAF com IA.'
+      });
     }
   });
 }

@@ -23,6 +23,32 @@ export interface PdfPageExtract {
   items: PdfTextItem[];
 }
 
+export type RawExerciseValueType = 'NUMERICO' | 'TEMPO' | 'APTO_INAPTO' | 'ILEGIVEL' | 'VAZIO';
+
+export interface RawPdfExerciseResult {
+  exercicio: string;
+  valorBruto: string;
+  tipoValor: RawExerciseValueType;
+  colunaOrigem: string;
+  origemPontuacaoOuReferencia: boolean;
+  observacao?: string;
+}
+
+export interface RawPdfOfficerRecord {
+  policialNome: string;
+  masp: string;
+  pagina: number;
+  bateriaOuUnidade?: string;
+  resultados: RawPdfExerciseResult[];
+}
+
+export interface RawPdfExtractionOutput {
+  records: RawPdfOfficerRecord[];
+  pagesScanned: number;
+  totalTextItems: number;
+  recognizedColumns: string[];
+}
+
 export interface ExtractedMarkerValue {
   usuarioId: string;
   usuarioNome: string;
@@ -46,13 +72,15 @@ export interface PdfImportSummary {
   totalTextItems: number;
 }
 
-type TestFamily =
+export type TestFamily =
   | 'BARRA_FIXA'
   | 'ABDOMINAL'
   | 'FLEXAO_BRACO'
   | 'COOPER'
+  | 'CORRIDA_5KM'
+  | 'NATACAO_50M'
+  | 'FLUTUACAO_5M'
   | 'NATACAO'
-  | 'CORRIDA'
   | 'GENERIC';
 
 interface HeaderCluster {
@@ -98,6 +126,7 @@ interface TableLayout {
   maspCol: TableColumnDef | null;
   testCols: TableColumnDef[];
   headerBottom: number;
+  tableTitle?: string;
 }
 
 export function normalizeTextForMatch(raw: string): string {
@@ -112,17 +141,17 @@ export function normalizeTextForMatch(raw: string): string {
 export function normalizeQuotes(raw: string): string {
   return String(raw || '')
     // Convert two consecutive single quotes / primes to double quote first
-    .replace(/''|’’|‘’|′′/g, '"')
+    .replace(/''|’’|‘’|′′|´´/g, '"')
     // Convert typographic double quotes & double prime to straight double quote
     .replace(/[“”″„]/g, '"')
     // Convert typographic single quotes & prime to straight single quote
     .replace(/[‘’′´`]/g, "'");
 }
 
-function stripHeaderSuffixes(norm: string): string {
+export function stripHeaderSuffixes(norm: string): string {
   return norm
     .replace(/\([^)]*\)/g, ' ')
-    .replace(/\s+-\s+(?:CORE|CAP|CAT|COC|COE|TAF|MARÇO|JULHO|NOVEMBRO).*$/i, '')
+    .replace(/\s+-\s+(?:CORE|CAP|CAT|COC|COE|TAF|MARCO|JULHO|NOVEMBRO).*$/i, '')
     .replace(/\s+-\s+.*$/, '')
     .replace(/[^A-Z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -132,51 +161,81 @@ function stripHeaderSuffixes(norm: string): string {
 export function detectTestFamily(rawText: string): TestFamily | null {
   const norm = normalizeTextForMatch(rawText);
   if (!norm) return null;
-  let family: TestFamily | null = null;
-  if (norm.includes('BARRA FIXA') || (norm.includes('BARRA') && norm.includes('FIXA')) || norm.includes('BARRA') || norm.includes('30')) {
-    family = 'BARRA_FIXA';
-  } else if (norm.includes('ABDOMINAL') || norm.includes('ABDOMINAIS') || norm.includes('ABDOM') || norm === '20') {
-    family = 'ABDOMINAL';
-  } else if (
-    norm.includes('FLEXAO DE BRACO') ||
-    norm.includes('FLEXAO BRACO') ||
-    (norm.includes('FLEXAO') && norm.includes('BRACO')) ||
-    /\bFLEXAO\b/.test(norm) ||
-    norm.includes('BRACO') ||
-    norm === '15'
+  const compact = norm.replace(/[^A-Z0-9]/g, '');
+
+  // Never classify pontuação / classificação / identidade as a test family
+  if (
+    compact.includes('PONTUACAO') ||
+    compact.includes('CLASSIFICACAO') ||
+    compact === 'TOTAL' ||
+    compact === 'POLICIAL' ||
+    compact === 'CARREIRA' ||
+    compact === 'MASP'
   ) {
-    family = 'FLEXAO_BRACO';
-  } else if (norm.includes('COOPER') || norm.includes('DISTANCIA') || norm.includes('METROS') || norm.includes('1200')) {
-    family = 'COOPER';
-  } else if (norm.includes('NATACAO') || norm.includes('FLUTUACAO') || norm.includes('50 METROS LIVRES')) {
-    family = 'NATACAO';
-  } else if (norm.includes('CORRIDA') || norm.includes('5 KM') || norm.includes('5KM') || norm.includes('TEMPO')) {
-    family = 'CORRIDA';
+    return null;
   }
-  console.log(`[PDF Scan] detectTestFamily raw: "${rawText}" -> norm: "${norm}" -> family: ${family}`);
-  return family;
+
+  if (norm.includes('BARRA')) {
+    return 'BARRA_FIXA';
+  }
+  if (norm.includes('ABDOMIN')) {
+    return 'ABDOMINAL';
+  }
+  if (norm.includes('FLEXAO') || norm.includes('BRACO') || norm.includes('APOIO')) {
+    return 'FLEXAO_BRACO';
+  }
+  if (norm.includes('COOPER') || (norm.includes('12') && norm.includes('DIST'))) {
+    return 'COOPER';
+  }
+  if (
+    norm.includes('CORRIDA') ||
+    /\b5\s*KM\b/.test(norm) ||
+    /\b5000\s*M/.test(norm)
+  ) {
+    return 'CORRIDA_5KM';
+  }
+  if (norm.includes('NATACAO') && norm.includes('FLUTUACAO')) {
+    return 'NATACAO';
+  }
+  if (norm.includes('FLUTUACAO')) {
+    return 'FLUTUACAO_5M';
+  }
+  if (norm.includes('NATACAO') || norm.includes('50 METROS') || /\b50\s*M\b/.test(norm)) {
+    return 'NATACAO_50M';
+  }
+
+  return null;
 }
 
 function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | 'IGNORE' | null {
   const clean = norm.replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
-  if (clean === 'N' || clean === 'NO' || clean === 'NUM' || clean === 'ORD' || clean === 'ITEM') {
+  const compact = clean.replace(/\s+/g, '');
+
+  if (compact === 'N' || compact === 'NO' || compact === 'NUM' || compact === 'ORD' || compact === 'ITEM' || compact === 'QTD') {
     return 'N';
   }
-  if (clean === 'POLICIAL' || clean.includes('POLICIAL') || clean === 'SERVIDOR' || clean === 'AVALIADO') {
+  if (
+    compact === 'POLICIAL' ||
+    compact.includes('POLICIAL') ||
+    compact === 'POLICIA' ||
+    compact === 'SERVIDOR' ||
+    compact === 'AVALIADO'
+  ) {
     return 'POLICIAL';
   }
-  if (clean === 'CARREIRA' || clean === 'CARREI RA' || clean === 'CARGO' || clean.replace(/\s/g, '') === 'CARREIRA') {
+  if (compact === 'CARREIRA' || compact === 'CARGO') {
     return 'CARREIRA';
   }
-  if (clean === 'MASP' || clean === 'MATRICULA') {
+  if (compact === 'MASP' || compact === 'MATRICULA') {
     return 'MASP';
   }
   if (
-    clean.includes('PONTUACAO TOTAL') ||
-    clean.includes('PONTUAC') ||
-    clean === 'TOTAL' ||
-    clean.includes('CLASSIFICACAO') ||
-    clean.includes('SETOR')
+    compact.includes('PONTUACAO') ||
+    compact.includes('PONTUAC') ||
+    compact === 'TOTAL' ||
+    compact.includes('CLASSIFICACAO') ||
+    compact === 'SETOR' ||
+    compact === 'COORDENACAO'
   ) {
     return 'IGNORE';
   }
@@ -185,16 +244,19 @@ function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 
 
 function isSubHeaderToken(norm: string): boolean {
   if (!norm) return false;
+  const compact = norm.replace(/\s+/g, '');
   return (
     norm.includes('QUANTIDADE') ||
     norm.includes('REPETICOES') ||
     norm.includes('REPETICAO') ||
-    norm.includes('PONTUACAO') ||
+    compact === 'PONTUACAO' ||
     norm.includes('DISTANCIA') ||
     norm.includes('PERCORRIDA') ||
     norm.includes('50 METROS') ||
     norm.includes('LIVRES') ||
-    norm.includes('FLUTUACAO')
+    (norm.includes('FLUTUACAO') && !norm.includes('TESTE')) ||
+    /^5\s*KM$/.test(norm) ||
+    norm === 'TEMPO'
   );
 }
 
@@ -205,8 +267,8 @@ export function formatSecondsToMMSS(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function parseNumericToken(raw: string, allowThousandsDot = false): string | null {
-  const trimmed = raw.trim();
+export function parseNumericToken(raw: string, allowThousandsDot = false): string | null {
+  const trimmed = String(raw || '').trim();
   if (!trimmed) return null;
   if (allowThousandsDot && /^\d{1,2}\.\d{3}$/.test(trimmed)) {
     return trimmed.replace('.', '');
@@ -218,10 +280,7 @@ function parseNumericToken(raw: string, allowThousandsDot = false): string | nul
   return String(num);
 }
 
-/**
- * Extracts all non-empty parenthesized values from a text line.
- */
-function extractParenthesizedContents(line: string): string[] {
+export function extractParenthesizedContents(line: string): string[] {
   const results: string[] = [];
   const normLine = normalizeQuotes(line);
   const regex = /\(([^()]*)\)/g;
@@ -233,10 +292,6 @@ function extractParenthesizedContents(line: string): string[] {
   return results;
 }
 
-/**
- * Parses a time string using single-quote for minutes (e.g. 25') and double-quote for seconds (e.g. 18"),
- * or mm:ss format.
- */
 export function parseQuotedTimeToSeconds(inner: string): number | null {
   const clean = normalizeQuotes(inner).replace(/\s+/g, '');
   if (!clean) return null;
@@ -246,7 +301,7 @@ export function parseQuotedTimeToSeconds(inner: string): number | null {
   if (minSecMatch) {
     const mins = Number(minSecMatch[1]);
     const secs = minSecMatch[2] ? Number(minSecMatch[2]) : 0;
-    if (Number.isFinite(mins) && Number.isFinite(secs)) {
+    if (Number.isFinite(mins) && Number.isFinite(secs) && secs < 60) {
       return mins * 60 + secs;
     }
   }
@@ -263,7 +318,7 @@ export function parseQuotedTimeToSeconds(inner: string): number | null {
   if (colonMatch) {
     const mins = Number(colonMatch[1]);
     const secs = Number(colonMatch[2]);
-    if (Number.isFinite(mins) && Number.isFinite(secs)) {
+    if (Number.isFinite(mins) && Number.isFinite(secs) && secs < 60) {
       return mins * 60 + secs;
     }
   }
@@ -299,7 +354,7 @@ function reconstructLinesFromItems(items: PdfTextItem[], yTolerance = 4.5): stri
       if (!piece) continue;
       if (prevEnd !== null) {
         const gap = it.x - prevEnd;
-        const noSpaceAfterPrev = /[(‘“"']$/.test(out);
+        const noSpaceAfterPrev = /[(‘“"'-]$/.test(out);
         const noSpaceBeforeCurr = /^[)’”"',.:;]/.test(piece);
         if (gap > 1.8 && !noSpaceAfterPrev && !noSpaceBeforeCurr && !out.endsWith(' ') && !piece.startsWith(' ')) {
           out += ' ';
@@ -312,19 +367,113 @@ function reconstructLinesFromItems(items: PdfTextItem[], yTolerance = 4.5): stri
   });
 }
 
-function clusterItemsHorizontally(items: PdfTextItem[], gapTolerance = 5): HeaderCluster[] {
+function joinWrappedNameLines(lines: string[]): string {
+  if (lines.length === 0) return '';
+  let result = lines[0].trim();
+  for (let i = 1; i < lines.length; i++) {
+    const next = lines[i].trim();
+    if (!next) continue;
+    // Heal broken word splits across narrow columns (e.g. "Alexandr" + "e Soares", "VASCONCELO" + "S")
+    const startsWithBrokenLower = /^[a-zà-ÿ]{1,2}(?:\s|$)/.test(next) && !/^(?:de|da|do)\b/.test(next);
+    const isSingleUpperSuffix =
+      /^[A-ZÀ-Ÿ]$/.test(next) && next !== 'E' && /[A-ZÀ-Ÿ]{3,}$/.test(result);
+    if (result.endsWith('-')) {
+      result = `${result.slice(0, -1)}${next}`;
+    } else if (startsWithBrokenLower || isSingleUpperSuffix) {
+      result = `${result}${next}`;
+    } else {
+      result = `${result} ${next}`;
+    }
+  }
+  return result.replace(/\s+/g, ' ').trim();
+}
+
+function splitMergedPdfItems(items: PdfTextItem[]): PdfTextItem[] {
+  const out: PdfTextItem[] = [];
+  for (const it of items) {
+    const str = it.str;
+    // Detect PDF text runs that accidentally concatenated adjacent table cells
+    // e.g. ")57 ou mais (58) 10 pontos (X) 46 ou mais (46) 10 pontos (X)"
+    const closeParenCount = (str.match(/\)/g) || []).length;
+    if (closeParenCount >= 2 && str.length >= 12) {
+      const totalLen = str.length;
+      const parts: { text: string; startIdx: number; endIdx: number }[] = [];
+      let cursor = 0;
+      const regex = /[^()]*\([^()]*\)/g;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(str)) !== null) {
+        let seg = m[0];
+        let segStart = m.index;
+        // Trim leading stray closing paren/spaces from previous cell
+        const leadMatch = seg.match(/^[\s)]+/);
+        if (leadMatch) {
+          segStart += leadMatch[0].length;
+          seg = seg.slice(leadMatch[0].length);
+        }
+        const trimmed = seg.trim();
+        if (trimmed) {
+          parts.push({
+            text: trimmed,
+            startIdx: segStart,
+            endIdx: m.index + m[0].length
+          });
+        }
+        cursor = m.index + m[0].length;
+      }
+      const tail = str.slice(cursor).replace(/^[\s)]+/, '').trim();
+      if (tail) {
+        parts.push({ text: tail, startIdx: cursor, endIdx: totalLen });
+      }
+      if (parts.length >= 2) {
+        for (const p of parts) {
+          const fracStart = p.startIdx / totalLen;
+          const fracEnd = p.endIdx / totalLen;
+          const subX = it.x + it.width * fracStart;
+          const subXEnd = Math.max(subX + 1, it.x + it.width * fracEnd);
+          out.push({
+            ...it,
+            str: p.text,
+            x: subX,
+            xEnd: subXEnd,
+            xCenter: (subX + subXEnd) / 2,
+            width: subXEnd - subX
+          });
+        }
+        continue;
+      }
+    }
+    out.push(it);
+  }
+  return out;
+}
+
+function joinWrappedMaspLines(lines: string[]): string {
+  if (lines.length === 0) return '';
+  let result = '';
+  for (const line of lines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    if (!result) {
+      result = clean;
+    } else if (result.endsWith('-') || clean.startsWith('-') || /^\d$/.test(clean)) {
+      result += clean;
+    } else {
+      result += ` ${clean}`;
+    }
+  }
+  return result.trim();
+}
+
+function clusterItemsHorizontally(items: PdfTextItem[], gapTolerance = 3.5): HeaderCluster[] {
   if (items.length === 0) return [];
-  // Sort by width descending first so wide labels anchor overlapping narrower lines (like "TESTE" over "FLEXÃO DE BRAÇO")
   const byWidth = [...items].sort((a, b) => b.width - a.width || a.x - b.x);
   const clusters: { minX: number; maxX: number; items: PdfTextItem[] }[] = [];
 
   for (const item of byWidth) {
     let matched: { minX: number; maxX: number; items: PdfTextItem[] } | null = null;
     for (const c of clusters) {
-      const overlaps =
-        item.x <= c.maxX + gapTolerance && item.xEnd >= c.minX - gapTolerance;
-      const centerInside =
-        item.xCenter >= c.minX - gapTolerance && item.xCenter <= c.maxX + gapTolerance;
+      const overlaps = item.x <= c.maxX + gapTolerance && item.xEnd >= c.minX - gapTolerance;
+      const centerInside = item.xCenter >= c.minX - gapTolerance && item.xCenter <= c.maxX + gapTolerance;
       if (overlaps || centerInside) {
         matched = c;
         break;
@@ -339,7 +488,6 @@ function clusterItemsHorizontally(items: PdfTextItem[], gapTolerance = 5): Heade
     }
   }
 
-  // Merge any clusters that now overlap after expansion
   clusters.sort((a, b) => a.minX - b.minX);
   const merged: typeof clusters = [];
   for (const c of clusters) {
@@ -371,10 +519,6 @@ function clusterItemsHorizontally(items: PdfTextItem[], gapTolerance = 5): Heade
   });
 }
 
-/**
- * Finds the best vertical split X between two adjacent columns using whitespace gutter projection
- * across all table data items, falling back to fallbackX if no clean gap exists.
- */
 function findVerticalGutterSplit(
   dataItems: PdfTextItem[],
   leftAnchorX: number,
@@ -390,7 +534,6 @@ function findVerticalGutterSplit(
   const relevant = dataItems.filter(it => it.xEnd >= minSearch && it.x <= maxSearch);
   if (relevant.length === 0) return fallbackX;
 
-  // Count how many text items overlap each integer X point
   const counts = new Uint16Array(span + 1);
   for (const it of relevant) {
     const s = Math.max(0, Math.floor(it.x) - minSearch);
@@ -405,7 +548,6 @@ function findVerticalGutterSplit(
     if (counts[i] < minCount) minCount = counts[i];
   }
 
-  // Find longest contiguous run with minCount, preferring the one closest to fallbackX
   let bestMid = fallbackX;
   let bestScore = -Infinity;
   let i = 0;
@@ -420,7 +562,6 @@ function findVerticalGutterSplit(
     const runWidth = runEnd - runStart + 1;
     const runMid = minSearch + (runStart + runEnd) / 2;
     const distFromFallback = Math.abs(runMid - fallbackX);
-    // Prefer wider clean gutters that are close to the geometric fallback
     const score = runWidth * 2 - distFromFallback * 0.35;
     if (score > bestScore) {
       bestScore = score;
@@ -435,7 +576,6 @@ function findSubHeaderBands(items: PdfTextItem[], minTop: number, maxBottom: num
   const candidates = items.filter(it => it.top >= minTop && it.top <= maxBottom);
   if (candidates.length === 0) return [];
 
-  // Group items into horizontal lines first
   const sorted = [...candidates].sort((a, b) => a.top - b.top || a.x - b.x);
   const lines: { top: number; bottom: number; items: PdfTextItem[]; textNorm: string }[] = [];
 
@@ -454,22 +594,18 @@ function findSubHeaderBands(items: PdfTextItem[], minTop: number, maxBottom: num
   }
 
   const subHeaderLines = lines.filter(line => {
-    let hits = 0;
-    if (line.textNorm.includes('QUANTIDADE') || line.textNorm.includes('REPETICOES')) hits++;
-    if (line.textNorm.includes('PONTUACAO')) hits++;
-    if (line.textNorm.includes('DISTANCIA') || line.textNorm.includes('PERCORRIDA')) hits++;
-    if (line.textNorm.includes('50 METROS') || line.textNorm.includes('LIVRES')) hits++;
-    if (line.textNorm.includes('FLUTUACAO')) hits++;
-    // Also count multiple occurrences of PONTUACAO or QUANTIDADE on the same line
-    const multiCount = (line.textNorm.match(/PONTUACAO|QUANTIDADE|REPETICOES|DISTANCIA|PERCORRIDA|LIVRES|FLUTUACAO/g) || []).length;
-    return hits >= 1 || multiCount >= 1;
+    const multiCount = (
+      line.textNorm.match(
+        /PONTUACAO|QUANTIDADE|REPETICOES|DISTANCIA|PERCORRIDA|50 METROS|LIVRES|FLUTUACAO|5 KM/g
+      ) || []
+    ).length;
+    return multiCount >= 2 || (line.textNorm.includes('QUANTIDADE') && line.textNorm.includes('PONTUACAO'));
   });
 
-  // Merge stacked 2-line sub-headers (e.g. "Quantidade" line + "de repetições" line within 18pt)
   const bands: SubHeaderBand[] = [];
   for (const line of subHeaderLines) {
     const prev = bands[bands.length - 1];
-    if (prev && line.top - prev.bottom <= 14) {
+    if (prev && line.top - prev.bottom <= 15) {
       prev.items.push(...line.items);
       prev.bottom = Math.max(prev.bottom, line.bottom);
     } else {
@@ -484,43 +620,79 @@ function findSubHeaderBands(items: PdfTextItem[], minTop: number, maxBottom: num
   return bands;
 }
 
-function buildTableLayoutFromHeader(
+function detectPageTitleBanner(page: PdfPageExtract, maxY: number): string {
+  const bannerItems = page.items.filter(it => it.top < maxY - 12);
+  if (bannerItems.length === 0) return '';
+  const lines = reconstructLinesFromItems(bannerItems, 5);
+  return lines.slice(-3).join(' • ');
+}
+
+function isRankingOrReferencePage(page: PdfPageExtract): boolean {
+  const fullText = normalizeTextForMatch(reconstructLinesFromItems(page.items, 5).join(' '));
+  if (fullText.includes('CLASSIFICACAO POR PONTUACAO TOTAL')) {
+    return true;
+  }
+  if (fullText.includes('INDICES E PONTUACOES') && !fullText.includes('MASP')) {
+    return true;
+  }
+  return false;
+}
+
+function isPageTitleBannerItem(item: PdfTextItem): boolean {
+  const norm = normalizeTextForMatch(item.str);
+  if (!norm) return true;
+  if (
+    norm.includes('TESTE DE APTIDAO') ||
+    norm.includes('COORDENADORIA') ||
+    norm.includes('COORDENACAO') ||
+    norm.includes('SEGUNDA-FEIRA') ||
+    norm.includes('TERCA-FEIRA') ||
+    norm.includes('QUARTA-FEIRA') ||
+    norm.includes('QUINTA-FEIRA') ||
+    norm.includes('SEXTA-FEIRA') ||
+    norm.includes('SABADO') ||
+    norm.includes('DOMINGO') ||
+    /^TAF\s*[-–]/.test(norm) ||
+    norm.includes('RELATORIO')
+  ) {
+    return true;
+  }
+  // A single wide text span (>125pt) spanning multiple columns is a title banner, not a single column header
+  if (item.width > 125 && !norm.startsWith('TESTE')) {
+    return true;
+  }
+  return false;
+}
+
+function buildTableLayoutFromAnchor(
   page: PdfPageExtract,
-  policialAnchor: PdfTextItem,
+  headerAnchor: PdfTextItem,
   regionBottom: number
 ): TableLayout | null {
-  // Find first sub-header band below the POLICIAL anchor to cap the main header band
-  const nearbySubBands = findSubHeaderBands(page.items, policialAnchor.top + 4, regionBottom);
+  const nearbySubBands = findSubHeaderBands(page.items, headerAnchor.top + 6, regionBottom);
   const firstSubBand = nearbySubBands[0] || null;
 
-  // Main header spans vertically around the POLICIAL anchor
-  const headerMinTop = Math.max(0, policialAnchor.top - 32);
+  const headerMinTop = Math.max(0, headerAnchor.top - 16);
   const headerMaxTop = firstSubBand
-    ? Math.min(policialAnchor.bottom + 36, firstSubBand.top - 2)
-    : policialAnchor.bottom + 36;
+    ? Math.min(headerAnchor.bottom + 22, firstSubBand.top - 2)
+    : headerAnchor.bottom + 22;
 
   const headerItems = page.items.filter(
     it =>
       it.top >= headerMinTop &&
       it.top <= headerMaxTop &&
+      !isPageTitleBannerItem(it) &&
       !isSubHeaderToken(normalizeTextForMatch(it.str))
   );
 
-  // Filter out title/banner text far above the header row (if there's a big vertical gap above the header block)
-  const sortedHeaderY = [...headerItems].sort((a, b) => a.top - b.top);
-  const mainHeaderItems = sortedHeaderY.filter(
-    it => Math.abs(it.top - policialAnchor.top) <= 28
-  );
-
-  const rawClusters = clusterItemsHorizontally(mainHeaderItems, 5);
-  if (rawClusters.length < 2) return null;
+  const rawClusters = clusterItemsHorizontally(headerItems, 3.0);
+  if (rawClusters.length < 3) return null;
 
   const headerBottom = Math.max(...rawClusters.map(c => c.maxBottom));
   const dataItems = page.items.filter(
     it => it.top > headerBottom + 2 && it.top <= regionBottom
   );
 
-  // Build coarse main column definitions
   const cols: TableColumnDef[] = rawClusters.map((c, idx) => {
     const prev = idx > 0 ? rawClusters[idx - 1] : null;
     const next = idx < rawClusters.length - 1 ? rawClusters[idx + 1] : null;
@@ -544,24 +716,17 @@ function buildTableLayoutFromHeader(
   const policialCol = cols.find(c => c.role === 'POLICIAL');
   if (!policialCol) return null;
   const maspCol = cols.find(c => c.role === 'MASP') || null;
-  const testCols = cols.filter(
-    c =>
-      c.role === 'TEST' &&
-      !c.normHeader.includes('PONTUACAO') &&
-      !c.normHeader.includes('TOTAL') &&
-      !c.normHeader.includes('CLASSIFICACAO')
-  );
+  const testCols = cols.filter(c => c.role === 'TEST' && c.family && c.family !== 'GENERIC');
+  if (testCols.length === 0) return null;
 
-  // Refine main column boundaries using sub-header clusters + whitespace gutters!
   if (firstSubBand) {
-    const subClusters = clusterItemsHorizontally(firstSubBand.items, 3);
-
-    // Assign each sub-header cluster to the nearest test column by X-center
+    const subClusters = clusterItemsHorizontally(firstSubBand.items, 2.5);
     const assignedSubs = new Map<TableColumnDef, HeaderCluster[]>();
     for (const tc of testCols) assignedSubs.set(tc, []);
 
+    const minTestX = maspCol ? maspCol.xEnd : policialCol.xEnd;
     for (const sc of subClusters) {
-      if (sc.centerX < policialCol.xEnd) continue;
+      if (sc.centerX < minTestX) continue;
       let bestCol: TableColumnDef | null = null;
       let bestDist = Infinity;
       for (const tc of testCols) {
@@ -576,45 +741,33 @@ function buildTableLayoutFromHeader(
       }
     }
 
-    // Refine main column borders between adjacent test columns using the rightmost sub-cluster of col[i]
-    // and leftmost sub-cluster of col[i+1]
     for (let i = 0; i < cols.length - 1; i++) {
       const leftCol = cols[i];
       const rightCol = cols[i + 1];
-      const leftSubs = assignedSubs.get(leftCol) || [];
-      const rightSubs = assignedSubs.get(rightCol) || [];
-      const leftAnchor =
-        leftSubs.length > 0 ? leftSubs[leftSubs.length - 1].centerX : leftCol.centerX;
-      const rightAnchor =
-        rightSubs.length > 0 ? rightSubs[0].centerX : rightCol.centerX;
+      const leftSubs = (assignedSubs.get(leftCol) || []).sort((a, b) => a.centerX - b.centerX);
+      const rightSubs = (assignedSubs.get(rightCol) || []).sort((a, b) => a.centerX - b.centerX);
+      const leftAnchor = leftSubs.length > 0 ? leftSubs[leftSubs.length - 1].maxX : leftCol.centerX;
+      const rightAnchor = rightSubs.length > 0 ? rightSubs[0].minX : rightCol.centerX;
       const fallback = (leftAnchor + rightAnchor) / 2;
       const splitX = findVerticalGutterSplit(
         dataItems,
-        Math.min(leftAnchor + 4, rightAnchor - 2),
-        Math.max(rightAnchor - 4, leftAnchor + 2),
+        Math.min(leftAnchor, rightAnchor - 2),
+        Math.max(rightAnchor, leftAnchor + 2),
         fallback
       );
       leftCol.xEnd = splitX;
       rightCol.xStart = splitX;
     }
 
-    // Build sub-columns for each test column
     for (const tc of testCols) {
       const subs = (assignedSubs.get(tc) || []).sort((a, b) => a.centerX - b.centerX);
       if (subs.length === 2) {
-        // Exact algebraic split when 2 sub-columns are centered inside [xStart, xEnd]
-        const algebraicFallback = Math.max(
-          subs[0].centerX + 4,
-          Math.min(
-            subs[1].centerX - 4,
-            subs[0].centerX + subs[1].centerX - (tc.xStart + tc.xEnd) / 2
-          )
-        );
+        const fallback = (subs[0].maxX + subs[1].minX) / 2;
         const subSplit = findVerticalGutterSplit(
           dataItems,
           subs[0].centerX,
           subs[1].centerX,
-          algebraicFallback
+          fallback
         );
         tc.subColumns = [
           {
@@ -641,7 +794,7 @@ function buildTableLayoutFromHeader(
                   dataItems,
                   subs[sIdx - 1].centerX,
                   sc.centerX,
-                  (subs[sIdx - 1].centerX + sc.centerX) / 2
+                  (subs[sIdx - 1].maxX + sc.minX) / 2
                 );
           const sRight =
             sIdx === subs.length - 1
@@ -650,7 +803,7 @@ function buildTableLayoutFromHeader(
                   dataItems,
                   sc.centerX,
                   subs[sIdx + 1].centerX,
-                  (sc.centerX + subs[sIdx + 1].centerX) / 2
+                  (sc.maxX + subs[sIdx + 1].minX) / 2
                 );
           return {
             label: sc.text,
@@ -661,16 +814,23 @@ function buildTableLayoutFromHeader(
           };
         });
       } else {
-        // Fallback: split test column into two equal halves
         const mid = (tc.xStart + tc.xEnd) / 2;
         tc.subColumns = [
           { label: 'Coluna 1', norm: 'COLUNA 1', xStart: tc.xStart, xEnd: mid, centerX: (tc.xStart + mid) / 2 },
           { label: 'Coluna 2', norm: 'COLUNA 2', xStart: mid, xEnd: tc.xEnd, centerX: (mid + tc.xEnd) / 2 }
         ];
       }
+
+      // If a "TESTE DE NATAÇÃO" column contains sub-columns for both 50m and Flutuação 5',
+      // promote its family to NATACAO so both sub-tests are extracted separately.
+      if (
+        tc.family === 'NATACAO_50M' &&
+        tc.subColumns.some(sc => sc.norm.includes('FLUTUACAO'))
+      ) {
+        tc.family = 'NATACAO';
+      }
     }
   } else {
-    // No sub-headers found: split each test column in half by whitespace gutter
     for (let i = 0; i < cols.length - 1; i++) {
       const splitX = findVerticalGutterSplit(
         dataItems,
@@ -695,7 +855,8 @@ function buildTableLayoutFromHeader(
     policialCol,
     maspCol,
     testCols,
-    headerBottom
+    headerBottom,
+    tableTitle: detectPageTitleBanner(page, headerMinTop + 10)
   };
 }
 
@@ -715,154 +876,19 @@ function getItemsInBox(
   );
 }
 
-function matchParticipant(
-  policialText: string,
-  maspText: string,
-  participantes: DesempenhoGrupoParticipante[]
-): DesempenhoGrupoParticipante | null {
-  const normPdfName = normalizeTextForMatch(policialText)
-    .replace(/[^A-Z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const pdfMaspDigits = String(maspText || '').replace(/\D/g, '');
-
-  if (!normPdfName && !pdfMaspDigits) return null;
-
-  // 1. Exact full name match
-  for (const p of participantes) {
-    const normUser = normalizeTextForMatch(p.usuarioNome)
-      .replace(/[^A-Z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (normPdfName && normUser && normPdfName === normUser) {
-      return p;
-    }
-  }
-
-  // 2. Exact MASP digits match (at least 5 digits)
-  if (pdfMaspDigits.length >= 5) {
-    for (const p of participantes) {
-      const userMaspDigits = String(p.usuarioMasp || '').replace(/\D/g, '');
-      if (userMaspDigits.length >= 5 && userMaspDigits === pdfMaspDigits) {
-        return p;
-      }
-    }
-  }
-
-  // 3. Strong name token match (handles line wrapping / middle connectors)
-  const stopWords = new Set(['DE', 'DA', 'DO', 'DOS', 'DAS', 'E']);
-  const pdfTokens = normPdfName.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
-  if (pdfTokens.length >= 2) {
-    for (const p of participantes) {
-      const normUser = normalizeTextForMatch(p.usuarioNome)
-        .replace(/[^A-Z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const userTokens = normUser.split(' ').filter(t => t.length > 1 && !stopWords.has(t));
-      if (userTokens.length < 2) continue;
-      const pdfSet = new Set(pdfTokens);
-      const userSet = new Set(userTokens);
-      const allPdfInUser = pdfTokens.every(t => userSet.has(t));
-      const allUserInPdf = userTokens.every(t => pdfSet.has(t));
-      const sameFirstAndLast =
-        pdfTokens[0] === userTokens[0] &&
-        pdfTokens[pdfTokens.length - 1] === userTokens[userTokens.length - 1];
-      if ((allPdfInUser || allUserInPdf) && sameFirstAndLast) {
-        return p;
-      }
-    }
-  }
-
-  return null;
-}
-
-function findMatchingGroupMarkers(
-  col: TableColumnDef,
-  marcadores: DesempenhoMarcador[]
-): { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] {
-  const matches: { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] = [];
-  const matchedIds = new Set<string>();
-
-  for (const m of marcadores) {
-    const mNorm = normalizeTextForMatch(m.nome);
-    const mBase = stripHeaderSuffixes(mNorm);
-    const mFamily = detectTestFamily(m.nome);
-
-    if (col.family === 'NATACAO') {
-      if (mNorm.includes('50 METROS') || (mNorm.includes('NATACAO') && mNorm.includes('50'))) {
-        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: '50M' }); }
-        continue;
-      }
-      if (mNorm.includes('FLUTUACAO')) {
-        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: 'FLUTUACAO' }); }
-        continue;
-      }
-      if (mFamily === 'NATACAO' || mNorm.includes('NATACAO')) {
-        if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m, natacaoSubTarget: 'BOTH' }); }
-        continue;
-      }
-    }
-
-    if (col.family && col.family !== 'GENERIC' && mFamily === col.family) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-      continue;
-    }
-
-    // Keyword family matching
-    if (col.family === 'FLEXAO_BRACO' && (mNorm.includes('FLEXAO') || mNorm.includes('BRACO'))) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-      continue;
-    }
-    if (col.family === 'ABDOMINAL' && (mNorm.includes('ABDOMINAL') || mNorm.includes('ABDOMINAIS'))) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-      continue;
-    }
-    if (col.family === 'BARRA_FIXA' && mNorm.includes('BARRA')) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-      continue;
-    }
-    if ((col.family === 'COOPER' || col.family === 'CORRIDA') && (mNorm.includes('COOPER') || mNorm.includes('CORRIDA'))) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-      continue;
-    }
-
-    // Generic name comparison (ignoring suffixes like "- CAP - CAT - COC" and "(20 REP - 60")")
-    if (
-      col.baseHeader.length >= 4 &&
-      mBase.length >= 4 &&
-      (mBase === col.baseHeader ||
-        mBase.startsWith(col.baseHeader) ||
-        col.baseHeader.startsWith(mBase))
-    ) {
-      if (!matchedIds.has(m.id)) { matchedIds.add(m.id); matches.push({ marker: m }); }
-    }
-  }
-
-  // Ultimate fallback if no marker matched this column yet: pick any unmatched physical marker in the group
-  if (matches.length === 0 && col.family && col.family !== 'GENERIC') {
-    const unmatchedPhysical = marcadores.filter(m => !matchedIds.has(m.id) && m.categoria === 'FISICO');
-    if (unmatchedPhysical.length > 0) {
-      matches.push({ marker: unmatchedPhysical[0] });
-    } else if (marcadores.length > 0 && !matchedIds.has(marcadores[0].id)) {
-      matches.push({ marker: marcadores[0] });
-    }
-  }
-
-  return matches;
-}
-
 function extractAptoInaptoFromLines(lines: string[]): ResultadoAptoInapto | null {
   for (const rawLine of lines) {
     const line = normalizeQuotes(rawLine);
-    // Check INAPTO first so "Inapto (X)" never matches "Apto (X)"
     if (/\binapto\b[^()]*\(\s*x\s*\)/i.test(line) || /\(\s*x\s*\)[^()]*\binapto\b/i.test(line)) {
       return 'INAPTO';
     }
-    if (!/\binapto\b/i.test(line) && (/\bapto\b[^()]*\(\s*x\s*\)/i.test(line) || /\(\s*x\s*\)[^()]*\bapto\b/i.test(line))) {
+    if (
+      !/\binapto\b/i.test(line) &&
+      (/\bapto\b[^()]*\(\s*x\s*\)/i.test(line) || /\(\s*x\s*\)[^()]*\bapto\b/i.test(line))
+    ) {
       return 'APTO';
     }
   }
-  // Fallback if Apto/Inapto and (X) are on adjacent lines inside the same sub-column
   const joined = normalizeQuotes(lines.join(' '));
   if (/\binapto\s*\(\s*x\s*\)/i.test(joined)) return 'INAPTO';
   if (/(?:^|[^a-zA-Z])apto\s*\(\s*x\s*\)/i.test(joined)) return 'APTO';
@@ -879,20 +905,38 @@ function pickSubColumn(
   return col.subColumns[fallbackIndex] || col.subColumns[0] || null;
 }
 
-function extractValueForColumn(
+function canonicalExerciseLabel(family: TestFamily, rawHeader: string): string {
+  switch (family) {
+    case 'BARRA_FIXA':
+      return 'TESTE BARRA FIXA';
+    case 'ABDOMINAL':
+      return 'TESTE ABDOMINAL';
+    case 'FLEXAO_BRACO':
+      return 'TESTE FLEXÃO DE BRAÇO';
+    case 'COOPER':
+      return 'TESTE DE COOPER';
+    case 'CORRIDA_5KM':
+      return 'TESTE CORRIDA (5km)';
+    case 'NATACAO_50M':
+      return 'Natação 50 metros';
+    case 'FLUTUACAO_5M':
+      return 'Flutuação 5 minutos';
+    case 'NATACAO':
+      return 'TESTE DE NATAÇÃO';
+    default:
+      return rawHeader;
+  }
+}
+
+function extractRawExercisesForColumn(
   col: TableColumnDef,
   items: PdfTextItem[],
   dataTop: number,
   dataBottom: number
-): {
-  valorMarca?: string;
-  tempoInput?: string;
-  resultadoApto?: ResultadoAptoInapto;
-  natacao50m?: ResultadoAptoInapto | null;
-  flutuacao5m?: ResultadoAptoInapto | null;
-  rawExtracted: string;
-} | null {
-  if (col.family === 'NATACAO') {
+): RawPdfExerciseResult[] {
+  const family = col.family || 'GENERIC';
+
+  if (family === 'NATACAO') {
     const sub50 = pickSubColumn(
       col,
       n => n.includes('50') || n.includes('METROS') || n.includes('LIVRE'),
@@ -900,67 +944,159 @@ function extractValueForColumn(
     );
     const subFlut = pickSubColumn(col, n => n.includes('FLUTUACAO'), 1);
     const lines50 = sub50
-      ? reconstructLinesFromItems(
-          getItemsInBox(items, sub50.xStart, sub50.xEnd, dataTop, dataBottom)
-        )
+      ? reconstructLinesFromItems(getItemsInBox(items, sub50.xStart, sub50.xEnd, dataTop, dataBottom))
       : [];
     const linesFlut = subFlut
-      ? reconstructLinesFromItems(
-          getItemsInBox(items, subFlut.xStart, subFlut.xEnd, dataTop, dataBottom)
-        )
+      ? reconstructLinesFromItems(getItemsInBox(items, subFlut.xStart, subFlut.xEnd, dataTop, dataBottom))
       : [];
 
     const res50 = extractAptoInaptoFromLines(lines50);
     const resFlut = extractAptoInaptoFromLines(linesFlut);
-    if (!res50 && !resFlut) return null;
-
-    const combined: ResultadoAptoInapto =
-      res50 === 'INAPTO' || resFlut === 'INAPTO' ? 'INAPTO' : 'APTO';
-    const rawParts: string[] = [];
-    if (res50) rawParts.push(`50m: ${res50 === 'APTO' ? 'Apto' : 'Inapto'}`);
-    if (resFlut) rawParts.push(`Flutuação: ${resFlut === 'APTO' ? 'Apto' : 'Inapto'}`);
-
-    return {
-      resultadoApto: combined,
-      natacao50m: res50,
-      flutuacao5m: resFlut,
-      rawExtracted: rawParts.join(' • ') || (combined === 'APTO' ? 'Apto' : 'Inapto')
-    };
+    const out: RawPdfExerciseResult[] = [];
+    if (res50) {
+      out.push({
+        exercicio: 'Natação 50 metros',
+        valorBruto: res50,
+        tipoValor: 'APTO_INAPTO',
+        colunaOrigem: `${col.rawHeader} — 50 metros Livres`,
+        origemPontuacaoOuReferencia: false
+      });
+    }
+    if (resFlut) {
+      out.push({
+        exercicio: 'Flutuação 5 minutos',
+        valorBruto: resFlut,
+        tipoValor: 'APTO_INAPTO',
+        colunaOrigem: `${col.rawHeader} — Flutuação 5'`,
+        origemPontuacaoOuReferencia: false
+      });
+    }
+    return out;
   }
 
-  // Unified extraction for all other test families (Barra Fixa, Abdominal, Flexão, Cooper, Corrida 5km):
-  // Search participant's row band [dataTop, dataBottom] across test column [col.xStart, col.xEnd]
-  const linesAll = reconstructLinesFromItems(
-    getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
-  );
-
-  console.log(`[PDF Extract Unified] family: ${col.family}, header: "${col.rawHeader}" -> lines:`, linesAll);
-
-  for (const line of linesAll) {
-    for (const inner of extractParenthesizedContents(line)) {
-      console.log(`[PDF Match & Parse] family: ${col.family}, inner: "${inner}"`);
-      if (/^x$/i.test(inner)) continue;
-      if (/ponto|pt|pts/i.test(inner)) continue;
-
-      // Check if time
-      if (inner.includes('"') || inner.includes("'") || inner.includes(':')) {
-        const secs = parseQuotedTimeToSeconds(inner);
-        if (secs !== null) {
-          const mmss = formatSecondsToMMSS(secs);
-          return { tempoInput: mmss, rawExtracted: mmss };
-        }
+  if (family === 'NATACAO_50M' || family === 'FLUTUACAO_5M') {
+    const lines = reconstructLinesFromItems(getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom));
+    const res = extractAptoInaptoFromLines(lines);
+    if (!res) return [];
+    return [
+      {
+        exercicio: canonicalExerciseLabel(family, col.rawHeader),
+        valorBruto: res,
+        tipoValor: 'APTO_INAPTO',
+        colunaOrigem: col.rawHeader,
+        origemPontuacaoOuReferencia: false
       }
+    ];
+  }
 
-      // Check if numeric (repetitions or distance)
-      const allowThousands = col.family === 'COOPER' || col.family === 'CORRIDA';
-      const num = parseNumericToken(inner, allowThousands);
-      if (num !== null) {
-        return { valorMarca: num, rawExtracted: num };
-      }
+  // For repetition exercises (Barra Fixa, Abdominal, Flexão de Braço):
+  // Restrict strictly to the left "Quantidade de repetições" sub-column so "Pontuação (X)" is never scanned!
+  let scanXStart = col.xStart;
+  let scanXEnd = col.xEnd;
+  if (family === 'BARRA_FIXA' || family === 'ABDOMINAL' || family === 'FLEXAO_BRACO') {
+    const repSub = pickSubColumn(
+      col,
+      n => n.includes('QUANTIDADE') || n.includes('REPETIC'),
+      0
+    );
+    if (repSub && !repSub.norm.includes('PONTUACAO')) {
+      scanXStart = repSub.xStart;
+      scanXEnd = repSub.xEnd;
     }
   }
 
-  return null;
+  const lines = reconstructLinesFromItems(
+    getItemsInBox(items, scanXStart, scanXEnd, dataTop, dataBottom)
+  );
+
+  // Extract ONLY non-empty, non-X parenthesized values
+  const foundInner: string[] = [];
+  for (const line of lines) {
+    for (const inner of extractParenthesizedContents(line)) {
+      if (!inner) continue;
+      if (/^x$/i.test(inner)) continue;
+      if (/ponto|pt|pts|eliminado|minimo/i.test(inner)) continue;
+      foundInner.push(inner);
+    }
+  }
+
+  if (foundInner.length === 0) {
+    return [];
+  }
+
+  for (const inner of foundInner) {
+    if (family === 'CORRIDA_5KM') {
+      const secs = parseQuotedTimeToSeconds(inner);
+      if (secs !== null) {
+        return [
+          {
+            exercicio: canonicalExerciseLabel(family, col.rawHeader),
+            valorBruto: formatSecondsToMMSS(secs),
+            tipoValor: 'TEMPO',
+            colunaOrigem: col.rawHeader,
+            origemPontuacaoOuReferencia: false
+          }
+        ];
+      }
+    }
+
+    if (family === 'BARRA_FIXA' && (inner.includes('"') || inner.includes("'") || inner.includes(':'))) {
+      const secs = parseQuotedTimeToSeconds(inner);
+      if (secs !== null) {
+        return [
+          {
+            exercicio: canonicalExerciseLabel(family, col.rawHeader),
+            valorBruto: formatSecondsToMMSS(secs),
+            tipoValor: 'TEMPO',
+            colunaOrigem: col.rawHeader,
+            origemPontuacaoOuReferencia: false,
+            observacao: `Sustentação livre (${inner})`
+          }
+        ];
+      }
+    }
+
+    if (inner.includes('"') || inner.includes("'") || inner.includes(':')) {
+      const secs = parseQuotedTimeToSeconds(inner);
+      if (secs !== null) {
+        return [
+          {
+            exercicio: canonicalExerciseLabel(family, col.rawHeader),
+            valorBruto: formatSecondsToMMSS(secs),
+            tipoValor: 'TEMPO',
+            colunaOrigem: col.rawHeader,
+            origemPontuacaoOuReferencia: false
+          }
+        ];
+      }
+    }
+
+    const allowThousands = family === 'COOPER' || family === 'CORRIDA_5KM';
+    const num = parseNumericToken(inner, allowThousands);
+    if (num !== null) {
+      return [
+        {
+          exercicio: canonicalExerciseLabel(family, col.rawHeader),
+          valorBruto: num,
+          tipoValor: 'NUMERICO',
+          colunaOrigem: col.rawHeader,
+          origemPontuacaoOuReferencia: false
+        }
+      ];
+    }
+  }
+
+  // Something was inside parentheses, but couldn't be parsed as number or time -> flag as ILEGIVEL
+  return [
+    {
+      exercicio: canonicalExerciseLabel(family, col.rawHeader),
+      valorBruto: foundInner[0],
+      tipoValor: 'ILEGIVEL',
+      colunaOrigem: col.rawHeader,
+      origemPontuacaoOuReferencia: false,
+      observacao: `Valor entre parênteses não reconhecido: "${foundInner[0]}"`
+    }
+  ];
 }
 
 function segmentParticipantBandsWithoutSubHeaders(
@@ -979,7 +1115,6 @@ function segmentParticipantBandsWithoutSubHeaders(
 
   if (polItems.length === 0) return [];
 
-  // Cluster stacked lines of each name (lines within 16pt belong to the same name block)
   const nameBlocks: { top: number; bottom: number; items: PdfTextItem[] }[] = [];
   for (const it of polItems) {
     const prev = nameBlocks[nameBlocks.length - 1];
@@ -1005,38 +1140,65 @@ function segmentParticipantBandsWithoutSubHeaders(
   });
 }
 
-export function parseTafPdfPages(
-  pages: PdfPageExtract[],
-  participantes: DesempenhoGrupoParticipante[],
-  marcadores: DesempenhoMarcador[]
-): PdfImportSummary {
-  const extractedMap = new Map<string, ExtractedMarkerValue>();
+function findHeaderAnchorsOnPage(page: PdfPageExtract): PdfTextItem[] {
+  // Primary: MASP header anchor (never wraps across lines in PCMG TAF sheets, and never appears on reference/ranking pages)
+  const maspAnchors = page.items
+    .filter(it => {
+      const n = normalizeTextForMatch(it.str);
+      return n === 'MASP' || n === 'MATRICULA';
+    })
+    .sort((a, b) => a.top - b.top);
+
+  if (maspAnchors.length > 0) {
+    return maspAnchors;
+  }
+
+  // Fallback: POLICIAL / POLICIA / POLICI / SERVIDOR anchor (handles line-wrapped headers)
+  const polAnchors = page.items
+    .filter(it => {
+      const n = normalizeTextForMatch(it.str);
+      return n === 'POLICIAL' || n === 'POLICIA' || n === 'POLICI' || n === 'SERVIDOR';
+    })
+    .sort((a, b) => a.top - b.top);
+
+  // Deduplicate anchors within 20pt vertically
+  const deduped: PdfTextItem[] = [];
+  for (const a of polAnchors) {
+    if (!deduped.some(d => Math.abs(d.top - a.top) <= 20)) {
+      deduped.push(a);
+    }
+  }
+  return deduped;
+}
+
+export function extractRawTafRecordsFromPages(pages: PdfPageExtract[]): RawPdfExtractionOutput {
+  const records: RawPdfOfficerRecord[] = [];
   const recognizedColumnsSet = new Set<string>();
-  const matchedUserIds = new Set<string>();
-  const matchedUserNamesMap = new Map<string, string>();
   let totalTextItems = 0;
   let carryOverLayout: TableLayout | null = null;
 
-  for (const page of pages) {
+  for (const rawPage of pages) {
+    const page: PdfPageExtract = {
+      ...rawPage,
+      items: splitMergedPdfItems(rawPage.items)
+    };
     totalTextItems += page.items.length;
     if (page.items.length === 0) continue;
 
-    // Find all "POLICIAL" main header anchors on this page
-    const policialAnchors = page.items
-      .filter(it => {
-        const n = normalizeTextForMatch(it.str);
-        return n === 'POLICIAL' || n === 'SERVIDOR';
-      })
-      .sort((a, b) => a.top - b.top);
+    if (isRankingOrReferencePage(page)) {
+      carryOverLayout = null;
+      continue;
+    }
 
+    const anchors = findHeaderAnchorsOnPage(page);
     const regions: { layout: TableLayout; regionTop: number; regionBottom: number }[] = [];
 
-    if (policialAnchors.length > 0) {
-      for (let idx = 0; idx < policialAnchors.length; idx++) {
-        const anchor = policialAnchors[idx];
-        const nextAnchor = policialAnchors[idx + 1];
+    if (anchors.length > 0) {
+      for (let idx = 0; idx < anchors.length; idx++) {
+        const anchor = anchors[idx];
+        const nextAnchor = anchors[idx + 1];
         const regionBottom = nextAnchor ? nextAnchor.top - 20 : page.height;
-        const layout = buildTableLayoutFromHeader(page, anchor, regionBottom);
+        const layout = buildTableLayoutFromAnchor(page, anchor, regionBottom);
         if (layout) {
           regions.push({
             layout,
@@ -1047,7 +1209,6 @@ export function parseTafPdfPages(
         }
       }
     } else if (carryOverLayout) {
-      // Page continues previous page's table without repeating the main header
       regions.push({
         layout: carryOverLayout,
         regionTop: 0,
@@ -1058,27 +1219,9 @@ export function parseTafPdfPages(
     for (const region of regions) {
       const { layout, regionTop, regionBottom } = region;
 
-      const physicalMarcadores = marcadores.filter(m => m.categoria === 'FISICO');
-      const matchedTestCols = layout.testCols
-        .map((col, colIdx) => {
-          let markerMatches: { marker: DesempenhoMarcador; natacaoSubTarget?: 'BOTH' | '50M' | 'FLUTUACAO' }[] = [];
-          if (physicalMarcadores[colIdx]) {
-            markerMatches = [{ marker: physicalMarcadores[colIdx] }];
-          } else {
-            markerMatches = findMatchingGroupMarkers(col, marcadores);
-          }
-          return {
-            col,
-            markerMatches
-          };
-        })
-        .filter(x => x.markerMatches.length > 0);
-
-      for (const mt of matchedTestCols) {
-        recognizedColumnsSet.add(mt.col.rawHeader);
+      for (const tc of layout.testCols) {
+        recognizedColumnsSet.add(tc.rawHeader);
       }
-
-      if (matchedTestCols.length === 0) continue;
 
       const subBands = findSubHeaderBands(page.items, regionTop, regionBottom);
 
@@ -1090,7 +1233,6 @@ export function parseTafPdfPages(
       }[] = [];
 
       if (subBands.length >= 2) {
-        // Repeated sub-header per participant (standard PCMG TAF sheet)
         participantBands = subBands.map((band, bIdx) => {
           const nextBand = subBands[bIdx + 1];
           const bandEnd = nextBand ? nextBand.top - 1 : regionBottom;
@@ -1102,7 +1244,6 @@ export function parseTafPdfPages(
           };
         });
       } else if (subBands.length === 1) {
-        // Single sub-header at top: check if there's 1 participant or multiple below it
         const sub = subBands[0];
         const segmented = segmentParticipantBandsWithoutSubHeaders(
           page.items,
@@ -1135,16 +1276,25 @@ export function parseTafPdfPages(
       }
 
       for (const band of participantBands) {
-        const polLines = reconstructLinesFromItems(
-          getItemsInBox(
-            page.items,
-            layout.policialCol.xStart,
-            layout.policialCol.xEnd,
-            band.nameTop,
-            band.nameBottom
-          )
+        // Clip bottom of last band above footer captions like "1ª BATERIA (SEGUNDA-FEIRA - 11h40) - CAP"
+        const footerCandidate = page.items.find(
+          it =>
+            it.top > band.dataTop + 20 &&
+            it.top <= band.dataBottom &&
+            /\bBATERIA\b/i.test(normalizeTextForMatch(it.str))
         );
-        const policialText = polLines.join(' ').trim();
+        const effectiveBottom = footerCandidate ? footerCandidate.top - 2 : band.dataBottom;
+
+        const polItemsFiltered = getItemsInBox(
+          page.items,
+          layout.policialCol.xStart,
+          layout.policialCol.xEnd,
+          band.nameTop,
+          effectiveBottom
+        ).filter(it => !/^\d{1,3}$/.test(it.str.trim()));
+        const polLines = reconstructLinesFromItems(polItemsFiltered);
+        const policialNome = joinWrappedNameLines(polLines);
+
         const maspLines = layout.maspCol
           ? reconstructLinesFromItems(
               getItemsInBox(
@@ -1152,81 +1302,50 @@ export function parseTafPdfPages(
                 layout.maspCol.xStart,
                 layout.maspCol.xEnd,
                 band.nameTop,
-                band.nameBottom
+                effectiveBottom
               )
             )
           : [];
-        const maspText = maspLines.join(' ').trim();
+        const masp = joinWrappedMaspLines(maspLines);
 
-        const matchedUser = matchParticipant(policialText, maspText, participantes);
-        console.log(`[PDF Participant] Policial: "${policialText}", MASP: "${maspText}" -> Matched: ${matchedUser?.usuarioNome || 'NONE'}`);
-        if (!matchedUser) continue;
+        if (!policialNome && !masp) continue;
 
-        for (const { col, markerMatches } of matchedTestCols) {
-          const extracted = extractValueForColumn(
+        const resultados: RawPdfExerciseResult[] = [];
+        for (const col of layout.testCols) {
+          const extracted = extractRawExercisesForColumn(
             col,
             page.items,
             band.dataTop,
-            band.dataBottom
+            effectiveBottom
           );
-          if (!extracted) continue;
-
-          for (const mm of markerMatches) {
-            let finalApto = extracted.resultadoApto;
-            let finalRaw = extracted.rawExtracted;
-
-            if (col.family === 'NATACAO' && mm.natacaoSubTarget === '50M') {
-              if (!extracted.natacao50m) continue;
-              finalApto = extracted.natacao50m;
-              finalRaw = finalApto === 'APTO' ? 'Apto' : 'Inapto';
-            } else if (col.family === 'NATACAO' && mm.natacaoSubTarget === 'FLUTUACAO') {
-              if (!extracted.flutuacao5m) continue;
-              finalApto = extracted.flutuacao5m;
-              finalRaw = finalApto === 'APTO' ? 'Apto' : 'Inapto';
-            }
-
-            if (matchedUser.usuarioNome.toUpperCase().includes('EBER ALEXANDRE')) {
-              console.log(`[PDF Integrity Check - Eber Alexandre de Oliveira] Marker: "${mm.marker.nome}", Extracted:`, extracted);
-            }
-
-            const mapKey = `${matchedUser.usuarioId}__${mm.marker.id}`;
-            extractedMap.set(mapKey, {
-              usuarioId: matchedUser.usuarioId,
-              usuarioNome: matchedUser.usuarioNome,
-              marcadorId: mm.marker.id,
-              marcadorNome: mm.marker.nome,
-              valorMarca: extracted.valorMarca,
-              tempoInput: extracted.tempoInput,
-              resultadoApto: finalApto,
-              natacao50m: extracted.natacao50m,
-              flutuacao5m: extracted.flutuacao5m,
-              rawExtracted: finalRaw
-            });
-            matchedUserIds.add(matchedUser.usuarioId);
-            matchedUserNamesMap.set(matchedUser.usuarioId, matchedUser.usuarioNome);
-          }
+          resultados.push(...extracted);
         }
+
+        if (resultados.length === 0) continue;
+
+        records.push({
+          policialNome,
+          masp,
+          pagina: page.pageNumber,
+          bateriaOuUnidade: layout.tableTitle || undefined,
+          resultados
+        });
       }
     }
   }
 
   return {
-    entries: Array.from(extractedMap.values()),
-    matchedUsersCount: matchedUserIds.size,
-    matchedUserNames: Array.from(matchedUserNamesMap.values()),
-    unmatchedGroupUsersCount: Math.max(0, participantes.length - matchedUserIds.size),
-    recognizedColumns: Array.from(recognizedColumnsSet),
+    records,
     pagesScanned: pages.length,
-    totalTextItems
+    totalTextItems,
+    recognizedColumns: Array.from(recognizedColumnsSet)
   };
 }
 
-export async function extractTafPdfFromBuffer(
+export async function extractRawTafPdfFromBuffer(
   data: ArrayBuffer | Uint8Array,
-  participantes: DesempenhoGrupoParticipante[],
-  marcadores: DesempenhoMarcador[],
   workerSrc?: string
-): Promise<PdfImportSummary> {
+): Promise<RawPdfExtractionOutput> {
   if (workerSrc && pdfjsLib.GlobalWorkerOptions) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
   }
@@ -1254,7 +1373,6 @@ export async function extractTafPdfFromBuffer(
         const yPdf = Number(tx[5] || 0);
         const width = Math.max(1, Number(rawItem.width || 0));
         const height = Math.max(6, Number(rawItem.height || Math.abs(tx[3]) || 10));
-        // Convert bottom-left PDF coordinates to top-down coordinates
         const top = viewport.height - yPdf - height;
         const bottom = top + height;
         items.push({
@@ -1277,7 +1395,7 @@ export async function extractTafPdfFromBuffer(
       });
     }
 
-    return parseTafPdfPages(pages, participantes, marcadores);
+    return extractRawTafRecordsFromPages(pages);
   } finally {
     try {
       if (typeof (pdf as any)?.cleanup === 'function') {
@@ -1290,4 +1408,60 @@ export async function extractTafPdfFromBuffer(
       // Ignore cleanup errors on already-disposed PDF instances
     }
   }
+}
+
+// Legacy compatibility wrapper preserved so no external reference breaks
+export async function extractTafPdfFromBuffer(
+  data: ArrayBuffer | Uint8Array,
+  participantes: DesempenhoGrupoParticipante[],
+  marcadores: DesempenhoMarcador[],
+  workerSrc?: string
+): Promise<PdfImportSummary> {
+  const raw = await extractRawTafPdfFromBuffer(data, workerSrc);
+  const entries: ExtractedMarkerValue[] = [];
+  const matchedUserIds = new Set<string>();
+  const matchedUserNames: string[] = [];
+
+  for (const rec of raw.records) {
+    const recMasp = rec.masp.replace(/\D/g, '');
+    const recNameNorm = normalizeTextForMatch(rec.policialNome);
+    const matched = participantes.find(p => {
+      const pMasp = String(p.usuarioMasp || '').replace(/\D/g, '');
+      if (recMasp.length >= 5 && pMasp === recMasp) return true;
+      return normalizeTextForMatch(p.usuarioNome) === recNameNorm;
+    });
+    if (!matched) continue;
+    for (const r of rec.resultados) {
+      const rFam = detectTestFamily(r.exercicio);
+      const marker = marcadores.find(m => detectTestFamily(m.nome) === rFam);
+      if (!marker) continue;
+      entries.push({
+        usuarioId: matched.usuarioId,
+        usuarioNome: matched.usuarioNome,
+        marcadorId: marker.id,
+        marcadorNome: marker.nome,
+        valorMarca: r.tipoValor === 'NUMERICO' ? r.valorBruto : undefined,
+        tempoInput: r.tipoValor === 'TEMPO' ? r.valorBruto : undefined,
+        resultadoApto:
+          r.tipoValor === 'APTO_INAPTO' && (r.valorBruto === 'APTO' || r.valorBruto === 'INAPTO')
+            ? r.valorBruto
+            : undefined,
+        rawExtracted: r.valorBruto
+      });
+      if (!matchedUserIds.has(matched.usuarioId)) {
+        matchedUserIds.add(matched.usuarioId);
+        matchedUserNames.push(matched.usuarioNome);
+      }
+    }
+  }
+
+  return {
+    entries,
+    matchedUsersCount: matchedUserIds.size,
+    matchedUserNames,
+    unmatchedGroupUsersCount: Math.max(0, participantes.length - matchedUserIds.size),
+    recognizedColumns: raw.recognizedColumns,
+    pagesScanned: raw.pagesScanned,
+    totalTextItems: raw.totalTextItems
+  };
 }
