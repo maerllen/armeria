@@ -8030,8 +8030,50 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                 <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
                   {planLessonsData.map((item, index) => (
                     <div key={index} className="bg-slate-900 border border-slate-800 p-3 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-                      <div className="font-bold text-slate-100 text-xs">
-                        Aula {item.lessonNumber}
+                      <div className="col-span-1 sm:col-span-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pb-2 border-b border-slate-800/70">
+                        <div className="sm:col-span-2 font-bold text-amber-400 text-xs font-mono">
+                          Aula {item.lessonNumber}
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">Nome da Aula</label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={item.name || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlanLessonsData(prev => {
+                                const copy = [...prev];
+                                copy[index] = { ...copy[index], name: val };
+                                return copy;
+                              });
+                            }}
+                            placeholder={`Nome da Aula ${item.lessonNumber}`}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">Título da Aula</label>
+                          <input
+                            type="text"
+                            maxLength={150}
+                            value={item.title || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlanLessonsData(prev => {
+                                const copy = [...prev];
+                                copy[index] = { ...copy[index], title: val };
+                                return copy;
+                              });
+                            }}
+                            placeholder="Título da aula"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="font-bold text-slate-300 text-[11px]">
+                        Munição da Aula {item.lessonNumber}
                       </div>
 
                       <div>

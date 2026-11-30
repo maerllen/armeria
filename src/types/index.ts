@@ -479,6 +479,7 @@ export interface LessonPlanWeaponSpec {
 
 export interface LessonPlanItem {
   lessonNumber: number;
+  name?: string;
   title?: string;
   environment?: LessonEnvironment;
   rangeActivityType?: LessonRangeActivityType | null;

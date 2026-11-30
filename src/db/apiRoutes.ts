@@ -4866,7 +4866,9 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
     const lessonNumber = Number.isInteger(Number(raw.lessonNumber)) && Number(raw.lessonNumber) > 0
       ? Number(raw.lessonNumber)
       : i + 1;
-    const title = String(raw.title || '').trim().slice(0, 120);
+    const rawName = String(raw.name || '').trim().slice(0, 120);
+    const title = String(raw.title || '').trim().slice(0, 150);
+    const lessonName = rawName || `Aula ${lessonNumber}`;
     const desc = String(raw.description || '').trim();
     if (desc.length > 600) {
       return {
@@ -4881,7 +4883,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
       if (envRaw === 'SALA_DE_AULA') {
         sanitized.push({
           lessonNumber,
-          title: title || `Aula ${lessonNumber}`,
+          name: lessonName,
+          title,
           environment: 'SALA_DE_AULA',
           rangeActivityType: null,
           weapons: [],
@@ -4998,7 +5001,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
 
         sanitized.push({
           lessonNumber,
-          title: title || `Aula ${lessonNumber}`,
+          name: lessonName,
+          title,
           environment: 'ESTANDE',
           rangeActivityType: actType,
           weapons: sanitizedWeapons,
@@ -5017,6 +5021,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
       sanitized.push({
         ...raw,
         lessonNumber,
+        name: rawName || undefined,
+        title: title || undefined,
         description: desc,
         shotsPerStudent: Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0)),
         instructorShots: Math.max(0, Math.trunc(Number(raw.instructorShots) || 0)),

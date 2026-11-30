@@ -918,7 +918,10 @@ export const CourseManagementModule: React.FC<CourseManagementModuleProps> = ({
                       {(plan.lessonsData || []).map((item, idx) => (
                         <div key={idx} className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-[11px] space-y-1">
                           <div className="flex items-center justify-between font-mono flex-wrap gap-1">
-                            <span className="font-bold text-amber-400">Aula {item.lessonNumber}</span>
+                            <span className="font-bold text-amber-400">
+                              Aula {item.lessonNumber}
+                              {item.name && item.name !== `Aula ${item.lessonNumber}` ? ` — ${item.name}` : ''}
+                            </span>
                             {item.weaponUsed && (
                               <span className="text-amber-300 font-sans font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
                                 {item.weaponUsed}
@@ -928,6 +931,11 @@ export const CourseManagementModule: React.FC<CourseManagementModuleProps> = ({
                             <span className="text-slate-400">Cal: {item.caliberName}</span>
                             <span className="text-emerald-400 font-bold">Prof: +{item.instructorShots ?? Math.ceil(item.shotsPerStudent / 2)} un</span>
                           </div>
+                          {item.title && item.title !== `Aula ${item.lessonNumber}` && item.title !== item.name && (
+                            <div className="text-amber-200 text-[10px] font-sans font-semibold">
+                              <span className="text-slate-400 font-bold">Título:</span> {item.title}
+                            </div>
+                          )}
                           {item.content && (
                             <div className="text-slate-200 text-[10px] font-sans">
                               <span className="text-amber-400/80 font-bold">Conteúdo:</span> {item.content}
@@ -1433,6 +1441,46 @@ export const CourseManagementModule: React.FC<CourseManagementModuleProps> = ({
                           <span>Aula {item.lessonNumber}</span>
                         </span>
                         <span className="text-[10px] text-slate-500 font-mono">Aula #{idx + 1}</span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">Nome da Aula:</label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={item.name || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlanLessonsData(prev => {
+                                const copy = [...prev];
+                                copy[idx] = { ...copy[idx], name: val };
+                                return copy;
+                              });
+                            }}
+                            placeholder={`Ex: Aula ${item.lessonNumber} — Fundamentos`}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 text-xs focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">Título da Aula:</label>
+                          <input
+                            type="text"
+                            maxLength={150}
+                            value={item.title || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPlanLessonsData(prev => {
+                                const copy = [...prev];
+                                copy[idx] = { ...copy[idx], title: val };
+                                return copy;
+                              });
+                            }}
+                            placeholder="Ex: Regras de Segurança e Empunhadura"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 text-xs focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">

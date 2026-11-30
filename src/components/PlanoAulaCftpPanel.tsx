@@ -75,6 +75,7 @@ interface SelectableWeaponOption {
 
 interface DraftCftpLesson {
   lessonNumber: number;
+  name: string;
   title: string;
   environment: LessonEnvironment;
   selectedWeapons: SelectableWeaponOption[];
@@ -152,6 +153,7 @@ function isAcadepolMeafUnit(unit: Unit, deptMap: Map<string, Department>): boole
 function createEmptyLesson(lessonNumber: number): DraftCftpLesson {
   return {
     lessonNumber,
+    name: '',
     title: '',
     environment: 'SALA_DE_AULA',
     selectedWeapons: [],
@@ -561,10 +563,14 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
         return;
       }
 
+      const cleanLessonName = l.name.trim().slice(0, 120) || `Aula ${num}`;
+      const cleanLessonTitle = l.title.trim().slice(0, 150);
+
       if (l.environment === 'SALA_DE_AULA') {
         payloadLessons.push({
           lessonNumber: num,
-          title: l.title.trim() || `Aula ${num}`,
+          name: cleanLessonName,
+          title: cleanLessonTitle,
           environment: 'SALA_DE_AULA',
           rangeActivityType: null,
           weapons: [],
@@ -615,7 +621,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
         payloadLessons.push({
           lessonNumber: num,
-          title: l.title.trim() || `Aula ${num}`,
+          name: cleanLessonName,
+          title: cleanLessonTitle,
           environment: 'ESTANDE',
           rangeActivityType: l.rangeActivityType,
           weapons: weaponSpecs,
@@ -753,9 +760,17 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           });
         }
 
+        const defaultAulaTag = `Aula ${item.lessonNumber || idx + 1}`;
+        const hasExplicitName = item.name !== undefined && item.name !== null;
+        const restoredName = hasExplicitName
+          ? (String(item.name).trim() !== defaultAulaTag ? String(item.name).trim() : '')
+          : (item.title && item.title !== defaultAulaTag ? item.title : '');
+        const restoredTitle = hasExplicitName ? String(item.title || '').trim() : '';
+
         return {
           lessonNumber: item.lessonNumber || idx + 1,
-          title: item.title && item.title !== `Aula ${idx + 1}` ? item.title : '',
+          name: restoredName,
+          title: restoredTitle,
           environment: env,
           selectedWeapons: restoredWeapons,
           rangeActivityType: act,
@@ -821,18 +836,23 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           isEstande && actLabel === 'Tiro'
             ? `Aluno: <strong>${Number(l.shotsPerStudent) || 0}</strong><br/>Prof.: <strong>${Number(l.instructorShots) || 0}</strong>`
             : '—';
-        const lessonTitle = l.title && l.title !== `Aula ${l.lessonNumber || idx + 1}`
-          ? `<strong>Aula ${l.lessonNumber || idx + 1}</strong><div style="font-size:10px;color:#475569;margin-top:2px;">${escapeHtmlText(l.title)}</div>`
-          : `<strong>Aula ${l.lessonNumber || idx + 1}</strong>`;
+        const defaultAulaTag = `Aula ${l.lessonNumber || idx + 1}`;
+        const lessonNameClean = l.name && l.name !== defaultAulaTag ? l.name : '';
+        const lessonTitleClean = l.title && l.title !== defaultAulaTag && l.title !== lessonNameClean ? l.title : '';
+        const lessonHeaderCell = [
+          `<strong>${escapeHtmlText(defaultAulaTag)}</strong>`,
+          lessonNameClean ? `<div style="font-size:10px;color:#0f172a;font-weight:700;margin-top:2px;">${escapeHtmlText(lessonNameClean)}</div>` : '',
+          lessonTitleClean ? `<div style="font-size:10px;color:#475569;margin-top:2px;">${escapeHtmlText(lessonTitleClean)}</div>` : ''
+        ].filter(Boolean).join('');
 
         return `
           <tr>
-            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:11%;">${lessonTitle}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:12%;font-weight:700;">${
+            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:15%;">${lessonHeaderCell}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:11%;font-weight:700;">${
               isEstande ? 'Estande' : 'Sala de Aula'
             }${isEstande ? `<div style="font-size:10px;color:#b45309;margin-top:2px;">${actLabel}</div>` : ''}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:24%;">${armaInfo}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:13%;text-align:center;">${tirosInfo}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:23%;">${armaInfo}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;width:12%;text-align:center;">${tirosInfo}</td>
             <td style="padding:8px;border:1px solid #cbd5e1;vertical-align:top;white-space:pre-wrap;line-height:1.4;">${escapeHtmlText(
               l.description || l.content || '—'
             )}</td>
@@ -1120,18 +1140,13 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                 >
                   {/* Cabeçalho da Aula */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
-                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                    <div className="flex items-center gap-2.5">
                       <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-black font-mono shrink-0">
                         Aula {idx + 1}
                       </span>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={lesson.title}
-                        onChange={e => updateLessonField(idx, 'title', e.target.value)}
-                        placeholder={`Nome / tema da Aula ${idx + 1} (opcional)`}
-                        className="flex-1 min-w-0 bg-slate-900 border border-slate-700/80 rounded-lg px-3 py-1.5 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
-                      />
+                      <span className="text-[11px] text-slate-400 font-semibold">
+                        Defina o nome, título, local e descrição desta aula
+                      </span>
                     </div>
 
                     {/* Local da Aula: Sala de Aula vs Estande */}
@@ -1160,6 +1175,36 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                         <Target className="w-3.5 h-3.5" />
                         <span>Estande</span>
                       </button>
+                    </div>
+                  </div>
+
+                  {/* Nome da Aula e Título da Aula */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-300 mb-1">
+                        Nome da Aula
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={lesson.name}
+                        onChange={e => updateLessonField(idx, 'name', e.target.value)}
+                        placeholder={`Ex: Aula ${idx + 1} — Fundamentos`}
+                        className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-300 mb-1">
+                        Título da Aula
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={150}
+                        value={lesson.title}
+                        onChange={e => updateLessonField(idx, 'title', e.target.value)}
+                        placeholder={`Ex: Regras de Segurança e Empunhadura`}
+                        className="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                      />
                     </div>
                   </div>
 
@@ -1544,8 +1589,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                                 <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">
                                   Aula {l.lessonNumber || idx + 1}
                                 </span>
-                                {l.title && l.title !== `Aula ${l.lessonNumber || idx + 1}` && (
-                                  <span className="font-bold text-white">{l.title}</span>
+                                {l.name && l.name !== `Aula ${l.lessonNumber || idx + 1}` && (
+                                  <span className="font-bold text-white">{l.name}</span>
                                 )}
                                 <span
                                   className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
@@ -1581,6 +1626,13 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                                 </div>
                               )}
                             </div>
+
+                            {l.title && l.title !== `Aula ${l.lessonNumber || idx + 1}` && l.title !== l.name && (
+                              <div className="text-xs font-bold text-amber-200/95">
+                                <span className="text-slate-400 font-semibold mr-1">Título:</span>
+                                {l.title}
+                              </div>
+                            )}
 
                             {isEst && (() => {
                               const wLabels = getLessonWeaponLabels(l);
