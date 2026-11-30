@@ -5809,6 +5809,7 @@ class StorageService {
     modoLancamento: 'INDIVIDUAL' | 'COLETIVO';
     dataPrevista: string;
     horaPrevista: string;
+    trimestre?: 1 | 2 | 3 | 4;
     participantesIds: string[];
   }): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
@@ -5833,6 +5834,7 @@ class StorageService {
       modoLancamento: 'INDIVIDUAL' | 'COLETIVO';
       dataPrevista: string;
       horaPrevista: string;
+      trimestre?: 1 | 2 | 3 | 4;
       participantesIds: string[];
     }
   ): Promise<{ success: boolean; id?: string; error?: string }> {
@@ -5845,6 +5847,24 @@ class StorageService {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error };
       return { success: true, id: data.id };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async updateDesempenhoGrupoTrimestre(
+    grupoId: string,
+    trimestre: 1 | 2 | 3 | 4
+  ): Promise<{ success: boolean; trimestre?: 1 | 2 | 3 | 4; error?: string }> {
+    try {
+      const res = await fetch(`/api/desempenho/grupos/${encodeURIComponent(grupoId)}/trimestre`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trimestre, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
+      return { success: true, trimestre: data.trimestre };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

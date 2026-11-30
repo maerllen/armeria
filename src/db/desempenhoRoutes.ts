@@ -136,6 +136,7 @@ async function ensureDesempenhoSchema(pool: any): Promise<void> {
       \`MODO_LANCAMENTO\` ENUM('INDIVIDUAL', 'COLETIVO') NOT NULL DEFAULT 'COLETIVO',
       \`DATA_PREVISTA\` VARCHAR(10) NOT NULL,
       \`HORA_PREVISTA\` VARCHAR(5) NOT NULL DEFAULT '08:00',
+      \`TRIMESTRE\` TINYINT(1) DEFAULT NULL,
       \`STATUS\` ENUM('ABERTO', 'ENCERRADO') NOT NULL DEFAULT 'ABERTO',
       \`ENCERRADO_EM\` DATETIME DEFAULT NULL,
       \`ENCERRADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
@@ -306,6 +307,11 @@ async function ensureDesempenhoSchema(pool: any): Promise<void> {
       'TAXA_ACERTO_POR_SEGUNDO',
       'ALTER TABLE `DESEMPENHO_RESULTADOS` ADD COLUMN `TAXA_ACERTO_POR_SEGUNDO` DECIMAL(10,4) DEFAULT NULL AFTER `ACERTOS_TIROS`'
     );
+    await ensureColumn(
+      'DESEMPENHO_GRUPOS',
+      'TRIMESTRE',
+      'ALTER TABLE `DESEMPENHO_GRUPOS` ADD COLUMN `TRIMESTRE` TINYINT(1) DEFAULT NULL AFTER `HORA_PREVISTA`'
+    );
     try {
       await pool.query('ALTER TABLE `DESEMPENHO_MARCADORES` MODIFY COLUMN `FATOR_DISTRIBUICAO` VARCHAR(30) DEFAULT NULL');
       await pool.query('ALTER TABLE `DESEMPENHO_RESULTADOS` MODIFY COLUMN `TEMPO_SEGUNDOS` DECIMAL(10,2) DEFAULT NULL');
@@ -319,6 +325,26 @@ async function ensureDesempenhoSchema(pool: any): Promise<void> {
 
 function genId(prefix: string): string {
   return `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function deriveTrimestreFromIsoDate(dateStr?: string | null): 1 | 2 | 3 | 4 {
+  const m = String(dateStr || '').trim().match(/^\d{4}-(\d{2})/);
+  const month = m ? Number(m[1]) : new Date().getMonth() + 1;
+  if (month <= 3) return 1;
+  if (month <= 6) return 2;
+  if (month <= 9) return 3;
+  return 4;
+}
+
+function parseStrictTrimestre(raw: any): { valid: boolean; value: 1 | 2 | 3 | 4 | null } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { valid: true, value: null };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 4) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: num as 1 | 2 | 3 | 4 };
 }
 
 function parseRolesList(rolesRaw: any, primaryRole: string): string[] {
@@ -1617,6 +1643,10 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
           modoLancamento: String(g.MODO_LANCAMENTO || 'COLETIVO') as 'INDIVIDUAL' | 'COLETIVO',
           dataPrevista: String(g.DATA_PREVISTA || ''),
           horaPrevista: String(g.HORA_PREVISTA || '08:00'),
+          trimestre:
+            g.TRIMESTRE !== null && g.TRIMESTRE !== undefined && [1, 2, 3, 4].includes(Number(g.TRIMESTRE))
+              ? (Number(g.TRIMESTRE) as 1 | 2 | 3 | 4)
+              : null,
           status: String(g.STATUS || 'ABERTO') as 'ABERTO' | 'ENCERRADO',
           encerradoEm: g.ENCERRADO_EM ? new Date(g.ENCERRADO_EM).toISOString() : null,
           encerradoPorId: g.ENCERRADO_POR_ID ? String(g.ENCERRADO_POR_ID) : null,
@@ -1684,6 +1714,11 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       if (!isValidTimeHHMM(horaPrevista)) {
         return res.status(400).json({ error: 'Hora prevista inválida.' });
       }
+      const parsedTrimestre = parseStrictTrimestre(req.body?.trimestre);
+      if (!parsedTrimestre.valid) {
+        return res.status(400).json({ error: 'Trimestre inválido. Escolha entre 1º, 2º, 3º ou 4º trimestre.' });
+      }
+      const trimestre = parsedTrimestre.value ?? deriveTrimestreFromIsoDate(dataPrevista);
 
       const up = rawPartIds.map(() => '?').join(',');
       const [userRows]: any = await pool.query(
@@ -1722,9 +1757,9 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       await pool.query(
         `INSERT INTO DESEMPENHO_GRUPOS (
           ID_GRUPO, ID_ATIVIDADE, NOME_GRUPO, CATEGORIA, MODO_LANCAMENTO,
-          DATA_PREVISTA, HORA_PREVISTA, STATUS,
+          DATA_PREVISTA, HORA_PREVISTA, TRIMESTRE, STATUS,
           DEPARTAMENTO_ID, UNIDADE_ID, CRIADOR_ID, CRIADOR_NOME
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ABERTO', ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ABERTO', ?, ?, ?, ?)`,
         [
           grupoId,
           atividadeId,
@@ -1733,6 +1768,7 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
           modoLancamento,
           dataPrevista,
           horaPrevista,
+          trimestre,
           actor.departmentId || act.DEPARTAMENTO_ID || null,
           actor.unitId || act.UNIDADE_ID || null,
           actor.id,
@@ -1845,6 +1881,17 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       if (!isValidTimeHHMM(horaPrevista)) {
         return res.status(400).json({ error: 'Hora prevista inválida.' });
       }
+      const parsedTrimestre = parseStrictTrimestre(req.body?.trimestre);
+      if (!parsedTrimestre.valid) {
+        return res.status(400).json({ error: 'Trimestre inválido. Escolha entre 1º, 2º, 3º ou 4º trimestre.' });
+      }
+      const existingTrim =
+        existingGrp.TRIMESTRE !== null &&
+        existingGrp.TRIMESTRE !== undefined &&
+        [1, 2, 3, 4].includes(Number(existingGrp.TRIMESTRE))
+          ? (Number(existingGrp.TRIMESTRE) as 1 | 2 | 3 | 4)
+          : deriveTrimestreFromIsoDate(dataPrevista);
+      const trimestre = parsedTrimestre.value ?? existingTrim;
 
       const up = rawPartIds.map(() => '?').join(',');
       const [userRows]: any = await pool.query(
@@ -1881,9 +1928,9 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       await pool.query(
         `UPDATE DESEMPENHO_GRUPOS
             SET ID_ATIVIDADE = ?, NOME_GRUPO = ?, CATEGORIA = ?, MODO_LANCAMENTO = ?,
-                DATA_PREVISTA = ?, HORA_PREVISTA = ?
+                DATA_PREVISTA = ?, HORA_PREVISTA = ?, TRIMESTRE = ?
           WHERE ID_GRUPO = ?`,
-        [atividadeId, nomeGrupo, act.CATEGORIA, modoLancamento, dataPrevista, horaPrevista, grupoId]
+        [atividadeId, nomeGrupo, act.CATEGORIA, modoLancamento, dataPrevista, horaPrevista, trimestre, grupoId]
       );
 
       // Sync participants while preserving existing results for kept participants
@@ -1963,6 +2010,90 @@ export function registerDesempenhoRoutes(router: Router, deps: DesempenhoRoutesD
       return res.json({ success: true, id: grupoId });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Erro ao editar grupo de avaliação.' });
+    }
+  });
+
+  router.patch('/desempenho/grupos/:id/trimestre', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensureDesempenhoSchema(pool);
+
+      const actor = await resolveActorFromDb(pool, req.body?.actor?.id || req.body?.actorId);
+      if (!actor) {
+        return res.status(401).json({ error: 'Usuário não autenticado.' });
+      }
+      if (!actor.canAccessUnitPerformance) {
+        return res.status(403).json({
+          error: 'Apenas perfis Administrador e Armeiro podem definir o trimestre do grupo.'
+        });
+      }
+
+      const parsedTrimestre = parseStrictTrimestre(req.body?.trimestre);
+      if (!parsedTrimestre.valid || parsedTrimestre.value === null) {
+        return res.status(400).json({
+          error: 'Trimestre inválido. Escolha entre 1º, 2º, 3º ou 4º trimestre.'
+        });
+      }
+
+      const grupoId = String(req.params.id || '').trim();
+      const [grpRows]: any = await pool.query(
+        'SELECT * FROM DESEMPENHO_GRUPOS WHERE ID_GRUPO = ? LIMIT 1',
+        [grupoId]
+      );
+      if (!grpRows || grpRows.length === 0) {
+        return res.status(404).json({ error: 'Grupo não encontrado.' });
+      }
+      const grp = grpRows[0];
+
+      if (
+        !actor.isGeral &&
+        grp.DEPARTAMENTO_ID &&
+        actor.departmentId &&
+        String(grp.DEPARTAMENTO_ID) !== String(actor.departmentId)
+      ) {
+        return res.status(403).json({ error: 'Sem permissão para alterar grupos de outro departamento.' });
+      }
+
+      const accessibleUnitIds = await getAccessibleUnitIds(pool, actor);
+      if (accessibleUnitIds !== null && String(grp.CRIADOR_ID || '') !== actor.id) {
+        const unitAllowed = grp.UNIDADE_ID && accessibleUnitIds.includes(String(grp.UNIDADE_ID));
+        if (!unitAllowed) {
+          if (accessibleUnitIds.length === 0) {
+            return res.status(403).json({ error: 'Grupo fora do seu escopo de acesso.' });
+          }
+          const placeholders = accessibleUnitIds.map(() => '?').join(',');
+          const [partCheck]: any = await pool.query(
+            `SELECT 1 FROM DESEMPENHO_GRUPO_USUARIOS WHERE ID_GRUPO = ? AND USUARIO_UNIDADE_ID IN (${placeholders}) LIMIT 1`,
+            [grupoId, ...accessibleUnitIds]
+          );
+          if (!partCheck || partCheck.length === 0) {
+            return res.status(403).json({ error: 'Grupo fora do seu escopo de acesso.' });
+          }
+        }
+      }
+
+      if (String(grp.STATUS) === 'ENCERRADO' && !actor.canManageMarkers) {
+        return res.status(403).json({
+          error: 'Apenas perfis Administrador podem alterar o trimestre de um grupo arquivado.'
+        });
+      }
+
+      await pool.query(
+        'UPDATE DESEMPENHO_GRUPOS SET TRIMESTRE = ? WHERE ID_GRUPO = ?',
+        [parsedTrimestre.value, grupoId]
+      );
+
+      await insertAuditLog(
+        'Relatórios',
+        'Alterar Trimestre do Grupo de Desempenho',
+        `Trimestre do grupo "${grp.NOME_GRUPO}" definido para ${parsedTrimestre.value}º Trimestre por ${actor.name}`,
+        { id: actor.id, name: actor.name, masp: actor.masp, role: actor.primaryRole },
+        req.ip
+      );
+
+      return res.json({ success: true, trimestre: parsedTrimestre.value });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Erro ao atualizar trimestre do grupo.' });
     }
   });
 

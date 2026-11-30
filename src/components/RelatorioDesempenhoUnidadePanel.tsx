@@ -12,6 +12,7 @@ import {
   DesempenhoAtividade,
   DesempenhoGrupo,
   DesempenhoResultado,
+  TrimestreDesempenho,
   TempoAprovacaoModo,
   FatorDistribuicaoNota,
   ModoAvaliacaoDesempenho,
@@ -95,31 +96,63 @@ function getTodayIsoBr(): string {
   }
 }
 
-function getGroupMonthYear(group: Pick<DesempenhoGrupo, 'dataPrevista' | 'encerradoEm' | 'createdAt'>): string {
+const TRIMESTRES_OPCOES: Array<{
+  value: TrimestreDesempenho;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 1, label: '1º TRIMESTRE', shortLabel: '1º Trim.' },
+  { value: 2, label: '2º TRIMESTRE', shortLabel: '2º Trim.' },
+  { value: 3, label: '3º TRIMESTRE', shortLabel: '3º Trim.' },
+  { value: 4, label: '4º TRIMESTRE', shortLabel: '4º Trim.' }
+];
+
+function deriveTrimestreFromDate(raw?: string | null): TrimestreDesempenho {
+  const val = String(raw || '').trim();
+  let month: number | null = null;
+  const isoMatch = val.match(/^(\d{4})-(\d{2})/);
+  if (isoMatch) {
+    month = Number(isoMatch[2]);
+  } else {
+    const brMatch = val.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (brMatch) month = Number(brMatch[2]);
+  }
+  const m = month && month >= 1 && month <= 12 ? month : new Date().getMonth() + 1;
+  if (m <= 3) return 1;
+  if (m <= 6) return 2;
+  if (m <= 9) return 3;
+  return 4;
+}
+
+function getGroupYear(group: Pick<DesempenhoGrupo, 'dataPrevista' | 'encerradoEm' | 'createdAt'>): string {
   const candidates = [group.dataPrevista, group.encerradoEm, group.createdAt];
   for (const raw of candidates) {
     const val = String(raw || '').trim();
     if (!val) continue;
-    const isoMatch = val.match(/^(\d{4})-(\d{2})/);
-    if (isoMatch) {
-      return `${isoMatch[2]}/${isoMatch[1]}`;
-    }
-    const brMatch = val.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-    if (brMatch) {
-      return `${brMatch[2]}/${brMatch[3]}`;
-    }
-    const mmYyyyMatch = val.match(/^(\d{2})\/(\d{4})$/);
-    if (mmYyyyMatch) {
-      return `${mmYyyyMatch[1]}/${mmYyyyMatch[2]}`;
-    }
+    const isoMatch = val.match(/^(\d{4})/);
+    if (isoMatch) return isoMatch[1];
+    const brMatch = val.match(/(\d{4})$/);
+    if (brMatch) return brMatch[1];
   }
-  return 'Sem data';
+  return 'Sem ano';
 }
 
-function monthYearSortValue(mmYyyy: string): number {
-  const m = mmYyyy.match(/^(\d{2})\/(\d{4})$/);
-  if (!m) return -1;
-  return Number(m[2]) * 100 + Number(m[1]);
+function getGroupTrimestre(
+  group: Pick<DesempenhoGrupo, 'trimestre' | 'dataPrevista' | 'encerradoEm' | 'createdAt'>
+): TrimestreDesempenho {
+  if (
+    group.trimestre === 1 ||
+    group.trimestre === 2 ||
+    group.trimestre === 3 ||
+    group.trimestre === 4
+  ) {
+    return group.trimestre;
+  }
+  return deriveTrimestreFromDate(group.dataPrevista || group.encerradoEm || group.createdAt);
+}
+
+function formatTrimestreLabel(t: TrimestreDesempenho): string {
+  return `${t}º TRIMESTRE`;
 }
 
 function maskTimeMMSS(raw: string): string {
@@ -246,7 +279,9 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   const [activityCatFilter, setActivityCatFilter] = useState<CategoriaDesempenho | null>(null);
   const [groupStatusTab, setGroupStatusTab] = useState<'ABERTO' | 'ENCERRADO'>('ABERTO');
   const [groupCatFilter, setGroupCatFilter] = useState<CategoriaDesempenho | null>(null);
-  const [archivedMonthFilter, setArchivedMonthFilter] = useState<string | null>(null);
+  const [archivedYearFilter, setArchivedYearFilter] = useState<string | null>(null);
+  const [archivedTrimestreFilter, setArchivedTrimestreFilter] = useState<TrimestreDesempenho | null>(null);
+  const [savingTrimestreId, setSavingTrimestreId] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [draftCells, setDraftCells] = useState<Record<string, DraftResultCell>>({});
   const [participantAbsence, setParticipantAbsence] = useState<Record<string, ParticipantAbsenceDraft>>({});
@@ -310,6 +345,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   const [gModo, setGModo] = useState<ModoLancamentoDesempenho>('COLETIVO');
   const [gData, setGData] = useState(getTodayIsoBr());
   const [gHora, setGHora] = useState('08:00');
+  const [gTrimestre, setGTrimestre] = useState<TrimestreDesempenho>(() => deriveTrimestreFromDate(getTodayIsoBr()));
+  const [gTrimestreTouched, setGTrimestreTouched] = useState(false);
   const [gParticipantesIds, setGParticipantesIds] = useState<string[]>([]);
   const [gUserSearch, setGUserSearch] = useState('');
   const [gUserUnitFilter, setGUserUnitFilter] = useState('TODAS');
@@ -859,12 +896,18 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   // Group Modal
   const openCreateGroupModal = (preselectedActivity?: DesempenhoAtividade) => {
     const act = preselectedActivity || atividades[0];
+    const initialDate =
+      act?.dataAtividade && /^\d{4}-\d{2}-\d{2}$/.test(act.dataAtividade)
+        ? act.dataAtividade
+        : getTodayIsoBr();
     setEditingGroupId(null);
     setGAtividadeId(act?.id || '');
     setGNomeGrupo('');
     setGModo('COLETIVO');
-    setGData(act?.dataAtividade || getTodayIsoBr());
+    setGData(initialDate);
     setGHora(act?.horaAtividade || '08:00');
+    setGTrimestre(deriveTrimestreFromDate(initialDate));
+    setGTrimestreTouched(false);
     setGParticipantesIds([]);
     setGUserSearch('');
     setGUserUnitFilter('TODAS');
@@ -878,6 +921,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     setGModo(g.modoLancamento || 'COLETIVO');
     setGData(g.dataPrevista || getTodayIsoBr());
     setGHora(g.horaPrevista || '08:00');
+    setGTrimestre(getGroupTrimestre(g));
+    setGTrimestreTouched(true);
     setGParticipantesIds((g.participantes || []).map(p => p.usuarioId));
     setGUserSearch('');
     setGUserUnitFilter('TODAS');
@@ -925,6 +970,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
       modoLancamento: (gParticipantesIds.length === 1 ? 'INDIVIDUAL' : gModo) as ModoLancamentoDesempenho,
       dataPrevista: gData,
       horaPrevista: gHora,
+      trimestre: gTrimestre,
       participantesIds: gParticipantesIds
     };
     const res = editingGroupId
@@ -945,6 +991,10 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     if (!wasEditing) {
       setGroupStatusTab('ABERTO');
       if (selectedActCat) setGroupCatFilter(selectedActCat);
+    } else if (groupStatusTab === 'ENCERRADO') {
+      const updatedYear = gData.match(/^(\d{4})/)?.[1] || null;
+      if (updatedYear) setArchivedYearFilter(updatedYear);
+      setArchivedTrimestreFilter(gTrimestre);
     }
     await loadAll();
     if (targetId) setActiveGroupId(targetId);
@@ -954,6 +1004,21 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
         ? 'Informações do grupo atualizadas com sucesso!'
         : 'Grupo criado! Preencha os valores individuais de cada policial nos marcadores abaixo.'
     );
+  };
+
+  const handleChangeGroupTrimestre = async (grupoId: string, trimestre: TrimestreDesempenho) => {
+    setSavingTrimestreId(grupoId);
+    const res = await storage.updateDesempenhoGrupoTrimestre(grupoId, trimestre);
+    setSavingTrimestreId(null);
+    if (!res.success) {
+      notify('error', res.error || 'Erro ao atualizar o trimestre do grupo.');
+      return;
+    }
+    setGrupos(prev => prev.map(g => (g.id === grupoId ? { ...g, trimestre } : g)));
+    if (groupStatusTab === 'ENCERRADO') {
+      setArchivedTrimestreFilter(trimestre);
+    }
+    notify('success', `Trimestre do grupo atualizado para ${formatTrimestreLabel(trimestre)}.`);
   };
 
   const handleReopenGroup = async (grupoId: string) => {
@@ -966,7 +1031,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     }
     setGroupStatusTab('ABERTO');
     if (targetGroup) setGroupCatFilter(targetGroup.categoria);
-    setArchivedMonthFilter(null);
+    setArchivedYearFilter(null);
+    setArchivedTrimestreFilter(null);
     await loadAll();
     setActiveGroupId(grupoId);
     notify('success', 'Grupo reaberto com sucesso! Você já pode editar os lançamentos e salvar novamente.');
@@ -1108,9 +1174,11 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     setGroupStatusTab('ENCERRADO');
     if (targetGroup) {
       setGroupCatFilter(targetGroup.categoria);
-      setArchivedMonthFilter(getGroupMonthYear(targetGroup));
+      setArchivedYearFilter(getGroupYear(targetGroup));
+      setArchivedTrimestreFilter(getGroupTrimestre(targetGroup));
     } else {
-      setArchivedMonthFilter(null);
+      setArchivedYearFilter(null);
+      setArchivedTrimestreFilter(null);
     }
     await loadAll();
   };
@@ -1648,32 +1716,48 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     return atividades.filter(a => a.categoria === activityCatFilter);
   }, [atividades, activityCatFilter]);
 
-  const archivedMonthOptions = useMemo(() => {
+  const archivedYearOptions = useMemo(() => {
     if (groupStatusTab !== 'ENCERRADO' || !groupCatFilter) return [];
     const counts = new Map<string, number>();
     for (const g of grupos) {
       if (g.status !== 'ENCERRADO' || g.categoria !== groupCatFilter) continue;
-      const key = getGroupMonthYear(g);
-      counts.set(key, (counts.get(key) || 0) + 1);
+      const yr = getGroupYear(g);
+      counts.set(yr, (counts.get(yr) || 0) + 1);
     }
     return Array.from(counts.entries())
-      .map(([monthYear, count]) => ({ monthYear, count }))
-      .sort((a, b) => monthYearSortValue(b.monthYear) - monthYearSortValue(a.monthYear));
+      .map(([year, count]) => ({ year, count }))
+      .sort((a, b) => Number(b.year) - Number(a.year));
   }, [grupos, groupStatusTab, groupCatFilter]);
+
+  const archivedTrimestreOptions = useMemo(() => {
+    if (groupStatusTab !== 'ENCERRADO' || !groupCatFilter || !archivedYearFilter) return [];
+    const counts: Record<TrimestreDesempenho, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    for (const g of grupos) {
+      if (g.status !== 'ENCERRADO' || g.categoria !== groupCatFilter) continue;
+      if (getGroupYear(g) !== archivedYearFilter) continue;
+      const t = getGroupTrimestre(g);
+      counts[t] = (counts[t] || 0) + 1;
+    }
+    return TRIMESTRES_OPCOES.map(opt => ({
+      ...opt,
+      count: counts[opt.value]
+    }));
+  }, [grupos, groupStatusTab, groupCatFilter, archivedYearFilter]);
 
   const filteredGrupos = useMemo(() => {
     if (!groupCatFilter) return [];
     if (groupStatusTab === 'ENCERRADO') {
-      if (!archivedMonthFilter) return [];
+      if (!archivedYearFilter || !archivedTrimestreFilter) return [];
       return grupos.filter(
         g =>
           g.status === 'ENCERRADO' &&
           g.categoria === groupCatFilter &&
-          getGroupMonthYear(g) === archivedMonthFilter
+          getGroupYear(g) === archivedYearFilter &&
+          getGroupTrimestre(g) === archivedTrimestreFilter
       );
     }
     return grupos.filter(g => g.status === 'ABERTO' && g.categoria === groupCatFilter);
-  }, [grupos, groupStatusTab, groupCatFilter, archivedMonthFilter]);
+  }, [grupos, groupStatusTab, groupCatFilter, archivedYearFilter, archivedTrimestreFilter]);
 
   const filteredMarcadores = useMemo(() => {
     if (!markerCatFilter) return [];
@@ -2106,7 +2190,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupStatusTab('ABERTO');
-                    setArchivedMonthFilter(null);
+                    setArchivedYearFilter(null);
+                    setArchivedTrimestreFilter(null);
                     setActiveGroupId(null);
                   }}
                   className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
@@ -2121,7 +2206,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupStatusTab('ENCERRADO');
-                    setArchivedMonthFilter(null);
+                    setArchivedYearFilter(null);
+                    setArchivedTrimestreFilter(null);
                     setActiveGroupId(null);
                   }}
                   className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition flex items-center justify-center space-x-1 cursor-pointer ${
@@ -2141,7 +2227,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupCatFilter(prev => (prev === 'FISICO' ? null : 'FISICO'));
-                    setArchivedMonthFilter(null);
+                    setArchivedYearFilter(null);
+                    setArchivedTrimestreFilter(null);
                     setActiveGroupId(null);
                   }}
                   className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center space-x-1.5 transition cursor-pointer ${
@@ -2159,7 +2246,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupCatFilter(prev => (prev === 'TATICO' ? null : 'TATICO'));
-                    setArchivedMonthFilter(null);
+                    setArchivedYearFilter(null);
+                    setArchivedTrimestreFilter(null);
                     setActiveGroupId(null);
                   }}
                   className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center space-x-1.5 transition cursor-pointer ${
@@ -2175,44 +2263,78 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                 </button>
               </div>
 
-              {/* Filtro por Mês/Ano (MM/AAAA) exclusivo para Grupos Arquivados — inicia oculto */}
+              {/* Filtro por Ano e Trimestre (1º ao 4º Trimestre) exclusivo para Grupos Arquivados — inicia oculto */}
               {groupStatusTab === 'ENCERRADO' && groupCatFilter && (
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
-                  <div className="flex items-center space-x-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-                    <Calendar className="w-3.5 h-3.5" />
-                    <span>Filtrar Arquivados por Mês/Ano</span>
-                  </div>
-                  {archivedMonthOptions.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">
-                      Nenhum grupo {groupCatFilter === 'FISICO' ? 'físico' : 'tático'} arquivado ainda.
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center space-x-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>1. Filtrar por Ano</span>
                     </div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {archivedMonthOptions.map(opt => {
-                        const selected = archivedMonthFilter === opt.monthYear;
-                        return (
-                          <button
-                            key={opt.monthYear}
-                            type="button"
-                            onClick={() => {
-                              setArchivedMonthFilter(prev =>
-                                prev === opt.monthYear ? null : opt.monthYear
-                              );
-                              setActiveGroupId(null);
-                            }}
-                            className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                              selected
-                                ? 'bg-emerald-500 text-slate-950 shadow'
-                                : 'bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300'
-                            }`}
-                          >
-                            {opt.monthYear}{' '}
-                            <span className={selected ? 'opacity-80' : 'text-slate-400'}>
-                              ({opt.count})
-                            </span>
-                          </button>
-                        );
-                      })}
+                    {archivedYearOptions.length === 0 ? (
+                      <div className="text-[11px] text-slate-500">
+                        Nenhum grupo {groupCatFilter === 'FISICO' ? 'físico' : 'tático'} arquivado ainda.
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {archivedYearOptions.map(opt => {
+                          const selected = archivedYearFilter === opt.year;
+                          return (
+                            <button
+                              key={opt.year}
+                              type="button"
+                              onClick={() => {
+                                setArchivedYearFilter(prev => (prev === opt.year ? null : opt.year));
+                                setArchivedTrimestreFilter(null);
+                                setActiveGroupId(null);
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                                selected
+                                  ? 'bg-emerald-500 text-slate-950 shadow'
+                                  : 'bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300'
+                              }`}
+                            >
+                              {opt.year}{' '}
+                              <span className={selected ? 'opacity-80' : 'text-slate-400'}>
+                                ({opt.count})
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {archivedYearFilter && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                        <span>2. Selecionar Trimestre ({archivedYearFilter})</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {archivedTrimestreOptions.map(opt => {
+                          const selected = archivedTrimestreFilter === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => {
+                                setArchivedTrimestreFilter(prev => (prev === opt.value ? null : opt.value));
+                                setActiveGroupId(null);
+                              }}
+                              className={`px-2 py-2 rounded-lg text-[11px] font-extrabold transition cursor-pointer flex items-center justify-between gap-1 ${
+                                selected
+                                  ? 'bg-amber-500 text-slate-950 shadow'
+                                  : 'bg-slate-900 border border-slate-700 text-slate-200 hover:border-amber-500/50 hover:text-amber-300'
+                              }`}
+                            >
+                              <span className="truncate">{opt.label}</span>
+                              <span className={selected ? 'opacity-80 shrink-0' : 'text-slate-400 shrink-0'}>
+                                ({opt.count})
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2225,23 +2347,29 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                     <strong className="text-rose-300">Tático</strong> acima para visualizar os grupos{' '}
                     {groupStatusTab === 'ABERTO' ? 'em aberto' : 'arquivados'}.
                   </div>
-                ) : groupStatusTab === 'ENCERRADO' && !archivedMonthFilter ? (
+                ) : groupStatusTab === 'ENCERRADO' && !archivedYearFilter ? (
                   <div className="text-center py-8 px-3 text-xs text-slate-400 bg-slate-950/50 border border-dashed border-slate-800 rounded-xl">
-                    {archivedMonthOptions.length === 0
+                    {archivedYearOptions.length === 0
                       ? `Nenhum grupo ${groupCatFilter === 'FISICO' ? 'físico' : 'tático'} encerrado/arquivado ainda.`
-                      : 'Todos os grupos arquivados começam ocultos. Selecione um filtro de Mês/Ano acima (ex.: 07/2026) para exibi-los.'}
+                      : 'Todos os grupos arquivados começam ocultos. Selecione o Ano e o Trimestre (1º ao 4º Trimestre) acima para exibi-los.'}
+                  </div>
+                ) : groupStatusTab === 'ENCERRADO' && !archivedTrimestreFilter ? (
+                  <div className="text-center py-8 px-3 text-xs text-slate-400 bg-slate-950/50 border border-dashed border-slate-800 rounded-xl">
+                    Selecione <strong className="text-amber-300">1º, 2º, 3º ou 4º TRIMESTRE</strong> acima para visualizar os grupos arquivados de{' '}
+                    <strong className="text-emerald-300">{archivedYearFilter}</strong>.
                   </div>
                 ) : filteredGrupos.length === 0 ? (
                   <div className="text-center py-8 text-xs text-slate-500">
                     {groupStatusTab === 'ABERTO'
                       ? `Nenhum grupo ${groupCatFilter === 'FISICO' ? 'físico' : 'tático'} em aberto. Selecione uma atividade acima para criar um grupo.`
-                      : 'Nenhum grupo arquivado encontrado para este período.'}
+                      : `Nenhum grupo arquivado encontrado no ${formatTrimestreLabel(archivedTrimestreFilter!)} de ${archivedYearFilter}.`}
                   </div>
                 ) : (
                   filteredGrupos.map(g => {
                     const isSel = activeGroup?.id === g.id;
                     const expectedCells = g.participantes.length * g.marcadores.length;
                     const filledCells = g.resultados.length;
+                    const gTrim = getGroupTrimestre(g);
                     return (
                       <button
                         key={g.id}
@@ -2253,16 +2381,21 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                             : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
-                              g.categoria === 'FISICO'
-                                ? 'bg-sky-500/15 text-sky-300'
-                                : 'bg-rose-500/15 text-rose-300'
-                            }`}
-                          >
-                            {g.categoria === 'FISICO' ? 'Físico' : 'Tático'} • {g.modoLancamento}
-                          </span>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                                g.categoria === 'FISICO'
+                                  ? 'bg-sky-500/15 text-sky-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                              }`}
+                            >
+                              {g.categoria === 'FISICO' ? 'Físico' : 'Tático'} • {g.modoLancamento}
+                            </span>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/25">
+                              {gTrim}º Trim.
+                            </span>
+                          </div>
                           <span className="text-[10px] text-slate-400">
                             {formatDateBr(g.dataPrevista)} {g.horaPrevista}
                           </span>
@@ -2298,20 +2431,53 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   {/* Cabeçalho do Grupo */}
                   <div className="pb-4 border-b border-slate-800 space-y-3.5">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border ${
-                            activeGroup.status === 'ENCERRADO'
-                              ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
-                              : 'bg-amber-500/12 text-amber-300 border-amber-500/30'
-                          }`}
-                        >
-                          {activeGroup.status === 'ENCERRADO' ? 'Encerrado / Arquivado' : 'Em Aberto'}
-                        </span>
-                        <span className="text-slate-400 font-medium tabular-nums">
-                          {activeGroup.modoLancamento} · Previsto: {formatDateBr(activeGroup.dataPrevista)}{' '}
-                          {activeGroup.horaPrevista}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border ${
+                              activeGroup.status === 'ENCERRADO'
+                                ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
+                                : 'bg-amber-500/12 text-amber-300 border-amber-500/30'
+                            }`}
+                          >
+                            {activeGroup.status === 'ENCERRADO' ? 'Encerrado / Arquivado' : 'Em Aberto'}
+                          </span>
+                          <span className="text-slate-400 font-medium tabular-nums">
+                            {activeGroup.modoLancamento} · Previsto: {formatDateBr(activeGroup.dataPrevista)}{' '}
+                            {activeGroup.horaPrevista}
+                          </span>
+                        </div>
+
+                        {/* Seletor de Trimestre direto no grupo */}
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                            Trimestre:
+                          </span>
+                          {activeGroup.status === 'ABERTO' || canManageMarkers ? (
+                            <select
+                              aria-label="Trimestre do grupo"
+                              value={getGroupTrimestre(activeGroup)}
+                              disabled={savingTrimestreId === activeGroup.id}
+                              onChange={e =>
+                                handleChangeGroupTrimestre(
+                                  activeGroup.id,
+                                  Number(e.target.value) as TrimestreDesempenho
+                                )
+                              }
+                              className="bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1 text-xs font-extrabold text-amber-300 focus:outline-none focus:border-amber-400 disabled:opacity-50 cursor-pointer"
+                            >
+                              {TRIMESTRES_OPCOES.map(opt => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              {formatTrimestreLabel(getGroupTrimestre(activeGroup))}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <h3 className="text-lg font-extrabold text-white tracking-tight leading-snug mt-1.5 break-words">
                         {activeGroup.nomeGrupo}
@@ -4823,7 +4989,13 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                     type="date"
                     required
                     value={gData}
-                    onChange={e => setGData(e.target.value)}
+                    onChange={e => {
+                      const nextDate = e.target.value;
+                      setGData(nextDate);
+                      if (!gTrimestreTouched && nextDate) {
+                        setGTrimestre(deriveTrimestreFromDate(nextDate));
+                      }
+                    }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -4836,6 +5008,31 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                     onChange={e => setGHora(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
                   />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block font-bold text-slate-300 mb-1.5">Trimestre do Grupo *</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {TRIMESTRES_OPCOES.map(opt => {
+                      const selected = gTrimestre === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setGTrimestre(opt.value);
+                            setGTrimestreTouched(true);
+                          }}
+                          className={`py-2 px-2.5 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                            selected
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 

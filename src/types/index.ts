@@ -2514,6 +2514,8 @@ export interface DesempenhoResultado {
   updatedAt?: string;
 }
 
+export type TrimestreDesempenho = 1 | 2 | 3 | 4;
+
 export interface DesempenhoGrupo {
   id: string;
   atividadeId: string;
@@ -2524,6 +2526,7 @@ export interface DesempenhoGrupo {
   modoLancamento: ModoLancamentoDesempenho;
   dataPrevista: string; // YYYY-MM-DD
   horaPrevista: string; // HH:mm
+  trimestre?: TrimestreDesempenho | null;
   status: StatusGrupoDesempenho;
   encerradoEm?: string | null;
   encerradoPorId?: string | null;
