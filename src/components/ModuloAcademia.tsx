@@ -63,6 +63,7 @@ import { printDocumentInPage, buildStandardDocumentTitle, escapeHtmlText } from 
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { AcademyReceiptModal } from './ModalReciboAcademia';
 import { formatTurmaCode } from './ModuloCalendario';
+import { PlanoAulaCftpPanel } from './PlanoAulaCftpPanel';
 
 export const parseTurmaCalendarCode = (rawCode: string) => {
   const formatted = formatTurmaCode(rawCode);
@@ -146,7 +147,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   courseTypeFilterProp
 }) => {
   const [activeTab, setActiveTab] = useState<'movements' | 'turmas' | 'cursos'>('movements');
-  const [formacaoTab, setFormacaoTab] = useState<'cftp' | 'novo-cftp' | 'gerenciar-equipes' | 'gerenciar-turmas' | 'designar-equipe'>('cftp');
+  const [formacaoTab, setFormacaoTab] = useState<'cftp' | 'plano-aula' | 'novo-cftp' | 'gerenciar-equipes' | 'gerenciar-turmas' | 'designar-equipe'>('cftp');
 
   // --- NOVO CFTP & CFTP LIST STATE ---
   const [cftpEditingId, setCftpEditingId] = useState<string | null>(null);
@@ -3611,6 +3612,18 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setFormacaoTab('plano-aula')}
+              className={`px-3.5 py-2 rounded-md transition flex items-center space-x-1.5 whitespace-nowrap ${
+                formacaoTab === 'plano-aula'
+                  ? 'bg-amber-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Plano de Aula</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setFormacaoTab('novo-cftp')}
               className={`px-3.5 py-2 rounded-md transition flex items-center space-x-1.5 whitespace-nowrap ${
                 formacaoTab === 'novo-cftp'
@@ -6303,6 +6316,29 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                   </div>
                 </form>
               </div>
+            );
+          }
+
+          if (formacaoTab === 'plano-aula') {
+            return (
+              <PlanoAulaCftpPanel
+                currentUser={currentUser}
+                weapons={weapons}
+                availableWeaponTypes={availableWeaponTypes}
+                calibers={calibers}
+                lessonPlans={lessonPlans}
+                departments={departments}
+                units={units}
+                onRefresh={onRefresh}
+                onSuccess={(msg) => {
+                  setErrorMsg('');
+                  setSuccessMsg(msg);
+                }}
+                onError={(msg) => {
+                  setSuccessMsg('');
+                  setErrorMsg(msg);
+                }}
+              />
             );
           }
 

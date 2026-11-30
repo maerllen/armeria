@@ -4594,22 +4594,372 @@ apiRouter.delete('/academy-courses/:id', async (req: Request, res: Response) => 
   }
 });
 
-// Lesson Plans (Planos de Aula Curso de Formação)
-apiRouter.get('/lesson-plans', async (req: Request, res: Response) => {
+// Lesson Plans (Planos de Aula Curso de Formação / CFTP)
+let lessonPlansSchemaEnsured = false;
+async function ensureLessonPlansSchema(pool: any) {
+  if (lessonPlansSchemaEnsured) return;
+  try {
+    const missingCols: Array<[string, string]> = [
+      ['MATERIA_PLANOS_AULA', "ALTER TABLE `PLANOS_AULA` ADD COLUMN `MATERIA_PLANOS_AULA` VARCHAR(32) NOT NULL DEFAULT 'MEAF' AFTER `NOME_PLANOS_AULA`"],
+      ['DATA_VIGENTE_PLANOS_AULA', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `DATA_VIGENTE_PLANOS_AULA` VARCHAR(10) DEFAULT NULL AFTER `ANO_PLANOS_AULA`'],
+      ['CRIADO_POR_ID', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `UNIDADE_ID_PLANOS_AULA`'],
+      ['CRIADO_POR_NOME', 'ALTER TABLE `PLANOS_AULA` ADD COLUMN `CRIADO_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `CRIADO_POR_ID`']
+    ];
+    for (const [colName, alterSql] of missingCols) {
+      const [cols]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANOS_AULA' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (!cols?.[0]?.cnt) {
+        await pool.query(alterSql);
+      }
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`PLANOS_AULA_CFTP_ARMAS\` (
+        \`ID_ARMA\` VARCHAR(64) NOT NULL,
+        \`TIPO_ARMA\` VARCHAR(80) NOT NULL,
+        \`CALIBRE\` VARCHAR(80) NOT NULL,
+        \`MODELO\` VARCHAR(120) NOT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_ARMA\`),
+        UNIQUE KEY \`uq_plano_arma_spec\` (\`TIPO_ARMA\`, \`CALIBRE\`, \`MODELO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    lessonPlansSchemaEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao verificar schema de PLANOS_AULA:', err);
+  }
+}
+
+const ALLOWED_LESSON_SUBJECTS = new Set(['MEAF', 'TAP', 'DP']);
+
+async function resolveLessonPlanActor(pool: any, rawActorId: any): Promise<{
+  allowed: boolean;
+  error?: string;
+  user?: {
+    id: string;
+    name: string;
+    isGeral: boolean;
+    linkedSubject: 'MEAF' | 'TAP' | 'DP' | null;
+  };
+}> {
+  const actorId = String(rawActorId || '').trim();
+  if (!actorId) {
+    return { allowed: false, error: 'Usuário não autenticado.' };
+  }
+  const [rows]: any = await pool.query(
+    `SELECT u.ID_USUARIOS as id, u.NOME_USUARIOS as name, u.PERFIL_USUARIOS as role,
+            u.ROLES_USUARIOS as rolesJson, u.EH_PROFESSOR_USUARIOS as isTeacher,
+            u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
+            u.COORDENACAO_CURSO_USUARIOS as isCoord,
+            u.MATERIA_COORDENACAO_USUARIOS as coordSubject,
+            u.PODE_GERIR_FORMACAO_USUARIOS as canFormacao,
+            u.PODE_GERIR_CONTINUADO_USUARIOS as canContinuado,
+            u.PODE_CRIAR_CURSOS_USUARIOS as canCreateCourses,
+            d.NOME_DEPARTAMENTOS as deptName
+     FROM USUARIOS u
+     LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_USUARIOS
+     WHERE u.ID_USUARIOS = ? LIMIT 1`,
+    [actorId]
+  );
+  const u = rows?.[0];
+  if (!u) {
+    return { allowed: false, error: 'Usuário não encontrado.' };
+  }
+  let rolesList: string[] = [String(u.role || '')];
+  if (u.rolesJson) {
+    try {
+      const parsed = typeof u.rolesJson === 'string' ? JSON.parse(u.rolesJson) : u.rolesJson;
+      if (Array.isArray(parsed)) rolesList = [...rolesList, ...parsed.map(String)];
+    } catch (_) {}
+  }
+  const normRoles = rolesList.map(r => r.toLowerCase());
+  const isGeral = normRoles.includes('geral');
+  const isAcademiaDept = String(u.deptName || '').toUpperCase().includes('ACADEMIA');
+  const isAdminOrArmeiroAcademia = isAcademiaDept && (normRoles.includes('administrador') || normRoles.includes('armeiro'));
+  const canManage =
+    isGeral ||
+    Boolean(u.isTeacher) ||
+    Boolean(u.isCoord) ||
+    Boolean(u.canFormacao) ||
+    Boolean(u.canContinuado) ||
+    Boolean(u.canCreateCourses) ||
+    isAdminOrArmeiroAcademia;
+
+  if (!canManage) {
+    return { allowed: false, error: 'Sem permissão para gerenciar planos de aula da Academia.' };
+  }
+
+  const rawSubj = String(u.coordSubject || u.teacherSubject || '').toUpperCase().trim();
+  const linkedSubject = ALLOWED_LESSON_SUBJECTS.has(rawSubj)
+    ? (rawSubj as 'MEAF' | 'TAP' | 'DP')
+    : null;
+
+  return {
+    allowed: true,
+    user: {
+      id: String(u.id),
+      name: String(u.name || ''),
+      isGeral,
+      linkedSubject
+    }
+  };
+}
+
+function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; error?: string; items: any[] } {
+  if (!Array.isArray(rawLessons) || rawLessons.length === 0) {
+    return { valid: false, error: 'Informe ao menos uma aula no plano de aula.', items: [] };
+  }
+  if (rawLessons.length > 50) {
+    return { valid: false, error: 'Quantidade máxima de 50 aulas por plano.', items: [] };
+  }
+  const sanitized: any[] = [];
+  for (let i = 0; i < rawLessons.length; i++) {
+    const raw = rawLessons[i] || {};
+    const lessonNumber = Number.isInteger(Number(raw.lessonNumber)) && Number(raw.lessonNumber) > 0
+      ? Number(raw.lessonNumber)
+      : i + 1;
+    const title = String(raw.title || '').trim().slice(0, 120);
+    const desc = String(raw.description || '').trim();
+    if (desc.length > 600) {
+      return {
+        valid: false,
+        error: `A descrição da Aula ${lessonNumber} excede o limite de 600 caracteres.`,
+        items: []
+      };
+    }
+
+    const envRaw = String(raw.environment || '').toUpperCase().trim();
+    if (envRaw === 'SALA_DE_AULA' || envRaw === 'ESTANDE') {
+      if (envRaw === 'SALA_DE_AULA') {
+        sanitized.push({
+          lessonNumber,
+          title: title || `Aula ${lessonNumber}`,
+          environment: 'SALA_DE_AULA',
+          rangeActivityType: null,
+          weaponCatalogId: '',
+          weaponType: '',
+          weaponModel: '',
+          weaponUsed: '',
+          caliberName: '',
+          shotsPerStudent: 0,
+          instructorShots: 0,
+          description: desc
+        });
+      } else {
+        const weaponUsed = String(raw.weaponUsed || '').trim().slice(0, 220);
+        const weaponType = String(raw.weaponType || '').trim().slice(0, 80);
+        const weaponModel = String(raw.weaponModel || '').trim().slice(0, 120);
+        const caliberName = String(raw.caliberName || '').trim().slice(0, 80);
+        const weaponCatalogId = String(raw.weaponCatalogId || '').trim().slice(0, 64);
+
+        if (!weaponUsed && (!weaponType || !weaponModel)) {
+          return {
+            valid: false,
+            error: `Selecione uma arma cadastrada para a Aula ${lessonNumber} (Estande).`,
+            items: []
+          };
+        }
+
+        const actType = String(raw.rangeActivityType || '').toUpperCase().trim();
+        if (actType !== 'MANEJO' && actType !== 'TIRO') {
+          return {
+            valid: false,
+            error: `Informe se a Aula ${lessonNumber} no estande será Manejo ou Tiro.`,
+            items: []
+          };
+        }
+
+        let shotsPerStudent = 0;
+        let instructorShots = 0;
+        if (actType === 'TIRO') {
+          const sps = Math.trunc(Number(raw.shotsPerStudent));
+          const ins = Math.trunc(Number(raw.instructorShots));
+          if (!Number.isFinite(sps) || sps < 1 || sps > 10000) {
+            return {
+              valid: false,
+              error: `Informe a quantidade de tiros por aluno (mínimo 1) na Aula ${lessonNumber}.`,
+              items: []
+            };
+          }
+          if (!Number.isFinite(ins) || ins < 0 || ins > 10000) {
+            return {
+              valid: false,
+              error: `Informe uma quantidade válida de tiros permitidos para o professor na Aula ${lessonNumber}.`,
+              items: []
+            };
+          }
+          shotsPerStudent = sps;
+          instructorShots = ins;
+        }
+
+        sanitized.push({
+          lessonNumber,
+          title: title || `Aula ${lessonNumber}`,
+          environment: 'ESTANDE',
+          rangeActivityType: actType,
+          weaponCatalogId,
+          weaponType,
+          weaponModel,
+          weaponUsed: weaponUsed || `${weaponType} • ${weaponModel}${caliberName ? ` • ${caliberName}` : ''}`,
+          caliberName,
+          shotsPerStudent,
+          instructorShots,
+          description: desc
+        });
+      }
+    } else {
+      // Legacy format compatibility (Ensino Continuado / older LessonPlan modal)
+      sanitized.push({
+        ...raw,
+        lessonNumber,
+        description: desc,
+        shotsPerStudent: Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0)),
+        instructorShots: Math.max(0, Math.trunc(Number(raw.instructorShots) || 0)),
+        caliberName: String(raw.caliberName || '').trim().slice(0, 80)
+      });
+    }
+  }
+  return { valid: true, items: sanitized };
+}
+
+// Catálogo de Armas para Planos de Aula CFTP (Tipo de Arma, Calibre, Modelo)
+apiRouter.get('/cftp-planos-aula/armas', async (_req: Request, res: Response) => {
   try {
     const pool = getPool();
+    await ensureLessonPlansSchema(pool);
+    const [rows]: any = await pool.query(
+      `SELECT ID_ARMA as id, TIPO_ARMA as tipoArma, CALIBRE as calibre, MODELO as modelo,
+              CRIADO_POR_ID as criadoPorId, CRIADO_POR_NOME as criadoPorNome, DATA_CRIACAO as createdAt
+       FROM PLANOS_AULA_CFTP_ARMAS
+       ORDER BY TIPO_ARMA ASC, MODELO ASC, CALIBRE ASC`
+    );
+    return res.json(rows || []);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao listar armas dos planos de aula.' });
+  }
+});
+
+apiRouter.post('/cftp-planos-aula/armas', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureLessonPlansSchema(pool);
+
+    const auth = await resolveLessonPlanActor(pool, req.body?.actor?.id || req.body?.actorId);
+    if (!auth.allowed || !auth.user) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para cadastrar armas no plano de aula.' });
+    }
+
+    const tipoArma = String(req.body?.tipoArma || '').replace(/\s+/g, ' ').trim();
+    const calibre = String(req.body?.calibre || '').replace(/\s+/g, ' ').trim();
+    const modelo = String(req.body?.modelo || '').replace(/\s+/g, ' ').trim();
+
+    if (!tipoArma || tipoArma.length > 80) {
+      return res.status(400).json({ error: 'Informe o Tipo de Arma (até 80 caracteres).' });
+    }
+    if (!calibre || calibre.length > 80) {
+      return res.status(400).json({ error: 'Informe o Calibre da arma (até 80 caracteres).' });
+    }
+    if (!modelo || modelo.length > 120) {
+      return res.status(400).json({ error: 'Informe o Modelo da arma (até 120 caracteres).' });
+    }
+
+    const [dup]: any = await pool.query(
+      'SELECT ID_ARMA as id FROM PLANOS_AULA_CFTP_ARMAS WHERE LOWER(TIPO_ARMA) = LOWER(?) AND LOWER(CALIBRE) = LOWER(?) AND LOWER(MODELO) = LOWER(?) LIMIT 1',
+      [tipoArma, calibre, modelo]
+    );
+    if (dup && dup.length > 0) {
+      return res.status(400).json({ error: `A arma "${tipoArma} • ${modelo} (${calibre})" já está cadastrada.` });
+    }
+
+    const id = `pa-arma-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    await pool.query(
+      `INSERT INTO PLANOS_AULA_CFTP_ARMAS (ID_ARMA, TIPO_ARMA, CALIBRE, MODELO, CRIADO_POR_ID, CRIADO_POR_NOME, DATA_CRIACAO)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [id, tipoArma, calibre, modelo, auth.user.id, auth.user.name]
+    );
+
+    await insertAuditLog(
+      'Cursos',
+      'Cadastrar Arma Plano de Aula',
+      `Cadastrada arma para Plano de Aula CFTP: ${tipoArma} • ${modelo} • Calibre ${calibre}`,
+      req.body?.actor,
+      req.ip
+    );
+
+    return res.json({
+      id,
+      tipoArma,
+      calibre,
+      modelo,
+      criadoPorId: auth.user.id,
+      criadoPorNome: auth.user.name,
+      createdAt: new Date().toISOString()
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao cadastrar arma para plano de aula.' });
+  }
+});
+
+apiRouter.delete('/cftp-planos-aula/armas/:id', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureLessonPlansSchema(pool);
+
+    const actorId = req.body?.actor?.id || req.body?.actorId || req.query?.actorId;
+    const auth = await resolveLessonPlanActor(pool, actorId);
+    if (!auth.allowed) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para excluir arma cadastrada.' });
+    }
+
+    const id = String(req.params.id || '').trim();
+    const [existing]: any = await pool.query(
+      'SELECT TIPO_ARMA as tipoArma, CALIBRE as calibre, MODELO as modelo FROM PLANOS_AULA_CFTP_ARMAS WHERE ID_ARMA = ? LIMIT 1',
+      [id]
+    );
+    if (!existing || existing.length === 0) {
+      return res.status(404).json({ error: 'Arma cadastrada não encontrada.' });
+    }
+
+    await pool.query('DELETE FROM PLANOS_AULA_CFTP_ARMAS WHERE ID_ARMA = ?', [id]);
+    await insertAuditLog(
+      'Cursos',
+      'Excluir Arma Plano de Aula',
+      `Excluída arma do catálogo de Plano de Aula: ${existing[0].tipoArma} • ${existing[0].modelo} (${existing[0].calibre})`,
+      req.body?.actor,
+      req.ip
+    );
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao excluir arma cadastrada.' });
+  }
+});
+
+apiRouter.get('/lesson-plans', async (_req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureLessonPlansSchema(pool);
     const [rows]: any = await pool.query(`
       SELECT 
         ID_PLANOS_AULA as id,
         NOME_PLANOS_AULA as name,
+        MATERIA_PLANOS_AULA as subject,
         CARREIRA_PLANOS_AULA as career,
         ANO_PLANOS_AULA as year,
+        DATA_VIGENTE_PLANOS_AULA as effective_date,
         TIPO_PLANOS_AULA as type,
         CODIGO_TURMA_PLANOS_AULA as turma_code,
         QUANTIDADE_AULAS_PLANOS_AULA as lesson_count,
         DADOS_AULAS_PLANOS_AULA as lessons_data,
         DEPARTAMENTO_ID_PLANOS_AULA as department_id,
         UNIDADE_ID_PLANOS_AULA as unit_id,
+        CRIADO_POR_ID as created_by_id,
+        CRIADO_POR_NOME as created_by_name,
         DATA_CRIACAO_PLANOS_AULA as created_at
       FROM PLANOS_AULA ORDER BY DATA_CRIACAO_PLANOS_AULA DESC
     `);
@@ -4617,7 +4967,8 @@ apiRouter.get('/lesson-plans', async (req: Request, res: Response) => {
     const mapped = (rows || []).map((r: any) => ({
       id: r.id,
       name: r.name,
-      subject: 'MEAF',
+      subject: r.subject || 'MEAF',
+      effectiveDate: r.effective_date || undefined,
       turmaCode: r.turma_code || undefined,
       career: r.career,
       year: r.year,
@@ -4626,6 +4977,8 @@ apiRouter.get('/lesson-plans', async (req: Request, res: Response) => {
       lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
       departmentId: r.department_id || undefined,
       unitId: r.unit_id || undefined,
+      createdById: r.created_by_id || undefined,
+      createdByName: r.created_by_name || undefined,
       createdAt: r.created_at
     }));
 
@@ -4637,36 +4990,97 @@ apiRouter.get('/lesson-plans', async (req: Request, res: Response) => {
 
 apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
   try {
-    const { name, subject, turmaCode, career, year, type, lessonCount, lessonsData, departmentId, unitId, actor } = req.body;
+    const { name, subject, effectiveDate, turmaCode, career, year, type, lessonCount, lessonsData, departmentId, unitId, actor } = req.body || {};
     const pool = getPool();
-    const id = req.body.id || `plano-${Date.now()}`;
-    const planName = name || 'Plano de Aula';
-    const planSubject = subject || 'MEAF';
-    const planCareer = career || 'Delegado';
-    const planYear = Number(year) || new Date().getFullYear();
-    const planType = type || 'curso de formação';
-    const lessonsList: any[] = Array.isArray(lessonsData) ? lessonsData : [];
-    const planLessonCount = Number(lessonCount) || (lessonsList.length > 0 ? lessonsList.length : 1);
+    await ensureLessonPlansSchema(pool);
+
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed || !auth.user) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para criar plano de aula.' });
+    }
+
+    const reqSubject = String(subject || '').toUpperCase().trim();
+    let planSubject: string;
+    if (!auth.user.isGeral && auth.user.linkedSubject) {
+      if (reqSubject && reqSubject !== auth.user.linkedSubject) {
+        return res.status(403).json({
+          error: `Você só pode gerar planos de aula para a sua matéria vinculada (${auth.user.linkedSubject}).`
+        });
+      }
+      planSubject = auth.user.linkedSubject;
+    } else {
+      planSubject = ALLOWED_LESSON_SUBJECTS.has(reqSubject)
+        ? reqSubject
+        : (auth.user.linkedSubject || 'MEAF');
+    }
+
+    const cleanEffectiveDate = effectiveDate ? String(effectiveDate).trim() : null;
+    if (cleanEffectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEffectiveDate)) {
+      return res.status(400).json({ error: 'Data vigente inválida. Utilize o formato AAAA-MM-DD.' });
+    }
+
+    const planCareer = String(career || '').trim().slice(0, 64) || 'Delegado de Polícia';
+    const planYear = cleanEffectiveDate
+      ? Number(cleanEffectiveDate.slice(0, 4))
+      : (Number(year) || new Date().getFullYear());
+    const planType = String(type || 'curso de formação').trim().slice(0, 64);
+
+    const validation = validateAndSanitizeLessonItems(lessonsData);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error });
+    }
+
+    const lessonsList = validation.items;
+    const planLessonCount = lessonsList.length;
+    const id = `plano-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const planName =
+      String(name || '').trim().slice(0, 255) ||
+      `Plano de Aula ${planSubject} — ${planCareer} (${cleanEffectiveDate ? cleanEffectiveDate.split('-').reverse().join('/') : planYear})`;
 
     await pool.query(
-      `INSERT INTO PLANOS_AULA (ID_PLANOS_AULA, NOME_PLANOS_AULA, CODIGO_TURMA_PLANOS_AULA, CARREIRA_PLANOS_AULA, ANO_PLANOS_AULA, TIPO_PLANOS_AULA, QUANTIDADE_AULAS_PLANOS_AULA, DADOS_AULAS_PLANOS_AULA, DEPARTAMENTO_ID_PLANOS_AULA, UNIDADE_ID_PLANOS_AULA, DATA_CRIACAO_PLANOS_AULA)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      `INSERT INTO PLANOS_AULA (
+        ID_PLANOS_AULA, NOME_PLANOS_AULA, MATERIA_PLANOS_AULA, CODIGO_TURMA_PLANOS_AULA,
+        CARREIRA_PLANOS_AULA, ANO_PLANOS_AULA, DATA_VIGENTE_PLANOS_AULA, TIPO_PLANOS_AULA,
+        QUANTIDADE_AULAS_PLANOS_AULA, DADOS_AULAS_PLANOS_AULA,
+        DEPARTAMENTO_ID_PLANOS_AULA, UNIDADE_ID_PLANOS_AULA,
+        CRIADO_POR_ID, CRIADO_POR_NOME, DATA_CRIACAO_PLANOS_AULA
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         planName,
+        planSubject,
         turmaCode || null,
         planCareer,
         planYear,
+        cleanEffectiveDate,
         planType,
         planLessonCount,
         JSON.stringify(lessonsList),
         departmentId || null,
-        unitId || null
+        unitId || null,
+        auth.user.id,
+        auth.user.name
       ]
     );
 
     await insertAuditLog('Cursos', 'Criar', `Cadastrado plano de aula: ${planName} (${planSubject} - ${planCareer} - ${planType})`, actor, req.ip);
-    return res.json({ id, name: planName, subject: planSubject, turmaCode, career: planCareer, year: planYear, type: planType, lessonCount: planLessonCount, lessonsData: lessonsList, departmentId, unitId, createdAt: new Date().toISOString() });
+    return res.json({
+      id,
+      name: planName,
+      subject: planSubject,
+      effectiveDate: cleanEffectiveDate || undefined,
+      turmaCode,
+      career: planCareer,
+      year: planYear,
+      type: planType,
+      lessonCount: planLessonCount,
+      lessonsData: lessonsList,
+      departmentId,
+      unitId,
+      createdById: auth.user.id,
+      createdByName: auth.user.name,
+      createdAt: new Date().toISOString()
+    });
   } catch (err: any) {
     console.error('Erro em POST /lesson-plans:', err);
     return res.status(500).json({ error: err.message });
@@ -4676,21 +5090,65 @@ apiRouter.post('/lesson-plans', async (req: Request, res: Response) => {
 apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, subject, turmaCode, career, year, type, lessonCount, lessonsData, departmentId, unitId, actor } = req.body;
+    const { name, subject, effectiveDate, turmaCode, career, year, type, lessonsData, departmentId, unitId, actor } = req.body || {};
     const pool = getPool();
-    const planName = name || 'Plano de Aula';
-    const planSubject = subject || 'MEAF';
-    const planCareer = career || 'Delegado';
-    const planYear = Number(year) || new Date().getFullYear();
-    const planType = type || 'curso de formação';
-    const lessonsList: any[] = Array.isArray(lessonsData) ? lessonsData : [];
-    const planLessonCount = Number(lessonCount) || (lessonsList.length > 0 ? lessonsList.length : 1);
+    await ensureLessonPlansSchema(pool);
+
+    const auth = await resolveLessonPlanActor(pool, actor?.id || req.body?.actorId);
+    if (!auth.allowed || !auth.user) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para editar plano de aula.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT ID_PLANOS_AULA as id, MATERIA_PLANOS_AULA as subject FROM PLANOS_AULA WHERE ID_PLANOS_AULA = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Plano de aula não encontrado.' });
+    }
+    const existingSubject = String(existingRows[0].subject || 'MEAF').toUpperCase().trim();
+
+    const reqSubject = String(subject || existingSubject).toUpperCase().trim();
+    let planSubject: string;
+    if (!auth.user.isGeral && auth.user.linkedSubject) {
+      if (existingSubject !== auth.user.linkedSubject || (reqSubject && reqSubject !== auth.user.linkedSubject)) {
+        return res.status(403).json({
+          error: `Você só pode editar planos de aula da sua matéria vinculada (${auth.user.linkedSubject}).`
+        });
+      }
+      planSubject = auth.user.linkedSubject;
+    } else {
+      planSubject = ALLOWED_LESSON_SUBJECTS.has(reqSubject) ? reqSubject : existingSubject;
+    }
+
+    const cleanEffectiveDate = effectiveDate ? String(effectiveDate).trim() : null;
+    if (cleanEffectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEffectiveDate)) {
+      return res.status(400).json({ error: 'Data vigente inválida. Utilize o formato AAAA-MM-DD.' });
+    }
+
+    const planCareer = String(career || '').trim().slice(0, 64) || 'Delegado de Polícia';
+    const planYear = cleanEffectiveDate
+      ? Number(cleanEffectiveDate.slice(0, 4))
+      : (Number(year) || new Date().getFullYear());
+    const planType = String(type || 'curso de formação').trim().slice(0, 64);
+
+    const validation = validateAndSanitizeLessonItems(lessonsData);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error });
+    }
+    const lessonsList = validation.items;
+    const planLessonCount = lessonsList.length;
+    const planName =
+      String(name || '').trim().slice(0, 255) ||
+      `Plano de Aula ${planSubject} — ${planCareer} (${cleanEffectiveDate ? cleanEffectiveDate.split('-').reverse().join('/') : planYear})`;
 
     await pool.query(
       `UPDATE PLANOS_AULA SET
          NOME_PLANOS_AULA = ?,
+         MATERIA_PLANOS_AULA = ?,
          CARREIRA_PLANOS_AULA = ?,
          ANO_PLANOS_AULA = ?,
+         DATA_VIGENTE_PLANOS_AULA = ?,
          TIPO_PLANOS_AULA = ?,
          CODIGO_TURMA_PLANOS_AULA = ?,
          QUANTIDADE_AULAS_PLANOS_AULA = ?,
@@ -4700,8 +5158,10 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
        WHERE ID_PLANOS_AULA = ?`,
       [
         planName,
+        planSubject,
         planCareer,
         planYear,
+        cleanEffectiveDate,
         planType,
         turmaCode || null,
         planLessonCount,
@@ -4712,7 +5172,7 @@ apiRouter.put('/lesson-plans/:id', async (req: Request, res: Response) => {
       ]
     );
 
-    await insertAuditLog('Cursos', 'Editar', `Atualizado plano de aula: ${planName}`, actor, req.ip);
+    await insertAuditLog('Cursos', 'Editar', `Atualizado plano de aula: ${planName} (${planSubject})`, actor, req.ip);
     return res.json({ success: true });
   } catch (err: any) {
     console.error('Erro em PUT /lesson-plans:', err);
@@ -4724,10 +5184,31 @@ apiRouter.delete('/lesson-plans/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const actor = req.body?.actor;
+    const actorId = actor?.id || req.body?.actorId || req.query?.actorId;
     const pool = getPool();
+    await ensureLessonPlansSchema(pool);
+
+    const auth = await resolveLessonPlanActor(pool, actorId);
+    if (!auth.allowed || !auth.user) {
+      return res.status(403).json({ error: auth.error || 'Sem permissão para excluir plano de aula.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT MATERIA_PLANOS_AULA as subject, NOME_PLANOS_AULA as name FROM PLANOS_AULA WHERE ID_PLANOS_AULA = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Plano de aula não encontrado.' });
+    }
+    const existingSubject = String(existingRows[0].subject || 'MEAF').toUpperCase().trim();
+    if (!auth.user.isGeral && auth.user.linkedSubject && existingSubject !== auth.user.linkedSubject) {
+      return res.status(403).json({
+        error: `Você só pode excluir planos de aula da sua matéria vinculada (${auth.user.linkedSubject}).`
+      });
+    }
 
     await pool.query('DELETE FROM PLANOS_AULA WHERE ID_PLANOS_AULA = ?', [id]);
-    await insertAuditLog('Cursos', 'Excluir', `Excluído plano de aula ID ${id}`, actor, req.ip);
+    await insertAuditLog('Cursos', 'Excluir', `Excluído plano de aula "${existingRows[0].name}" (${existingSubject})`, actor, req.ip);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });

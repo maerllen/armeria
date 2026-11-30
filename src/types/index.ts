@@ -456,8 +456,27 @@ export interface AuditLog {
 export type AcademyCourseType = 'Formação' | 'Ensino Continuado';
 export type AcademyCareer = 'Delegado' | 'Médico Legista' | 'Perito' | 'Investigador' | 'Escrivão';
 
+export type LessonEnvironment = 'SALA_DE_AULA' | 'ESTANDE';
+export type LessonRangeActivityType = 'MANEJO' | 'TIRO';
+
+export interface CftpLessonWeapon {
+  id: string;
+  tipoArma: string;
+  calibre: string;
+  modelo: string;
+  criadoPorId?: string | null;
+  criadoPorNome?: string | null;
+  createdAt?: string;
+}
+
 export interface LessonPlanItem {
   lessonNumber: number;
+  title?: string;
+  environment?: LessonEnvironment;
+  rangeActivityType?: LessonRangeActivityType | null;
+  weaponCatalogId?: string;
+  weaponType?: string;
+  weaponModel?: string;
   weaponUsed?: string;
   content?: string;
   description?: string;
@@ -471,14 +490,17 @@ export interface LessonPlan {
   id: string;
   name: string;
   subject?: 'MEAF' | 'TAP' | 'DP' | string;
+  effectiveDate?: string; // YYYY-MM-DD (Data Vigente)
   turmaCode?: string;
-  career: AcademyCareer;
+  career: AcademyCareer | string;
   year: number;
   type: 'curso de formação' | 'curso ensino continuado';
   lessonCount: number;
   lessonsData: LessonPlanItem[];
   departmentId?: string;
   unitId?: string;
+  createdById?: string;
+  createdByName?: string;
   createdAt: string;
 }
 

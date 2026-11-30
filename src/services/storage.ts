@@ -16,6 +16,7 @@ import {
   CourseClass,
   CourseMovement,
   LessonPlan,
+  CftpLessonWeapon,
   AvailableWeaponType,
   AlunoTurma,
   AlunoAula,
@@ -2484,7 +2485,10 @@ class StorageService {
 
   public async deleteLessonPlan(id: string): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await fetch(`/api/lesson-plans/${id}`, {
+      const qs = this.state.currentUser?.id
+        ? `?actorId=${encodeURIComponent(this.state.currentUser.id)}`
+        : '';
+      const res = await fetch(`/api/lesson-plans/${encodeURIComponent(id)}${qs}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actor: this.state.currentUser })
@@ -2492,6 +2496,55 @@ class StorageService {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error };
       await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  // --- CATÁLOGO DE ARMAS PARA PLANO DE AULA CFTP ---
+  public async getCftpLessonWeapons(): Promise<CftpLessonWeapon[]> {
+    try {
+      const res = await fetch('/api/cftp-planos-aula/armas');
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async createCftpLessonWeapon(payload: {
+    tipoArma: string;
+    calibre: string;
+    modelo: string;
+  }): Promise<{ success: boolean; weapon?: CftpLessonWeapon; error?: string }> {
+    try {
+      const res = await fetch('/api/cftp-planos-aula/armas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao cadastrar arma.' };
+      return { success: true, weapon: data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteCftpLessonWeapon(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const qs = this.state.currentUser?.id
+        ? `?actorId=${encodeURIComponent(this.state.currentUser.id)}`
+        : '';
+      const res = await fetch(`/api/cftp-planos-aula/armas/${encodeURIComponent(id)}${qs}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir arma.' };
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
