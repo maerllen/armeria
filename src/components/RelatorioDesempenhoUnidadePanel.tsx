@@ -95,6 +95,33 @@ function getTodayIsoBr(): string {
   }
 }
 
+function getGroupMonthYear(group: Pick<DesempenhoGrupo, 'dataPrevista' | 'encerradoEm' | 'createdAt'>): string {
+  const candidates = [group.dataPrevista, group.encerradoEm, group.createdAt];
+  for (const raw of candidates) {
+    const val = String(raw || '').trim();
+    if (!val) continue;
+    const isoMatch = val.match(/^(\d{4})-(\d{2})/);
+    if (isoMatch) {
+      return `${isoMatch[2]}/${isoMatch[1]}`;
+    }
+    const brMatch = val.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (brMatch) {
+      return `${brMatch[2]}/${brMatch[3]}`;
+    }
+    const mmYyyyMatch = val.match(/^(\d{2})\/(\d{4})$/);
+    if (mmYyyyMatch) {
+      return `${mmYyyyMatch[1]}/${mmYyyyMatch[2]}`;
+    }
+  }
+  return 'Sem data';
+}
+
+function monthYearSortValue(mmYyyy: string): number {
+  const m = mmYyyy.match(/^(\d{2})\/(\d{4})$/);
+  if (!m) return -1;
+  return Number(m[2]) * 100 + Number(m[1]);
+}
+
 function maskTimeMMSS(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '').replace(/^0+/, '');
   if (!digits) return '';
@@ -216,7 +243,10 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   const [selectedUserId, setSelectedUserId] = useState<string>(currentUser.id);
 
   // Atividades & Grupos
+  const [activityCatFilter, setActivityCatFilter] = useState<CategoriaDesempenho | null>(null);
   const [groupStatusTab, setGroupStatusTab] = useState<'ABERTO' | 'ENCERRADO'>('ABERTO');
+  const [groupCatFilter, setGroupCatFilter] = useState<CategoriaDesempenho | null>(null);
+  const [archivedMonthFilter, setArchivedMonthFilter] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [draftCells, setDraftCells] = useState<Record<string, DraftResultCell>>({});
   const [participantAbsence, setParticipantAbsence] = useState<Record<string, ParticipantAbsenceDraft>>({});
@@ -227,7 +257,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   const [confirmDeleteActivityId, setConfirmDeleteActivityId] = useState<string | null>(null);
 
   // Marcadores tab
-  const [markerCatFilter, setMarkerCatFilter] = useState<'TODOS' | CategoriaDesempenho>('TODOS');
+  const [markerCatFilter, setMarkerCatFilter] = useState<CategoriaDesempenho | null>(null);
   const [markerSearch, setMarkerSearch] = useState('');
   const [confirmDeleteMarkerId, setConfirmDeleteMarkerId] = useState<string | null>(null);
 
@@ -908,10 +938,14 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     }
     const wasEditing = Boolean(editingGroupId);
     const targetId = editingGroupId || res.id || null;
+    const selectedActCat = atividades.find(a => a.id === gAtividadeId)?.categoria || null;
     setEditingGroupId(null);
     setGroupModalOpen(false);
     setSubTab('ATIVIDADES_GRUPOS');
-    if (!wasEditing) setGroupStatusTab('ABERTO');
+    if (!wasEditing) {
+      setGroupStatusTab('ABERTO');
+      if (selectedActCat) setGroupCatFilter(selectedActCat);
+    }
     await loadAll();
     if (targetId) setActiveGroupId(targetId);
     notify(
@@ -923,6 +957,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   };
 
   const handleReopenGroup = async (grupoId: string) => {
+    const targetGroup = grupos.find(g => g.id === grupoId) || null;
     const res = await storage.reabrirDesempenhoGrupo(grupoId);
     setConfirmReopenGroupId(null);
     if (!res.success) {
@@ -930,6 +965,8 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
       return;
     }
     setGroupStatusTab('ABERTO');
+    if (targetGroup) setGroupCatFilter(targetGroup.categoria);
+    setArchivedMonthFilter(null);
     await loadAll();
     setActiveGroupId(grupoId);
     notify('success', 'Grupo reaberto com sucesso! Você já pode editar os lançamentos e salvar novamente.');
@@ -1060,6 +1097,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
   };
 
   const handleCloseGroup = async (grupoId: string) => {
+    const targetGroup = grupos.find(g => g.id === grupoId) || null;
     const res = await storage.encerrarDesempenhoGrupo(grupoId);
     setConfirmCloseGroupId(null);
     if (!res.success) {
@@ -1068,6 +1106,12 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     }
     notify('success', 'Grupo encerrado e arquivado! Todos os índices permanecem salvos no gráfico e na curva de evolução de cada policial.');
     setGroupStatusTab('ENCERRADO');
+    if (targetGroup) {
+      setGroupCatFilter(targetGroup.categoria);
+      setArchivedMonthFilter(getGroupMonthYear(targetGroup));
+    } else {
+      setArchivedMonthFilter(null);
+    }
     await loadAll();
   };
 
@@ -1599,15 +1643,43 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     await loadAll();
   };
 
-  const filteredGrupos = useMemo(
-    () => grupos.filter(g => g.status === groupStatusTab),
-    [grupos, groupStatusTab]
-  );
+  const filteredAtividades = useMemo(() => {
+    if (!activityCatFilter) return [];
+    return atividades.filter(a => a.categoria === activityCatFilter);
+  }, [atividades, activityCatFilter]);
+
+  const archivedMonthOptions = useMemo(() => {
+    if (groupStatusTab !== 'ENCERRADO' || !groupCatFilter) return [];
+    const counts = new Map<string, number>();
+    for (const g of grupos) {
+      if (g.status !== 'ENCERRADO' || g.categoria !== groupCatFilter) continue;
+      const key = getGroupMonthYear(g);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([monthYear, count]) => ({ monthYear, count }))
+      .sort((a, b) => monthYearSortValue(b.monthYear) - monthYearSortValue(a.monthYear));
+  }, [grupos, groupStatusTab, groupCatFilter]);
+
+  const filteredGrupos = useMemo(() => {
+    if (!groupCatFilter) return [];
+    if (groupStatusTab === 'ENCERRADO') {
+      if (!archivedMonthFilter) return [];
+      return grupos.filter(
+        g =>
+          g.status === 'ENCERRADO' &&
+          g.categoria === groupCatFilter &&
+          getGroupMonthYear(g) === archivedMonthFilter
+      );
+    }
+    return grupos.filter(g => g.status === 'ABERTO' && g.categoria === groupCatFilter);
+  }, [grupos, groupStatusTab, groupCatFilter, archivedMonthFilter]);
 
   const filteredMarcadores = useMemo(() => {
+    if (!markerCatFilter) return [];
     const q = markerSearch.trim().toLowerCase();
     return marcadores.filter(m => {
-      if (markerCatFilter !== 'TODOS' && m.categoria !== markerCatFilter) return false;
+      if (m.categoria !== markerCatFilter) return false;
       if (q && !m.nome.toLowerCase().includes(q) && !(m.descricao || '').toLowerCase().includes(q)) {
         return false;
       }
@@ -1870,30 +1942,68 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
         <div className="space-y-5">
           {/* Atividades Cadastradas */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center space-x-2">
-                <Target className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
-                  Atividades Criadas ({atividades.length})
-                </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center space-x-2">
+                  <Target className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Atividades Criadas ({atividades.length})
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivityCatFilter(prev => (prev === 'FISICO' ? null : 'FISICO'))
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                      activityCatFilter === 'FISICO'
+                        ? 'bg-sky-500 text-slate-950 shadow'
+                        : 'bg-slate-950 border border-slate-800 text-sky-300 hover:border-sky-500/50'
+                    }`}
+                  >
+                    <Dumbbell className="w-3.5 h-3.5" />
+                    <span>Físico ({atividades.filter(a => a.categoria === 'FISICO').length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivityCatFilter(prev => (prev === 'TATICO' ? null : 'TATICO'))
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                      activityCatFilter === 'TATICO'
+                        ? 'bg-rose-500 text-white shadow'
+                        : 'bg-slate-950 border border-slate-800 text-rose-300 hover:border-rose-500/50'
+                    }`}
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    <span>Tático ({atividades.filter(a => a.categoria === 'TATICO').length})</span>
+                  </button>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => openCreateActivityModal('FISICO')}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center space-x-1.5"
+                onClick={() => openCreateActivityModal(activityCatFilter || 'FISICO')}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center space-x-1.5 self-start sm:self-auto"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Criar Atividade</span>
               </button>
             </div>
 
-            {atividades.length === 0 ? (
+            {!activityCatFilter ? (
+              <div className="text-xs text-slate-400 bg-slate-950/60 border border-dashed border-slate-800 rounded-xl p-6 text-center">
+                Selecione <strong className="text-sky-300">Físico</strong> ou{' '}
+                <strong className="text-rose-300">Tático</strong> acima para exibir as atividades cadastradas.
+              </div>
+            ) : filteredAtividades.length === 0 ? (
               <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center">
-                Nenhuma atividade criada ainda. Clique em <strong>Nova Atividade</strong> e selecione os marcadores desejados.
+                Nenhuma atividade {activityCatFilter === 'FISICO' ? 'física' : 'tática'} criada ainda. Clique em{' '}
+                <strong>Criar Atividade</strong> e selecione os marcadores desejados.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {atividades.map(a => (
+                {filteredAtividades.map(a => (
                   <div
                     key={a.id}
                     className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3"
@@ -1996,9 +2106,10 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupStatusTab('ABERTO');
+                    setArchivedMonthFilter(null);
                     setActiveGroupId(null);
                   }}
-                  className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition ${
+                  className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
                     groupStatusTab === 'ABERTO'
                       ? 'bg-amber-500 text-slate-950'
                       : 'text-slate-400 hover:text-slate-200'
@@ -2010,9 +2121,10 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                   type="button"
                   onClick={() => {
                     setGroupStatusTab('ENCERRADO');
+                    setArchivedMonthFilter(null);
                     setActiveGroupId(null);
                   }}
-                  className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition flex items-center justify-center space-x-1 ${
+                  className={`flex-1 py-2 rounded-lg text-xs font-extrabold transition flex items-center justify-center space-x-1 cursor-pointer ${
                     groupStatusTab === 'ENCERRADO'
                       ? 'bg-emerald-500 text-slate-950'
                       : 'text-slate-400 hover:text-slate-200'
@@ -2023,12 +2135,107 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                 </button>
               </div>
 
+              {/* Separação obrigatória por Atividade Física e Atividade Tática (sem opção Todos) */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupCatFilter(prev => (prev === 'FISICO' ? null : 'FISICO'));
+                    setArchivedMonthFilter(null);
+                    setActiveGroupId(null);
+                  }}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                    groupCatFilter === 'FISICO'
+                      ? 'bg-sky-500 text-slate-950 shadow'
+                      : 'bg-slate-950 border border-slate-800 text-sky-300 hover:border-sky-500/50'
+                  }`}
+                >
+                  <Dumbbell className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Físico ({grupos.filter(g => g.status === groupStatusTab && g.categoria === 'FISICO').length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupCatFilter(prev => (prev === 'TATICO' ? null : 'TATICO'));
+                    setArchivedMonthFilter(null);
+                    setActiveGroupId(null);
+                  }}
+                  className={`py-2 px-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center space-x-1.5 transition cursor-pointer ${
+                    groupCatFilter === 'TATICO'
+                      ? 'bg-rose-500 text-white shadow'
+                      : 'bg-slate-950 border border-slate-800 text-rose-300 hover:border-rose-500/50'
+                  }`}
+                >
+                  <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Tático ({grupos.filter(g => g.status === groupStatusTab && g.categoria === 'TATICO').length})
+                  </span>
+                </button>
+              </div>
+
+              {/* Filtro por Mês/Ano (MM/AAAA) exclusivo para Grupos Arquivados — inicia oculto */}
+              {groupStatusTab === 'ENCERRADO' && groupCatFilter && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center space-x-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Filtrar Arquivados por Mês/Ano</span>
+                  </div>
+                  {archivedMonthOptions.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">
+                      Nenhum grupo {groupCatFilter === 'FISICO' ? 'físico' : 'tático'} arquivado ainda.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {archivedMonthOptions.map(opt => {
+                        const selected = archivedMonthFilter === opt.monthYear;
+                        return (
+                          <button
+                            key={opt.monthYear}
+                            type="button"
+                            onClick={() => {
+                              setArchivedMonthFilter(prev =>
+                                prev === opt.monthYear ? null : opt.monthYear
+                              );
+                              setActiveGroupId(null);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                              selected
+                                ? 'bg-emerald-500 text-slate-950 shadow'
+                                : 'bg-slate-900 border border-slate-700 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300'
+                            }`}
+                          >
+                            {opt.monthYear}{' '}
+                            <span className={selected ? 'opacity-80' : 'text-slate-400'}>
+                              ({opt.count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
-                {filteredGrupos.length === 0 ? (
+                {!groupCatFilter ? (
+                  <div className="text-center py-8 px-3 text-xs text-slate-400 bg-slate-950/50 border border-dashed border-slate-800 rounded-xl">
+                    Selecione <strong className="text-sky-300">Físico</strong> ou{' '}
+                    <strong className="text-rose-300">Tático</strong> acima para visualizar os grupos{' '}
+                    {groupStatusTab === 'ABERTO' ? 'em aberto' : 'arquivados'}.
+                  </div>
+                ) : groupStatusTab === 'ENCERRADO' && !archivedMonthFilter ? (
+                  <div className="text-center py-8 px-3 text-xs text-slate-400 bg-slate-950/50 border border-dashed border-slate-800 rounded-xl">
+                    {archivedMonthOptions.length === 0
+                      ? `Nenhum grupo ${groupCatFilter === 'FISICO' ? 'físico' : 'tático'} encerrado/arquivado ainda.`
+                      : 'Todos os grupos arquivados começam ocultos. Selecione um filtro de Mês/Ano acima (ex.: 07/2026) para exibi-los.'}
+                  </div>
+                ) : filteredGrupos.length === 0 ? (
                   <div className="text-center py-8 text-xs text-slate-500">
                     {groupStatusTab === 'ABERTO'
-                      ? 'Nenhum grupo em aberto. Selecione uma atividade acima para criar um grupo.'
-                      : 'Nenhum grupo encerrado/arquivado ainda.'}
+                      ? `Nenhum grupo ${groupCatFilter === 'FISICO' ? 'físico' : 'tático'} em aberto. Selecione uma atividade acima para criar um grupo.`
+                      : 'Nenhum grupo arquivado encontrado para este período.'}
                   </div>
                 ) : (
                   filteredGrupos.map(g => {
@@ -3098,32 +3305,44 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              {(['TODOS', 'FISICO', 'TATICO'] as const).map(cat => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setMarkerCatFilter(cat)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    markerCatFilter === cat
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-950 border border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  {cat === 'TODOS' ? 'Todos' : cat === 'FISICO' ? 'Físicos' : 'Táticos'}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => setMarkerCatFilter(prev => (prev === 'FISICO' ? null : 'FISICO'))}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                  markerCatFilter === 'FISICO'
+                    ? 'bg-sky-500 text-slate-950 shadow'
+                    : 'bg-slate-950 border border-slate-800 text-sky-300 hover:border-sky-500/50'
+                }`}
+              >
+                <Dumbbell className="w-3.5 h-3.5" />
+                <span>Físicos ({marcadores.filter(m => m.categoria === 'FISICO').length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarkerCatFilter(prev => (prev === 'TATICO' ? null : 'TATICO'))}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition cursor-pointer ${
+                  markerCatFilter === 'TATICO'
+                    ? 'bg-rose-500 text-white shadow'
+                    : 'bg-slate-950 border border-slate-800 text-rose-300 hover:border-rose-500/50'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>Táticos ({marcadores.filter(m => m.categoria === 'TATICO').length})</span>
+              </button>
             </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={markerSearch}
-                onChange={e => setMarkerSearch(e.target.value)}
-                placeholder="Buscar marcador..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
-              />
-            </div>
+            {markerCatFilter && (
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={markerSearch}
+                  onChange={e => setMarkerSearch(e.target.value)}
+                  placeholder="Buscar marcador..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            )}
           </div>
 
           {!canManageMarkers && (
@@ -3132,9 +3351,14 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
             </div>
           )}
 
-          {filteredMarcadores.length === 0 ? (
+          {!markerCatFilter ? (
+            <div className="text-center py-10 px-4 text-xs text-slate-400 bg-slate-950/60 border border-dashed border-slate-800 rounded-xl">
+              Selecione <strong className="text-sky-300">Físicos</strong> ou{' '}
+              <strong className="text-rose-300">Táticos</strong> acima para exibir os marcadores cadastrados.
+            </div>
+          ) : filteredMarcadores.length === 0 ? (
             <div className="text-center py-10 text-xs text-slate-500">
-              Nenhum marcador cadastrado para este filtro.
+              Nenhum marcador {markerCatFilter === 'FISICO' ? 'físico' : 'tático'} encontrado para este filtro.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
