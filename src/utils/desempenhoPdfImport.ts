@@ -75,7 +75,7 @@ interface SubColumnDef {
 }
 
 interface TableColumnDef {
-  role: 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | 'TEST';
+  role: 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | 'TEST' | 'IGNORE';
   family?: TestFamily;
   rawHeader: string;
   normHeader: string;
@@ -157,7 +157,7 @@ export function detectTestFamily(rawText: string): TestFamily | null {
   return family;
 }
 
-function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | null {
+function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 'MASP' | 'IGNORE' | null {
   const clean = norm.replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
   if (clean === 'N' || clean === 'NO' || clean === 'NUM' || clean === 'ORD' || clean === 'ITEM') {
     return 'N';
@@ -170,6 +170,15 @@ function isNonTestIdentityHeader(norm: string): 'N' | 'POLICIAL' | 'CARREIRA' | 
   }
   if (clean === 'MASP' || clean === 'MATRICULA') {
     return 'MASP';
+  }
+  if (
+    clean.includes('PONTUACAO TOTAL') ||
+    clean.includes('PONTUAC') ||
+    clean === 'TOTAL' ||
+    clean.includes('CLASSIFICACAO') ||
+    clean.includes('SETOR')
+  ) {
+    return 'IGNORE';
   }
   return null;
 }
@@ -535,7 +544,13 @@ function buildTableLayoutFromHeader(
   const policialCol = cols.find(c => c.role === 'POLICIAL');
   if (!policialCol) return null;
   const maspCol = cols.find(c => c.role === 'MASP') || null;
-  const testCols = cols.filter(c => c.role === 'TEST');
+  const testCols = cols.filter(
+    c =>
+      c.role === 'TEST' &&
+      !c.normHeader.includes('PONTUACAO') &&
+      !c.normHeader.includes('TOTAL') &&
+      !c.normHeader.includes('CLASSIFICACAO')
+  );
 
   // Refine main column boundaries using sub-header clusters + whitespace gutters!
   if (firstSubBand) {
@@ -877,96 +892,6 @@ function extractValueForColumn(
   flutuacao5m?: ResultadoAptoInapto | null;
   rawExtracted: string;
 } | null {
-  if (col.family === 'BARRA_FIXA' || col.family === 'ABDOMINAL' || col.family === 'FLEXAO_BRACO') {
-    console.log(`[PDF Extract] family: ${col.family}, rawHeader: "${col.rawHeader}", dataTop: ${dataTop}, dataBottom: ${dataBottom}`);
-    const subRep = col.subColumns[0];
-    const boxXStart = subRep ? subRep.xStart : col.xStart;
-    const boxXEnd = subRep ? subRep.xEnd : (col.xStart + col.xEnd) / 2;
-
-    const linesAll = reconstructLinesFromItems(
-      getItemsInBox(items, boxXStart, boxXEnd, dataTop, dataBottom)
-    );
-    for (const line of linesAll) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        if (inner.includes('"') || inner.includes("'")) {
-          const secs = parseQuotedTimeToSeconds(inner);
-          if (secs !== null) {
-            const mmss = formatSecondsToMMSS(secs);
-            return { tempoInput: mmss, rawExtracted: mmss };
-          }
-        }
-        const num = parseNumericToken(inner, false);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-
-    // Fallback: search entire test column if subColumns[0] yielded nothing
-    const linesFallback = reconstructLinesFromItems(
-      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
-    );
-    for (const line of linesFallback) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        const num = parseNumericToken(inner, false);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-
-    return null;
-  }
-
-  if (col.family === 'COOPER') {
-    const linesAll = reconstructLinesFromItems(
-      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
-    );
-    for (const line of linesAll) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        const num = parseNumericToken(inner, true);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-    return null;
-  }
-
-  if (col.family === 'CORRIDA') {
-    const subTempo = col.subColumns[0] || { xStart: col.xStart, xEnd: (col.xStart + col.xEnd) / 2 };
-    const linesSub = reconstructLinesFromItems(
-      getItemsInBox(items, subTempo.xStart, subTempo.xEnd, dataTop, dataBottom)
-    );
-    const linesCol = reconstructLinesFromItems(
-      getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
-    );
-    const allLines = [...linesSub, ...linesCol];
-
-    for (const line of allLines) {
-      for (const inner of extractParenthesizedContents(line)) {
-        if (/^x$/i.test(inner)) continue;
-        if (/ponto|pt|pts/i.test(inner)) continue;
-        const secs = parseQuotedTimeToSeconds(inner);
-        if (secs !== null) {
-          const mmss = formatSecondsToMMSS(secs);
-          return { tempoInput: mmss, rawExtracted: mmss };
-        }
-        const num = parseNumericToken(inner, false);
-        if (num !== null) {
-          return { valorMarca: num, rawExtracted: num };
-        }
-      }
-    }
-    return null;
-  }
-
   if (col.family === 'NATACAO') {
     const sub50 = pickSubColumn(
       col,
@@ -1003,30 +928,38 @@ function extractValueForColumn(
     };
   }
 
-  // Generic test column matching a marker name in the group
+  // Unified extraction for all other test families (Barra Fixa, Abdominal, Flexão, Cooper, Corrida 5km):
+  // Search participant's row band [dataTop, dataBottom] across test column [col.xStart, col.xEnd]
   const linesAll = reconstructLinesFromItems(
     getItemsInBox(items, col.xStart, col.xEnd, dataTop, dataBottom)
   );
-  const aptoRes = extractAptoInaptoFromLines(linesAll);
-  if (aptoRes) {
-    return { resultadoApto: aptoRes, rawExtracted: aptoRes === 'APTO' ? 'Apto' : 'Inapto' };
-  }
+
+  console.log(`[PDF Extract Unified] family: ${col.family}, header: "${col.rawHeader}" -> lines:`, linesAll);
+
   for (const line of linesAll) {
     for (const inner of extractParenthesizedContents(line)) {
+      console.log(`[PDF Match & Parse] family: ${col.family}, inner: "${inner}"`);
       if (/^x$/i.test(inner)) continue;
-      if (inner.includes('"') || inner.includes("'")) {
+      if (/ponto|pt|pts/i.test(inner)) continue;
+
+      // Check if time
+      if (inner.includes('"') || inner.includes("'") || inner.includes(':')) {
         const secs = parseQuotedTimeToSeconds(inner);
         if (secs !== null) {
           const mmss = formatSecondsToMMSS(secs);
           return { tempoInput: mmss, rawExtracted: mmss };
         }
       }
-      const num = parseNumericToken(inner, true);
+
+      // Check if numeric (repetitions or distance)
+      const allowThousands = col.family === 'COOPER' || col.family === 'CORRIDA';
+      const num = parseNumericToken(inner, allowThousands);
       if (num !== null) {
         return { valorMarca: num, rawExtracted: num };
       }
     }
   }
+
   return null;
 }
 
@@ -1250,6 +1183,10 @@ export function parseTafPdfPages(
               if (!extracted.flutuacao5m) continue;
               finalApto = extracted.flutuacao5m;
               finalRaw = finalApto === 'APTO' ? 'Apto' : 'Inapto';
+            }
+
+            if (matchedUser.usuarioNome.toUpperCase().includes('EBER ALEXANDRE')) {
+              console.log(`[PDF Integrity Check - Eber Alexandre de Oliveira] Marker: "${mm.marker.nome}", Extracted:`, extracted);
             }
 
             const mapKey = `${matchedUser.usuarioId}__${mm.marker.id}`;

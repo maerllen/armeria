@@ -31,7 +31,7 @@ import {
   normalizeModoAvaliacao,
   normalizeTempoAprovacaoModo
 } from '../utils/desempenhoScoring';
-import { extractTafPdfFromBuffer, detectTestFamily, PdfImportSummary } from '../utils/desempenhoPdfImport';
+import { extractTafPdfFromBuffer, detectTestFamily, parseQuotedTimeToSeconds, formatSecondsToMMSS, PdfImportSummary } from '../utils/desempenhoPdfImport';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { TopLayerAlert } from './TopLayerAlert';
 import {
@@ -296,6 +296,45 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     unmatchedGroupUsersCount: number;
     recognizedColumns: string[];
   } | null>(null);
+  const [pendingPdfPreview, setPendingPdfPreview] = useState<{
+    summary: PdfImportSummary;
+    fileName: string;
+  } | null>(null);
+
+  const [diagnosticModalOpen, setDiagnosticModalOpen] = useState(false);
+  const [diagnosticData, setDiagnosticData] = useState<any[]>([]);
+
+  const runExtractionDiagnostic = () => {
+    const sampleTests = [
+      { rawHeader: 'TESTE BARRA FIXA', sampleRowText: '6 (6)' },
+      { rawHeader: 'TESTE ABDOMINAL', sampleRowText: '42 (42)' },
+      { rawHeader: 'TESTE FLEXÃO DE BRAÇO', sampleRowText: '35 (35)' },
+      { rawHeader: 'TESTE DE COOPER', sampleRowText: '2400 (2400)' },
+      { rawHeader: 'NATAÇÃO 50 METROS / FLUTUAÇÃO', sampleRowText: 'Apto (x)' },
+      { rawHeader: 'CORRIDA 5 KM', sampleRowText: '24\'15" (24\'15")' }
+    ];
+
+    const results = sampleTests.map(test => {
+      const detectedFamily = detectTestFamily(test.rawHeader);
+      const parenthesized = test.sampleRowText.match(/\(([^()]*)\)/g) || [];
+      const innerValues = parenthesized.map(p => p.replace(/[()]/g, '').trim());
+      const numericVal = innerValues.find(i => /^\d+$/.test(i));
+      const timeSec = innerValues.map(i => parseQuotedTimeToSeconds(i)).find(s => s !== null);
+
+      return {
+        rawHeader: test.rawHeader,
+        detectedFamily,
+        sampleRowText: test.sampleRowText,
+        parenthesizedMatches: innerValues,
+        capturedNumeric: numericVal || null,
+        capturedTimeSeconds: timeSec !== undefined ? timeSec : null,
+        capturedTimeFormatted: timeSec !== null && timeSec !== undefined ? formatSecondsToMMSS(timeSec) : null
+      };
+    });
+
+    setDiagnosticData(results);
+    setDiagnosticModalOpen(true);
+  };
 
   const notify = (type: 'success' | 'error', message: string) => {
     setAlertState({ type, message });
@@ -1406,7 +1445,6 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
 
   const handleImportGroupPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    // Limpa imediatamente o input para descartar referência ao arquivo após leitura
     e.target.value = '';
     if (!file || !activeGroup || activeGroup.status !== 'ABERTO') return;
 
@@ -1442,173 +1480,7 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
         return;
       }
 
-      const markersById = new Map<string, DesempenhoMarcador>(
-        activeGroup.marcadores.map(m => [m.id, m])
-      );
-      const groupMarkersByFamily = new Map<string, DesempenhoMarcador>();
-      const groupMarkersByName = new Map<string, DesempenhoMarcador>();
-      for (const gm of activeGroup.marcadores) {
-        const fam = detectTestFamily(gm.nome);
-        if (fam && fam !== 'GENERIC') {
-          groupMarkersByFamily.set(fam, gm);
-        }
-        groupMarkersByName.set(String(gm.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim(), gm);
-      }
-      const usersWithImportedData = new Set<string>();
-
-      setDraftCells(prev => {
-        const next = { ...prev };
-
-        for (const entry of summary.entries) {
-          const entryMarker = marcadores.find(m => m.id === entry.marcadorId);
-          const entryFamily = entryMarker ? detectTestFamily(entryMarker.nome) : null;
-          const matchedGroupMarker =
-            markersById.get(entry.marcadorId) ||
-            (entryFamily ? groupMarkersByFamily.get(entryFamily) : null) ||
-            (entryMarker ? groupMarkersByName.get(String(entryMarker.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim()) : null) ||
-            activeGroup.marcadores[0];
-
-          if (!matchedGroupMarker) continue;
-          const m = matchedGroupMarker;
-
-          const key = `${entry.usuarioId}__${m.id}`;
-          const prevCell: DraftResultCell = next[key] || {
-            valorMarca: '',
-            tempoInput: '',
-            notaObtida: '',
-            resultadoApto: '',
-            tirosEfetuados: '',
-            acertosTiros: '',
-            observacoes: ''
-          };
-          const nextCell: DraftResultCell = { ...prevCell };
-
-          const isAptoMarker = isAptoInaptoMarker(m);
-          const hasAutoDist = Boolean(
-            m.usaDistribuicaoNota &&
-              m.fatorDistribuicao &&
-              m.regrasDistribuicao &&
-              m.regrasDistribuicao.length > 0
-          );
-          const isMixedDriver = hasAutoDist && m.fatorDistribuicao === 'MARCA_TEMPO';
-          const isShotRateDriver = hasAutoDist && m.fatorDistribuicao === 'TIROS_TEMPO';
-          const needsTimeInput = Boolean(m.usaTempo || isShotRateDriver || isMixedDriver);
-
-          if (entry.valorMarca !== undefined) {
-            nextCell.valorMarca = entry.valorMarca;
-            if (entry.tempoInput === undefined && isMixedDriver) {
-              nextCell.tempoInput = '';
-            }
-          }
-
-          if (entry.tempoInput !== undefined) {
-            nextCell.tempoInput = entry.tempoInput;
-            if (entry.valorMarca === undefined && isMixedDriver) {
-              nextCell.valorMarca = '';
-            }
-          }
-
-          if (entry.resultadoApto) {
-            nextCell.resultadoApto = entry.resultadoApto;
-            if (isAptoMarker) {
-              if (!hasAutoDist) {
-                nextCell.notaObtida = entry.resultadoApto === 'APTO' ? '1' : '0';
-              } else if (m.regrasDistribuicao && m.regrasDistribuicao.length > 0) {
-                // Para índices Apto/Inapto com distribuição automática, tenta preencher os campos-guia da faixa correspondente
-                const targetMarcaApto = (entry.natacao50m || entry.resultadoApto) === 'APTO';
-                const targetTempoApto = (entry.flutuacao5m || entry.resultadoApto) === 'APTO';
-
-                if (m.fatorDistribuicao === 'MARCA' || isMixedDriver) {
-                  const marcaTier = m.regrasDistribuicao.find(
-                    t =>
-                      (t.tipo === 'MARCA' || (!t.tipo && !isMixedDriver)) &&
-                      isTierApto(t) === targetMarcaApto
-                  );
-                  if (marcaTier && Number.isFinite(Number(marcaTier.valor))) {
-                    nextCell.valorMarca = String(marcaTier.valor);
-                  }
-                }
-                if (m.fatorDistribuicao === 'TEMPO' || isMixedDriver) {
-                  const tempoTier = m.regrasDistribuicao.find(
-                    t =>
-                      (t.tipo === 'TEMPO' || (!t.tipo && !isMixedDriver)) &&
-                      isTierApto(t) === targetTempoApto
-                  );
-                  const sec =
-                    tempoTier?.tempoSegundos != null
-                      ? Number(tempoTier.tempoSegundos)
-                      : tempoTier?.valor != null
-                      ? Number(tempoTier.valor)
-                      : null;
-                  if (sec !== null && Number.isFinite(sec)) {
-                    nextCell.tempoInput = secondsToInputString(sec, false);
-                  }
-                }
-              }
-            }
-          }
-
-          if (hasAutoDist) {
-            const nextValRaw = nextCell.valorMarca.trim().replace(',', '.');
-            const nextValNum =
-              nextValRaw !== '' && Number.isFinite(Number(nextValRaw)) ? Number(nextValRaw) : null;
-            const nextAcertosRaw = (nextCell.acertosTiros || '').trim().replace(',', '.');
-            const nextAcertosNum =
-              nextAcertosRaw !== '' && Number.isFinite(Number(nextAcertosRaw))
-                ? Number(nextAcertosRaw)
-                : null;
-            const nextTimeSec = needsTimeInput
-              ? parseTimeInputToSeconds(nextCell.tempoInput, isShotRateDriver)
-              : null;
-            const nextDist = calculateDistributedScore(
-              m,
-              nextValNum,
-              nextTimeSec,
-              nextAcertosNum
-            );
-            if (nextDist.hasInput && nextDist.nota !== null) {
-              nextCell.notaObtida = String(nextDist.nota);
-              if (isAptoMarker && nextDist.resultadoApto) {
-                nextCell.resultadoApto = nextDist.resultadoApto;
-              }
-            } else if (isAptoMarker && entry.resultadoApto) {
-              nextCell.resultadoApto = entry.resultadoApto;
-              nextCell.notaObtida = entry.resultadoApto === 'APTO' ? '1' : '0';
-            }
-          }
-
-          next[key] = nextCell;
-          usersWithImportedData.add(entry.usuarioId);
-        }
-
-        return next;
-      });
-
-      if (usersWithImportedData.size > 0) {
-        setParticipantAbsence(prev => {
-          const updated = { ...prev };
-          for (const uid of usersWithImportedData) {
-            if (updated[uid]?.ausente) {
-              updated[uid] = { ausente: false, ausenciaInformada: '' };
-            }
-          }
-          return updated;
-        });
-      }
-
-      setPdfImportReport({
-        groupId: activeGroup.id,
-        fileName: file.name,
-        matchedUsersCount: summary.matchedUsersCount,
-        filledCellsCount: summary.entries.length,
-        unmatchedGroupUsersCount: summary.unmatchedGroupUsersCount,
-        recognizedColumns: summary.recognizedColumns
-      });
-
-      notify(
-        'success',
-        `PDF consultado e descartado: ${summary.entries.length} índice(s) preenchido(s) para ${summary.matchedUsersCount} policial(is). Revise os dados e clique em Salvar Resultados.`
-      );
+      setPendingPdfPreview({ summary, fileName: file.name });
     } catch (err: any) {
       notify(
         'error',
@@ -1617,6 +1489,179 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
     } finally {
       setImportingPdf(false);
     }
+  };
+
+  const confirmAndApplyPdfImport = () => {
+    if (!pendingPdfPreview || !activeGroup) return;
+    const { summary, fileName } = pendingPdfPreview;
+
+    const markersById = new Map<string, DesempenhoMarcador>(
+      activeGroup.marcadores.map(m => [m.id, m])
+    );
+    const groupMarkersByFamily = new Map<string, DesempenhoMarcador>();
+    const groupMarkersByName = new Map<string, DesempenhoMarcador>();
+    for (const gm of activeGroup.marcadores) {
+      const fam = detectTestFamily(gm.nome);
+      if (fam && fam !== 'GENERIC') {
+        groupMarkersByFamily.set(fam, gm);
+      }
+      groupMarkersByName.set(String(gm.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim(), gm);
+    }
+    const usersWithImportedData = new Set<string>();
+
+    setDraftCells(prev => {
+      const next = { ...prev };
+
+      for (const entry of summary.entries) {
+        const entryMarker = marcadores.find(m => m.id === entry.marcadorId);
+        const entryFamily = entryMarker ? detectTestFamily(entryMarker.nome) : null;
+        const matchedGroupMarker =
+          markersById.get(entry.marcadorId) ||
+          (entryFamily ? groupMarkersByFamily.get(entryFamily) : null) ||
+          (entryMarker ? groupMarkersByName.get(String(entryMarker.nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim()) : null) ||
+          activeGroup.marcadores[0];
+
+        if (!matchedGroupMarker) continue;
+        const m = matchedGroupMarker;
+
+        const key = `${entry.usuarioId}__${m.id}`;
+        const prevCell: DraftResultCell = next[key] || {
+          valorMarca: '',
+          tempoInput: '',
+          notaObtida: '',
+          resultadoApto: '',
+          tirosEfetuados: '',
+          acertosTiros: '',
+          observacoes: ''
+        };
+        const nextCell: DraftResultCell = { ...prevCell };
+
+        const isAptoMarker = isAptoInaptoMarker(m);
+        const hasAutoDist = Boolean(
+          m.usaDistribuicaoNota &&
+            m.fatorDistribuicao &&
+            m.regrasDistribuicao &&
+            m.regrasDistribuicao.length > 0
+        );
+        const isMixedDriver = hasAutoDist && m.fatorDistribuicao === 'MARCA_TEMPO';
+        const isShotRateDriver = hasAutoDist && m.fatorDistribuicao === 'TIROS_TEMPO';
+        const needsTimeInput = Boolean(m.usaTempo || isShotRateDriver || isMixedDriver);
+
+        if (entry.valorMarca !== undefined) {
+          nextCell.valorMarca = entry.valorMarca;
+          if (entry.tempoInput === undefined && isMixedDriver) {
+            nextCell.tempoInput = '';
+          }
+        }
+
+        if (entry.tempoInput !== undefined) {
+          nextCell.tempoInput = entry.tempoInput;
+          if (entry.valorMarca === undefined && isMixedDriver) {
+            nextCell.valorMarca = '';
+          }
+        }
+
+        if (entry.resultadoApto) {
+          nextCell.resultadoApto = entry.resultadoApto;
+          if (isAptoMarker) {
+            if (!hasAutoDist) {
+              nextCell.notaObtida = entry.resultadoApto === 'APTO' ? '1' : '0';
+            } else if (m.regrasDistribuicao && m.regrasDistribuicao.length > 0) {
+              const targetMarcaApto = (entry.natacao50m || entry.resultadoApto) === 'APTO';
+              const targetTempoApto = (entry.flutuacao5m || entry.resultadoApto) === 'APTO';
+
+              if (m.fatorDistribuicao === 'MARCA' || isMixedDriver) {
+                const marcaTier = m.regrasDistribuicao.find(
+                  t =>
+                    (t.tipo === 'MARCA' || (!t.tipo && !isMixedDriver)) &&
+                    isTierApto(t) === targetMarcaApto
+                );
+                if (marcaTier && Number.isFinite(Number(marcaTier.valor))) {
+                  nextCell.valorMarca = String(marcaTier.valor);
+                }
+              }
+              if (m.fatorDistribuicao === 'TEMPO' || isMixedDriver) {
+                const tempoTier = m.regrasDistribuicao.find(
+                  t =>
+                    (t.tipo === 'TEMPO' || (!t.tipo && !isMixedDriver)) &&
+                    isTierApto(t) === targetTempoApto
+                );
+                const sec =
+                  tempoTier?.tempoSegundos != null
+                    ? Number(tempoTier.tempoSegundos)
+                    : tempoTier?.valor != null
+                    ? Number(tempoTier.valor)
+                    : null;
+                if (sec !== null && Number.isFinite(sec)) {
+                  nextCell.tempoInput = secondsToInputString(sec, false);
+                }
+              }
+            }
+          }
+        }
+
+        if (hasAutoDist) {
+          const nextValRaw = nextCell.valorMarca.trim().replace(',', '.');
+          const nextValNum =
+            nextValRaw !== '' && Number.isFinite(Number(nextValRaw)) ? Number(nextValRaw) : null;
+          const nextAcertosRaw = (nextCell.acertosTiros || '').trim().replace(',', '.');
+          const nextAcertosNum =
+            nextAcertosRaw !== '' && Number.isFinite(Number(nextAcertosRaw))
+              ? Number(nextAcertosRaw)
+              : null;
+          const nextTimeSec = needsTimeInput
+            ? parseTimeInputToSeconds(nextCell.tempoInput, isShotRateDriver)
+            : null;
+          const nextDist = calculateDistributedScore(
+            m,
+            nextValNum,
+            nextTimeSec,
+            nextAcertosNum
+          );
+          if (nextDist.hasInput && nextDist.nota !== null) {
+            nextCell.notaObtida = String(nextDist.nota);
+            if (isAptoMarker && nextDist.resultadoApto) {
+              nextCell.resultadoApto = nextDist.resultadoApto;
+            }
+          } else if (isAptoMarker && entry.resultadoApto) {
+            nextCell.resultadoApto = entry.resultadoApto;
+            nextCell.notaObtida = entry.resultadoApto === 'APTO' ? '1' : '0';
+          }
+        }
+
+        next[key] = nextCell;
+        usersWithImportedData.add(entry.usuarioId);
+      }
+
+      return next;
+    });
+
+    if (usersWithImportedData.size > 0) {
+      setParticipantAbsence(prev => {
+        const updated = { ...prev };
+        for (const uid of usersWithImportedData) {
+          if (updated[uid]?.ausente) {
+            updated[uid] = { ausente: false, ausenciaInformada: '' };
+          }
+        }
+        return updated;
+      });
+    }
+
+    setPdfImportReport({
+      groupId: activeGroup.id,
+      fileName,
+      matchedUsersCount: summary.matchedUsersCount,
+      filledCellsCount: summary.entries.length,
+      unmatchedGroupUsersCount: summary.unmatchedGroupUsersCount,
+      recognizedColumns: summary.recognizedColumns
+    });
+
+    notify(
+      'success',
+      `Importação do PDF aplicada com sucesso: ${summary.entries.length} índice(s) preenchido(s) para ${summary.matchedUsersCount} policial(is).`
+    );
+    setPendingPdfPreview(null);
   };
 
   const filteredGrupos = useMemo(
@@ -2169,6 +2214,15 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
                             >
                               <FileUp className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                               <span>{importingPdf ? 'Lendo PDF...' : 'Importar PDF'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={runExtractionDiagnostic}
+                              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-indigo-950 hover:bg-indigo-900 border border-indigo-700/80 text-indigo-200 text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
+                              title="Executar diagnóstico e inspecionar comportamento de extração em tempo real"
+                            >
+                              <Search className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                              <span>Testar Extração (Diagnóstico)</span>
                             </button>
                           </>
                         )}
@@ -4739,6 +4793,138 @@ export const RelatorioDesempenhoUnidadePanel: React.FC<RelatorioDesempenhoUnidad
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Modal de Diagnóstico de Extração */}
+      {diagnosticModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
+              <div className="flex items-center space-x-2">
+                <Search className="w-5 h-5 text-indigo-400" />
+                <h3 className="text-base font-bold text-white">Diagnóstico de Extração de Índices TAF</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiagnosticModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-3 flex-1 text-xs">
+              <p className="text-slate-300 leading-relaxed">
+                Resultados da simulação e análise da varredura de texto, Regex e normalização de testes TAF:
+              </p>
+              <div className="space-y-2">
+                {diagnosticData.map((item, idx) => (
+                  <div key={idx} className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-indigo-300">{item.rawHeader}</span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 font-mono text-[10px]">
+                        Família: {item.detectedFamily || 'GENERIC'}
+                      </span>
+                    </div>
+                    <div className="text-slate-400">
+                      Texto da linha amostra: <code className="text-slate-200">{item.sampleRowText}</code>
+                    </div>
+                    <div className="text-slate-400">
+                      Matches entre parênteses: <code className="text-amber-300">{JSON.stringify(item.parenthesizedMatches)}</code>
+                    </div>
+                    <div className="flex items-center gap-4 pt-1 font-mono text-emerald-400">
+                      <span>Valor Numérico: {item.capturedNumeric ?? 'N/A'}</span>
+                      <span>Tempo Segundos: {item.capturedTimeSeconds ?? 'N/A'}</span>
+                      <span>Tempo Formatado: {item.capturedTimeFormatted ?? 'N/A'}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="p-4 border-t border-slate-800 bg-slate-950 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDiagnosticModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs"
+              >
+                Fechar Diagnóstico
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal de Pré-visualização da Importação do PDF */}
+      {pendingPdfPreview && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
+              <div className="flex items-center space-x-2">
+                <FileUp className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Pré-visualização da Importação TAF ({pendingPdfPreview.fileName})</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingPdfPreview(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center justify-between gap-4 text-xs">
+              <div className="flex items-center space-x-4">
+                <span className="text-slate-300">Páginas escaneadas: <strong className="text-white">{pendingPdfPreview.summary.pagesScanned}</strong></span>
+                <span className="text-slate-300">Policiais encontrados: <strong className="text-emerald-400">{pendingPdfPreview.summary.matchedUsersCount}</strong></span>
+                <span className="text-slate-300">Índices extraídos: <strong className="text-indigo-400">{pendingPdfPreview.summary.entries.length}</strong></span>
+              </div>
+              <div className="text-slate-400 text-[11px]">
+                Revise os dados abaixo antes de aplicar ou descartar.
+              </div>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-2 flex-1 text-xs">
+              <div className="border border-slate-800 rounded-xl overflow-hidden">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+                      <th className="p-3">Policial / Participante</th>
+                      <th className="p-3">Marcador / Teste</th>
+                      <th className="p-3">Valor / Tempo / Apto</th>
+                      <th className="p-3">Dado Bruto Extraído</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-slate-200">
+                    {pendingPdfPreview.summary.entries.map((entry, idx) => (
+                      <tr key={idx} className="hover:bg-slate-800/50">
+                        <td className="p-3 font-medium text-white">{entry.usuarioNome}</td>
+                        <td className="p-3 text-indigo-300">{entry.marcadorNome}</td>
+                        <td className="p-3 font-mono text-emerald-400">
+                          {entry.valorMarca ? `Marca: ${entry.valorMarca} ` : ''}
+                          {entry.tempoInput ? `Tempo: ${entry.tempoInput} ` : ''}
+                          {entry.resultadoApto ? `Apto: ${entry.resultadoApto}` : ''}
+                        </td>
+                        <td className="p-3 font-mono text-slate-400">{entry.rawExtracted}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="p-4 border-t border-slate-800 bg-slate-950 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingPdfPreview(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs"
+              >
+                Descartar PDF
+              </button>
+              <button
+                type="button"
+                onClick={confirmAndApplyPdfImport}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center space-x-2"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Confirmar e Aplicar Importação</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
