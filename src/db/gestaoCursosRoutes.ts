@@ -2108,6 +2108,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         remetentePassword,
         actor,
         remessaArmasMateriais,
+        remessasArmasMateriais,
         remessasMunicoes
       } = req.body || {};
 
@@ -2126,10 +2127,23 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
-      const hasWeaponBlock =
+      const rawWeaponBlocks: any[] = [];
+      if (Array.isArray(remessasArmasMateriais)) {
+        for (const wb of remessasArmasMateriais) {
+          if (wb && Array.isArray(wb.caixaIds) && wb.caixaIds.length > 0) {
+            rawWeaponBlocks.push(wb);
+          }
+        }
+      }
+      if (
+        rawWeaponBlocks.length === 0 &&
         remessaArmasMateriais &&
         Array.isArray(remessaArmasMateriais.caixaIds) &&
-        remessaArmasMateriais.caixaIds.length > 0;
+        remessaArmasMateriais.caixaIds.length > 0
+      ) {
+        rawWeaponBlocks.push(remessaArmasMateriais);
+      }
+
       const ammoList: any[] = Array.isArray(remessasMunicoes)
         ? remessasMunicoes.filter(
             (item: any) =>
@@ -2139,7 +2153,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           )
         : [];
 
-      if (!hasWeaponBlock && ammoList.length === 0) {
+      if (rawWeaponBlocks.length === 0 && ammoList.length === 0) {
         connection.release();
         return res.status(400).json({
           error: 'Selecione ao menos uma caixa de armas/materiais ou um lote de munição para gerar os recibos do dia.'
@@ -2150,18 +2164,21 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       const createdRemessaIds: string[] = [];
       const cleanDate = dataAula ? String(dataAula).slice(0, 10) : null;
+      const usedCaixaIdsInBatch = new Set<string>();
 
-      // A) Recibo único de Armas e Materiais (separado das munições!)
-      if (hasWeaponBlock) {
-        const wBlock = remessaArmasMateriais;
+      // A) Recibo(s) de Armas e Materiais (1 folha separada por recibo/arma/turma)
+      for (let wIdx = 0; wIdx < rawWeaponBlocks.length; wIdx++) {
+        const wBlock = rawWeaponBlocks[wIdx];
         const prof = await fetchDbUser(pool, { id: String(wBlock.professorUserId || '') });
         if (!prof) {
           await connection.rollback();
           connection.release();
-          return res.status(400).json({ error: 'Selecione um professor recebedor válido para o recibo de armas e materiais.' });
+          return res.status(400).json({
+            error: `Selecione um professor recebedor válido para o recibo de armas e materiais #${wIdx + 1}.`
+          });
         }
 
-        const remessaId = `gc-rem-am-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const remessaId = `gc-rem-am-${Date.now()}-${wIdx}-${Math.random().toString(36).slice(2, 6)}`;
         const protocolo = buildProtocolo('GC-AM');
         const nowIso = new Date().toISOString();
         const sigHash = makeSignatureHash(protocolo, meafUser.id, meafUser.masp, 'REMETENTE', nowIso);
@@ -2174,6 +2191,15 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         const caixasSnapshots: any[] = [];
         for (const cId of selectedCaixaIds) {
+          if (usedCaixaIdsInBatch.has(cId)) {
+            await connection.rollback();
+            connection.release();
+            return res.status(400).json({
+              error: 'A mesma caixa de armas/materiais não pode ser incluída em dois recibos simultâneos.'
+            });
+          }
+          usedCaixaIdsInBatch.add(cId);
+
           const [cRows]: any = await connection.query(
             'SELECT * FROM GESTAO_CURSOS_CAIXAS WHERE ID_CAIXA = ? FOR UPDATE',
             [cId]
@@ -2283,7 +2309,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             wBlock.planoAulaNome || null,
             Math.max(1, Math.trunc(Number(wBlock.numeroAula || 1))),
             wBlock.tituloAula ? String(wBlock.tituloAula).slice(0, 250) : null,
-            wBlock.classificacaoAula || 'TIRO',
+            wBlock.classificacaoAula || 'MANEJO',
             cleanDate,
             wBlock.horarioInicio ? String(wBlock.horarioInicio).slice(0, 16) : null,
             wBlock.horarioFim ? String(wBlock.horarioFim).slice(0, 16) : null,
@@ -2305,7 +2331,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         for (let i = 0; i < caixasSnapshots.length; i++) {
           const cs = caixasSnapshots[i];
-          const rcId = `gc-rc-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+          const rcId = `gc-rc-${Date.now()}-${wIdx}-${i}-${Math.random().toString(36).slice(2, 6)}`;
           await connection.query(
             `INSERT INTO GESTAO_CURSOS_REMESSA_CAIXAS
               (ID, REMESSA_ID, CAIXA_ID, CAIXA_NOME, TIPO_CAIXA, ITENS_SNAPSHOT_JSON)

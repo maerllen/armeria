@@ -6263,6 +6263,26 @@ class StorageService {
       caixaIds: string[];
       observacoes?: string;
     } | null;
+    remessasArmasMateriais?: Array<{
+      cursoId?: string;
+      cursoNome?: string;
+      turmaId?: string;
+      turmaCodigo: string;
+      quantidadeAlunos: number;
+      planoAulaId?: string;
+      planoAulaNome?: string;
+      numeroAula: number;
+      tituloAula?: string;
+      classificacaoAula?: string;
+      horarioInicio?: string;
+      horarioFim?: string;
+      salaAula?: string;
+      siglaDisciplina?: string;
+      professorUserId: string;
+      professoresEquipeNomes?: string;
+      caixaIds: string[];
+      observacoes?: string;
+    }>;
     remessasMunicoes: Array<{
       cursoId?: string;
       cursoNome?: string;

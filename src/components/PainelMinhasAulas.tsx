@@ -334,6 +334,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           if (!sameDate) return false;
           if (normKey(rem.turmaCodigo) !== item.turmaKey) return false;
           if (Number(rem.numeroAula) !== aulaNum) return false;
+          const sameSigla =
+            !rem.siglaDisciplina ||
+            String(rem.siglaDisciplina).trim().toUpperCase() === item.sigla;
+          if (!sameSigla) return false;
           if (uid && rem.professorUserId === uid) return true;
           if (uNameNorm && normPersonName(rem.professorNome) === uNameNorm) return true;
           const equipeJoined = normPersonName(
@@ -440,7 +444,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const sameAulaNum = Number(r.numeroAula) === lesson.aulaNumero;
       const sameDate = !r.dataAula || String(r.dataAula).slice(0, 10) === lesson.isoDate;
       const sameCourse = !r.cursoId || r.cursoId === lesson.cursoId;
-      return sameTurma && sameAulaNum && sameDate && sameCourse;
+      const sameSigla =
+        !r.siglaDisciplina ||
+        String(r.siglaDisciplina).trim().toUpperCase() === lesson.sigla;
+      return sameTurma && sameAulaNum && sameDate && sameCourse && sameSigla;
     });
   };
 
@@ -1147,11 +1154,24 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   const minutesToStart = msToStart / 60000;
                   const isToday = lesson.isoDate === todayIso;
                   const lessonRems = getRemessasForLesson(lesson);
+                  const pendingSignCount = lessonRems.filter(
+                    (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                  ).length;
+                  const pendingHasArmas = lessonRems.some(
+                    (r) =>
+                      r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                      ((r.caixas || []).length > 0 || r.tipoRecibo === 'ARMAS_MATERIAIS')
+                  );
+                  const pendingHasMun = lessonRems.some(
+                    (r) =>
+                      r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                      ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
+                  );
                   const isStarted = lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
                   const isClosed =
                     lessonRems.length > 0 &&
                     lessonRems.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA');
-                  // Libera botão "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido)
+                  // Libera botão "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido/pendente)
                   const canStartNow =
                     !isClosed && (minutesToStart <= 60 || isStarted || lessonRems.length > 0);
                   const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
@@ -1160,7 +1180,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     <tr
                       key={lesson.key}
                       className={`hover:bg-slate-950/50 transition ${
-                        activeLessonKey === lesson.key ? 'bg-amber-500/10' : ''
+                        activeLessonKey === lesson.key
+                          ? 'bg-amber-500/10'
+                          : pendingSignCount > 0
+                            ? 'bg-amber-500/[0.04]'
+                            : ''
                       }`}
                     >
                       <td className="px-4 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
@@ -1174,9 +1198,24 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       </td>
                       <td className="px-4 py-3 text-slate-300 whitespace-nowrap">{lesson.sala || '—'}</td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-100">
-                          Aula {lesson.aulaNumero} ({lesson.sigla}) — {lesson.tituloAula}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-slate-100">
+                            Aula {lesson.aulaNumero} ({lesson.sigla}) — {lesson.tituloAula}
+                          </p>
+                          {pendingSignCount > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
+                              <ShieldCheck className="w-3 h-3" />
+                              Recibo pendente ({pendingSignCount})
+                              {pendingHasArmas && pendingHasMun
+                                ? ' • Mat. + Mun.'
+                                : pendingHasArmas
+                                  ? ' • Armas/Mat.'
+                                  : pendingHasMun
+                                    ? ' • Munições'
+                                    : ''}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-400 truncate max-w-sm">
                           {lesson.professores.length > 0
                             ? `Prof.: ${lesson.professores.map((p) => p.nome).join(', ')}`
@@ -1202,13 +1241,27 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                             type="button"
                             onClick={() => openLessonWorkspace(lesson)}
                             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs whitespace-nowrap transition ${
-                              isStarted
-                                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                              pendingSignCount > 0
+                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                : isStarted
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                             }`}
                           >
-                            <Play className="w-3.5 h-3.5" />
-                            <span>{isStarted ? 'Gerir Aula / Materiais' : 'Iniciar Aula'}</span>
+                            {pendingSignCount > 0 ? (
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {pendingSignCount > 0
+                                ? isStarted
+                                  ? 'Assinar Recibo Pendente'
+                                  : 'Receber Materiais / Iniciar'
+                                : isStarted
+                                  ? 'Gerir Aula / Materiais'
+                                  : 'Iniciar Aula'}
+                            </span>
                           </button>
                         ) : isToday ? (
                           <div className="inline-flex items-center gap-2">

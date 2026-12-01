@@ -3,9 +3,11 @@ import {
   User,
   AcademyCourse,
   LessonPlan,
+  LessonPlanItem,
   EquipeProfessoresCursoFormacao,
   DesignacaoEquipeTurmaCftp,
   TurmaCftp,
+  GestaoCursosCaixa,
   GestaoCursosRemessa,
   GestaoCursosPaneArma,
   DEFAULT_SYSTEM_LOGO
@@ -14,6 +16,7 @@ import { storage } from '../services/storage';
 import { formatMasp, formatTimestamp } from '../utils/masks';
 import { showTopAlert } from './TopLayerAlert';
 import { ModalRecibosMovimentacaoAula, buildPaneReceiptSentence } from './ModalRecibosMovimentacaoAula';
+import { isLiveFireLesson, isWeaponPracticeLesson } from './PrevisaoGastosCursoPanel';
 import {
   normCftpTurmaKey,
   normPersonName,
@@ -32,20 +35,26 @@ import {
   CheckCircle2,
   Lock,
   ShieldCheck,
-  Search
+  Search,
+  Plus,
+  Trash2,
+  UserCheck
 } from 'lucide-react';
 
 type AllowedMateriaCode = 'MEAF' | 'TAP' | 'DP';
 
+function normUpperAscii(v?: string | null): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function resolveAllowedMateria(siglaRaw: string, disciplinaRaw?: string): AllowedMateriaCode | null {
-  const clean = (v?: string) =>
-    String(v || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toUpperCase()
-      .trim();
-  const sig = clean(siglaRaw);
-  const disc = clean(disciplinaRaw);
+  const sig = normUpperAscii(siglaRaw);
+  const disc = normUpperAscii(disciplinaRaw);
   if (sig === 'MEAF' || /\bMEAF\b/.test(sig) || disc === 'MEAF' || /\bMEAF\b/.test(disc)) {
     return 'MEAF';
   }
@@ -56,6 +65,255 @@ function resolveAllowedMateria(siglaRaw: string, disciplinaRaw?: string): Allowe
     return 'DP';
   }
   return null;
+}
+
+function extractCaliberTokens(raw?: string | null): string[] {
+  const s = normUpperAscii(raw);
+  if (!s) return [];
+  const tokens = new Set<string>();
+  if (/\b9\s*X\s*19\b|\b9\s*MM\b|\b9MM\b/.test(s)) tokens.add('9MM');
+  if (/(?:^|[^\d])\.?380(?:\b|[^\d])/.test(s)) tokens.add('380');
+  if (/(?:^|[^\d])\.?38(?!0)(?:\b|[^\d])/.test(s)) tokens.add('38');
+  if (/(?:^|[^\d])\.?40(?:\b|[^\d])/.test(s)) tokens.add('40');
+  if (/(?:^|[^\d])\.?45(?:\b|[^\d])/.test(s)) tokens.add('45');
+  if (/(?:^|[^\d])\.?357(?:\b|[^\d])/.test(s)) tokens.add('357');
+  if (/(?:^|[^\d])\.?22(?:\b|[^\d])/.test(s)) tokens.add('22');
+  if (/\b5[.,]56\b|\b556\b/.test(s)) tokens.add('556');
+  if (/\b7[.,]62\b|\b762\b/.test(s)) tokens.add('762');
+  if (/(?:^|[^\d])12(?:\s*(?:GA|GAUGE|CAL))?(?:\b|[^\d])/.test(s)) tokens.add('12');
+  if (/\b20\s*(?:GA|GAUGE)\b/.test(s)) tokens.add('20');
+  if (/\b308\b/.test(s)) tokens.add('308');
+  return Array.from(tokens);
+}
+
+function doesCaliberMatch(stockCaliber: string, expectedCalibers: string[]): boolean {
+  if (!expectedCalibers || expectedCalibers.length === 0) return false;
+  const stockNorm = normUpperAscii(stockCaliber);
+  const stockTokens = extractCaliberTokens(stockCaliber);
+  for (const exp of expectedCalibers) {
+    const expNorm = normUpperAscii(exp);
+    if (!expNorm) continue;
+    if (stockNorm === expNorm) return true;
+    const expTokens = extractCaliberTokens(exp);
+    if (stockTokens.length > 0 && expTokens.length > 0) {
+      if (stockTokens.some((t) => expTokens.includes(t))) return true;
+    } else if (stockNorm.includes(expNorm) || expNorm.includes(stockNorm)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface LessonWeaponSummarySpec {
+  type: string;
+  manufacturer: string;
+  model: string;
+  caliber: string;
+  label: string;
+}
+
+function extractLessonPlanDetails(planLesson?: LessonPlanItem): {
+  isLiveFire: boolean;
+  isManejoOnly: boolean;
+  usesWeapons: boolean;
+  weaponSpecs: LessonWeaponSummarySpec[];
+  weaponGroupKey: string;
+  weaponSummaryLabel: string;
+  expectedCalibers: string[];
+  mentionsCarregadores: boolean;
+  carregadoresCount: number | null;
+  carregadoresLabel: string;
+} {
+  if (!planLesson) {
+    return {
+      isLiveFire: false,
+      isManejoOnly: false,
+      usesWeapons: true,
+      weaponSpecs: [],
+      weaponGroupKey: 'GERAL',
+      weaponSummaryLabel: '',
+      expectedCalibers: [],
+      mentionsCarregadores: false,
+      carregadoresCount: null,
+      carregadoresLabel: ''
+    };
+  }
+
+  const liveFire = isLiveFireLesson(planLesson);
+  const hasExplicitWeapon =
+    (Array.isArray(planLesson.weapons) && planLesson.weapons.length > 0) ||
+    Boolean(planLesson.weaponType || planLesson.weaponModel || planLesson.weaponUsed);
+  const practice = isWeaponPracticeLesson(planLesson) || hasExplicitWeapon;
+  const manejoOnly = !liveFire && practice;
+
+  const specs: LessonWeaponSummarySpec[] = [];
+  if (Array.isArray(planLesson.weapons) && planLesson.weapons.length > 0) {
+    for (const w of planLesson.weapons) {
+      const type = String(w.weaponType || '').trim();
+      const manufacturer = String(w.weaponManufacturer || '').trim();
+      const model = String(w.weaponModel || '').trim();
+      const caliber = String(w.caliberName || planLesson.caliberName || '').trim();
+      const label =
+        String(w.label || '').trim() ||
+        [type, manufacturer, model, caliber].filter(Boolean).join(' ');
+      if (label || type || model || caliber) {
+        specs.push({ type, manufacturer, model, caliber, label });
+      }
+    }
+  } else if (hasExplicitWeapon || planLesson.caliberName) {
+    const type = String(planLesson.weaponType || '').trim();
+    const model = String(planLesson.weaponModel || planLesson.weaponUsed || '').trim();
+    const caliber = String(planLesson.caliberName || '').trim();
+    const label = [type, model, caliber].filter(Boolean).join(' ');
+    if (label) {
+      specs.push({ type, manufacturer: '', model, caliber, label });
+    }
+  }
+
+  const calSet = new Set<string>();
+  for (const s of specs) {
+    if (s.caliber) calSet.add(s.caliber);
+  }
+  if (planLesson.caliberName && String(planLesson.caliberName).trim()) {
+    calSet.add(String(planLesson.caliberName).trim());
+  }
+  const expectedCalibers = Array.from(calSet);
+
+  const groupParts = specs
+    .map((s) => {
+      const cTok = extractCaliberTokens(s.caliber || s.label).join(',');
+      return `${normUpperAscii(s.type)}|${normUpperAscii(s.model)}|${cTok || normUpperAscii(s.caliber)}`;
+    })
+    .filter(Boolean)
+    .sort();
+  const weaponGroupKey =
+    groupParts.length > 0
+      ? groupParts.join('+')
+      : expectedCalibers.length > 0
+        ? `CAL:${expectedCalibers.map((c) => extractCaliberTokens(c).join(',') || normUpperAscii(c)).sort().join('+')}`
+        : 'GERAL';
+
+  const weaponSummaryLabel =
+    specs.length > 0
+      ? specs.map((s) => s.label).join(' / ')
+      : expectedCalibers.length > 0
+        ? `Armamento (${expectedCalibers.join(', ')})`
+        : '';
+
+  const textBlob = normUpperAscii(
+    [planLesson.title, planLesson.name, planLesson.content, planLesson.description].filter(Boolean).join(' ')
+  );
+  let carregadoresCount: number | null = null;
+  let mentionsCarregadores = false;
+  if (/CARREGADOR(?:ES)?/.test(textBlob)) {
+    mentionsCarregadores = true;
+    if (/\b(?:0?2|DOIS)\s+CARREGADOR(?:ES)?\b/.test(textBlob)) carregadoresCount = 2;
+    else if (/\b(?:0?3|TRES)\s+CARREGADOR(?:ES)?\b/.test(textBlob)) carregadoresCount = 3;
+    else if (/\b(?:0?4|QUATRO)\s+CARREGADOR(?:ES)?\b/.test(textBlob)) carregadoresCount = 4;
+    else if (/\b(?:0?1|UM)\s+CARREGADOR\b/.test(textBlob)) carregadoresCount = 1;
+    else {
+      const numMatch = textBlob.match(/\b(\d+)\s+CARREGADOR(?:ES)?\b/);
+      if (numMatch) carregadoresCount = Math.max(1, Number(numMatch[1]));
+    }
+  }
+
+  const carregadoresLabel = mentionsCarregadores
+    ? carregadoresCount
+      ? `${carregadoresCount} carregador${carregadoresCount > 1 ? 'es' : ''}`
+      : 'Carregadores previstos'
+    : '';
+
+  return {
+    isLiveFire: liveFire,
+    isManejoOnly: manejoOnly,
+    usesWeapons: practice,
+    weaponSpecs: specs,
+    weaponGroupKey,
+    weaponSummaryLabel,
+    expectedCalibers,
+    mentionsCarregadores,
+    carregadoresCount,
+    carregadoresLabel
+  };
+}
+
+function evaluateBoxMatchForLesson(
+  box: GestaoCursosCaixa,
+  lesson: ScheduledDayLesson
+): {
+  isCarregadorBox: boolean;
+  isWeaponMatch: boolean;
+  isCarregadorWeaponMatch: boolean;
+  score: number;
+} {
+  const itemTexts = (box.itens || []).map((it) =>
+    normUpperAscii(
+      [
+        it.weaponType,
+        it.weaponManufacturer,
+        it.weaponModel,
+        it.weaponCaliber,
+        it.materialNome,
+        it.materialTipoNome,
+        it.descricaoSnapshot
+      ]
+        .filter(Boolean)
+        .join(' ')
+    )
+  );
+  const boxFullText = normUpperAscii([box.nome, box.descricao, ...itemTexts].filter(Boolean).join(' '));
+  const isCarregadorBox = box.tipoCaixa === 'MATERIAIS' && /CARREGADOR/.test(boxFullText);
+
+  let score = 0;
+
+  // Caliber match
+  const calMatches =
+    lesson.expectedCalibers.length > 0 && doesCaliberMatch(boxFullText, lesson.expectedCalibers);
+  if (calMatches) score += 3;
+
+  // Weapon type / model / manufacturer match
+  let typeOrModelMatch = false;
+  for (const spec of lesson.weaponSpecs) {
+    const typeN = normUpperAscii(spec.type);
+    const modelN = normUpperAscii(spec.model);
+    const mfgN = normUpperAscii(spec.manufacturer);
+
+    if (modelN && modelN.length >= 2 && boxFullText.includes(modelN)) {
+      score += 5;
+      typeOrModelMatch = true;
+    } else if (modelN) {
+      const modelWords = modelN.split(/[\s/-]+/).filter((w) => w.length >= 3);
+      if (modelWords.some((w) => boxFullText.includes(w))) {
+        score += 3;
+        typeOrModelMatch = true;
+      }
+    }
+    if (mfgN && mfgN.length >= 3 && boxFullText.includes(mfgN)) {
+      score += 2;
+      typeOrModelMatch = true;
+    }
+    if (typeN && typeN.length >= 3 && boxFullText.includes(typeN)) {
+      score += 2;
+      typeOrModelMatch = true;
+    }
+  }
+
+  const isWeaponMatch = box.tipoCaixa === 'ARMAS' && (score >= 3 || (calMatches && typeOrModelMatch));
+  const isCarregadorWeaponMatch = isCarregadorBox && (score >= 2 || calMatches || typeOrModelMatch);
+
+  return {
+    isCarregadorBox,
+    isWeaponMatch,
+    isCarregadorWeaponMatch,
+    score
+  };
+}
+
+interface WeaponReceiptDraft {
+  draftId: string;
+  lessonKey: string;
+  professorUserId: string;
+  boxIds: string[];
 }
 
 export interface ScheduledDayLesson {
@@ -80,6 +338,16 @@ export interface ScheduledDayLesson {
   aulaNumero: number;
   tituloAula: string;
   classificacaoAula: string;
+  isLiveFire: boolean;
+  isManejoOnly: boolean;
+  usesWeapons: boolean;
+  weaponSpecs: LessonWeaponSummarySpec[];
+  weaponGroupKey: string;
+  weaponSummaryLabel: string;
+  expectedCalibers: string[];
+  mentionsCarregadores: boolean;
+  carregadoresCount: number | null;
+  carregadoresLabel: string;
   tirosPorAluno: number;
   tirosPorProfessor: number;
   municaoPrevista: number;
@@ -164,8 +432,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
   });
 
   // Form states para emissão em lote
-  const [selectedWeaponLessonKey, setSelectedWeaponLessonKey] = useState<string>('');
-  const [selectedBoxIds, setSelectedBoxIds] = useState<string[]>([]);
+  const [weaponReceiptsOverride, setWeaponReceiptsOverride] = useState<WeaponReceiptDraft[] | null>(null);
   const [receiverByLessonKey, setReceiverByLessonKey] = useState<Record<string, string>>({});
   const [ammoConfigByLessonKey, setAmmoConfigByLessonKey] = useState<
     Record<string, { included: boolean; estoqueMunicaoId: string; quantidade: number }>
@@ -374,6 +641,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
         // Cruzar com plano de aula
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
+        const planInfo = extractLessonPlanDetails(planLesson);
         const shotsStudent = Number(planLesson?.shotsPerStudent || 0);
         const shotsProf =
           planLesson?.instructorShots != null
@@ -385,7 +653,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         const munPrevista = shotsStudent > 0 ? qtdAlunos * shotsStudent + profCount * shotsProf : 0;
         const munSugerida10 = munPrevista > 0 ? Math.ceil(munPrevista * 1.1) : 0;
         const classificacao =
-          planLesson?.classification || (munPrevista > 0 ? 'TIRO' : 'TEORICA');
+          planLesson?.classification ||
+          (munPrevista > 0 ? 'TIRO' : planInfo.isManejoOnly ? 'MANEJO' : 'TEORICA');
 
         out.push({
           key: dedupKey,
@@ -409,6 +678,16 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           aulaNumero: aulaNum,
           tituloAula: planLesson?.title || planLesson?.description?.slice(0, 60) || `Aula ${aulaNum}`,
           classificacaoAula: classificacao,
+          isLiveFire: munPrevista > 0 || planInfo.isLiveFire,
+          isManejoOnly: munPrevista === 0 && planInfo.isManejoOnly,
+          usesWeapons: munPrevista > 0 || planInfo.usesWeapons,
+          weaponSpecs: planInfo.weaponSpecs,
+          weaponGroupKey: planInfo.weaponGroupKey,
+          weaponSummaryLabel: planInfo.weaponSummaryLabel,
+          expectedCalibers: planInfo.expectedCalibers,
+          mentionsCarregadores: planInfo.mentionsCarregadores,
+          carregadoresCount: planInfo.carregadoresCount,
+          carregadoresLabel: planInfo.carregadoresLabel,
           tirosPorAluno: shotsStudent,
           tirosPorProfessor: shotsProf,
           municaoPrevista: munPrevista,
@@ -427,17 +706,28 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     );
   }, [cftpCourses, selectedDate, lessonPlans, turmasCftpList, alunosTurmaCftp, designacoesCftpList, equipesCftpList, allUsers]);
 
-  const materiaCountsToday = useMemo(() => {
+  // Aulas elegíveis para Recibo de Armamento e Materiais (MEAF, TAP, DP que usam armas ou são apenas manejo)
+  const weaponEligibleLessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
+    const withWeapons = allAllowedLessonsOfDay.filter((l) => l.usesWeapons || l.isManejoOnly || l.isLiveFire);
+    return withWeapons.length > 0 ? withWeapons : allAllowedLessonsOfDay;
+  }, [allAllowedLessonsOfDay]);
+
+  // Aulas elegíveis para Recibos Individuais de Munições (SOMENTE aulas que tenham munições)
+  const allAmmoLessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
+    return allAllowedLessonsOfDay.filter((l) => l.municaoPrevista > 0);
+  }, [allAllowedLessonsOfDay]);
+
+  const materiaAmmoCountsToday = useMemo(() => {
     const counts: Record<AllowedMateriaCode, number> = { MEAF: 0, TAP: 0, DP: 0 };
-    for (const l of allAllowedLessonsOfDay) {
+    for (const l of allAmmoLessonsOfDay) {
       counts[l.materiaCode] = (counts[l.materiaCode] || 0) + 1;
     }
     return counts;
-  }, [allAllowedLessonsOfDay]);
+  }, [allAmmoLessonsOfDay]);
 
-  const lessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
-    return allAllowedLessonsOfDay.filter((l) => selectedMaterias[l.materiaCode]);
-  }, [allAllowedLessonsOfDay, selectedMaterias]);
+  const ammoLessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
+    return allAmmoLessonsOfDay.filter((l) => selectedMaterias[l.materiaCode]);
+  }, [allAmmoLessonsOfDay, selectedMaterias]);
 
   const toggleMateria = (code: AllowedMateriaCode) => {
     setSelectedMaterias((prev) => ({ ...prev, [code]: !prev[code] }));
@@ -474,36 +764,116 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     [panes]
   );
 
-  const effectiveWeaponLesson = useMemo(() => {
-    if (selectedWeaponLessonKey) {
-      const found = allAllowedLessonsOfDay.find((l) => l.key === selectedWeaponLessonKey);
-      if (found) return found;
+  // Inicialização automática dos recibos de armamento/materiais:
+  // Caso haja 2+ turmas no dia com armas diferentes, já cria 1 recibo por grupo de arma!
+  const defaultWeaponReceipts = useMemo<WeaponReceiptDraft[]>(() => {
+    if (weaponEligibleLessonsOfDay.length === 0) return [];
+    const seenGroups = new Set<string>();
+    const drafts: WeaponReceiptDraft[] = [];
+
+    // Prioriza MEAF primeiro, depois TAP/DP
+    const ordered = [...weaponEligibleLessonsOfDay].sort((a, b) => {
+      const rank = (m: AllowedMateriaCode) => (m === 'MEAF' ? 0 : m === 'TAP' ? 1 : 2);
+      return rank(a.materiaCode) - rank(b.materiaCode) || a.slotOrder - b.slotOrder;
+    });
+
+    for (const lesson of ordered) {
+      const gKey = lesson.weaponGroupKey || 'GERAL';
+      if (seenGroups.has(gKey)) continue;
+      seenGroups.add(gKey);
+      drafts.push({
+        draftId: `wr-auto-${drafts.length + 1}`,
+        lessonKey: lesson.key,
+        professorUserId: lesson.primeiroProfessorUserId || '',
+        boxIds: []
+      });
     }
-    return (
-      allAllowedLessonsOfDay.find((l) => l.materiaCode === 'MEAF') ||
-      allAllowedLessonsOfDay[0] ||
-      null
-    );
-  }, [allAllowedLessonsOfDay, selectedWeaponLessonKey]);
+
+    return drafts;
+  }, [weaponEligibleLessonsOfDay]);
+
+  const effectiveWeaponReceipts = useMemo<WeaponReceiptDraft[]>(() => {
+    const base = weaponReceiptsOverride !== null ? weaponReceiptsOverride : defaultWeaponReceipts;
+    return base.map((d) => {
+      const lesson =
+        weaponEligibleLessonsOfDay.find((l) => l.key === d.lessonKey) ||
+        weaponEligibleLessonsOfDay[0] ||
+        null;
+      return {
+        ...d,
+        lessonKey: lesson?.key || '',
+        professorUserId: d.professorUserId || lesson?.primeiroProfessorUserId || ''
+      };
+    });
+  }, [weaponReceiptsOverride, defaultWeaponReceipts, weaponEligibleLessonsOfDay]);
+
+  const updateWeaponReceipt = (draftId: string, updater: (draft: WeaponReceiptDraft) => WeaponReceiptDraft) => {
+    setWeaponReceiptsOverride((prev) => {
+      const current = prev !== null ? prev : effectiveWeaponReceipts;
+      return current.map((d) => (d.draftId === draftId ? updater(d) : d));
+    });
+  };
+
+  const handleAddWeaponReceipt = () => {
+    const usedLessonKeys = new Set(effectiveWeaponReceipts.map((d) => d.lessonKey));
+    const nextLesson =
+      weaponEligibleLessonsOfDay.find((l) => !usedLessonKeys.has(l.key)) ||
+      weaponEligibleLessonsOfDay[0];
+    if (!nextLesson) return;
+    setWeaponReceiptsOverride([
+      ...effectiveWeaponReceipts,
+      {
+        draftId: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        lessonKey: nextLesson.key,
+        professorUserId: nextLesson.primeiroProfessorUserId || '',
+        boxIds: []
+      }
+    ]);
+  };
+
+  const handleRemoveWeaponReceipt = (draftId: string) => {
+    if (effectiveWeaponReceipts.length <= 1) return;
+    setWeaponReceiptsOverride(effectiveWeaponReceipts.filter((d) => d.draftId !== draftId));
+  };
+
+  const toggleBoxForReceipt = (draftId: string, boxId: string) => {
+    updateWeaponReceipt(draftId, (d) => ({
+      ...d,
+      boxIds: d.boxIds.includes(boxId) ? d.boxIds.filter((x) => x !== boxId) : [...d.boxIds, boxId]
+    }));
+  };
 
   const getReceiverForLesson = (lesson: ScheduledDayLesson) =>
     receiverByLessonKey[lesson.key] || lesson.primeiroProfessorUserId || '';
 
+  const getMatchingAmmoStocksForLesson = (lesson: ScheduledDayLesson) => {
+    if (lesson.expectedCalibers.length === 0) {
+      return { matching: meafAmmoStocksRegular, others: [] as typeof meafAmmoStocksRegular };
+    }
+    const matching: typeof meafAmmoStocksRegular = [];
+    const others: typeof meafAmmoStocksRegular = [];
+    for (const st of meafAmmoStocksRegular) {
+      const calName = caliberNameById.get(st.caliberId) || st.caliberId;
+      if (doesCaliberMatch(calName, lesson.expectedCalibers)) {
+        matching.push(st);
+      } else {
+        others.push(st);
+      }
+    }
+    return { matching, others };
+  };
+
   const getAmmoCfgForLesson = (lesson: ScheduledDayLesson) => {
     const existing = ammoConfigByLessonKey[lesson.key];
     if (existing) return existing;
-    const defaultStock = meafAmmoStocksRegular[0];
+    const { matching } = getMatchingAmmoStocksForLesson(lesson);
+    const defaultStock =
+      matching[0] || (lesson.expectedCalibers.length === 0 ? meafAmmoStocksRegular[0] : undefined);
     return {
       included: lesson.municaoSugerida10Pct > 0 && Boolean(defaultStock),
       estoqueMunicaoId: defaultStock?.id || '',
       quantidade: lesson.municaoSugerida10Pct > 0 ? lesson.municaoSugerida10Pct : 0
     };
-  };
-
-  const toggleBox = (boxId: string) => {
-    setSelectedBoxIds((prev) =>
-      prev.includes(boxId) ? prev.filter((x) => x !== boxId) : [...prev, boxId]
-    );
   };
 
   const handleEmitirLoteDia = async (e: React.FormEvent) => {
@@ -513,30 +883,39 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
       return;
     }
 
-    const remessaArmasMateriais =
-      effectiveWeaponLesson && selectedBoxIds.length > 0
-        ? {
-            cursoId: effectiveWeaponLesson.cursoId,
-            cursoNome: effectiveWeaponLesson.cursoNome,
-            turmaCodigo: effectiveWeaponLesson.turmaLabel,
-            quantidadeAlunos: effectiveWeaponLesson.quantidadeAlunos,
-            planoAulaId: effectiveWeaponLesson.planoAulaId,
-            planoAulaNome: effectiveWeaponLesson.planoAulaNome,
-            numeroAula: effectiveWeaponLesson.aulaNumero,
-            tituloAula: effectiveWeaponLesson.tituloAula,
-            classificacaoAula: effectiveWeaponLesson.classificacaoAula,
-            horarioInicio: effectiveWeaponLesson.horarioInicio,
-            horarioFim: effectiveWeaponLesson.horarioFim,
-            salaAula: effectiveWeaponLesson.sala,
-            siglaDisciplina: effectiveWeaponLesson.sigla,
-            professorUserId: getReceiverForLesson(effectiveWeaponLesson),
-            professoresEquipeNomes: effectiveWeaponLesson.professores.map((p) => p.nome).join(', '),
-            caixaIds: selectedBoxIds,
-            observacoes: `Recibo único de armas e materiais emitido via Aulas do Dia (${selectedDate}).`
-          }
-        : null;
+    const remessasArmasMateriais = effectiveWeaponReceipts
+      .map((draft, idx) => {
+        const lesson = weaponEligibleLessonsOfDay.find((l) => l.key === draft.lessonKey);
+        if (!lesson || draft.boxIds.length === 0) return null;
+        return {
+          cursoId: lesson.cursoId,
+          cursoNome: lesson.cursoNome,
+          turmaCodigo: lesson.turmaLabel,
+          quantidadeAlunos: lesson.quantidadeAlunos,
+          planoAulaId: lesson.planoAulaId,
+          planoAulaNome: lesson.planoAulaNome,
+          numeroAula: lesson.aulaNumero,
+          tituloAula: lesson.tituloAula,
+          classificacaoAula: lesson.isManejoOnly ? 'MANEJO' : lesson.classificacaoAula,
+          horarioInicio: lesson.horarioInicio,
+          horarioFim: lesson.horarioFim,
+          salaAula: lesson.sala,
+          siglaDisciplina: lesson.sigla,
+          professorUserId: draft.professorUserId || lesson.primeiroProfessorUserId,
+          professoresEquipeNomes: lesson.professores.map((p) => p.nome).join(', '),
+          caixaIds: draft.boxIds,
+          observacoes: [
+            `Recibo #${idx + 1} de armas e materiais (${lesson.isManejoOnly ? 'Apenas Manejo' : lesson.classificacaoAula}) emitido via Aulas do Dia (${selectedDate}).`,
+            lesson.weaponSummaryLabel ? `Arma prevista: ${lesson.weaponSummaryLabel}.` : '',
+            lesson.carregadoresLabel ? `Plano de aula: ${lesson.carregadoresLabel}.` : ''
+          ]
+            .filter(Boolean)
+            .join(' ')
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-    const remessasMunicoes = lessonsOfDay
+    const remessasMunicoes = ammoLessonsOfDay
       .map((lesson) => {
         const cfg = getAmmoCfgForLesson(lesson);
         if (!cfg.included || !cfg.estoqueMunicaoId || cfg.quantidade <= 0) return null;
@@ -568,8 +947,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-    if (!remessaArmasMateriais && remessasMunicoes.length === 0) {
-      showTopAlert('Selecione ao menos uma caixa de armas/materiais ou habilite a munição de ao menos uma aula.', 'warning');
+    if (remessasArmasMateriais.length === 0 && remessasMunicoes.length === 0) {
+      showTopAlert(
+        'Selecione ao menos uma caixa de armas/materiais em um recibo ou habilite a munição de ao menos uma aula.',
+        'warning'
+      );
       return;
     }
 
@@ -578,7 +960,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
       const res = await storage.emitirLoteAulasDoDiaMeaf({
         dataAula: selectedDate,
         remetentePassword: meafPassword,
-        remessaArmasMateriais,
+        remessaArmasMateriais: remessasArmasMateriais[0] || null,
+        remessasArmasMateriais,
         remessasMunicoes
       });
 
@@ -589,12 +972,12 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
       await onRefresh();
       setMeafPassword('');
-      setSelectedBoxIds([]);
+      setWeaponReceiptsOverride(null);
 
       const updatedRemessas = storage.getGestaoCursosRemessas();
       const created = updatedRemessas.filter((r) => (res.remessaIds || []).includes(r.id));
       showTopAlert(
-        `${created.length} recibo(s) emitido(s) com sucesso! Abrindo visualização separada por folha para impressão.`,
+        `${created.length} recibo(s) emitido(s) com sucesso e pendentes de assinatura em "Minhas Aulas"! Abrindo visualização separada por folha para impressão.`,
         'success'
       );
       if (created.length > 0) {
@@ -742,9 +1125,9 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
             </div>
           ) : (
             <>
-              {/* Bloco 1: 1 Recibo Único de Armas e Materiais */}
+              {/* Bloco 1: Recibo(s) de Armas e Materiais (Folha Separada — inclui Apenas Manejo e múltiplas armas/turmas) */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
                     <Crosshair className="w-4 h-4 text-amber-400 shrink-0" />
                     <div>
@@ -752,29 +1135,18 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         1. Recibo Único de Armamento e Materiais (Folha Separada)
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Selecione uma aula de <strong>MEAF</strong>, <strong>TAP</strong> ou <strong>DP</strong> do dia — o recebedor padrão é o primeiro professor listado (editável).
+                        Aulas de <strong>MEAF</strong>, <strong>TAP</strong> e <strong>DP</strong> com armamento ou <strong>apenas manejo</strong> — emitido para 1 professor por recibo. Caso haja turmas com armas diferentes no dia, gere um recibo para cada arma.
                       </p>
                     </div>
                   </div>
-                  <select
-                    value={effectiveWeaponLesson?.key || ''}
-                    onChange={(e) => setSelectedWeaponLessonKey(e.target.value)}
-                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                  <button
+                    type="button"
+                    onClick={handleAddWeaponReceipt}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold whitespace-nowrap shrink-0 transition"
                   >
-                    {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
-                      const groupLessons = allAllowedLessonsOfDay.filter((l) => l.materiaCode === code);
-                      if (groupLessons.length === 0) return null;
-                      return (
-                        <optgroup key={code} label={`Matéria ${code} (${groupLessons.length})`}>
-                          {groupLessons.map((l) => (
-                            <option key={l.key} value={l.key}>
-                              {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode})
-                            </option>
-                          ))}
-                        </optgroup>
-                      );
-                    })}
-                  </select>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar Outro Recibo (Outra Turma / Arma)</span>
+                  </button>
                 </div>
 
                 {caixasDisponiveis.length === 0 ? (
@@ -782,47 +1154,293 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                     Não há caixas com status &quot;No Cofre&quot; disponíveis no momento (verifique Gestão de Cursos).
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {caixasDisponiveis.map((box) => {
-                      const checked = selectedBoxIds.includes(box.id);
+                  <div className="space-y-4">
+                    {effectiveWeaponReceipts.map((draft, idx) => {
+                      const lesson =
+                        weaponEligibleLessonsOfDay.find((l) => l.key === draft.lessonKey) ||
+                        weaponEligibleLessonsOfDay[0];
+                      if (!lesson) return null;
+
+                      const boxUsedInOtherDraftIndex = (boxId: string): number =>
+                        effectiveWeaponReceipts.findIndex(
+                          (other) => other.draftId !== draft.draftId && other.boxIds.includes(boxId)
+                        );
+
+                      const evaluatedBoxes = caixasDisponiveis.map((box) => ({
+                        box,
+                        evalInfo: evaluateBoxMatchForLesson(box, lesson)
+                      }));
+
+                      const weaponBoxes = evaluatedBoxes
+                        .filter((x) => x.box.tipoCaixa === 'ARMAS')
+                        .sort((a, b) => b.evalInfo.score - a.evalInfo.score || a.box.nome.localeCompare(b.box.nome));
+
+                      const materialBoxes = evaluatedBoxes
+                        .filter((x) => x.box.tipoCaixa === 'MATERIAIS')
+                        .sort((a, b) => {
+                          const aMag = a.evalInfo.isCarregadorWeaponMatch ? 2 : a.evalInfo.isCarregadorBox ? 1 : 0;
+                          const bMag = b.evalInfo.isCarregadorWeaponMatch ? 2 : b.evalInfo.isCarregadorBox ? 1 : 0;
+                          return bMag - aMag || b.evalInfo.score - a.evalInfo.score || a.box.nome.localeCompare(b.box.nome);
+                        });
+
+                      const hasMatchingCarregadorBox = materialBoxes.some((x) => x.evalInfo.isCarregadorWeaponMatch);
+
                       return (
-                        <button
-                          key={box.id}
-                          type="button"
-                          onClick={() => toggleBox(box.id)}
-                          className={`text-left rounded-xl border p-3 transition ${
-                            checked
-                              ? 'bg-amber-500/15 border-amber-500/60 text-slate-100'
-                              : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
-                          }`}
+                        <div
+                          key={draft.draftId}
+                          className="rounded-2xl bg-slate-950/60 border border-slate-800 p-4 space-y-3.5"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold truncate">{box.nome}</span>
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 shrink-0">
-                              {box.tipoCaixa === 'ARMAS' ? 'ARMAS' : 'MATERIAIS'}
-                            </span>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-mono font-black uppercase px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300">
+                                Recibo Armamento/Materiais #{idx + 1}
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded border ${
+                                  lesson.isManejoOnly
+                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                }`}
+                              >
+                                {lesson.isManejoOnly ? 'Apenas Manejo' : 'Tiro Real / Armamento'}
+                              </span>
+                              {lesson.weaponSummaryLabel && (
+                                <span className="text-xs font-semibold text-slate-200">
+                                  • {lesson.weaponSummaryLabel}
+                                </span>
+                              )}
+                            </div>
+
+                            {effectiveWeaponReceipts.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveWeaponReceipt(draft.draftId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-red-500/20 border border-slate-700 hover:border-red-500/40 text-red-400 text-[11px] font-semibold transition"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Remover Recibo</span>
+                              </button>
+                            )}
                           </div>
-                          <p className="text-[11px] text-slate-400 mt-1 font-mono tabular-nums">
-                            {box.itens.length} item(ns) no cofre
-                          </p>
-                        </button>
+
+                          {/* Seletor de Aula (MEAF/TAP/DP) + Seletor de 1 Professor Recebedor */}
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                                Aula Vinculada (MEAF, TAP ou DP — Manejo / Armamento)
+                              </label>
+                              <select
+                                value={draft.lessonKey}
+                                onChange={(e) => {
+                                  const nextL = weaponEligibleLessonsOfDay.find((l) => l.key === e.target.value);
+                                  updateWeaponReceipt(draft.draftId, (d) => ({
+                                    ...d,
+                                    lessonKey: e.target.value,
+                                    professorUserId: nextL?.primeiroProfessorUserId || d.professorUserId
+                                  }));
+                                }}
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                              >
+                                {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
+                                  const groupLessons = weaponEligibleLessonsOfDay.filter((l) => l.materiaCode === code);
+                                  if (groupLessons.length === 0) return null;
+                                  return (
+                                    <optgroup key={code} label={`Matéria ${code} (${groupLessons.length})`}>
+                                      {groupLessons.map((l) => (
+                                        <option key={l.key} value={l.key}>
+                                          {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode}) —{' '}
+                                          {l.isManejoOnly ? '[Apenas Manejo]' : '[Tiro]'}
+                                          {l.weaponSummaryLabel ? ` • ${l.weaponSummaryLabel}` : ''}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  );
+                                })}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1 flex items-center gap-1">
+                                <UserCheck className="w-3 h-3 text-amber-400" />
+                                <span>Professor Recebedor (1 Professor por Recibo)</span>
+                              </label>
+                              <select
+                                value={draft.professorUserId}
+                                onChange={(e) =>
+                                  updateWeaponReceipt(draft.draftId, (d) => ({
+                                    ...d,
+                                    professorUserId: e.target.value
+                                  }))
+                                }
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                              >
+                                {lesson.professores.length > 0 && (
+                                  <optgroup label="Professores da Aula">
+                                    {lesson.professores
+                                      .filter((p) => p.id)
+                                      .map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.nome}
+                                        </option>
+                                      ))}
+                                  </optgroup>
+                                )}
+                                <optgroup label="Todos os Usuários">
+                                  {allUsers.map((u) => (
+                                    <option key={u.id} value={u.id}>
+                                      {u.name} ({formatMasp(u.masp)})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              </select>
+                            </div>
+                          </div>
+
+                          {/* Aviso quando o plano de aula prevê carregadores (ex.: 2 carregadores) */}
+                          {lesson.mentionsCarregadores && (
+                            <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-200">
+                              <div className="flex items-center gap-2">
+                                <Package className="w-4 h-4 text-cyan-400 shrink-0" />
+                                <span>
+                                  Plano de aula prevê <strong>{lesson.carregadoresLabel}</strong>
+                                  {lesson.weaponSummaryLabel ? (
+                                    <>
+                                      {' '}para <strong>{lesson.weaponSummaryLabel}</strong>
+                                    </>
+                                  ) : null}
+                                  . Selecione abaixo a <strong>Caixa de Carregadores</strong> correspondente à arma utilizada.
+                                </span>
+                              </div>
+                              {!hasMatchingCarregadorBox && (
+                                <span className="text-[11px] font-semibold text-amber-300">
+                                  Nenhuma caixa de carregadores com nome/calibre desta arma encontrada no cofre.
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Caixas de Armamento */}
+                          {weaponBoxes.length > 0 && (
+                            <div className="space-y-2">
+                              <p className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                                Caixas de Armamento (Cofre de Armas MEAF)
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                {weaponBoxes.map(({ box, evalInfo }) => {
+                                  const checked = draft.boxIds.includes(box.id);
+                                  const otherIdx = boxUsedInOtherDraftIndex(box.id);
+                                  const usedElsewhere = otherIdx >= 0;
+                                  return (
+                                    <button
+                                      key={box.id}
+                                      type="button"
+                                      disabled={usedElsewhere}
+                                      onClick={() => toggleBoxForReceipt(draft.draftId, box.id)}
+                                      className={`text-left rounded-xl border p-3 transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        checked
+                                          ? 'bg-amber-500/15 border-amber-500/70 text-slate-100'
+                                          : evalInfo.isWeaponMatch
+                                            ? 'bg-emerald-500/[0.06] border-emerald-500/40 text-slate-200 hover:border-amber-500/60'
+                                            : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold truncate">{box.nome}</span>
+                                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 shrink-0">
+                                          ARMAS
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 mt-1">
+                                        <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                                          {box.itens.length} arma(s) no cofre
+                                        </p>
+                                        {usedElsewhere ? (
+                                          <span className="text-[10px] font-semibold text-amber-400">
+                                            No Recibo #{otherIdx + 1}
+                                          </span>
+                                        ) : evalInfo.isWeaponMatch ? (
+                                          <span className="text-[10px] font-bold text-emerald-400">
+                                            Compatível c/ Arma
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Caixas de Carregadores e Materiais */}
+                          {materialBoxes.length > 0 && (
+                            <div className="space-y-2">
+                              <p className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 font-bold">
+                                Caixas de Carregadores e Materiais (Cofre de Materiais MEAF)
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                {materialBoxes.map(({ box, evalInfo }) => {
+                                  const checked = draft.boxIds.includes(box.id);
+                                  const otherIdx = boxUsedInOtherDraftIndex(box.id);
+                                  const usedElsewhere = otherIdx >= 0;
+                                  const highlightMag = evalInfo.isCarregadorWeaponMatch;
+                                  return (
+                                    <button
+                                      key={box.id}
+                                      type="button"
+                                      disabled={usedElsewhere}
+                                      onClick={() => toggleBoxForReceipt(draft.draftId, box.id)}
+                                      className={`text-left rounded-xl border p-3 transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        checked
+                                          ? 'bg-cyan-500/15 border-cyan-400/80 text-slate-100'
+                                          : highlightMag
+                                            ? 'bg-cyan-500/[0.08] border-cyan-500/45 text-slate-100 hover:border-cyan-400'
+                                            : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold truncate">{box.nome}</span>
+                                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300 shrink-0">
+                                          {evalInfo.isCarregadorBox ? 'CARREGADORES' : 'MATERIAIS'}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 mt-1">
+                                        <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                                          {box.itens.reduce((acc, i) => acc + Number(i.quantidade || 1), 0)} un. no cofre
+                                        </p>
+                                        {usedElsewhere ? (
+                                          <span className="text-[10px] font-semibold text-amber-400">
+                                            No Recibo #{otherIdx + 1}
+                                          </span>
+                                        ) : highlightMag ? (
+                                          <span className="text-[10px] font-bold text-cyan-300">
+                                            Relativa à Arma
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
                 )}
               </div>
 
-              {/* Bloco 2: 1 Recibo de Munições por Aula (+10% sugerido) */}
+              {/* Bloco 2: 1 Recibo de Munições por Aula (+10% sugerido — SOMENTE aulas com munições e calibre correspondente) */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
                     <Disc className="w-4 h-4 text-emerald-400 shrink-0" />
                     <div>
                       <h3 className="text-sm font-bold text-slate-100">
-                        2. Recibos Individuais de Munições por Aula ({lessonsOfDay.length} aula(s) no dia)
+                        2. Recibos Individuais de Munições por Aula ({ammoLessonsOfDay.length} aula(s) com munição no dia)
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Exibindo aulas de <strong>MEAF</strong> por padrão — selecione também <strong>TAP</strong> ou <strong>DP</strong> quando necessário. Sugestão automática de <strong>+10%</strong> sobre a previsão da aula.
+                        Exibe somente aulas com previsão de munição (<strong>MEAF</strong> por padrão, podendo selecionar <strong>TAP</strong> e <strong>DP</strong>), já vinculadas ao lote do calibre correspondente e com sugestão de <strong>+10%</strong>.
                       </p>
                     </div>
                   </div>
@@ -842,7 +1460,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                           }`}
                         >
                           <span>{active ? '✓' : '+'} {code}</span>
-                          <span className="font-mono text-[10px] opacity-80">({materiaCountsToday[code]})</span>
+                          <span className="font-mono text-[10px] opacity-80">({materiaAmmoCountsToday[code]})</span>
                         </button>
                       );
                     })}
@@ -865,16 +1483,18 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {lessonsOfDay.length === 0 ? (
+                      {ammoLessonsOfDay.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="px-4 py-6 text-center text-xs text-slate-400">
-                            Nenhuma aula encontrada para as matérias marcadas acima hoje. Selecione <strong>MEAF</strong>, <strong>TAP</strong> ou <strong>DP</strong> nos botões do cabeçalho para listar as aulas correspondentes.
+                            Nenhuma aula com previsão de munição para as matérias selecionadas hoje. Aulas apenas de manejo aparecem no Bloco 1 acima; se houver tiro em <strong>TAP</strong> ou <strong>DP</strong>, ative os botões no cabeçalho.
                           </td>
                         </tr>
-                      ) : lessonsOfDay.map((lesson) => {
+                      ) : ammoLessonsOfDay.map((lesson) => {
                         const cfg = getAmmoCfgForLesson(lesson);
                         const receiverId = getReceiverForLesson(lesson);
                         const horarioDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
+                        const { matching: matchingStocks, others: otherStocks } = getMatchingAmmoStocksForLesson(lesson);
+                        const caliberLabel = lesson.expectedCalibers.join(' / ');
                         return (
                           <tr key={lesson.key} className="hover:bg-slate-950/50">
                             <td className="px-2.5 py-3 text-center">
@@ -902,6 +1522,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                               <p className="text-[11px] text-slate-400">
                                 Aula {lesson.aulaNumero} ({lesson.sigla}) • {lesson.quantidadeAlunos} al.
                               </p>
+                              {caliberLabel && (
+                                <span className="inline-block mt-0.5 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-1.5 py-0.5">
+                                  Calibre: {caliberLabel}
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-3 text-slate-200 whitespace-nowrap">
                               {lesson.sala || '—'}
@@ -937,7 +1562,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 </optgroup>
                               </select>
                             </td>
-                            <td className="px-3 py-3 min-w-[200px]">
+                            <td className="px-3 py-3 min-w-[220px]">
                               <select
                                 disabled={!cfg.included}
                                 value={cfg.estoqueMunicaoId}
@@ -949,16 +1574,43 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 }
                                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-40 focus:border-amber-500 focus:outline-none"
                               >
-                                <option value="">Selecione o lote...</option>
-                                {meafAmmoStocksRegular.map((st) => {
-                                  const calName = caliberNameById.get(st.caliberId) || st.caliberId;
-                                  const vCode = vaultById.get(st.vaultSpaceId || '')?.code || 'Cofre';
-                                  return (
-                                    <option key={st.id} value={st.id}>
-                                      {calName} • {vCode} (Saldo: {st.quantity})
-                                    </option>
-                                  );
-                                })}
+                                <option value="">
+                                  {matchingStocks.length === 0 && caliberLabel
+                                    ? `Sem estoque no calibre ${caliberLabel}...`
+                                    : 'Selecione o lote...'}
+                                </option>
+                                {matchingStocks.length > 0 && (
+                                  <optgroup
+                                    label={
+                                      caliberLabel
+                                        ? `Calibre Correspondente (${caliberLabel})`
+                                        : 'Lotes Disponíveis (MEAF)'
+                                    }
+                                  >
+                                    {matchingStocks.map((st) => {
+                                      const calName = caliberNameById.get(st.caliberId) || st.caliberId;
+                                      const vCode = vaultById.get(st.vaultSpaceId || '')?.code || 'Cofre';
+                                      return (
+                                        <option key={st.id} value={st.id}>
+                                          {calName} • {vCode} (Saldo: {st.quantity})
+                                        </option>
+                                      );
+                                    })}
+                                  </optgroup>
+                                )}
+                                {otherStocks.length > 0 && (
+                                  <optgroup label="Outros Calibres no Cofre MEAF">
+                                    {otherStocks.map((st) => {
+                                      const calName = caliberNameById.get(st.caliberId) || st.caliberId;
+                                      const vCode = vaultById.get(st.vaultSpaceId || '')?.code || 'Cofre';
+                                      return (
+                                        <option key={st.id} value={st.id}>
+                                          {calName} • {vCode} (Saldo: {st.quantity})
+                                        </option>
+                                      );
+                                    })}
+                                  </optgroup>
+                                )}
                               </select>
                             </td>
                             <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -1002,7 +1654,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                     <strong>{currentUser.name}</strong> • MASP {formatMasp(currentUser.masp)}
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    Ao confirmar, serão gerados recibos separados (1 folha de Armas/Materiais + 1 folha de Munições por aula).
+                    Ao confirmar, serão gerados recibos separados por folha e cada aula ficará pendente de assinatura do professor em <strong>&ldquo;Minhas Aulas&rdquo;</strong>.
                   </p>
                 </div>
 
