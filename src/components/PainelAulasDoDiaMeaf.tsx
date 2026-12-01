@@ -22,7 +22,8 @@ import {
   normPersonName,
   formatIsoToBrDate,
   formatHourHumanPt,
-  resolveLessonPlanForCourseSubject
+  resolveLessonPlanForCourseSubject,
+  roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
   CalendarDays,
@@ -352,7 +353,10 @@ export interface ScheduledDayLesson {
   tirosPorAluno: number;
   tirosPorProfessor: number;
   municaoPrevista: number;
+  municaoRaw10Pct: number;
   municaoSugerida10Pct: number;
+  ammoRoundingStep: 25 | 50;
+  isCaliber12Ga: boolean;
   professores: Array<{ id?: string; nome: string; masp?: string }>;
   primeiroProfessorUserId: string;
   equipeApelido?: string;
@@ -425,7 +429,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
   onRefresh
 }) => {
   const selectedDate = getTodayIso();
-  const [activeSubTab, setActiveSubTab] = useState<'lote' | 'provisorio' | 'panes'>('lote');
+  const [activeSubTab, setActiveSubTab] = useState<'lote' | 'devolucoes' | 'provisorio' | 'panes'>('lote');
   const [selectedMaterias, setSelectedMaterias] = useState<Record<AllowedMateriaCode, boolean>>({
     MEAF: true,
     TAP: false,
@@ -443,6 +447,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
   // Recibos preview modal
   const [printRemessas, setPrintRemessas] = useState<GestaoCursosRemessa[] | null>(null);
+
+  // Confirmação de devoluções pendentes MEAF (assinatura exclusiva do usuário MEAF logado)
+  const [confirmMeafReturnModal, setConfirmMeafReturnModal] = useState<GestaoCursosRemessa | null>(null);
+  const [confirmMeafReturnPass, setConfirmMeafReturnPass] = useState<string>('');
+  const [confirmMeafReturnSubmitting, setConfirmMeafReturnSubmitting] = useState<boolean>(false);
 
   // Realocação Provisório CFTP
   const [reallocVaultByStockId, setReallocVaultByStockId] = useState<Record<string, string>>({});
@@ -655,7 +664,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
               : 0;
         const profCount = Math.max(1, profs.length);
         const munPrevista = shotsStudent > 0 ? qtdAlunos * shotsStudent + profCount * shotsProf : 0;
-        const munSugerida10 = munPrevista > 0 ? Math.ceil(munPrevista * 1.1) : 0;
+        const ammoRounded = roundSuggestedCourseAmmo(munPrevista, planInfo.expectedCalibers);
+        const munSugerida10 = ammoRounded.suggestedQty;
         const classificacao =
           planLesson?.classification ||
           (munPrevista > 0 ? 'TIRO' : planInfo.isManejoOnly ? 'MANEJO' : 'TEORICA');
@@ -695,7 +705,10 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           tirosPorAluno: shotsStudent,
           tirosPorProfessor: shotsProf,
           municaoPrevista: munPrevista,
+          municaoRaw10Pct: ammoRounded.rawWith10Pct,
           municaoSugerida10Pct: munSugerida10,
+          ammoRoundingStep: ammoRounded.step,
+          isCaliber12Ga: ammoRounded.is12Ga,
           professores: profs,
           primeiroProfessorUserId: firstProfId,
           equipeApelido
@@ -746,6 +759,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           String(r.createdAt || '').slice(0, 10) === selectedDate)
     );
   }, [remessas, selectedDate]);
+
+  // Devoluções de professores aguardando recebimento e assinatura do usuário MEAF logado
+  const devolucoesPendentesMeaf = useMemo(() => {
+    return remessas.filter((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
+  }, [remessas]);
 
   // Panes pendentes de recebimento / manutenção MEAF
   const panesPendentes = useMemo(
@@ -867,16 +885,28 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     return { matching, others };
   };
 
+  const resolveLessonAmmoSuggestion = (lesson: ScheduledDayLesson, stockId?: string) => {
+    const selectedStock = stockId
+      ? meafAmmoStocksRegular.find((s) => s.id === stockId)
+      : undefined;
+    const stockCalName = selectedStock
+      ? caliberNameById.get(selectedStock.caliberId) || selectedStock.caliberId
+      : '';
+    const caliberHints = stockCalName ? [stockCalName] : lesson.expectedCalibers;
+    return roundSuggestedCourseAmmo(lesson.municaoPrevista, caliberHints);
+  };
+
   const getAmmoCfgForLesson = (lesson: ScheduledDayLesson) => {
     const existing = ammoConfigByLessonKey[lesson.key];
     if (existing) return existing;
     const { matching } = getMatchingAmmoStocksForLesson(lesson);
     const defaultStock =
       matching[0] || (lesson.expectedCalibers.length === 0 ? meafAmmoStocksRegular[0] : undefined);
+    const suggestion = resolveLessonAmmoSuggestion(lesson, defaultStock?.id);
     return {
-      included: lesson.municaoSugerida10Pct > 0 && Boolean(defaultStock),
+      included: suggestion.suggestedQty > 0 && Boolean(defaultStock),
       estoqueMunicaoId: defaultStock?.id || '',
-      quantidade: lesson.municaoSugerida10Pct > 0 ? lesson.municaoSugerida10Pct : 0
+      quantidade: suggestion.suggestedQty > 0 ? suggestion.suggestedQty : 0
     };
   };
 
@@ -1052,6 +1082,37 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     }
   };
 
+  const handleConfirmMeafReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmMeafReturnModal) return;
+    if (!confirmMeafReturnPass.trim()) {
+      showTopAlert('Digite sua própria senha MEAF para assinar o recebimento da devolução.', 'warning');
+      return;
+    }
+    setConfirmMeafReturnSubmitting(true);
+    try {
+      const res = await storage.confirmarDevolucaoMeafRemessa(confirmMeafReturnModal.id, {
+        meafPassword: confirmMeafReturnPass
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao confirmar recebimento MEAF.', 'error');
+        return;
+      }
+      const vaultMsg = res.provisorioVaultCode
+        ? ` Sobra de munições alocada automaticamente no cofre "${res.provisorioVaultCode}".`
+        : '';
+      showTopAlert(
+        `Recebimento confirmado com sucesso no protocolo ${confirmMeafReturnModal.protocolo}!${vaultMsg}`,
+        'success'
+      );
+      setConfirmMeafReturnModal(null);
+      setConfirmMeafReturnPass('');
+      await onRefresh();
+    } finally {
+      setConfirmMeafReturnSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Sub-navigation MEAF */}
@@ -1068,6 +1129,20 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           >
             <CalendarDays className="w-3.5 h-3.5" />
             <span>Aulas do Dia &amp; Recibos</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('devolucoes')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition ${
+              activeSubTab === 'devolucoes'
+                ? 'bg-amber-500 text-slate-950'
+                : devolucoesPendentesMeaf.length > 0
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-500/25'
+                  : 'bg-slate-950 text-slate-300 border border-slate-800 hover:text-white'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>Devoluções Pendentes ({devolucoesPendentesMeaf.length})</span>
           </button>
           <button
             type="button"
@@ -1113,6 +1188,30 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           </div>
         )}
       </div>
+
+      {/* BANNER ALERTA: DEVOLUÇÕES PENDENTES DE ASSINATURA MEAF */}
+      {activeSubTab === 'lote' && devolucoesPendentesMeaf.length > 0 && (
+        <div className="bg-emerald-500/10 border border-emerald-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <p className="font-bold text-emerald-300">
+                {devolucoesPendentesMeaf.length} devolução(ões) de aula aguardando sua assinatura MEAF
+              </p>
+              <p className="text-slate-300 mt-0.5">
+                Professores encerraram aulas e encaminharam armas, materiais ou sobras de munições ao setor MEAF. Confirme o recebimento com sua própria senha para retornar os itens ao cofre / Provisório CFTP.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('devolucoes')}
+            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition"
+          >
+            Conferir e Assinar ({devolucoesPendentesMeaf.length})
+          </button>
+        </div>
+      )}
 
       {/* TAB 1: AULAS DO DIA & EMISSÃO SEPARADA POR FOLHA */}
       {activeSubTab === 'lote' && (
@@ -1444,7 +1543,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         2. Recibos Individuais de Munições por Aula ({ammoLessonsOfDay.length} aula(s) com munição no dia)
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Exibe somente aulas com previsão de munição (<strong>MEAF</strong> por padrão, podendo selecionar <strong>TAP</strong> e <strong>DP</strong>), já vinculadas ao lote do calibre correspondente e com sugestão de <strong>+10%</strong>.
+                        Exibe somente aulas com previsão de munição (<strong>MEAF</strong> por padrão, podendo selecionar <strong>TAP</strong> e <strong>DP</strong>), já vinculadas ao lote do calibre correspondente e com sugestão de <strong>+10%</strong> arredondada em <strong>múltiplos de 50</strong> (ou <strong>múltiplos de 25</strong> no calibre <strong>12 GA</strong>; abaixo de 80 arredonda para baixo).
                       </p>
                     </div>
                   </div>
@@ -1499,6 +1598,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         const horarioDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
                         const { matching: matchingStocks, others: otherStocks } = getMatchingAmmoStocksForLesson(lesson);
                         const caliberLabel = lesson.expectedCalibers.join(' / ');
+                        const liveSuggestion = resolveLessonAmmoSuggestion(lesson, cfg.estoqueMunicaoId || undefined);
                         return (
                           <tr key={lesson.key} className="hover:bg-slate-950/50">
                             <td className="px-2.5 py-3 text-center">
@@ -1570,12 +1670,23 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                               <select
                                 disabled={!cfg.included}
                                 value={cfg.estoqueMunicaoId}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const nextStockId = e.target.value;
+                                  const prevSugg = resolveLessonAmmoSuggestion(lesson, cfg.estoqueMunicaoId || undefined);
+                                  const nextSugg = resolveLessonAmmoSuggestion(lesson, nextStockId || undefined);
+                                  const nextQty =
+                                    prevSugg.step !== nextSugg.step || cfg.quantidade === prevSugg.suggestedQty
+                                      ? nextSugg.suggestedQty
+                                      : cfg.quantidade;
                                   setAmmoConfigByLessonKey((prev) => ({
                                     ...prev,
-                                    [lesson.key]: { ...cfg, estoqueMunicaoId: e.target.value }
-                                  }))
-                                }
+                                    [lesson.key]: {
+                                      ...cfg,
+                                      estoqueMunicaoId: nextStockId,
+                                      quantidade: nextQty
+                                    }
+                                  }));
+                                }}
                                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-40 focus:border-amber-500 focus:outline-none"
                               >
                                 <option value="">
@@ -1619,12 +1730,18 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                             </td>
                             <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                               <span className="text-slate-400 block">{lesson.municaoPrevista} prev.</span>
-                              <span className="text-emerald-400 font-bold">{lesson.municaoSugerida10Pct} (+10%)</span>
+                              <span className="text-emerald-400 font-bold block">
+                                {liveSuggestion.suggestedQty} (+10%)
+                              </span>
+                              <span className="text-[10px] text-slate-500 block">
+                                base {liveSuggestion.rawWith10Pct} • múlt. {liveSuggestion.step}
+                              </span>
                             </td>
                             <td className="px-3 py-3 text-right whitespace-nowrap">
                               <input
                                 type="number"
                                 min={0}
+                                step={liveSuggestion.step}
                                 disabled={!cfg.included}
                                 value={cfg.quantidade}
                                 onChange={(e) =>
@@ -1930,6 +2047,210 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* TAB DEVOLUÇÕES PENDENTES DE RECEBIMENTO MEAF */}
+      {activeSubTab === 'devolucoes' && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="border-b border-slate-800 pb-3">
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>Devoluções de Aula Aguardando Assinatura MEAF ({devolucoesPendentesMeaf.length})</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              O professor devolvente assina apenas com a própria senha ao fechar a aula. O usuário vinculado à unidade MEAF deve estar logado na própria conta para conferir os itens e assinar o recebimento.
+            </p>
+          </div>
+
+          {devolucoesPendentesMeaf.length === 0 ? (
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-8 text-center text-xs text-slate-400">
+              Nenhuma devolução de aula aguardando confirmação MEAF no momento.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {devolucoesPendentesMeaf.map((rem) => {
+                const sobrasPendentes = (rem.municoes || []).filter(
+                  (m) => Number(m.quantidadeSobraDevolvida || 0) > 0 && !m.cofreDevolucaoId
+                );
+                const caixasPendentes = rem.localEntrega === 'SETOR_MEAF'
+                  ? (rem.caixas || []).filter((c) => !c.devolvida)
+                  : [];
+
+                return (
+                  <div
+                    key={rem.id}
+                    className="bg-slate-950/80 border border-emerald-500/35 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-amber-400">{rem.protocolo}</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                          Aguardando Recebimento MEAF
+                        </span>
+                        <span className="text-slate-400 font-mono">
+                          {rem.dataAula ? formatIsoToBrDate(rem.dataAula) : ''} {rem.horarioInicio || ''}
+                        </span>
+                      </div>
+                      <p className="font-bold text-slate-100">
+                        {rem.cursoNome || 'Curso de Formação'} • Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                        {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
+                      </p>
+                      <p className="text-slate-300">
+                        Devolvido por:{' '}
+                        <strong className="text-amber-300">
+                          {rem.devolvidoPorNome || rem.professorNome}
+                        </strong>
+                        {rem.recebidoDevolucaoNome ? (
+                          <span className="text-slate-400">
+                            {' '}• Destinatário sugerido: {rem.recebidoDevolucaoNome}
+                          </span>
+                        ) : null}
+                      </p>
+
+                      {caixasPendentes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {caixasPendentes.map((cx) => (
+                            <span
+                              key={cx.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200"
+                            >
+                              <Package className="w-3 h-3 text-amber-400" />
+                              {cx.caixaNome} ({(cx.itensSnapshot || []).filter((i: any) => !i.retiradaPane).length} item(ns))
+                            </span>
+                          ))}
+                          {Number(rem.tirosAcumuladosLinha || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-mono text-amber-300">
+                              +{rem.tirosAcumuladosLinha} tiros/arma acumulados
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {sobrasPendentes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {sobrasPendentes.map((m) => (
+                            <span
+                              key={m.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-mono text-emerald-300"
+                            >
+                              <Disc className="w-3 h-3" />
+                              Sobra: {m.quantidadeSobraDevolvida} un. {m.calibreNome} → Provisório CFTP
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {rem.observacoesDevolucao && (
+                        <p className="text-[11px] text-slate-400 italic">
+                          Obs.: {rem.observacoesDevolucao}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPrintRemessas([rem])}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Recibo</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmMeafReturnModal(rem);
+                          setConfirmMeafReturnPass('');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>Confirmar Recebimento MEAF</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL CONFIRMAR RECEBIMENTO DE DEVOLUÇÃO MEAF (SENHA EXCLUSIVA DO USUÁRIO MEAF LOGADO) */}
+      {confirmMeafReturnModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmMeafReturn}
+            className="bg-slate-900 border border-emerald-500/50 rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl"
+          >
+            <div className="border-b border-slate-800 pb-3">
+              <span className="text-[10px] font-mono uppercase text-emerald-400 font-bold">
+                Confirmação de Recebimento — Setor Físico MEAF
+              </span>
+              <h3 className="text-sm font-bold text-slate-100 mt-0.5">
+                Protocolo {confirmMeafReturnModal.protocolo} — Turma {confirmMeafReturnModal.turmaCodigo} (Aula {confirmMeafReturnModal.numeroAula})
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Devolvido por: <strong className="text-slate-200">{confirmMeafReturnModal.devolvidoPorNome || confirmMeafReturnModal.professorNome}</strong>
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3.5 text-xs space-y-2">
+              {confirmMeafReturnModal.localEntrega === 'SETOR_MEAF' && (confirmMeafReturnModal.caixas || []).length > 0 && (
+                <p className="text-slate-300">
+                  • <strong>Armas e Materiais:</strong> {(confirmMeafReturnModal.caixas || []).length} caixa(s) retornarão ao status <strong>No Cofre</strong>
+                  {Number(confirmMeafReturnModal.tirosAcumuladosLinha || 0) > 0
+                    ? ` com +${confirmMeafReturnModal.tirosAcumuladosLinha} disparos acumulados somados ao acervo das armas.`
+                    : '.'}
+                </p>
+              )}
+              {(confirmMeafReturnModal.municoes || []).some((m) => Number(m.quantidadeSobraDevolvida || 0) > 0) && (
+                <p className="text-emerald-300">
+                  • <strong>Sobras de Munições:</strong>{' '}
+                  {(confirmMeafReturnModal.municoes || [])
+                    .filter((m) => Number(m.quantidadeSobraDevolvida || 0) > 0)
+                    .map((m) => `${m.quantidadeSobraDevolvida} un. (${m.calibreNome})`)
+                    .join(', ')}{' '}
+                  entrarão automaticamente no cofre <strong>Provisório CFTP</strong>.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-emerald-300 mb-1">
+                Sua Senha ({currentUser.name} — MEAF) *
+              </label>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={confirmMeafReturnPass}
+                onChange={(e) => setConfirmMeafReturnPass(e.target.value)}
+                placeholder="Digite sua própria senha para assinar o recebimento"
+                className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={confirmMeafReturnSubmitting}
+                onClick={() => setConfirmMeafReturnModal(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={confirmMeafReturnSubmitting}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{confirmMeafReturnSubmitting ? 'Assinando...' : 'Assinar e Confirmar Recebimento'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -2675,6 +2675,7 @@ export type GestaoCursosStatusRemessa =
   | 'EM_AULA'
   | 'AULA_INICIADA'
   | 'AULA_ENCERRADA'
+  | 'AGUARDANDO_RECEBIMENTO_MEAF'
   | 'DEVOLVIDA'
   | 'CANCELADA';
 

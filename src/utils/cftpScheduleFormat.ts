@@ -436,3 +436,55 @@ export function resolveRemessaCftpScheduleLabel(
     salaAula
   };
 }
+
+/**
+ * Identifica se uma descrição de calibre/arma corresponde ao calibre 12 GA (espingarda).
+ */
+export function isCaliber12Gauge(raw?: string | null): boolean {
+  const s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!s) return false;
+  return /(?:^|[^\d])\.?12(?:\s*(?:GA|GAUGE|CAL|CALIBRE))?(?:\b|[^\d])/.test(s);
+}
+
+/**
+ * Calcula a quantidade sugerida de munições (+10%) para aulas do Curso de Formação:
+ * - Calibre 12 GA: arredondamento em múltiplos de 25 (ex.: 323 -> 325).
+ * - Demais calibres: arredondamento em múltiplos de 50 (ex.: 323 -> 350).
+ * - Quando o valor base (+10%) for abaixo de 80 (< 80), arredonda para baixo
+ *   seguindo a mesma lógica de múltiplos (mínimo de 1 passo quando houver previsão > 0).
+ */
+export function roundSuggestedCourseAmmo(
+  predictedQty: number,
+  caliberHints: Array<string | null | undefined> = []
+): {
+  rawWith10Pct: number;
+  suggestedQty: number;
+  step: 25 | 50;
+  is12Ga: boolean;
+} {
+  const cleanPredicted = Math.max(0, Number(predictedQty || 0));
+  const is12Ga = caliberHints.some((c) => isCaliber12Gauge(c));
+  const step: 25 | 50 = is12Ga ? 25 : 50;
+
+  if (cleanPredicted <= 0) {
+    return { rawWith10Pct: 0, suggestedQty: 0, step, is12Ga };
+  }
+
+  // Evita imprecisão de ponto flutuante (ex.: 500 * 1.1 = 550.0000000000001)
+  const rawWith10Pct = Math.ceil(Number((cleanPredicted * 1.1).toFixed(6)));
+
+  let suggestedQty: number;
+  if (rawWith10Pct < 80) {
+    suggestedQty = Math.floor(rawWith10Pct / step) * step;
+    if (suggestedQty < step) suggestedQty = step;
+  } else {
+    suggestedQty = Math.ceil(rawWith10Pct / step) * step;
+  }
+
+  return { rawWith10Pct, suggestedQty, step, is12Ga };
+}
+

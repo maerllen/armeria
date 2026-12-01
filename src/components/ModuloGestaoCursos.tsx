@@ -501,6 +501,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const [signProfPassword, setSignProfPassword] = useState('');
   const [signProfSubmitting, setSignProfSubmitting] = useState(false);
 
+  // Modal de Confirmação de Devolução pelo Usuário MEAF Logado
+  const [confirmMeafReturnRemessa, setConfirmMeafReturnRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [confirmMeafReturnPassword, setConfirmMeafReturnPassword] = useState('');
+  const [confirmMeafReturnSubmitting, setConfirmMeafReturnSubmitting] = useState(false);
+
   // Modal de Recibo
   const [receiptRemessa, setReceiptRemessa] = useState<GestaoCursosRemessa | null>(null);
 
@@ -837,6 +842,37 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     }
   };
 
+  const handleConfirmMeafReturnSignature = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmMeafReturnRemessa) return;
+    if (!confirmMeafReturnPassword.trim()) {
+      showTopAlert('Informe sua própria senha MEAF para assinar o recebimento da devolução.', 'warning');
+      return;
+    }
+    setConfirmMeafReturnSubmitting(true);
+    try {
+      const res = await storage.confirmarDevolucaoMeafRemessa(confirmMeafReturnRemessa.id, {
+        meafPassword: confirmMeafReturnPassword
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao confirmar recebimento MEAF.', 'error');
+        return;
+      }
+      const extra = res.provisorioVaultCode
+        ? ` Sobra de munições alocada automaticamente no cofre "${res.provisorioVaultCode}".`
+        : '';
+      showTopAlert(
+        `Devolução do protocolo ${confirmMeafReturnRemessa.protocolo} recebida com sucesso!${extra}`,
+        'success'
+      );
+      setConfirmMeafReturnRemessa(null);
+      setConfirmMeafReturnPassword('');
+      await onRefresh();
+    } finally {
+      setConfirmMeafReturnSubmitting(false);
+    }
+  };
+
   // Filtrar caixas e remessas pela aba atual (Formação / Continuado)
   const currentCourseType: 'Formação' | 'Ensino Continuado' =
     topTab === 'FORMACAO' ? 'Formação' : 'Ensino Continuado';
@@ -1079,6 +1115,8 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               <option value="ALL">Todos os Status</option>
               <option value="AGUARDANDO_ASSINATURA_PROFESSOR">Aguardando Assinatura</option>
               <option value="EM_AULA">Em Aula</option>
+              <option value="AGUARDANDO_RECEBIMENTO_MEAF">Aguardando Recebimento MEAF</option>
+              <option value="DEVOLVIDA">Devolvidas</option>
               <option value="CANCELADA">Canceladas</option>
             </select>
             <button
@@ -1533,7 +1571,13 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
           <div className="space-y-3">
             {visibleRemessas.map((rem) => {
               const isPending = rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR';
+              const isPendingMeaf = rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF';
               const isEmAula = rem.status === 'EM_AULA' || rem.status === 'AULA_INICIADA';
+              const cleanCurrentMasp = String(currentUser.masp || '').replace(/\D/g, '').trim();
+              const cleanRemProfMasp = String(rem.professorMasp || '').replace(/\D/g, '').trim();
+              const isCurrentUserDesignatedProf =
+                currentUser.id === rem.professorUserId ||
+                (Boolean(cleanCurrentMasp) && cleanCurrentMasp === cleanRemProfMasp);
               const totalArmas = (rem.caixas || []).reduce(
                 (acc, c) =>
                   acc +
@@ -1561,9 +1605,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
                     isPending
                       ? 'border-amber-500/45'
-                      : isEmAula
-                      ? 'border-sky-500/45'
-                      : 'border-slate-800'
+                      : isPendingMeaf
+                        ? 'border-emerald-500/50'
+                        : isEmAula
+                          ? 'border-sky-500/45'
+                          : 'border-slate-800'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1575,6 +1621,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                         {isPending && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
                             <Clock className="w-3 h-3" /> Aguardando Assinatura do Professor
+                          </span>
+                        )}
+                        {isPendingMeaf && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">
+                            <Clock className="w-3 h-3" /> Aguardando Recebimento MEAF
                           </span>
                         )}
                         {isEmAula && (
@@ -1615,14 +1666,21 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {isPending && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenSignProfessor(rem)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            <span>Assinar Recebimento (Professor)</span>
-                          </button>
+                          {isCurrentUserDesignatedProf ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSignProfessor(rem)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Assinar Recebimento</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-amber-500/30 text-amber-300/90 text-[11px] font-semibold whitespace-nowrap">
+                              <Clock className="w-3 h-3" />
+                              <span>Aguardando login do professor</span>
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleCancelRemessa(rem)}
@@ -1632,6 +1690,19 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                             <span>Cancelar</span>
                           </button>
                         </>
+                      )}
+                      {isPendingMeaf && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmMeafReturnRemessa(rem);
+                            setConfirmMeafReturnPassword('');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Confirmar Recebimento (MEAF)</span>
+                        </button>
                       )}
                       <button
                         type="button"
@@ -2492,18 +2563,15 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             <div className="space-y-3">
               <div>
                 <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
-                  MASP do Professor
+                  Professor Autenticado
                 </label>
-                <input
-                  type="text"
-                  value={signProfMasp}
-                  onChange={(e) => setSignProfMasp(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-emerald-500"
-                />
+                <div className="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-slate-200">
+                  {currentUser.name} • MASP {formatMasp(currentUser.masp)}
+                </div>
               </div>
               <div>
                 <label className="block text-[10px] font-mono uppercase text-emerald-400 font-bold mb-1">
-                  Senha do Professor Recebedor *
+                  Sua Senha ({currentUser.name}) *
                 </label>
                 <input
                   type="password"
@@ -2511,7 +2579,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   autoFocus
                   value={signProfPassword}
                   onChange={(e) => setSignProfPassword(e.target.value)}
-                  placeholder="Digite a senha do professor"
+                  placeholder="Digite sua própria senha"
                   className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-400"
                 />
               </div>
@@ -2532,6 +2600,103 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               >
                 <KeyRound className="w-4 h-4" />
                 <span>{signProfSubmitting ? 'Validando...' : 'Confirmar Assinatura e Retirar'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL DE CONFIRMAÇÃO DE RECEBIMENTO DE DEVOLUÇÃO (MEAF LOGADO)    */}
+      {/* ================================================================= */}
+      {confirmMeafReturnRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmMeafReturnSignature}
+            className="bg-slate-900 border border-emerald-500/50 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-emerald-400 font-bold">
+                  Recebimento de Devolução — Unidade MEAF
+                </span>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  Confirmar Recebimento {confirmMeafReturnRemessa.protocolo}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmMeafReturnRemessa(null)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+              <p>
+                <span className="text-slate-400">Devolvido por:</span>{' '}
+                <strong className="text-slate-100">
+                  {confirmMeafReturnRemessa.devolvidoPorNome || confirmMeafReturnRemessa.professorNome}
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Turma / Aula:</span>{' '}
+                <strong className="text-slate-100">
+                  Turma {confirmMeafReturnRemessa.turmaCodigo} • Aula {confirmMeafReturnRemessa.numeroAula}
+                </strong>
+              </p>
+              {Number(confirmMeafReturnRemessa.tirosAcumuladosLinha || 0) > 0 && (
+                <p>
+                  <span className="text-slate-400">Disparos acumulados:</span>{' '}
+                  <strong className="font-mono text-amber-300">
+                    +{confirmMeafReturnRemessa.tirosAcumuladosLinha} tiros/arma
+                  </strong>
+                </p>
+              )}
+              {(confirmMeafReturnRemessa.municoes || []).some((m) => Number(m.quantidadeSobraDevolvida || 0) > 0) && (
+                <p>
+                  <span className="text-slate-400">Sobra de munições → Provisório CFTP:</span>{' '}
+                  <strong className="font-mono text-emerald-300">
+                    {(confirmMeafReturnRemessa.municoes || [])
+                      .filter((m) => Number(m.quantidadeSobraDevolvida || 0) > 0)
+                      .map((m) => `${m.quantidadeSobraDevolvida} un. (${m.calibreNome})`)
+                      .join(', ')}
+                  </strong>
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase text-emerald-400 font-bold mb-1">
+                Sua Senha ({currentUser.name} — MEAF) *
+              </label>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={confirmMeafReturnPassword}
+                onChange={(e) => setConfirmMeafReturnPassword(e.target.value)}
+                placeholder="Digite sua própria senha MEAF"
+                className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmMeafReturnRemessa(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={confirmMeafReturnSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{confirmMeafReturnSubmitting ? 'Confirmando...' : 'Assinar e Confirmar Recebimento'}</span>
               </button>
             </div>
           </form>
@@ -2581,8 +2746,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             </div>
 
             <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-[11px] text-red-200 leading-relaxed">
-              {deleteConfirmRemessa.status === 'EM_AULA' || deleteConfirmRemessa.status === 'AULA_INICIADA'
-                ? 'Esta movimentação está ativa "Em Aula". Ao excluir, as caixas, armas e materiais vinculados retornarão automaticamente ao status "No Cofre" e as munições debitadas serão estornadas ao lote de origem.'
+              {deleteConfirmRemessa.status === 'EM_AULA' ||
+              deleteConfirmRemessa.status === 'AULA_INICIADA' ||
+              deleteConfirmRemessa.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+                ? 'Esta movimentação possui itens ativos ou pendentes de retorno. Ao excluir, as caixas, armas e materiais vinculados retornarão automaticamente ao status "No Cofre" e as munições debitadas serão estornadas ao lote de origem.'
                 : deleteConfirmRemessa.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
                   ? 'Ao excluir esta movimentação pendente, eventuais caixas reservadas serão liberadas novamente no cofre e o registro será removido.'
                   : 'Esta ação removerá permanentemente o registro desta movimentação do histórico de Gestão de Cursos.'}

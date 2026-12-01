@@ -253,7 +253,11 @@ function renderSingleReceiptHtml(
           <div style="margin-top:4px;display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;">
             <span class="loc-pill">${escapeHtmlText(localLabel)}</span>
             <span class="status-pill">${escapeHtmlText(
-              isDualSigned ? 'ASSINADO' : 'AGUARDANDO RECEBEDOR'
+              remessa.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+                ? 'AGUARDANDO RECEBIMENTO MEAF'
+                : isDualSigned
+                  ? 'ASSINADO'
+                  : 'AGUARDANDO RECEBEDOR'
             )}</span>
           </div>
         </div>

@@ -1481,7 +1481,15 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
     try {
       const { id } = req.params;
-      const { professorMasp, professorPassword } = req.body || {};
+      const { professorMasp, professorPassword, actor } = req.body || {};
+
+      const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+      if (!actorUser) {
+        connection.release();
+        return res.status(401).json({
+          error: 'Sessão do professor não autenticada. Faça login com a própria conta do professor recebedor para assinar.'
+        });
+      }
 
       await connection.beginTransaction();
 
@@ -1511,8 +1519,19 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         return res.status(404).json({ error: 'Professor designado na remessa não foi encontrado no cadastro.' });
       }
 
-      const cleanMaspInput = String(professorMasp || '').replace(/\D/g, '').trim();
+      const cleanActorMasp = String(actorUser.masp || '').replace(/\D/g, '').trim();
       const cleanProfMasp = String(professor.masp || '').replace(/\D/g, '').trim();
+      const isSameProfessor =
+        actorUser.id === professor.id || (Boolean(cleanActorMasp) && cleanActorMasp === cleanProfMasp);
+      if (!isSameProfessor) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: `Apenas o professor designado (${professor.name}) logado em sua própria conta pode assinar o recebimento desta remessa.`
+        });
+      }
+
+      const cleanMaspInput = String(professorMasp || '').replace(/\D/g, '').trim();
       if (cleanMaspInput && cleanProfMasp && cleanMaspInput !== cleanProfMasp) {
         await connection.rollback();
         connection.release();
@@ -1521,11 +1540,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
-      if (!checkUserPassword(professor, String(professorPassword || ''), hashPassword)) {
+      if (!checkUserPassword(actorUser, String(professorPassword || ''), hashPassword)) {
         await connection.rollback();
         connection.release();
         return res.status(401).json({
-          error: 'Senha do professor incorreta. A movimentação só ocorre após assinatura eletrônica válida dos dois envolvidos.'
+          error: 'Senha incorreta. Informe a sua própria senha para assinar o recebimento.'
         });
       }
 
@@ -1897,7 +1916,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const rem = remRows[0];
       const status = String(rem.STATUS_REMESSA || '');
 
-      const isActiveCheckout = status === 'EM_AULA' || status === 'AULA_INICIADA';
+      const isActiveCheckout =
+        status === 'EM_AULA' ||
+        status === 'AULA_INICIADA' ||
+        status === 'AGUARDANDO_RECEBIMENTO_MEAF';
       const shouldReleaseUnreturnedBoxes =
         status === 'AGUARDANDO_ASSINATURA_PROFESSOR' || isActiveCheckout || status === 'AULA_ENCERRADA';
 
@@ -2607,17 +2629,15 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           });
         }
 
-        // Se ainda estiver AGUARDANDO_ASSINATURA_PROFESSOR (ex.: deixada no Cofre do Estande ou emitida hoje), exigir senha e assinar!
+        // Se ainda estiver AGUARDANDO_ASSINATURA_PROFESSOR (ex.: deixada no Cofre do Estande ou emitida hoje),
+        // exige a senha EXCLUSIVAMENTE do usuário autenticado na sessão atual!
         if (rem.STATUS_REMESSA === 'AGUARDANDO_ASSINATURA_PROFESSOR') {
-          const signer = (await fetchDbUser(pool, { id: rem.PROFESSOR_USER_ID })) || actorUser;
-          const validPass =
-            checkUserPassword(signer, String(professorPassword || ''), hashPassword) ||
-            checkUserPassword(actorUser, String(professorPassword || ''), hashPassword);
+          const validPass = checkUserPassword(actorUser, String(professorPassword || ''), hashPassword);
           if (!validPass) {
             await connection.rollback();
             connection.release();
             return res.status(401).json({
-              error: `Senha eletrônica obrigatória para assinar o recebimento do protocolo ${rem.PROTOCOLO} antes de iniciar a aula.`
+              error: `Sua senha eletrônica (${actorUser.name}) é obrigatória para assinar o recebimento do protocolo ${rem.PROTOCOLO} antes de iniciar a aula.`
             });
           }
 
@@ -3042,7 +3062,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   // =========================================================================
   // 11. FECHAR AULA:
   //     - Armas/Materiais -> Próximo professor ('COFRE_ESTANDE' ou 'EM_MAOS') OU Setor MEAF (soma tiros acumulados)
-  //     - Munições de Sobra -> Próximo professor ('EM_MAOS' SOMENTE, com senha) OU Setor MEAF (entra em 'Provisório CFTP')
+  // =========================================================================
+  // 11. FECHAR AULA (ASSINATURA SOMENTE DO PROFESSOR LOGADO — RECEBEDOR ASSINA NA PRÓPRIA SESSÃO)
+  //     - Armas/Materiais -> Próximo professor ('COFRE_ESTANDE' ou 'EM_MAOS', pendente de assinatura do próximo professor ao logar)
+  //                       OU Setor MEAF (status AGUARDANDO_RECEBIMENTO_MEAF até usuário MEAF logar e confirmar)
+  //     - Munições de Sobra -> Próximo professor ('EM_MAOS' SOMENTE, pendente de assinatura do próximo professor ao logar)
+  //                         OU Setor MEAF (status AGUARDANDO_RECEBIMENTO_MEAF até usuário MEAF logar e confirmar -> entra em 'Provisório CFTP')
   // =========================================================================
   apiRouter.post('/gestao-cursos/remessas/:id/fechar-aula', async (req: Request, res: Response) => {
     const pool = getPool();
@@ -3060,14 +3085,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         destinoArmas,
         localEntregaArmas,
         proximoProfessorArmasId,
-        proximoProfessorArmasPassword,
         proximaAulaInfo,
         meafReceiverUserId,
-        meafReceiverPassword,
         sobrasMunicoes,
         destinoSobra,
         proximoProfessorSobraId,
-        proximoProfessorSobraPassword,
         observacoesDevolucao
       } = req.body || {};
 
@@ -3104,29 +3126,23 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         : [];
       const totalSobraInformada = sobrasInput.reduce((acc, s) => acc + s.quantidadeSobra, 0);
 
-      // Validação de destinatário MEAF quando aplicável
+      // Validação opcional de destinatário MEAF indicado (sem NUNCA exigir senha de outro usuário — MEAF assina logado na própria conta)
       let meafReceiver: VerifiedDbUser | null = null;
       const needsMeaf =
         cleanDestinoArmas === 'SETOR_MEAF' ||
         (totalSobraInformada > 0 && cleanDestinoSobra === 'SETOR_MEAF');
 
-      if (needsMeaf) {
-        meafReceiver = await verifyMeafMember(pool, { id: meafReceiverUserId });
+      if (needsMeaf && String(meafReceiverUserId || '').trim()) {
+        meafReceiver = await verifyMeafMember(pool, { id: String(meafReceiverUserId).trim() });
         if (!meafReceiver) {
           connection.release();
           return res.status(403).json({
-            error: 'O recebedor da devolução no setor físico deve ser um usuário vinculado à unidade MEAF.'
-          });
-        }
-        if (!checkUserPassword(meafReceiver, String(meafReceiverPassword || ''), hashPassword)) {
-          connection.release();
-          return res.status(401).json({
-            error: `Senha inválida do usuário MEAF (${meafReceiver.name}) para assinar o recebimento da devolução.`
+            error: 'O recebedor indicado para devolução no setor físico deve ser um usuário vinculado à unidade MEAF.'
           });
         }
       }
 
-      // Validação estrita de sobra para próximo professor: SOMENTE EM MÃOS + assinatura obrigatória
+      // Validação estrita de sobra para próximo professor: SOMENTE EM MÃOS (próximo professor assina logado na própria conta)
       let nextProfSobra: VerifiedDbUser | null = null;
       if (totalSobraInformada > 0 && cleanDestinoSobra === 'PROXIMO_PROFESSOR') {
         if (req.body?.localEntregaSobra === 'COFRE_ESTANDE') {
@@ -3142,17 +3158,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             error: 'Selecione o professor da próxima aula para receber as munições de sobra em mãos.'
           });
         }
-        if (!checkUserPassword(nextProfSobra, String(proximoProfessorSobraPassword || ''), hashPassword)) {
-          connection.release();
-          return res.status(401).json({
-            error: `Senha do próximo professor (${nextProfSobra.name}) obrigatória para receber as munições de sobra em mãos.`
-          });
-        }
       }
 
-      // Validação de próximo professor para armas/materiais
+      // Validação de próximo professor para armas/materiais (próximo professor assina logado na própria conta)
       let nextProfArmas: VerifiedDbUser | null = null;
-      let nextProfArmasSignedNow = false;
       if (cleanDestinoArmas === 'PROXIMO_PROFESSOR') {
         nextProfArmas = await fetchDbUser(pool, { id: String(proximoProfessorArmasId || '') });
         if (!nextProfArmas) {
@@ -3161,21 +3170,13 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             error: 'Selecione o professor da próxima aula para receber as armas e materiais.'
           });
         }
-        if (cleanLocalEntregaArmas === 'EM_MAOS' && String(proximoProfessorArmasPassword || '').trim()) {
-          if (!checkUserPassword(nextProfArmas, String(proximoProfessorArmasPassword || ''), hashPassword)) {
-            connection.release();
-            return res.status(401).json({
-              error: `Senha inválida do próximo professor (${nextProfArmas.name}) para recebimento em mãos.`
-            });
-          }
-          nextProfArmasSignedNow = true;
-        }
       }
 
       await connection.beginTransaction();
 
       const generatedRemessaIds: string[] = [];
-      let provisorioVaultCode: string | undefined;
+      let pendingMeafReceipt = false;
+      let pendingNextProfReceipt = false;
 
       // 1) Processar Remessa de Armas/Materiais (se houver)
       const targetWeaponRemId = String(weaponRemessaId || id).trim();
@@ -3203,67 +3204,18 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       const newAccumulatedShots = Number(wRem.TIROS_ACUMULADOS_LINHA || 0) + cleanTirosAula;
 
-      if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'SETOR_MEAF' && meafReceiver) {
-        // Devolução definitiva das armas e materiais ao MEAF -> retorna ao cofre + soma tiros acumulados!
-        for (const rc of wRcRows) {
-          const snapshot = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
-          for (const it of snapshot) {
-            if (it.retiradaPane) continue; // Arma com pane tem tiros computados quando retornar da manutenção MEAF!
-
-            if (it.tipoItem === 'ARMA' && it.armaId) {
-              await addShotsToWeapon(
-                connection,
-                it.armaId,
-                newAccumulatedShots,
-                `CFTP Turma ${wRem.TURMA_CODIGO} (Aula ${wRem.NUMERO_AULA}) - Retorno ao cofre MEAF (${newAccumulatedShots} disparos acumulados na linha de tiro)`,
-                outgoingProf.name,
-                outgoingProf.masp
-              );
-
-              await connection.query(
-                `UPDATE ARMAS
-                 SET STATUS_ARMAS = 'No Cofre',
-                     COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
-                     OBSERVACAO_LOCALIZACAO_ARMAS = NULL
-                 WHERE ID_ARMAS = ? AND STATUS_ARMAS = 'Em Aula'`,
-                [it.armaId]
-              );
-            } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
-              const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
-              await connection.query(
-                `UPDATE MATERIAIS
-                 SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS + ?,
-                     QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?),
-                     QUANTIDADE_EM_AULA_MATERIAIS = GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?),
-                     OBSERVACAO_AULA_MATERIAIS = CASE WHEN GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?) = 0 THEN NULL ELSE OBSERVACAO_AULA_MATERIAIS END
-                 WHERE ID_MATERIAIS = ?`,
-                [qty, qty, qty, qty, it.materialId]
-              );
-            }
-          }
-
-          await connection.query(
-            'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?',
-            [rc.ID]
-          );
-          await connection.query(
-            `UPDATE GESTAO_CURSOS_CAIXAS
-             SET STATUS_CAIXA = 'No Cofre', REMESSA_ATIVA_ID = NULL, TURMA_ATUAL = NULL, PROFESSORES_ATUAIS = NULL
-             WHERE ID_CAIXA = ?`,
-            [rc.CAIXA_ID]
-          );
-        }
-
+      if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'SETOR_MEAF') {
+        // Devolução solicitada ao Setor MEAF — aguarda login e assinatura do usuário MEAF para efetivar retorno ao cofre!
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
-           SET STATUS_REMESSA = 'DEVOLVIDA',
+           SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
                LOCAL_ENTREGA = 'SETOR_MEAF',
                TIROS_AULA_ATUAL = ?,
                TIROS_ACUMULADOS_LINHA = ?,
                AULA_FECHADA_EM = NOW(),
                AULA_FECHADA_POR_ID = ?,
                DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
-               DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+               DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
                DEVOLVIDO_POR_USER_ID = ?,
                DEVOLVIDO_POR_NOME = ?,
                RECEBIDO_DEVOLUCAO_USER_ID = ?,
@@ -3276,27 +3228,25 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             outgoingProf.id,
             outgoingProf.id,
             outgoingProf.name,
-            meafReceiver.id,
-            meafReceiver.name,
+            meafReceiver ? meafReceiver.id : null,
+            meafReceiver ? meafReceiver.name : null,
             cleanObsDev,
             targetWeaponRemId
           ]
         );
+        pendingMeafReceipt = true;
       } else if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'PROXIMO_PROFESSOR' && nextProfArmas) {
         // Repasse das caixas para o próximo professor (Cofre do Estande OU Em Mãos)
+        // A carga permanece com o professor atual até o próximo professor logar em sua conta e assinar!
         const handoverRemId = `gc-rem-rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const protocolo = buildProtocolo('GC-AM');
         const nowIso = new Date().toISOString();
         const sigOut = makeSignatureHash(protocolo, outgoingProf.id, outgoingProf.masp, 'REMETENTE', nowIso);
-        const sigIn = nextProfArmasSignedNow
-          ? makeSignatureHash(protocolo, nextProfArmas.id, nextProfArmas.masp, 'PROFESSOR', nowIso)
-          : null;
 
         const nextTurma = String(proximaAulaInfo?.turmaCodigo || wRem.TURMA_CODIGO).trim();
         const nextNumAula = Math.max(1, Math.trunc(Number(proximaAulaInfo?.numeroAula || Number(wRem.NUMERO_AULA || 1) + 1)));
         const nextTitulo = proximaAulaInfo?.tituloAula ? String(proximaAulaInfo.tituloAula).slice(0, 250) : wRem.TITULO_AULA;
         const nextProfsNomes = String(proximaAulaInfo?.professoresEquipeNomes || nextProfArmas.name).trim().slice(0, 490);
-        const nextStatus = nextProfArmasSignedNow ? 'EM_AULA' : 'AGUARDANDO_ASSINATURA_PROFESSOR';
 
         const paneNotesText = (remPanesRows || [])
           .map(
@@ -3306,8 +3256,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           .join(' ');
         const combinedObs = [
           cleanLocalEntregaArmas === 'COFRE_ESTANDE'
-            ? 'Entrega programada via Cofre do Estande — carga transfere mediante assinatura do próximo professor ao abrir a aula.'
-            : 'Entrega Em Mãos para o professor da próxima aula.',
+            ? 'Entrega via Cofre do Estande — carga transfere mediante login e assinatura do próximo professor em Minhas Aulas.'
+            : 'Entrega Em Mãos — carga transfere mediante login e assinatura do próximo professor em Minhas Aulas.',
           paneNotesText,
           cleanObsDev || ''
         ]
@@ -3325,7 +3275,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
              ASSINATURA_PROFESSOR_HASH, ASSINATURA_PROFESSOR_EM, OBSERVACOES)
            VALUES (?, ?, 'ARMAS_MATERIAIS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ${nextProfArmasSignedNow ? 'NOW()' : 'NULL'}, ?)`,
+                   ?, ?, ?, ?, ?, ?, 'AGUARDANDO_ASSINATURA_PROFESSOR', ?, ?, ?, ?, NOW(), ?, ?, ?, ?, NULL, NULL, ?)`,
           [
             handoverRemId,
             protocolo,
@@ -3352,7 +3302,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             newAccumulatedShots,
             wRem.UNIDADE_ID,
             wRem.DEPARTAMENTO_ID,
-            nextStatus,
             outgoingProf.id,
             outgoingProf.name,
             outgoingProf.masp,
@@ -3361,14 +3310,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             nextProfArmas.name,
             nextProfArmas.masp,
             nextProfsNomes,
-            sigIn,
             combinedObs.slice(0, 1000)
           ]
         );
 
         for (let i = 0; i < wRcRows.length; i++) {
           const rc = wRcRows[i];
-          // Levar para a próxima aula somente os itens intactos (sem pane retirada)
           const intactItems = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []).filter((it: any) => !it.retiradaPane);
           const newRcId = `gc-rc-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
           await connection.query(
@@ -3377,61 +3324,37 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              VALUES (?, ?, ?, ?, ?, ?)`,
             [newRcId, handoverRemId, rc.CAIXA_ID, rc.CAIXA_NOME, rc.TIPO_CAIXA, JSON.stringify(intactItems)]
           );
-
-          if (nextProfArmasSignedNow) {
-            await connection.query(
-              'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?',
-              [rc.ID]
-            );
-            await connection.query(
-              `UPDATE GESTAO_CURSOS_CAIXAS
-               SET STATUS_CAIXA = 'Em Aula', REMESSA_ATIVA_ID = ?, TURMA_ATUAL = ?, PROFESSORES_ATUAIS = ?
-               WHERE ID_CAIXA = ?`,
-              [handoverRemId, nextTurma, nextProfsNomes, rc.CAIXA_ID]
-            );
-            for (const it of intactItems) {
-              if (it.tipoItem === 'ARMA' && it.armaId) {
-                const locNote = `Em Aula | Turma: ${nextTurma} | Professores: ${nextProfsNomes} | Caixa: ${rc.CAIXA_NOME} | Prot.: ${protocolo}`;
-                await connection.query(
-                  'UPDATE ARMAS SET OBSERVACAO_LOCALIZACAO_ARMAS = ? WHERE ID_ARMAS = ?',
-                  [locNote.slice(0, 250), it.armaId]
-                );
-              }
-            }
-          }
         }
 
-        // Atualizar remessa anterior: se EM_MAOS assinado agora -> DEVOLVIDA; se COFRE_ESTANDE -> AULA_ENCERRADA (carga permanece no prof anterior até o próximo assinar!)
+        // Remessa anterior fica AULA_ENCERRADA até o próximo professor logar e assinar o recebimento
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
-           SET STATUS_REMESSA = ?,
+           SET STATUS_REMESSA = 'AULA_ENCERRADA',
                TIROS_AULA_ATUAL = ?,
                TIROS_ACUMULADOS_LINHA = ?,
                AULA_FECHADA_EM = NOW(),
                AULA_FECHADA_POR_ID = ?,
                DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
-               DEVOLUCAO_ASSINADA_COFRE_EM = ${nextProfArmasSignedNow ? 'NOW()' : 'NULL'},
+               DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
                DEVOLVIDO_POR_USER_ID = ?,
                DEVOLVIDO_POR_NOME = ?,
-               RECEBIDO_DEVOLUCAO_USER_ID = ?,
-               RECEBIDO_DEVOLUCAO_NOME = ?,
+               RECEBIDO_DEVOLUCAO_USER_ID = NULL,
+               RECEBIDO_DEVOLUCAO_NOME = NULL,
                OBSERVACOES_DEVOLUCAO = ?
            WHERE ID_REMESSA = ?`,
           [
-            nextProfArmasSignedNow ? 'DEVOLVIDA' : 'AULA_ENCERRADA',
             cleanTirosAula,
             newAccumulatedShots,
             outgoingProf.id,
             outgoingProf.id,
             outgoingProf.name,
-            nextProfArmasSignedNow ? nextProfArmas.id : null,
-            nextProfArmasSignedNow ? nextProfArmas.name : null,
             cleanObsDev,
             targetWeaponRemId
           ]
         );
 
         generatedRemessaIds.push(handoverRemId);
+        pendingNextProfReceipt = true;
       } else {
         // Sem armas para devolver (ex.: aula teórica ou apenas fechamento da remessa principal)
         await connection.query(
@@ -3473,11 +3396,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           [ammoRemId]
         );
 
-        let provVault: { id: string; code: string } | null = null;
-        if (totalSobraInformada > 0 && cleanDestinoSobra === 'SETOR_MEAF' && meafReceiver) {
-          provVault = await ensureProvisorioCftpVault(connection, meafReceiver.unitId, meafReceiver.departmentId || null);
-          provisorioVaultCode = provVault.code;
-        }
+        let thisRemHasMeafSobra = false;
+        let thisRemHasNextProfSobra = false;
 
         for (const rm of rmRows || []) {
           const matchedSobra = sobrasInput.find((s) => s.remessaMunicaoId === rm.ID);
@@ -3485,104 +3405,24 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           const sobraQty = matchedSobra ? Math.min(enviada, matchedSobra.quantidadeSobra) : 0;
           const utilizadaQty = Math.max(0, enviada - sobraQty);
 
-          if (sobraQty > 0 && cleanDestinoSobra === 'SETOR_MEAF' && meafReceiver && provVault) {
-            // Buscar metadados do estoque original
-            const [origStRows]: any = await connection.query(
-              `SELECT CALIBRE_ID_ESTOQUE_MUNICOES as calibreId, FABRICANTE_MUNICAO as fabricante,
-                      TIPO_MUNICAO as tipoMunicao, PESO_MUNICAO as pesoMunicao,
-                      LOTE_MUNICAO as loteMunicao, ANO_FABRICACAO_MUNICAO as anoFabricacao,
-                      DESTINACAO_MUNICAO as destinacao
-               FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ?`,
-              [rm.ESTOQUE_MUNICAO_ID]
-            );
-            const orig = origStRows?.[0] || {};
-            const calId = orig.calibreId || rm.CALIBRE_ID;
-
-            // Verificar se já existe lote equivalente no cofre Provisório CFTP
-            const [existProv]: any = await connection.query(
-              `SELECT ID_ESTOQUE_MUNICOES FROM ESTOQUE_MUNICOES
-               WHERE COFRE_ID_ESTOQUE_MUNICOES = ? AND CALIBRE_ID_ESTOQUE_MUNICOES = ?
-                 AND COALESCE(LOTE_MUNICAO, '') = ? AND COALESCE(FABRICANTE_MUNICAO, '') = ?
-               LIMIT 1 FOR UPDATE`,
-              [provVault.id, calId, String(orig.loteMunicao || rm.LOTE || ''), String(orig.fabricante || rm.FABRICANTE || '')]
-            );
-
-            if (existProv && existProv.length > 0) {
-              await connection.query(
-                'UPDATE ESTOQUE_MUNICOES SET QUANTIDADE_ESTOQUE_MUNICOES = QUANTIDADE_ESTOQUE_MUNICOES + ? WHERE ID_ESTOQUE_MUNICOES = ?',
-                [sobraQty, existProv[0].ID_ESTOQUE_MUNICOES]
-              );
-            } else {
-              const newStockId = `est-provcftp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              await connection.query(
-                `INSERT INTO ESTOQUE_MUNICOES
-                  (ID_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES, COFRE_ID_ESTOQUE_MUNICOES,
-                   DEPARTAMENTO_ID_ESTOQUE_MUNICOES, UNIDADE_ID_ESTOQUE_MUNICOES, QUANTIDADE_ESTOQUE_MUNICOES,
-                   FABRICANTE_MUNICAO, TIPO_MUNICAO, PESO_MUNICAO, LOTE_MUNICAO, ANO_FABRICACAO_MUNICAO, DESTINACAO_MUNICAO)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                  newStockId,
-                  calId,
-                  provVault.id,
-                  meafReceiver.departmentId || null,
-                  meafReceiver.unitId,
-                  sobraQty,
-                  orig.fabricante || rm.FABRICANTE || null,
-                  orig.tipoMunicao || rm.TIPO_MUNICAO || 'Treinamento',
-                  orig.pesoMunicao || null,
-                  orig.loteMunicao || rm.LOTE || null,
-                  orig.anoFabricacao || null,
-                  orig.destinacao || 'Treinamento'
-                ]
-              );
-            }
-
-            // Registrar movimentação de entrada no Provisório CFTP
-            const movId = `ammo-dev-gc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-            const motivoEnt = `(Sobra CFTP -> Provisório CFTP) Turma ${aRem.TURMA_CODIGO} • Aula ${aRem.NUMERO_AULA} • Devolvido por ${outgoingProf.name}`;
-            try {
-              await connection.query(
-                `INSERT INTO MOVIMENTACOES_MUNICOES
-                  (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
-                   UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
-                   TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
-                   DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
-                   TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
-                   RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
-                   USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
-                   OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
-                 VALUES (?, ?, ?, ?, ?, 'Entrada', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
-                [
-                  movId,
-                  calId,
-                  provVault.id,
-                  meafReceiver.unitId,
-                  meafReceiver.departmentId || null,
-                  sobraQty,
-                  motivoEnt.slice(0, 250),
-                  outgoingProf.id,
-                  outgoingProf.name,
-                  outgoingProf.masp,
-                  meafReceiver.id,
-                  meafReceiver.name,
-                  `Protocolo ${aRem.PROTOCOLO} • Recebido no setor MEAF -> Provisório CFTP`
-                ]
-              );
-            } catch {}
-
+          if (sobraQty > 0 && cleanDestinoSobra === 'SETOR_MEAF') {
+            // Registra a sobra declarada; entrada no cofre "Provisório CFTP" só ocorre quando o usuário MEAF logar e confirmar recebimento!
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
-               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, COFRE_DEVOLUCAO_ID = ?, DATA_DEVOLUCAO = NOW()
-               WHERE ID = ?`,
-              [utilizadaQty, sobraQty, provVault.id, rm.ID]
-            );
-          } else if (sobraQty > 0 && cleanDestinoSobra === 'PROXIMO_PROFESSOR' && nextProfSobra) {
-            await connection.query(
-              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
-               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, DATA_DEVOLUCAO = NOW()
+               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, COFRE_DEVOLUCAO_ID = NULL, DATA_DEVOLUCAO = NULL
                WHERE ID = ?`,
               [utilizadaQty, sobraQty, rm.ID]
             );
+            thisRemHasMeafSobra = true;
+            pendingMeafReceipt = true;
+          } else if (sobraQty > 0 && cleanDestinoSobra === 'PROXIMO_PROFESSOR' && nextProfSobra) {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, DATA_DEVOLUCAO = NULL
+               WHERE ID = ?`,
+              [utilizadaQty, sobraQty, rm.ID]
+            );
+            thisRemHasNextProfSobra = true;
             sobrasParaProximoProf.push({
               ...rm,
               sobraQty,
@@ -3600,41 +3440,109 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         }
 
         if (ammoRemId !== targetWeaponRemId) {
+          if (thisRemHasMeafSobra) {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSAS
+               SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
+                   LOCAL_ENTREGA = 'SETOR_MEAF',
+                   AULA_FECHADA_EM = NOW(),
+                   AULA_FECHADA_POR_ID = ?,
+                   DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
+                   DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
+                   DEVOLVIDO_POR_USER_ID = ?,
+                   DEVOLVIDO_POR_NOME = ?,
+                   RECEBIDO_DEVOLUCAO_USER_ID = ?,
+                   RECEBIDO_DEVOLUCAO_NOME = ?,
+                   OBSERVACOES_DEVOLUCAO = ?
+               WHERE ID_REMESSA = ?`,
+              [
+                outgoingProf.id,
+                outgoingProf.id,
+                outgoingProf.name,
+                meafReceiver ? meafReceiver.id : null,
+                meafReceiver ? meafReceiver.name : null,
+                cleanObsDev,
+                ammoRemId
+              ]
+            );
+          } else if (thisRemHasNextProfSobra) {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSAS
+               SET STATUS_REMESSA = 'AULA_ENCERRADA',
+                   AULA_FECHADA_EM = NOW(),
+                   AULA_FECHADA_POR_ID = ?,
+                   DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
+                   DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
+                   DEVOLVIDO_POR_USER_ID = ?,
+                   DEVOLVIDO_POR_NOME = ?,
+                   RECEBIDO_DEVOLUCAO_USER_ID = NULL,
+                   RECEBIDO_DEVOLUCAO_NOME = NULL,
+                   OBSERVACOES_DEVOLUCAO = ?
+               WHERE ID_REMESSA = ?`,
+              [
+                outgoingProf.id,
+                outgoingProf.id,
+                outgoingProf.name,
+                cleanObsDev,
+                ammoRemId
+              ]
+            );
+          } else {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSAS
+               SET STATUS_REMESSA = 'DEVOLVIDA',
+                   AULA_FECHADA_EM = NOW(),
+                   AULA_FECHADA_POR_ID = ?,
+                   DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
+                   DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+                   DEVOLVIDO_POR_USER_ID = ?,
+                   DEVOLVIDO_POR_NOME = ?,
+                   RECEBIDO_DEVOLUCAO_USER_ID = ?,
+                   RECEBIDO_DEVOLUCAO_NOME = ?,
+                   OBSERVACOES_DEVOLUCAO = ?
+               WHERE ID_REMESSA = ?`,
+              [
+                outgoingProf.id,
+                outgoingProf.id,
+                outgoingProf.name,
+                outgoingProf.id,
+                outgoingProf.name,
+                cleanObsDev,
+                ammoRemId
+              ]
+            );
+          }
+        } else if (thisRemHasMeafSobra) {
+          // Remessa combinada (COMPLETO) com sobra destinada ao Setor MEAF
           await connection.query(
             `UPDATE GESTAO_CURSOS_REMESSAS
-             SET STATUS_REMESSA = 'DEVOLVIDA',
-                 AULA_FECHADA_EM = NOW(),
-                 AULA_FECHADA_POR_ID = ?,
+             SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
                  DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
-                 DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+                 DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
                  DEVOLVIDO_POR_USER_ID = ?,
                  DEVOLVIDO_POR_NOME = ?,
-                 RECEBIDO_DEVOLUCAO_USER_ID = ?,
-                 RECEBIDO_DEVOLUCAO_NOME = ?,
-                 OBSERVACOES_DEVOLUCAO = ?
+                 RECEBIDO_DEVOLUCAO_USER_ID = COALESCE(RECEBIDO_DEVOLUCAO_USER_ID, ?),
+                 RECEBIDO_DEVOLUCAO_NOME = COALESCE(RECEBIDO_DEVOLUCAO_NOME, ?)
              WHERE ID_REMESSA = ?`,
             [
               outgoingProf.id,
-              outgoingProf.id,
               outgoingProf.name,
-              meafReceiver ? meafReceiver.id : nextProfSobra ? nextProfSobra.id : outgoingProf.id,
-              meafReceiver ? meafReceiver.name : nextProfSobra ? nextProfSobra.name : outgoingProf.name,
-              cleanObsDev,
+              meafReceiver ? meafReceiver.id : null,
+              meafReceiver ? meafReceiver.name : null,
               ammoRemId
             ]
           );
         }
       }
 
-      // 3) Se houve sobra entregue EM MÃOS ao próximo professor, criar recibo separado SOBRA_MUNICOES
-      //    (contendo informações dos dois professores, SEM campo de assinatura para o professor anterior!)
+      // 3) Se houve sobra para o próximo professor (EM MÃOS), criar recibo separado SOBRA_MUNICOES
+      //    com STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR' para que o próximo professor logue e assine!
       if (sobrasParaProximoProf.length > 0 && nextProfSobra) {
         const refRem = sobrasParaProximoProf[0].origemRemessa;
         const sobraRemId = `gc-rem-sob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const protocolo = buildProtocolo('GC-SOB');
         const nowIso = new Date().toISOString();
         const sigOut = makeSignatureHash(protocolo, outgoingProf.id, outgoingProf.masp, 'REMETENTE', nowIso);
-        const sigIn = makeSignatureHash(protocolo, nextProfSobra.id, nextProfSobra.masp, 'PROFESSOR', nowIso);
 
         const nextTurma = String(proximaAulaInfo?.turmaCodigo || refRem.TURMA_CODIGO).trim();
         const nextNumAula = Math.max(1, Math.trunc(Number(proximaAulaInfo?.numeroAula || Number(refRem.NUMERO_AULA || 1) + 1)));
@@ -3650,7 +3558,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
              ASSINATURA_PROFESSOR_HASH, ASSINATURA_PROFESSOR_EM, OBSERVACOES)
            VALUES (?, ?, 'SOBRA_MUNICOES', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TIRO', ?, ?, ?, ?, ?, 'EM_MAOS',
-                   ?, ?, ?, ?, ?, 'EM_AULA', ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, NOW(), ?)`,
+                   ?, ?, ?, ?, ?, 'AGUARDANDO_ASSINATURA_PROFESSOR', ?, ?, ?, ?, NOW(), ?, ?, ?, ?, NULL, NULL, ?)`,
           [
             sobraRemId,
             protocolo,
@@ -3682,8 +3590,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             nextProfSobra.name,
             nextProfSobra.masp,
             String(proximaAulaInfo?.professoresEquipeNomes || nextProfSobra.name).slice(0, 490),
-            sigIn,
-            `Sobra de munições recebida em mãos do professor ${outgoingProf.name} (MASP ${outgoingProf.masp}) referente à aula anterior.`
+            `Sobra de munições entregue em mãos pelo professor ${outgoingProf.name} (MASP ${outgoingProf.masp}) — aguardando login e assinatura do próximo professor.`
           ]
         );
 
@@ -3713,6 +3620,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         }
 
         generatedRemessaIds.push(sobraRemId);
+        pendingNextProfReceipt = true;
       }
 
       await connection.commit();
@@ -3721,7 +3629,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await insertAuditLog(
         'Cursos',
         'Devolução',
-        `Aula fechada por ${outgoingProf.name} (Turma ${wRem.TURMA_CODIGO}, Aula ${wRem.NUMERO_AULA}). Destino armas: ${cleanDestinoArmas} (${cleanLocalEntregaArmas}); Sobra munições: ${totalSobraInformada} un. (${cleanDestinoSobra}).`,
+        `Aula fechada por ${outgoingProf.name} (Turma ${wRem.TURMA_CODIGO}, Aula ${wRem.NUMERO_AULA}). Destino armas: ${cleanDestinoArmas} (${cleanLocalEntregaArmas}); Sobra munições: ${totalSobraInformada} un. (${cleanDestinoSobra}). Aguardando assinatura do recebedor autenticado.`,
         outgoingProf,
         req.ip
       );
@@ -3729,7 +3637,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       return res.json({
         success: true,
         generatedRemessaIds,
-        provisorioVaultCode
+        pendingMeafReceipt,
+        pendingNextProfReceipt
       });
     } catch (err: any) {
       try {
@@ -3738,6 +3647,258 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       connection.release();
       console.error('Erro em POST /gestao-cursos/remessas/:id/fechar-aula:', err);
       return res.status(500).json({ error: err.message || 'Erro ao fechar aula.' });
+    }
+  });
+
+  // =========================================================================
+  // 11B. CONFIRMAR RECEBIMENTO DE DEVOLUÇÃO PELO USUÁRIO MEAF LOGADO
+  //      - Valida exclusivamente a senha do usuário MEAF autenticado na sessão
+  //      - Retorna armas/materiais ao cofre + computa tiros acumulados
+  //      - Aloca sobras de munições no cofre "Provisório CFTP"
+  // =========================================================================
+  apiRouter.post('/gestao-cursos/remessas/:id/confirmar-devolucao-meaf', async (req: Request, res: Response) => {
+    const pool = getPool();
+    await ensureGestaoCursosSchema(pool);
+    const connection = await pool.getConnection();
+
+    try {
+      const { id } = req.params;
+      const { meafPassword, actor } = req.body || {};
+
+      const meafUser = await verifyMeafMember(pool, actor);
+      if (!meafUser) {
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas usuários autenticados vinculados à unidade MEAF podem confirmar o recebimento de devoluções.'
+        });
+      }
+
+      if (!checkUserPassword(meafUser, String(meafPassword || ''), hashPassword)) {
+        connection.release();
+        return res.status(401).json({
+          error: `Senha inválida para o usuário MEAF autenticado (${meafUser.name}).`
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const [remRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+        [id]
+      );
+      if (!remRows || remRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Remessa não encontrada.' });
+      }
+      const rem = remRows[0];
+
+      if (rem.STATUS_REMESSA !== 'AGUARDANDO_RECEBIMENTO_MEAF') {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({
+          error: `Esta remessa não está pendente de recebimento MEAF (status atual: ${rem.STATUS_REMESSA}).`
+        });
+      }
+
+      let provisorioVaultCode: string | undefined;
+      const accumulatedShots = Math.max(0, Math.trunc(Number(rem.TIROS_ACUMULADOS_LINHA || 0)));
+      const devolvidoPorNome = String(rem.DEVOLVIDO_POR_NOME || rem.PROFESSOR_NOME || 'Professor');
+      const devolvidoPorMasp = String(rem.PROFESSOR_MASP || '');
+
+      // 1) Se as armas/materiais foram devolvidas ao setor MEAF, retornar ao cofre e somar tiros acumulados
+      if (String(rem.LOCAL_ENTREGA || '') === 'SETOR_MEAF') {
+        const [rcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0 FOR UPDATE',
+          [id]
+        );
+
+        for (const rc of rcRows || []) {
+          const snapshot = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+          for (const it of snapshot) {
+            if (it.retiradaPane) continue;
+
+            if (it.tipoItem === 'ARMA' && it.armaId) {
+              await addShotsToWeapon(
+                connection,
+                it.armaId,
+                accumulatedShots,
+                `CFTP Turma ${rem.TURMA_CODIGO} (Aula ${rem.NUMERO_AULA}) - Recebido no cofre MEAF por ${meafUser.name} (${accumulatedShots} disparos acumulados na linha de tiro)`,
+                devolvidoPorNome,
+                devolvidoPorMasp
+              );
+
+              await connection.query(
+                `UPDATE ARMAS
+                 SET STATUS_ARMAS = 'No Cofre',
+                     COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
+                     OBSERVACAO_LOCALIZACAO_ARMAS = NULL
+                 WHERE ID_ARMAS = ? AND STATUS_ARMAS = 'Em Aula'`,
+                [it.armaId]
+              );
+            } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+              const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+              await connection.query(
+                `UPDATE MATERIAIS
+                 SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS + ?,
+                     QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?),
+                     QUANTIDADE_EM_AULA_MATERIAIS = GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?),
+                     OBSERVACAO_AULA_MATERIAIS = CASE WHEN GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?) = 0 THEN NULL ELSE OBSERVACAO_AULA_MATERIAIS END
+                 WHERE ID_MATERIAIS = ?`,
+                [qty, qty, qty, qty, it.materialId]
+              );
+            }
+          }
+
+          await connection.query(
+            'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?',
+            [rc.ID]
+          );
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_CAIXAS
+             SET STATUS_CAIXA = 'No Cofre', REMESSA_ATIVA_ID = NULL, TURMA_ATUAL = NULL, PROFESSORES_ATUAIS = NULL
+             WHERE ID_CAIXA = ?`,
+            [rc.CAIXA_ID]
+          );
+        }
+      }
+
+      // 2) Se houver sobra de munições pendente de recebimento, alocar no cofre "Provisório CFTP"
+      const [rmRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND COALESCE(QUANTIDADE_SOBRA_DEVOLVIDA, 0) > 0 AND COFRE_DEVOLUCAO_ID IS NULL FOR UPDATE',
+        [id]
+      );
+
+      if (rmRows && rmRows.length > 0) {
+        const provVault = await ensureProvisorioCftpVault(connection, meafUser.unitId, meafUser.departmentId || null);
+        provisorioVaultCode = provVault.code;
+
+        for (const rm of rmRows) {
+          const sobraQty = Math.max(0, Math.trunc(Number(rm.QUANTIDADE_SOBRA_DEVOLVIDA || 0)));
+          if (sobraQty <= 0) continue;
+
+          const [origStRows]: any = await connection.query(
+            `SELECT CALIBRE_ID_ESTOQUE_MUNICOES as calibreId, FABRICANTE_MUNICAO as fabricante,
+                    TIPO_MUNICAO as tipoMunicao, PESO_MUNICAO as pesoMunicao,
+                    LOTE_MUNICAO as loteMunicao, ANO_FABRICACAO_MUNICAO as anoFabricacao,
+                    DESTINACAO_MUNICAO as destinacao
+             FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ?`,
+            [rm.ESTOQUE_MUNICAO_ID]
+          );
+          const orig = origStRows?.[0] || {};
+          const calId = orig.calibreId || rm.CALIBRE_ID;
+
+          const [existProv]: any = await connection.query(
+            `SELECT ID_ESTOQUE_MUNICOES FROM ESTOQUE_MUNICOES
+             WHERE COFRE_ID_ESTOQUE_MUNICOES = ? AND CALIBRE_ID_ESTOQUE_MUNICOES = ?
+               AND COALESCE(LOTE_MUNICAO, '') = ? AND COALESCE(FABRICANTE_MUNICAO, '') = ?
+             LIMIT 1 FOR UPDATE`,
+            [provVault.id, calId, String(orig.loteMunicao || rm.LOTE || ''), String(orig.fabricante || rm.FABRICANTE || '')]
+          );
+
+          if (existProv && existProv.length > 0) {
+            await connection.query(
+              'UPDATE ESTOQUE_MUNICOES SET QUANTIDADE_ESTOQUE_MUNICOES = QUANTIDADE_ESTOQUE_MUNICOES + ? WHERE ID_ESTOQUE_MUNICOES = ?',
+              [sobraQty, existProv[0].ID_ESTOQUE_MUNICOES]
+            );
+          } else {
+            const newStockId = `est-provcftp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            await connection.query(
+              `INSERT INTO ESTOQUE_MUNICOES
+                (ID_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES, COFRE_ID_ESTOQUE_MUNICOES,
+                 DEPARTAMENTO_ID_ESTOQUE_MUNICOES, UNIDADE_ID_ESTOQUE_MUNICOES, QUANTIDADE_ESTOQUE_MUNICOES,
+                 FABRICANTE_MUNICAO, TIPO_MUNICAO, PESO_MUNICAO, LOTE_MUNICAO, ANO_FABRICACAO_MUNICAO, DESTINACAO_MUNICAO)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                newStockId,
+                calId,
+                provVault.id,
+                meafUser.departmentId || null,
+                meafUser.unitId,
+                sobraQty,
+                orig.fabricante || rm.FABRICANTE || null,
+                orig.tipoMunicao || rm.TIPO_MUNICAO || 'Treinamento',
+                orig.pesoMunicao || null,
+                orig.loteMunicao || rm.LOTE || null,
+                orig.anoFabricacao || null,
+                orig.destinacao || 'Treinamento'
+              ]
+            );
+          }
+
+          const movId = `ammo-dev-gc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const motivoEnt = `(Sobra CFTP -> Provisório CFTP) Turma ${rem.TURMA_CODIGO} • Aula ${rem.NUMERO_AULA} • Devolvido por ${devolvidoPorNome}`;
+          try {
+            await connection.query(
+              `INSERT INTO MOVIMENTACOES_MUNICOES
+                (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
+                 UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
+                 TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
+                 DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
+                 TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
+                 RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
+                 USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
+                 OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
+               VALUES (?, ?, ?, ?, ?, 'Entrada', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
+              [
+                movId,
+                calId,
+                provVault.id,
+                meafUser.unitId,
+                meafUser.departmentId || null,
+                sobraQty,
+                motivoEnt.slice(0, 250),
+                rem.DEVOLVIDO_POR_USER_ID || rem.PROFESSOR_USER_ID,
+                devolvidoPorNome,
+                devolvidoPorMasp,
+                meafUser.id,
+                meafUser.name,
+                `Protocolo ${rem.PROTOCOLO} • Recebido no setor MEAF por ${meafUser.name} -> Provisório CFTP`
+              ]
+            );
+          } catch {}
+
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+             SET COFRE_DEVOLUCAO_ID = ?, DATA_DEVOLUCAO = NOW()
+             WHERE ID = ?`,
+            [provVault.id, rm.ID]
+          );
+        }
+      }
+
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_REMESSAS
+         SET STATUS_REMESSA = 'DEVOLVIDA',
+             DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+             RECEBIDO_DEVOLUCAO_USER_ID = ?,
+             RECEBIDO_DEVOLUCAO_NOME = ?
+         WHERE ID_REMESSA = ?`,
+        [meafUser.id, meafUser.name, id]
+      );
+
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Devolução',
+        `Recebimento MEAF confirmado por ${meafUser.name} no protocolo ${rem.PROTOCOLO} (Turma ${rem.TURMA_CODIGO}, Aula ${rem.NUMERO_AULA})${provisorioVaultCode ? ` — sobra alocada em ${provisorioVaultCode}` : ''}.`,
+        meafUser,
+        req.ip
+      );
+
+      return res.json({
+        success: true,
+        provisorioVaultCode
+      });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/remessas/:id/confirmar-devolucao-meaf:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao confirmar recebimento MEAF.' });
     }
   });
 

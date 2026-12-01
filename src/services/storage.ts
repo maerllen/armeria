@@ -6402,7 +6402,6 @@ class StorageService {
       destinoArmas: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'NENHUM';
       localEntregaArmas?: 'COFRE_ESTANDE' | 'EM_MAOS';
       proximoProfessorArmasId?: string;
-      proximoProfessorArmasPassword?: string;
       proximaAulaInfo?: {
         numeroAula?: number;
         tituloAula?: string;
@@ -6414,7 +6413,6 @@ class StorageService {
         professoresEquipeNomes?: string;
       };
       meafReceiverUserId?: string;
-      meafReceiverPassword?: string;
       sobrasMunicoes?: Array<{
         remessaMunicaoId: string;
         quantidadeUtilizada: number;
@@ -6422,13 +6420,13 @@ class StorageService {
       }>;
       destinoSobra: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA';
       proximoProfessorSobraId?: string;
-      proximoProfessorSobraPassword?: string;
       observacoesDevolucao?: string;
     }
   ): Promise<{
     success: boolean;
     generatedRemessaIds?: string[];
-    provisorioVaultCode?: string;
+    pendingMeafReceipt?: boolean;
+    pendingNextProfReceipt?: boolean;
     error?: string;
   }> {
     try {
@@ -6446,10 +6444,39 @@ class StorageService {
       return {
         success: true,
         generatedRemessaIds: data.generatedRemessaIds || [],
-        provisorioVaultCode: data.provisorioVaultCode
+        pendingMeafReceipt: Boolean(data.pendingMeafReceipt),
+        pendingNextProfReceipt: Boolean(data.pendingNextProfReceipt)
       };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao fechar aula.' };
+    }
+  }
+
+  public async confirmarDevolucaoMeafRemessa(
+    remessaId: string,
+    payload: { meafPassword: string }
+  ): Promise<{ success: boolean; provisorioVaultCode?: string; error?: string }> {
+    try {
+      const res = await fetch(
+        `/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/confirmar-devolucao-meaf`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            actor: this.state.currentUser
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao confirmar recebimento MEAF.' };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        provisorioVaultCode: data.provisorioVaultCode
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao confirmar recebimento MEAF.' };
     }
   }
 

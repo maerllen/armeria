@@ -18,7 +18,8 @@ import {
   normCftpTurmaKey,
   normPersonName,
   formatHourHumanPt,
-  resolveLessonPlanForCourseSubject
+  resolveLessonPlanForCourseSubject,
+  roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
   Clock,
@@ -185,22 +186,24 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const [paneTirosAula, setPaneTirosAula] = useState<number>(0);
   const [paneSubmitting, setPaneSubmitting] = useState<boolean>(false);
 
-  // Modal de Fechar Aula
+  // Modal de Fechar Aula (somente assinatura do professor logado — recebedor assina na própria conta)
   const [showCloseModal, setShowCloseModal] = useState<boolean>(false);
   const [closeTirosPorArma, setCloseTirosPorArma] = useState<number>(0);
   const [closeDestinoArmas, setCloseDestinoArmas] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'NENHUM'>('SETOR_MEAF');
   const [closeLocalArmas, setCloseLocalArmas] = useState<'COFRE_ESTANDE' | 'EM_MAOS'>('COFRE_ESTANDE');
   const [closeNextProfArmasId, setCloseNextProfArmasId] = useState<string>('');
-  const [closeNextProfArmasPass, setCloseNextProfArmasPass] = useState<string>('');
   const [closeDestinoSobra, setCloseDestinoSobra] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA'>('SEM_SOBRA');
   const [closeNextProfSobraId, setCloseNextProfSobraId] = useState<string>('');
-  const [closeNextProfSobraPass, setCloseNextProfSobraPass] = useState<string>('');
   const [closeMeafUserId, setCloseMeafUserId] = useState<string>('');
-  const [closeMeafPassword, setCloseMeafPassword] = useState<string>('');
   const [closeOutgoingPassword, setCloseOutgoingPassword] = useState<string>('');
   const [closeObs, setCloseObs] = useState<string>('');
   const [sobraByRmId, setSobraByRmId] = useState<Record<string, number>>({});
   const [closingClass, setClosingClass] = useState<boolean>(false);
+
+  // Modal de assinatura de repasse/remessa pendente destinada diretamente ao usuário logado
+  const [directSignRemessa, setDirectSignRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [directSignPassword, setDirectSignPassword] = useState<string>('');
+  const [directSigning, setDirectSigning] = useState<boolean>(false);
 
   // Modal de recibos gerados
   const [printRemessas, setPrintRemessas] = useState<GestaoCursosRemessa[] | null>(null);
@@ -363,6 +366,12 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               ? Math.ceil(shotsStudent / 2)
               : 0;
         const munPrev = shotsStudent > 0 ? alunosCount * shotsStudent + Math.max(1, profs.length) * shotsProf : 0;
+        const planCalibers = Array.isArray(planLesson?.weapons)
+          ? planLesson!.weapons
+              .map((w: any) => String(w?.caliber || w?.weaponCaliber || w?.model || '').trim())
+              .filter(Boolean)
+          : [];
+        const munSugerida10 = roundSuggestedCourseAmmo(munPrev, planCalibers).suggestedQty;
 
         allScheduledByCourse.push({
           key: dedupKey,
@@ -387,7 +396,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           classificacaoAula: planLesson?.classification || (munPrev > 0 ? 'TIRO' : 'TEORICA'),
           tirosPorAluno: shotsStudent,
           municaoPrevista: munPrev,
-          municaoSugerida10Pct: munPrev > 0 ? Math.ceil(munPrev * 1.1) : 0,
+          municaoSugerida10Pct: munSugerida10,
           professores: profs,
           isMine
         });
@@ -467,6 +476,25 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     if (filterScope === 'proximas') return myLessons.filter((l) => l.isoDate >= todayIso);
     return myLessons;
   }, [myLessons, filterScope, todayIso]);
+
+  // Remessas pendentes direcionadas diretamente ao usuário logado (ex.: repasse de professor anterior)
+  // que não estejam visíveis nas aulas listadas no filtro atual
+  const orphanPendingRemessasForMe = useMemo(() => {
+    const uid = String(currentUser.id || '').trim();
+    const uMasp = String(currentUser.masp || '').replace(/\D/g, '').trim();
+    const visibleRemIds = new Set<string>();
+    for (const l of filteredLessons) {
+      for (const r of getRemessasForLesson(l)) {
+        visibleRemIds.add(r.id);
+      }
+    }
+    return remessas.filter((r) => {
+      if (r.status !== 'AGUARDANDO_ASSINATURA_PROFESSOR') return false;
+      if (visibleRemIds.has(r.id)) return false;
+      const rMasp = String(r.professorMasp || '').replace(/\D/g, '').trim();
+      return (Boolean(uid) && r.professorUserId === uid) || (Boolean(uMasp) && rMasp === uMasp);
+    });
+  }, [remessas, filteredLessons, currentUser]);
 
   const activeLesson = useMemo(
     () => myLessons.find((l) => l.key === activeLessonKey) || null,
@@ -636,7 +664,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     setCloseDestinoArmas(hasBoxes ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'NENHUM');
     setCloseLocalArmas('COFRE_ESTANDE');
     setCloseNextProfArmasId(nextProfId);
-    setCloseNextProfArmasPass('');
 
     const initSobras: Record<string, number> = {};
     for (const r of activeAmmoRemessas) {
@@ -647,9 +674,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     setSobraByRmId(initSobras);
     setCloseDestinoSobra('SEM_SOBRA');
     setCloseNextProfSobraId(nextProfId);
-    setCloseNextProfSobraPass('');
-    setCloseMeafUserId(meafUsers[0]?.id || '');
-    setCloseMeafPassword('');
+    setCloseMeafUserId('');
     setCloseOutgoingPassword('');
     setCloseObs('');
     setShowCloseModal(true);
@@ -708,7 +733,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         destinoArmas: closeDestinoArmas,
         localEntregaArmas: closeLocalArmas,
         proximoProfessorArmasId: closeNextProfArmasId || undefined,
-        proximoProfessorArmasPassword: closeNextProfArmasPass || undefined,
         proximaAulaInfo: activeLesson.nextLesson
           ? {
               numeroAula: activeLesson.nextLesson.aulaNumero,
@@ -722,11 +746,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             }
           : undefined,
         meafReceiverUserId: closeMeafUserId || undefined,
-        meafReceiverPassword: closeMeafPassword || undefined,
         sobrasMunicoes: sobrasPayload,
         destinoSobra: effectiveDestinoSobra,
         proximoProfessorSobraId: closeNextProfSobraId || undefined,
-        proximoProfessorSobraPassword: closeNextProfSobraPass || undefined,
         observacoesDevolucao: closeObs.trim() || undefined
       });
 
@@ -740,10 +762,14 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
       const updatedRemessas = storage.getGestaoCursosRemessas();
       const generated = updatedRemessas.filter((r) => (res.generatedRemessaIds || []).includes(r.id));
-      const msgExtra = res.provisorioVaultCode
-        ? ` Sobra de munições alocada automaticamente no cofre "${res.provisorioVaultCode}".`
-        : '';
-      showTopAlert(`Aula fechada com sucesso!${msgExtra}`, 'success');
+      const notes: string[] = [];
+      if (res.pendingNextProfReceipt) {
+        notes.push('O próximo professor deve logar na própria conta para assinar o recebimento.');
+      }
+      if (res.pendingMeafReceipt) {
+        notes.push('A devolução aguarda login e assinatura de um usuário vinculado à unidade MEAF.');
+      }
+      showTopAlert(`Aula fechada com sucesso!${notes.length > 0 ? ' ' + notes.join(' ') : ''}`, 'success');
 
       if (generated.length > 0) {
         setPrintRemessas(generated);
@@ -753,6 +779,32 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       }
     } finally {
       setClosingClass(false);
+    }
+  };
+
+  const handleConfirmDirectSign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directSignRemessa) return;
+    if (!directSignPassword.trim()) {
+      showTopAlert('Informe sua própria senha para assinar o recebimento.', 'warning');
+      return;
+    }
+    setDirectSigning(true);
+    try {
+      const res = await storage.assinarProfessorGestaoCursosRemessa(directSignRemessa.id, {
+        professorMasp: currentUser.masp,
+        professorPassword: directSignPassword
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Falha ao assinar recebimento.', 'error');
+        return;
+      }
+      showTopAlert(`Recebimento do protocolo ${directSignRemessa.protocolo} assinado com sucesso!`, 'success');
+      setDirectSignRemessa(null);
+      setDirectSignPassword('');
+      await onRefresh();
+    } finally {
+      setDirectSigning(false);
     }
   };
 
@@ -791,6 +843,58 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         </div>
       </div>
 
+      {/* REPASSES / RECEBIMENTOS DIRECIONADOS DIRETAMENTE AO USUÁRIO LOGADO */}
+      {orphanPendingRemessasForMe.length > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>
+              {orphanPendingRemessasForMe.length} recebimento(s) de material/munição pendente(s) de sua assinatura
+            </span>
+          </div>
+          <div className="space-y-2">
+            {orphanPendingRemessasForMe.map((rem) => (
+              <div
+                key={rem.id}
+                className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-100">
+                    <span className="font-mono text-amber-400 mr-2">{rem.protocolo}</span>
+                    Turma {rem.turmaCodigo} • Aula {rem.numeroAula} ({rem.tipoRecibo === 'SOBRA_MUNICOES' ? 'Sobra de Munições' : 'Armamento/Materiais'})
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong> • Modalidade:{' '}
+                    <strong className="text-amber-300">
+                      {rem.localEntrega === 'COFRE_ESTANDE' ? 'Cofre do Estande' : 'Em Mãos'}
+                    </strong>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPrintRemessas([rem])}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Recibo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectSignRemessa(rem);
+                      setDirectSignPassword('');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> Assinar Recebimento
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* PAINEL DA AULA ATIVA / INICIAR AULA (QUANDO SELECIONADA) */}
       {activeLesson && (() => {
         const isPastDay = activeLesson.isoDate < todayIso;
@@ -801,7 +905,12 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         const isClosed =
           isPastDay ||
           (activeLessonRemessas.length > 0 &&
-            activeLessonRemessas.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA'));
+            activeLessonRemessas.every(
+              (r) =>
+                r.status === 'DEVOLVIDA' ||
+                r.status === 'AULA_ENCERRADA' ||
+                r.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+            ));
         const pendingSignRems = activeLessonRemessas.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
         const activePanes = panes.filter((p) =>
           activeLessonRemessas.some((r) => r.id === p.remessaId)
@@ -1196,10 +1305,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
                     );
                   const isStarted = lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
+                  const hasPendingMeafReturn = lessonRems.some((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
                   const isClosed =
                     isPastDay ||
                     (lessonRems.length > 0 &&
-                      lessonRems.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA'));
+                      lessonRems.every(
+                        (r) =>
+                          r.status === 'DEVOLVIDA' ||
+                          r.status === 'AULA_ENCERRADA' ||
+                          r.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+                      ));
                   // Aulas de dias anteriores constam como encerradas e nunca podem ser abertas.
                   // Para hoje/futuras, libera "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido/pendente).
                   const canStartNow =
@@ -1262,12 +1377,14 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           <div className="inline-flex items-center gap-2">
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                                isPastDay && lessonRems.length === 0
-                                  ? 'bg-slate-800/80 border-slate-700 text-slate-400'
-                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                hasPendingMeafReturn
+                                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                                  : isPastDay && lessonRems.length === 0
+                                    ? 'bg-slate-800/80 border-slate-700 text-slate-400'
+                                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                               }`}
                             >
-                              Encerrada
+                              {hasPendingMeafReturn ? 'Aguardando MEAF' : 'Encerrada'}
                             </span>
                             {lessonRems.length > 0 && (
                               <button
@@ -1597,21 +1714,12 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
                       {closeLocalArmas === 'COFRE_ESTANDE' ? (
                         <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                          O recibo será emitido com indicação <strong>&quot;COFRE DO ESTANDE&quot;</strong>. A carga permanece sob sua responsabilidade até que o próximo professor assine ao abrir a aula dele.
+                          O recibo será emitido com indicação <strong>&quot;COFRE DO ESTANDE&quot;</strong>. A carga permanece sob sua responsabilidade até que o próximo professor faça login na própria conta e assine ao abrir a aula dele.
                         </p>
                       ) : (
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">
-                            Senha do Próximo Professor (opcional agora — se informar, transfere carga imediatamente)
-                          </label>
-                          <input
-                            type="password"
-                            value={closeNextProfArmasPass}
-                            onChange={(e) => setCloseNextProfArmasPass(e.target.value)}
-                            placeholder="Senha do próximo professor para assinatura Em Mãos"
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-                          />
-                        </div>
+                        <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
+                          O recibo será emitido com indicação <strong>&quot;EM MÃOS&quot;</strong>. Você não informa a senha de outro usuário — o próximo professor deverá logar no sistema com a própria conta para assinar o recebimento em <strong>Minhas Aulas</strong>.
+                        </p>
                       )}
                     </div>
                   )}
@@ -1695,7 +1803,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       </div>
 
                       {closeDestinoSobra === 'PROXIMO_PROFESSOR' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-2.5">
                           <div>
                             <label className="block text-xs font-semibold text-slate-300 mb-1">
                               Próximo Professor (Recebe Em Mãos) *
@@ -1707,25 +1815,29 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
                             >
                               <option value="">Selecione o professor...</option>
-                              {allUsers.map((u) => (
-                                <option key={u.id} value={u.id}>
-                                  {u.name} ({formatMasp(u.masp)})
-                                </option>
-                              ))}
+                              {activeLesson.nextLesson && activeLesson.nextLesson.professores.length > 0 && (
+                                <optgroup label="Professores da Próxima Aula">
+                                  {activeLesson.nextLesson.professores
+                                    .filter((p) => p.id)
+                                    .map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.nome}
+                                      </option>
+                                    ))}
+                                </optgroup>
+                              )}
+                              <optgroup label="Todos os Usuários">
+                                {allUsers.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name} ({formatMasp(u.masp)})
+                                  </option>
+                                ))}
+                              </optgroup>
                             </select>
                           </div>
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-300 mb-1">
-                              Senha do Próximo Professor *
-                            </label>
-                            <input
-                              type="password"
-                              required
-                              value={closeNextProfSobraPass}
-                              onChange={(e) => setCloseNextProfSobraPass(e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-                            />
-                          </div>
+                          <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
+                            Será gerado um recibo separado de sobra de munições (<strong>Em Mãos</strong>). O próximo professor deverá logar no sistema com a própria conta para assinar o recebimento em <strong>Minhas Aulas</strong>.
+                          </p>
                         </div>
                       )}
                     </div>
@@ -1733,45 +1845,33 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </div>
               )}
 
-              {/* 3. Assinatura do Recebedor MEAF (quando armas ou sobra voltam ao setor MEAF) */}
+              {/* 3. Encaminhamento para o Setor MEAF (sem senha de outro usuário — MEAF loga para assinar) */}
               {(closeDestinoArmas === 'SETOR_MEAF' ||
                 (totalSobraInformada > 0 && closeDestinoSobra === 'SETOR_MEAF')) && (
                 <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 space-y-3">
                   <h4 className="text-xs font-bold text-emerald-300">
-                    Recebimento no Setor Físico MEAF (Usuário vinculado à unidade MEAF)
+                    Devolução no Setor Físico MEAF (Assinatura no login do usuário MEAF)
                   </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 mb-1">
-                        Usuário MEAF Recebedor *
-                      </label>
-                      <select
-                        required
-                        value={closeMeafUserId}
-                        onChange={(e) => setCloseMeafUserId(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-                      >
-                        <option value="">Selecione usuário MEAF...</option>
-                        {meafUsers.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name} ({formatMasp(u.masp)})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 mb-1">
-                        Senha do Usuário MEAF *
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        value={closeMeafPassword}
-                        onChange={(e) => setCloseMeafPassword(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-                      />
-                    </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Usuário MEAF Sugerido (opcional)
+                    </label>
+                    <select
+                      value={closeMeafUserId}
+                      onChange={(e) => setCloseMeafUserId(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
+                    >
+                      <option value="">Qualquer usuário vinculado à unidade MEAF</option>
+                      {meafUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({formatMasp(u.masp)})
+                        </option>
+                      ))}
+                    </select>
                   </div>
+                  <p className="text-[11px] text-emerald-200/90 leading-relaxed">
+                    Você não precisa informar a senha do servidor MEAF. Ao fechar a aula com a sua própria senha, a devolução ficará pendente até que um usuário vinculado à unidade <strong>MEAF</strong> faça login no sistema e confirme o recebimento (retornando armas/materiais ao cofre e alocando sobras no <strong>Provisório CFTP</strong>).
+                  </p>
                 </div>
               )}
 
@@ -1818,6 +1918,76 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
               >
                 {closingClass ? 'Fechando Aula...' : 'Confirmar Fechamento & Gerar Recibo'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL DE ASSINATURA DIRETA DE RECEBIMENTO PENDENTE (SENHA DO PRÓPRIO USUÁRIO LOGADO) */}
+      {directSignRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmDirectSign}
+            className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">
+                  Assinatura de Recebimento
+                </span>
+                <h3 className="text-sm font-bold text-slate-100 mt-0.5">
+                  Protocolo {directSignRemessa.protocolo}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDirectSignRemessa(null)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+              <p>
+                <span className="text-slate-400">Turma / Aula:</span>{' '}
+                <strong className="text-slate-100">
+                  Turma {directSignRemessa.turmaCodigo} • Aula {directSignRemessa.numeroAula}
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Remetente:</span>{' '}
+                <strong className="text-slate-100">{directSignRemessa.remetenteNome}</strong>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-amber-300 mb-1">
+                Sua Senha ({currentUser.name}) *
+              </label>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={directSignPassword}
+                onChange={(e) => setDirectSignPassword(e.target.value)}
+                placeholder="Digite sua própria senha para confirmar o recebimento"
+                className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setDirectSignRemessa(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={directSigning}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+              >
+                {directSigning ? 'Assinando...' : 'Assinar Recebimento'}
               </button>
             </div>
           </form>
