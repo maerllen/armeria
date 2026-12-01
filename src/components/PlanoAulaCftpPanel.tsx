@@ -6,6 +6,7 @@ import {
   CftpLessonWeapon,
   Department,
   LessonEnvironment,
+  LessonExamType,
   LessonPlan,
   LessonPlanItem,
   LessonPlanWeaponSpec,
@@ -84,6 +85,9 @@ interface DraftCftpLesson {
   rangeActivityType: LessonRangeActivityType;
   shotsPerStudent: string;
   instructorShots: string;
+  avaliacaoTipo: LessonExamType;
+  notaMaximaProva: string;
+  notaMinimaAprovacao: string;
   description: string;
 }
 
@@ -162,6 +166,9 @@ function createEmptyLesson(lessonNumber: number): DraftCftpLesson {
     rangeActivityType: 'MANEJO',
     shotsPerStudent: '',
     instructorShots: '',
+    avaliacaoTipo: 'NENHUMA',
+    notaMaximaProva: '',
+    notaMinimaAprovacao: '',
     description: ''
   };
 }
@@ -568,6 +575,16 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
 
       const cleanLessonName = l.name.trim().slice(0, 120) || `Aula ${num}`;
       const cleanLessonTitle = l.title.trim().slice(0, 150);
+      const parseScoreInput = (v: string): number | null => {
+        const clean = v.replace(',', '.').trim();
+        if (!clean) return null;
+        const n = Number(clean);
+        return Number.isFinite(n) && n >= 0 && n <= 1000 ? Math.round(n * 100) / 100 : null;
+      };
+      const evalTipo: LessonExamType =
+        l.avaliacaoTipo === 'PROVA_TIRO' || l.avaliacaoTipo === 'RECUPERACAO' ? l.avaliacaoTipo : 'NENHUMA';
+      const notaMax = evalTipo !== 'NENHUMA' ? parseScoreInput(l.notaMaximaProva) : null;
+      const notaMin = evalTipo !== 'NENHUMA' ? parseScoreInput(l.notaMinimaAprovacao) : null;
 
       if (l.environment === 'SALA_DE_AULA') {
         payloadLessons.push({
@@ -584,6 +601,9 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           caliberName: '',
           shotsPerStudent: 0,
           instructorShots: 0,
+          avaliacaoTipo: evalTipo,
+          notaMaximaProva: notaMax,
+          notaMinimaAprovacao: notaMin,
           description: desc
         });
       } else {
@@ -636,6 +656,9 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           caliberName: Array.from(new Set(weaponSpecs.map(w => w.caliberName).filter(Boolean))).join(', '),
           shotsPerStudent: sps,
           instructorShots: ins,
+          avaliacaoTipo: evalTipo,
+          notaMaximaProva: notaMax,
+          notaMinimaAprovacao: notaMin,
           description: desc
         });
       }
@@ -781,6 +804,18 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           instructorShots:
             act === 'TIRO' && item.instructorShots !== undefined && item.instructorShots !== null
               ? String(item.instructorShots)
+              : '',
+          avaliacaoTipo:
+            item.avaliacaoTipo === 'PROVA_TIRO' || item.avaliacaoTipo === 'RECUPERACAO'
+              ? item.avaliacaoTipo
+              : 'NENHUMA',
+          notaMaximaProva:
+            item.notaMaximaProva !== undefined && item.notaMaximaProva !== null
+              ? String(item.notaMaximaProva)
+              : '',
+          notaMinimaAprovacao:
+            item.notaMinimaAprovacao !== undefined && item.notaMinimaAprovacao !== null
+              ? String(item.notaMinimaAprovacao)
               : '',
           description: item.description || item.content || ''
         };
@@ -1388,6 +1423,79 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                       })()}
                     </div>
                   )}
+
+                  {/* Marcação de Avaliação: Aula Normal / Prova de Tiro / Recuperação */}
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-200 block">Tipo de Avaliação da Aula</span>
+                        <span className="text-[11px] text-slate-400">
+                          Marque como <strong>Prova de Tiro</strong> ou <strong>Recuperação</strong> para exigir o lançamento da nota pelos professores durante a aula.
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {(
+                          [
+                            ['NENHUMA', 'Aula Regular'],
+                            ['PROVA_TIRO', 'Prova de Tiro'],
+                            ['RECUPERACAO', 'Recuperação']
+                          ] as const
+                        ).map(([val, lbl]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => updateLessonField(idx, 'avaliacaoTipo', val)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                              lesson.avaliacaoTipo === val
+                                ? val === 'PROVA_TIRO'
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : val === 'RECUPERACAO'
+                                    ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                                    : 'bg-slate-800 border-slate-600 text-slate-100'
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {lesson.avaliacaoTipo !== 'NENHUMA' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+                        <div>
+                          <label className="block font-bold text-amber-200 mb-1">
+                            Nota Máxima da Prova (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={lesson.notaMaximaProva}
+                            onChange={e =>
+                              updateLessonField(idx, 'notaMaximaProva', e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7))
+                            }
+                            placeholder="Ex: 10 ou 100 (conforme o mapa)"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-emerald-200 mb-1">
+                            Nota Mínima para Aprovação (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={lesson.notaMinimaAprovacao}
+                            onChange={e =>
+                              updateLessonField(idx, 'notaMinimaAprovacao', e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7))
+                            }
+                            placeholder="Ex: 6 ou 60"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Descrição da Aula */}
                   <div>

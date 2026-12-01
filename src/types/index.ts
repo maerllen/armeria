@@ -460,6 +460,7 @@ export type AcademyCareer = 'Delegado' | 'Médico Legista' | 'Perito' | 'Investi
 
 export type LessonEnvironment = 'SALA_DE_AULA' | 'ESTANDE';
 export type LessonRangeActivityType = 'MANEJO' | 'TIRO';
+export type LessonExamType = 'NENHUMA' | 'PROVA_TIRO' | 'RECUPERACAO';
 
 export interface CftpLessonWeapon {
   id: string;
@@ -505,6 +506,9 @@ export interface LessonPlanItem {
   caliberName: string;
   instructorShots?: number;
   totalShots?: number;
+  avaliacaoTipo?: LessonExamType | null;
+  notaMaximaProva?: number | null;
+  notaMinimaAprovacao?: number | null;
 }
 
 export interface MeafWeaponCatalogItem {
@@ -2878,3 +2882,48 @@ export interface GestaoCursosRemessa {
 }
 
 export type GestaoCursosNivelEstoque = 'VERMELHO' | 'AMARELO' | 'VERDE';
+
+export interface GestaoCursosAulaAlunoRegistro {
+  id: string;
+  sessaoId: string;
+  aulaChave: string;
+  alunoId: string;
+  alunoNome: string;
+  alunoMasp?: string | null;
+  presente: boolean;
+  justificativaFalta?: string | null;
+  notaProva?: number | null;
+  aprovado?: boolean | null;
+  observacao?: string | null;
+  atualizadoPorUserId?: string | null;
+  atualizadoPorNome?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface GestaoCursosAulaSessao {
+  id: string;
+  aulaChave: string;
+  cursoId: string;
+  cursoNome?: string | null;
+  dataAula: string; // YYYY-MM-DD
+  slotId: string;
+  horarioInicio?: string | null;
+  horarioFim?: string | null;
+  turmaId?: string | null;
+  turmaCodigo: string;
+  siglaDisciplina: string;
+  numeroAula: number;
+  tituloAula?: string | null;
+  avaliacaoTipo: LessonExamType;
+  notaMaxima?: number | null;
+  notaMinima?: number | null;
+  descricaoMapa?: string | null;
+  status: 'ABERTA' | 'ENCERRADA';
+  professoresConfirmados?: string | null;
+  abertaPorUserId: string;
+  abertaPorNome: string;
+  abertaEm: string;
+  encerradaEm?: string | null;
+  updatedAt?: string | null;
+  alunos: GestaoCursosAulaAlunoRegistro[];
+}

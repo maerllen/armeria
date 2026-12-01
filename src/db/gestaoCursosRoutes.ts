@@ -434,6 +434,63 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_AULA_SESSOES\` (
+        \`ID_SESSAO\` VARCHAR(64) NOT NULL,
+        \`AULA_CHAVE\` VARCHAR(255) NOT NULL,
+        \`CURSO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CURSO_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`TURMA_ID\` VARCHAR(64) DEFAULT NULL,
+        \`TURMA_CODIGO\` VARCHAR(128) NOT NULL,
+        \`SIGLA_DISCIPLINA\` VARCHAR(64) DEFAULT NULL,
+        \`NUMERO_AULA\` INT NOT NULL DEFAULT 1,
+        \`DATA_AULA\` DATE NOT NULL,
+        \`HORARIO_INICIO\` VARCHAR(16) DEFAULT NULL,
+        \`HORARIO_FIM\` VARCHAR(16) DEFAULT NULL,
+        \`SALA_AULA\` VARCHAR(128) DEFAULT NULL,
+        \`AVALIACAO_TIPO\` VARCHAR(32) NOT NULL DEFAULT 'NENHUMA',
+        \`NOTA_MAXIMA\` DECIMAL(8,2) DEFAULT NULL,
+        \`NOTA_MINIMA\` DECIMAL(8,2) DEFAULT NULL,
+        \`DESCRICAO_MAPA\` TEXT DEFAULT NULL,
+        \`TITULO_MAPA\` VARCHAR(255) DEFAULT NULL,
+        \`STATUS_SESSAO\` VARCHAR(32) NOT NULL DEFAULT 'ABERTA',
+        \`ABERTA_POR_USER_ID\` VARCHAR(64) NOT NULL,
+        \`ABERTA_POR_NOME\` VARCHAR(255) NOT NULL,
+        \`ABERTA_POR_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`PROFESSORES_CONFIRMADOS\` TEXT DEFAULT NULL,
+        \`ABERTA_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`ENCERRADA_EM\` DATETIME DEFAULT NULL,
+        \`ENCERRADA_POR_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`ENCERRADA_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_SESSAO\`),
+        UNIQUE KEY \`uq_gc_aula_sessao_chave\` (\`AULA_CHAVE\`),
+        KEY \`idx_gc_sessao_data\` (\`DATA_AULA\`),
+        KEY \`idx_gc_sessao_status\` (\`STATUS_SESSAO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_AULA_ALUNOS\` (
+        \`ID_REGISTRO\` VARCHAR(64) NOT NULL,
+        \`SESSAO_ID\` VARCHAR(64) NOT NULL,
+        \`ALUNO_ID\` VARCHAR(64) NOT NULL,
+        \`ALUNO_NOME\` VARCHAR(255) NOT NULL,
+        \`ALUNO_MASP\` VARCHAR(64) DEFAULT NULL,
+        \`PRESENTE\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`JUSTIFICATIVA_FALTA\` VARCHAR(300) DEFAULT NULL,
+        \`NOTA_PROVA\` DECIMAL(8,2) DEFAULT NULL,
+        \`APROVADO\` TINYINT(1) DEFAULT NULL,
+        \`OBSERVACAO\` VARCHAR(300) DEFAULT NULL,
+        \`ATUALIZADO_POR_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`ATUALIZADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_REGISTRO\`),
+        UNIQUE KEY \`uq_gc_aula_aluno\` (\`SESSAO_ID\`, \`ALUNO_ID\`),
+        KEY \`idx_gc_aula_aluno_sessao\` (\`SESSAO_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     schemaEnsured = true;
   } catch (err) {
     console.warn('[Gestão de Cursos] Aviso ao garantir schema:', err);
@@ -4611,6 +4668,657 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       connection.release();
       console.error('Erro em POST /gestao-cursos/panes/:id/receber-manutencao:', err);
       return res.status(500).json({ error: err.message || 'Erro ao registrar manutenção da arma.' });
+    }
+  });
+
+  // ============================================================================
+  // SESSÕES COMPARTILHADAS DE AULA (CHAMADA COM PRESENÇA PADRÃO + NOTAS DE PROVA)
+  // ============================================================================
+
+  const mapAulaAlunoRow = (r: any) => ({
+    id: String(r.ID_REGISTRO),
+    sessaoId: String(r.SESSAO_ID),
+    alunoId: String(r.ALUNO_ID),
+    alunoNome: String(r.ALUNO_NOME || ''),
+    alunoMasp: r.ALUNO_MASP ? String(r.ALUNO_MASP) : undefined,
+    presente: Number(r.PRESENTE) !== 0,
+    justificativaFalta: r.JUSTIFICATIVA_FALTA ? String(r.JUSTIFICATIVA_FALTA) : undefined,
+    notaProva: r.NOTA_PROVA !== null && r.NOTA_PROVA !== undefined ? Number(r.NOTA_PROVA) : null,
+    aprovado: r.APROVADO !== null && r.APROVADO !== undefined ? Number(r.APROVADO) === 1 : null,
+    observacao: r.OBSERVACAO ? String(r.OBSERVACAO) : undefined,
+    atualizadoPorUserId: r.ATUALIZADO_POR_USER_ID ? String(r.ATUALIZADO_POR_USER_ID) : undefined,
+    atualizadoPorNome: r.ATUALIZADO_POR_NOME ? String(r.ATUALIZADO_POR_NOME) : undefined,
+    atualizadoEm: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
+  });
+
+  const mapAulaSessaoRow = (s: any, alunosRows: any[]) => ({
+    id: String(s.ID_SESSAO),
+    aulaChave: String(s.AULA_CHAVE),
+    cursoId: s.CURSO_ID ? String(s.CURSO_ID) : undefined,
+    cursoNome: s.CURSO_NOME ? String(s.CURSO_NOME) : undefined,
+    turmaId: s.TURMA_ID ? String(s.TURMA_ID) : undefined,
+    turmaCodigo: String(s.TURMA_CODIGO || ''),
+    siglaDisciplina: s.SIGLA_DISCIPLINA ? String(s.SIGLA_DISCIPLINA) : undefined,
+    numeroAula: Number(s.NUMERO_AULA || 1),
+    dataAula: normalizeIsoDateOnly(s.DATA_AULA),
+    horarioInicio: s.HORARIO_INICIO ? String(s.HORARIO_INICIO) : undefined,
+    horarioFim: s.HORARIO_FIM ? String(s.HORARIO_FIM) : undefined,
+    salaAula: s.SALA_AULA ? String(s.SALA_AULA) : undefined,
+    avaliacaoTipo: (s.AVALIACAO_TIPO === 'PROVA_TIRO' || s.AVALIACAO_TIPO === 'RECUPERACAO'
+      ? s.AVALIACAO_TIPO
+      : 'NENHUMA') as 'NENHUMA' | 'PROVA_TIRO' | 'RECUPERACAO',
+    notaMaxima: s.NOTA_MAXIMA !== null && s.NOTA_MAXIMA !== undefined ? Number(s.NOTA_MAXIMA) : null,
+    notaMinima: s.NOTA_MINIMA !== null && s.NOTA_MINIMA !== undefined ? Number(s.NOTA_MINIMA) : null,
+    descricaoMapa: s.DESCRICAO_MAPA ? String(s.DESCRICAO_MAPA) : undefined,
+    tituloMapa: s.TITULO_MAPA ? String(s.TITULO_MAPA) : undefined,
+    status: (s.STATUS_SESSAO === 'ENCERRADA' ? 'ENCERRADA' : 'ABERTA') as 'ABERTA' | 'ENCERRADA',
+    abertaPorUserId: String(s.ABERTA_POR_USER_ID || ''),
+    abertaPorNome: String(s.ABERTA_POR_NOME || ''),
+    abertaPorMasp: s.ABERTA_POR_MASP ? String(s.ABERTA_POR_MASP) : undefined,
+    professoresConfirmados: s.PROFESSORES_CONFIRMADOS ? String(s.PROFESSORES_CONFIRMADOS) : undefined,
+    abertaEm: s.ABERTA_EM ? new Date(s.ABERTA_EM).toISOString() : new Date().toISOString(),
+    encerradaEm: s.ENCERRADA_EM ? new Date(s.ENCERRADA_EM).toISOString() : undefined,
+    encerradaPorUserId: s.ENCERRADA_POR_USER_ID ? String(s.ENCERRADA_POR_USER_ID) : undefined,
+    encerradaPorNome: s.ENCERRADA_POR_NOME ? String(s.ENCERRADA_POR_NOME) : undefined,
+    alunos: alunosRows
+      .map(mapAulaAlunoRow)
+      .sort((a, b) => a.alunoNome.localeCompare(b.alunoNome, 'pt-BR'))
+  });
+
+  const populateTurmaStudentsInSession = async (
+    conn: any,
+    sessaoId: string,
+    cursoId: string,
+    turmaId: string,
+    turmaCodigo: string
+  ): Promise<number> => {
+    const targetTurmaKey = normalizeMatchKey(turmaCodigo);
+    const matchedMap = new Map<string, { id: string; nome: string; masp: string }>();
+
+    if (turmaId) {
+      const [byTurmaId]: any = await conn.query(
+        `SELECT ID_ALUNO_TURMA_CFTP, NOME_COMPLETO, MASP
+         FROM ALUNOS_TURMA_CFTP
+         WHERE TURMA_CFTP_ID = ?`,
+        [turmaId]
+      );
+      for (const a of byTurmaId || []) {
+        const id = String(a.ID_ALUNO_TURMA_CFTP || '').trim();
+        if (id && !matchedMap.has(id)) {
+          matchedMap.set(id, {
+            id,
+            nome: String(a.NOME_COMPLETO || '').trim(),
+            masp: String(a.MASP || '').trim()
+          });
+        }
+      }
+    }
+
+    if (matchedMap.size === 0 && targetTurmaKey) {
+      let rows: any[] = [];
+      if (cursoId) {
+        const [byCurso]: any = await conn.query(
+          `SELECT ID_ALUNO_TURMA_CFTP, NOME_COMPLETO, MASP, TURMA
+           FROM ALUNOS_TURMA_CFTP
+           WHERE CURSO_ID_ALUNO_TURMA_CFTP = ?`,
+          [cursoId]
+        );
+        rows = byCurso || [];
+      }
+      if (rows.length === 0) {
+        const [allStudents]: any = await conn.query(
+          `SELECT ID_ALUNO_TURMA_CFTP, NOME_COMPLETO, MASP, TURMA
+           FROM ALUNOS_TURMA_CFTP`
+        );
+        rows = allStudents || [];
+      }
+      for (const a of rows) {
+        const aKey = normalizeMatchKey(a.TURMA);
+        if (!aKey || aKey !== targetTurmaKey) continue;
+        const id = String(a.ID_ALUNO_TURMA_CFTP || '').trim();
+        if (id && !matchedMap.has(id)) {
+          matchedMap.set(id, {
+            id,
+            nome: String(a.NOME_COMPLETO || '').trim(),
+            masp: String(a.MASP || '').trim()
+          });
+        }
+      }
+    }
+
+    let inserted = 0;
+    for (const st of matchedMap.values()) {
+      const regId = `gca-${crypto.randomUUID()}`;
+      const [resInsert]: any = await conn.query(
+        `INSERT IGNORE INTO GESTAO_CURSOS_AULA_ALUNOS
+         (ID_REGISTRO, SESSAO_ID, ALUNO_ID, ALUNO_NOME, ALUNO_MASP, PRESENTE)
+         VALUES (?, ?, ?, ?, ?, 1)`,
+        [regId, sessaoId, st.id, st.nome, st.masp || null]
+      );
+      if (Number(resInsert?.affectedRows || 0) > 0) inserted++;
+    }
+    return inserted;
+  };
+
+  const loadHydratedSessao = async (conn: any, sessaoId: string) => {
+    const [sRows]: any = await conn.query(
+      'SELECT * FROM GESTAO_CURSOS_AULA_SESSOES WHERE ID_SESSAO = ? LIMIT 1',
+      [sessaoId]
+    );
+    if (!sRows || sRows.length === 0) return null;
+    const [aRows]: any = await conn.query(
+      'SELECT * FROM GESTAO_CURSOS_AULA_ALUNOS WHERE SESSAO_ID = ? ORDER BY ALUNO_NOME ASC',
+      [sessaoId]
+    );
+    return mapAulaSessaoRow(sRows[0], aRows || []);
+  };
+
+  apiRouter.get('/gestao-cursos/aulas-sessoes', async (_req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    try {
+      await ensureGestaoCursosSchema(pool);
+      const [sessoesRows]: any = await pool.query(
+        `SELECT * FROM GESTAO_CURSOS_AULA_SESSOES
+         ORDER BY DATA_AULA DESC, ABERTA_EM DESC
+         LIMIT 500`
+      );
+      if (!sessoesRows || sessoesRows.length === 0) {
+        return res.json([]);
+      }
+      const sessaoIds = sessoesRows.map((s: any) => String(s.ID_SESSAO));
+      const placeholders = sessaoIds.map(() => '?').join(',');
+      const [alunosRows]: any = await pool.query(
+        `SELECT * FROM GESTAO_CURSOS_AULA_ALUNOS
+         WHERE SESSAO_ID IN (${placeholders})
+         ORDER BY ALUNO_NOME ASC`,
+        sessaoIds
+      );
+      const alunosBySessao = new Map<string, any[]>();
+      for (const a of alunosRows || []) {
+        const sid = String(a.SESSAO_ID);
+        if (!alunosBySessao.has(sid)) alunosBySessao.set(sid, []);
+        alunosBySessao.get(sid)!.push(a);
+      }
+      const result = sessoesRows.map((s: any) =>
+        mapAulaSessaoRow(s, alunosBySessao.get(String(s.ID_SESSAO)) || [])
+      );
+      return res.json(result);
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/aulas-sessoes:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar sessões de aula.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/aulas-sessoes/abrir', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const {
+      actor,
+      aulaChave,
+      cursoId,
+      cursoNome,
+      turmaId,
+      turmaCodigo,
+      siglaDisciplina,
+      numeroAula,
+      dataAula,
+      horarioInicio,
+      horarioFim,
+      salaAula,
+      avaliacaoTipo,
+      notaMaxima,
+      notaMinima,
+      descricaoMapa,
+      tituloMapa,
+      professoresConfirmados
+    } = req.body || {};
+
+    const cleanChave = String(aulaChave || '').trim().slice(0, 255);
+    const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
+    const cleanDataAula = normalizeIsoDateOnly(dataAula);
+    if (!cleanChave || !cleanTurmaCodigo || !cleanDataAula) {
+      return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes (chave, turma ou data).' });
+    }
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+
+    const validExamType =
+      avaliacaoTipo === 'PROVA_TIRO' || avaliacaoTipo === 'RECUPERACAO' ? avaliacaoTipo : 'NENHUMA';
+    const parsedNotaMax =
+      notaMaxima !== null && notaMaxima !== undefined && notaMaxima !== ''
+        ? Number(notaMaxima)
+        : null;
+    const parsedNotaMin =
+      notaMinima !== null && notaMinima !== undefined && notaMinima !== ''
+        ? Number(notaMinima)
+        : null;
+
+    if (parsedNotaMax !== null && (!Number.isFinite(parsedNotaMax) || parsedNotaMax <= 0 || parsedNotaMax > 1000)) {
+      return res.status(400).json({ error: 'Nota máxima da avaliação inválida.' });
+    }
+    if (parsedNotaMin !== null && (!Number.isFinite(parsedNotaMin) || parsedNotaMin < 0 || parsedNotaMin > 1000)) {
+      return res.status(400).json({ error: 'Nota mínima de aprovação inválida.' });
+    }
+
+    const cleanCursoId = String(cursoId || '').trim().slice(0, 64);
+    const cleanCursoNome = String(cursoNome || '').trim().slice(0, 255);
+    const cleanTurmaId = String(turmaId || '').trim().slice(0, 64);
+    const cleanSigla = String(siglaDisciplina || '').trim().slice(0, 64);
+    const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
+    const cleanHorarioInicio = String(horarioInicio || '').trim().slice(0, 16);
+    const cleanHorarioFim = String(horarioFim || '').trim().slice(0, 16);
+    const cleanSala = String(salaAula || '').trim().slice(0, 128);
+    const cleanDescMapa = String(descricaoMapa || '').trim().slice(0, 4000);
+    const cleanTituloMapa = String(tituloMapa || '').trim().slice(0, 255);
+    const incomingProfs = String(professoresConfirmados || '').trim().slice(0, 1000);
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+
+      const [existingRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_AULA_SESSOES WHERE AULA_CHAVE = ? FOR UPDATE',
+        [cleanChave]
+      );
+
+      let sessaoId: string;
+      let createdNew = false;
+
+      if (existingRows && existingRows.length > 0) {
+        const existing = existingRows[0];
+        sessaoId = String(existing.ID_SESSAO);
+
+        // Merge confirmed professors list without losing previously confirmed colleagues
+        const mergedProfSet = new Set<string>();
+        const pushNames = (raw?: string | null) => {
+          String(raw || '')
+            .split(/[,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((n) => mergedProfSet.add(n));
+        };
+        pushNames(existing.PROFESSORES_CONFIRMADOS);
+        pushNames(incomingProfs);
+        if (actorUser.name) mergedProfSet.add(actorUser.name);
+        const mergedProfsStr = Array.from(mergedProfSet).join(', ').slice(0, 1000);
+
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_AULA_SESSOES
+           SET PROFESSORES_CONFIRMADOS = ?,
+               AVALIACAO_TIPO = CASE WHEN AVALIACAO_TIPO = 'NENHUMA' AND ? <> 'NENHUMA' THEN ? ELSE AVALIACAO_TIPO END,
+               NOTA_MAXIMA = COALESCE(NOTA_MAXIMA, ?),
+               NOTA_MINIMA = COALESCE(NOTA_MINIMA, ?),
+               DESCRICAO_MAPA = COALESCE(NULLIF(DESCRICAO_MAPA, ''), ?),
+               TITULO_MAPA = COALESCE(NULLIF(TITULO_MAPA, ''), ?)
+           WHERE ID_SESSAO = ?`,
+          [
+            mergedProfsStr || null,
+            validExamType,
+            validExamType,
+            parsedNotaMax,
+            parsedNotaMin,
+            cleanDescMapa || null,
+            cleanTituloMapa || null,
+            sessaoId
+          ]
+        );
+      } else {
+        const todayIso = getBrazilTodayIso();
+        if (cleanDataAula < todayIso) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({
+            error: 'Não é possível abrir aulas de datas anteriores ao dia atual. Aulas passadas constam como encerradas.'
+          });
+        }
+
+        sessaoId = `gcs-${crypto.randomUUID()}`;
+        createdNew = true;
+        const profListStr = incomingProfs || actorUser.name;
+
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_AULA_SESSOES (
+            ID_SESSAO, AULA_CHAVE, CURSO_ID, CURSO_NOME, TURMA_ID, TURMA_CODIGO,
+            SIGLA_DISCIPLINA, NUMERO_AULA, DATA_AULA, HORARIO_INICIO, HORARIO_FIM, SALA_AULA,
+            AVALIACAO_TIPO, NOTA_MAXIMA, NOTA_MINIMA, DESCRICAO_MAPA, TITULO_MAPA,
+            STATUS_SESSAO, ABERTA_POR_USER_ID, ABERTA_POR_NOME, ABERTA_POR_MASP, PROFESSORES_CONFIRMADOS
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ABERTA', ?, ?, ?, ?)`,
+          [
+            sessaoId,
+            cleanChave,
+            cleanCursoId || null,
+            cleanCursoNome || null,
+            cleanTurmaId || null,
+            cleanTurmaCodigo,
+            cleanSigla || null,
+            cleanNumAula,
+            cleanDataAula,
+            cleanHorarioInicio || null,
+            cleanHorarioFim || null,
+            cleanSala || null,
+            validExamType,
+            parsedNotaMax,
+            parsedNotaMin,
+            cleanDescMapa || null,
+            cleanTituloMapa || null,
+            actorUser.id,
+            actorUser.name,
+            actorUser.masp || null,
+            profListStr || null
+          ]
+        );
+      }
+
+      // Sempre garante todos os alunos da turma presentes como padrão (INSERT IGNORE preserva edições já feitas)
+      const insertedCount = await populateTurmaStudentsInSession(
+        connection,
+        sessaoId,
+        cleanCursoId,
+        cleanTurmaId,
+        cleanTurmaCodigo
+      );
+
+      const sessao = await loadHydratedSessao(connection, sessaoId);
+      await connection.commit();
+      connection.release();
+
+      if (createdNew) {
+        await insertAuditLog(
+          'Cursos',
+          'Abertura de Aula',
+          `Professor ${actorUser.name} abriu a Aula ${cleanNumAula} (${cleanSigla || 'CFTP'}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}) com ${sessao?.alunos?.length || 0} aluno(s) marcados como Presente por padrão${validExamType !== 'NENHUMA' ? ` [${validExamType}]` : ''}.`,
+          actorUser,
+          req.ip
+        );
+      }
+
+      return res.json({ success: true, createdNew, insertedCount, sessao });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/aulas-sessoes/abrir:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao abrir aula compartilhada.' });
+    }
+  });
+
+  const isUserAuthorizedForLessonSession = async (
+    conn: any,
+    actorUser: VerifiedDbUser,
+    sessaoRow: any
+  ): Promise<boolean> => {
+    const roleNorm = normalizeText(actorUser.role);
+    if (
+      roleNorm === 'ADMIN' ||
+      roleNorm === 'SUPER ADMIN' ||
+      actorUser.isCourseCoordinator ||
+      isMeafUnitNameOrId(actorUser.unitId, actorUser.unitName)
+    ) {
+      return true;
+    }
+
+    if (String(sessaoRow.ABERTA_POR_USER_ID || '') === actorUser.id) return true;
+
+    const actorNameNorm = normalizeText(actorUser.name);
+    const confirmedNorm = normalizeText(sessaoRow.PROFESSORES_CONFIRMADOS);
+    if (actorNameNorm && confirmedNorm && confirmedNorm.includes(actorNameNorm)) {
+      return true;
+    }
+
+    const turmaKey = normalizeMatchKey(sessaoRow.TURMA_CODIGO);
+    const siglaNorm = normalizeText(sessaoRow.SIGLA_DISCIPLINA);
+    const cursoId = String(sessaoRow.CURSO_ID || '').trim();
+    const dataAula = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
+    const numAula = Number(sessaoRow.NUMERO_AULA || 1);
+
+    // Verifica se o usuário está na equipe designada daquela turma/matéria
+    const [desigRows]: any = await conn.query(
+      `SELECT d.TURMA, d.MATERIA, d.EQUIPE_01, d.EQUIPE_02, d.EQUIPE_03, d.EQUIPE_04, d.EQUIPE_05, d.EQUIPE_06,
+              e.EQUIPE_01_ID, e.EQUIPE_02_ID, e.EQUIPE_03_ID, e.EQUIPE_04_ID, e.EQUIPE_05_ID, e.EQUIPE_06_ID
+       FROM DESIGNACAO_EQUIPE_TURMA_CFTP d
+       LEFT JOIN EQUIPE_PROFESSORES_CURSO_FORMACAO e ON e.ID_EQUIPE_CFTP = d.EQUIPE_ID
+       WHERE (? = '' OR d.CURSO_ID_DESIGNACAO = ?)`,
+      [cursoId, cursoId]
+    );
+    for (const d of desigRows || []) {
+      if (turmaKey && normalizeMatchKey(d.TURMA) !== turmaKey) continue;
+      if (siglaNorm && normalizeText(d.MATERIA) !== siglaNorm) continue;
+      const ids = [d.EQUIPE_01_ID, d.EQUIPE_02_ID, d.EQUIPE_03_ID, d.EQUIPE_04_ID, d.EQUIPE_05_ID, d.EQUIPE_06_ID]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      if (ids.includes(actorUser.id)) return true;
+      const names = [d.EQUIPE_01, d.EQUIPE_02, d.EQUIPE_03, d.EQUIPE_04, d.EQUIPE_05, d.EQUIPE_06]
+        .map((v) => normalizeText(v))
+        .filter(Boolean);
+      if (actorNameNorm && names.includes(actorNameNorm)) return true;
+    }
+
+    // Verifica se o usuário consta em remessa vinculada a esta aula
+    const [remRows]: any = await conn.query(
+      `SELECT PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSORES_CONFIRMADOS, PROFESSORES_EQUIPE_NOMES, TURMA_CODIGO
+       FROM GESTAO_CURSOS_REMESSAS
+       WHERE STATUS_REMESSA <> 'CANCELADA'
+         AND NUMERO_AULA = ?
+         AND (? = '' OR DATE(DATA_AULA) = ?)`,
+      [numAula, dataAula, dataAula]
+    );
+    for (const r of remRows || []) {
+      if (turmaKey && normalizeMatchKey(r.TURMA_CODIGO) !== turmaKey) continue;
+      if (String(r.PROFESSOR_USER_ID || '') === actorUser.id) return true;
+      if (actorNameNorm && normalizeText(r.PROFESSOR_NOME) === actorNameNorm) return true;
+      const joined = normalizeText(`${r.PROFESSORES_CONFIRMADOS || ''} ${r.PROFESSORES_EQUIPE_NOMES || ''}`);
+      if (actorNameNorm && joined.includes(actorNameNorm)) return true;
+    }
+
+    return false;
+  };
+
+  apiRouter.patch('/gestao-cursos/aulas-sessoes/:sessaoId/alunos', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { sessaoId } = req.params;
+    const { actor, updates } = req.body || {};
+
+    if (!sessaoId || !Array.isArray(updates) || updates.length === 0) {
+      return res.status(400).json({ error: 'Nenhuma atualização de aluno informada.' });
+    }
+    if (updates.length > 250) {
+      return res.status(400).json({ error: 'Limite de atualizações excedido.' });
+    }
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [sRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_AULA_SESSOES WHERE ID_SESSAO = ? FOR UPDATE',
+        [sessaoId]
+      );
+      if (!sRows || sRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Sessão de aula não encontrada.' });
+      }
+      const sessaoRow = sRows[0];
+      const authorized = await isUserAuthorizedForLessonSession(connection, actorUser, sessaoRow);
+      if (!authorized) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas professores vinculados a esta aula (ou coordenação) podem alterar frequência e notas.'
+        });
+      }
+      if (String(sessaoRow.STATUS_SESSAO) !== 'ABERTA') {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({ error: 'Esta aula já foi encerrada e não aceita alterações.' });
+      }
+
+      const maxNota =
+        sessaoRow.NOTA_MAXIMA !== null && sessaoRow.NOTA_MAXIMA !== undefined
+          ? Number(sessaoRow.NOTA_MAXIMA)
+          : 1000;
+      const minNota =
+        sessaoRow.NOTA_MINIMA !== null && sessaoRow.NOTA_MINIMA !== undefined
+          ? Number(sessaoRow.NOTA_MINIMA)
+          : null;
+
+      for (const item of updates) {
+        const cleanAlunoId = String(item?.alunoId || '').trim();
+        if (!cleanAlunoId) continue;
+
+        const setClauses: string[] = [];
+        const params: any[] = [];
+
+        if (typeof item.presente === 'boolean') {
+          setClauses.push('PRESENTE = ?');
+          params.push(item.presente ? 1 : 0);
+          if (item.presente && item.justificativaFalta === undefined) {
+            setClauses.push('JUSTIFICATIVA_FALTA = NULL');
+          }
+        }
+
+        if (item.justificativaFalta !== undefined) {
+          const cleanJust = String(item.justificativaFalta || '').trim().slice(0, 300);
+          setClauses.push('JUSTIFICATIVA_FALTA = ?');
+          params.push(cleanJust || null);
+        }
+
+        if (item.notaProva !== undefined) {
+          if (item.notaProva === null || item.notaProva === '') {
+            setClauses.push('NOTA_PROVA = NULL', 'APROVADO = NULL');
+          } else {
+            const parsed = Number(String(item.notaProva).replace(',', '.'));
+            if (!Number.isFinite(parsed) || parsed < 0 || parsed > maxNota) {
+              await connection.rollback();
+              connection.release();
+              return res.status(400).json({
+                error: `Nota inválida (${item.notaProva}). Informe um valor entre 0 e ${maxNota}.`
+              });
+            }
+            const rounded = Math.round(parsed * 100) / 100;
+            setClauses.push('NOTA_PROVA = ?');
+            params.push(rounded);
+            if (minNota !== null) {
+              setClauses.push('APROVADO = ?');
+              params.push(rounded >= minNota ? 1 : 0);
+            } else {
+              setClauses.push('APROVADO = NULL');
+            }
+          }
+        }
+
+        if (item.observacao !== undefined) {
+          const cleanObs = String(item.observacao || '').trim().slice(0, 300);
+          setClauses.push('OBSERVACAO = ?');
+          params.push(cleanObs || null);
+        }
+
+        if (setClauses.length === 0) continue;
+
+        setClauses.push('ATUALIZADO_POR_USER_ID = ?', 'ATUALIZADO_POR_NOME = ?');
+        params.push(actorUser.id, actorUser.name, sessaoId, cleanAlunoId);
+
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_AULA_ALUNOS
+           SET ${setClauses.join(', ')}
+           WHERE SESSAO_ID = ? AND ALUNO_ID = ?`,
+          params
+        );
+      }
+
+      const sessao = await loadHydratedSessao(connection, sessaoId);
+      await connection.commit();
+      connection.release();
+      return res.json({ success: true, sessao });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em PATCH /gestao-cursos/aulas-sessoes/:sessaoId/alunos:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao atualizar frequência/notas dos alunos.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/aulas-sessoes/:sessaoId/encerrar', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { sessaoId } = req.params;
+    const { actor } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [sRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_AULA_SESSOES WHERE ID_SESSAO = ? FOR UPDATE',
+        [sessaoId]
+      );
+      if (!sRows || sRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Sessão de aula não encontrada.' });
+      }
+      const sessaoRow = sRows[0];
+      const authorized = await isUserAuthorizedForLessonSession(connection, actorUser, sessaoRow);
+      if (!authorized) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas professores vinculados a esta aula (ou coordenação) podem encerrar a aula.'
+        });
+      }
+      if (String(sessaoRow.STATUS_SESSAO) !== 'ENCERRADA') {
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_AULA_SESSOES
+           SET STATUS_SESSAO = 'ENCERRADA',
+               ENCERRADA_EM = NOW(),
+               ENCERRADA_POR_USER_ID = ?,
+               ENCERRADA_POR_NOME = ?
+           WHERE ID_SESSAO = ?`,
+          [actorUser.id, actorUser.name, sessaoId]
+        );
+      }
+      const sessao = await loadHydratedSessao(connection, sessaoId);
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Encerramento de Aula',
+        `Professor ${actorUser.name} encerrou a Aula ${sessaoRow.NUMERO_AULA} (${sessaoRow.SIGLA_DISCIPLINA || 'CFTP'}) da Turma ${sessaoRow.TURMA_CODIGO}.`,
+        actorUser,
+        req.ip
+      );
+
+      return res.json({ success: true, sessao });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/aulas-sessoes/:sessaoId/encerrar:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao encerrar sessão de aula.' });
     }
   });
 }

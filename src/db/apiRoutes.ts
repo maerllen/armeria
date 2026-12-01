@@ -5164,6 +5164,18 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
 
     const envRaw = String(raw.environment || '').toUpperCase().trim();
     const classRaw = String(raw.classification || '').toUpperCase().trim();
+    const rawEvalType = String(raw.avaliacaoTipo || 'NENHUMA').toUpperCase().trim();
+    const avaliacaoTipo: 'NENHUMA' | 'PROVA_TIRO' | 'RECUPERACAO' =
+      rawEvalType === 'PROVA_TIRO' || rawEvalType === 'RECUPERACAO' ? rawEvalType : 'NENHUMA';
+    const parseOptScore = (val: any): number | null => {
+      if (val === undefined || val === null || String(val).trim() === '') return null;
+      const n = Number(String(val).replace(',', '.'));
+      if (!Number.isFinite(n) || n < 0 || n > 1000) return null;
+      return Math.round(n * 100) / 100;
+    };
+    const notaMaximaProva = avaliacaoTipo !== 'NENHUMA' ? parseOptScore(raw.notaMaximaProva) : null;
+    const notaMinimaAprovacao = avaliacaoTipo !== 'NENHUMA' ? parseOptScore(raw.notaMinimaAprovacao) : null;
+
     if (envRaw === 'SALA_DE_AULA' || envRaw === 'ESTANDE') {
       if (envRaw === 'SALA_DE_AULA') {
         if (classRaw === 'MANEJO' || classRaw === 'TIRO') {
@@ -5198,6 +5210,9 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           shotsPerStudent: spsSala,
           instructorShots: insSala,
           totalShots: totalSala,
+          avaliacaoTipo,
+          notaMaximaProva,
+          notaMinimaAprovacao,
           description: desc
         });
       } else {
@@ -5355,6 +5370,9 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           shotsPerStudent,
           instructorShots,
           totalShots,
+          avaliacaoTipo,
+          notaMaximaProva,
+          notaMinimaAprovacao,
           description: desc
         });
       }
@@ -5366,6 +5384,9 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
         name: rawName || undefined,
         title: title || undefined,
         description: desc,
+        avaliacaoTipo,
+        notaMaximaProva,
+        notaMinimaAprovacao,
         shotsPerStudent: Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0)),
         instructorShots: Math.max(0, Math.trunc(Number(raw.instructorShots) || 0)),
         caliberName: String(raw.caliberName || '').trim().slice(0, 80)

@@ -71,7 +71,9 @@ import {
   GestaoCursosCaixa,
   GestaoCursosRemessa,
   GestaoCursosPaneArma,
-  GestaoCursosDefeitoTipo
+  GestaoCursosDefeitoTipo,
+  GestaoCursosAulaSessao,
+  LessonExamType
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
 
@@ -133,6 +135,7 @@ export interface AppState {
   gestaoCursosCaixas: GestaoCursosCaixa[];
   gestaoCursosRemessas: GestaoCursosRemessa[];
   gestaoCursosPanes: GestaoCursosPaneArma[];
+  gestaoCursosAulasSessoes: GestaoCursosAulaSessao[];
 }
 
 class StorageService {
@@ -193,7 +196,8 @@ class StorageService {
     weaponCustodyHistory: [],
     gestaoCursosCaixas: [],
     gestaoCursosRemessas: [],
-    gestaoCursosPanes: []
+    gestaoCursosPanes: [],
+    gestaoCursosAulasSessoes: []
   };
 
   private realtimeClientId: string =
@@ -400,7 +404,8 @@ class StorageService {
       'gestao-cursos': [
         { url: '/api/gestao-cursos/caixas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosCaixas = d; } },
         { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
-        { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } }
+        { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } },
+        { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } }
       ],
       weapons: [
         { url: '/api/weapons', apply: (d) => { if (Array.isArray(d)) this.state.weapons = d; } },
@@ -584,7 +589,8 @@ class StorageService {
         weaponCustodyHistoryRes,
         gestaoCursosCaixasRes,
         gestaoCursosRemessasRes,
-        gestaoCursosPanesRes
+        gestaoCursosPanesRes,
+        gestaoCursosAulasSessoesRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -640,7 +646,8 @@ class StorageService {
         fetchSync('/api/weapons-custody-history'),
         fetchSync('/api/gestao-cursos/caixas'),
         fetchSync('/api/gestao-cursos/remessas'),
-        fetchSync('/api/gestao-cursos/panes')
+        fetchSync('/api/gestao-cursos/panes'),
+        fetchSync('/api/gestao-cursos/aulas-sessoes')
       ]);
 
       this.state.users = usersRes || [];
@@ -697,6 +704,7 @@ class StorageService {
       this.state.gestaoCursosCaixas = Array.isArray(gestaoCursosCaixasRes) ? gestaoCursosCaixasRes : [];
       this.state.gestaoCursosRemessas = Array.isArray(gestaoCursosRemessasRes) ? gestaoCursosRemessasRes : [];
       this.state.gestaoCursosPanes = Array.isArray(gestaoCursosPanesRes) ? gestaoCursosPanesRes : [];
+      this.state.gestaoCursosAulasSessoes = Array.isArray(gestaoCursosAulasSessoesRes) ? gestaoCursosAulasSessoesRes : [];
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -6892,6 +6900,113 @@ class StorageService {
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao excluir movimentação.' };
+    }
+  }
+
+  // ---- Sessões Compartilhadas de Aula (Chamada + Notas de Prova) ----
+
+  public getGestaoCursosAulasSessoes(): GestaoCursosAulaSessao[] {
+    return this.state.gestaoCursosAulasSessoes || [];
+  }
+
+  private upsertLocalAulaSessao(sessao?: GestaoCursosAulaSessao | null) {
+    if (!sessao || !sessao.id) return;
+    const list = [...(this.state.gestaoCursosAulasSessoes || [])];
+    const idx = list.findIndex((s) => s.id === sessao.id || s.aulaChave === sessao.aulaChave);
+    if (idx >= 0) {
+      list[idx] = sessao;
+    } else {
+      list.unshift(sessao);
+    }
+    this.state.gestaoCursosAulasSessoes = list;
+    this.notifyListeners();
+  }
+
+  public async abrirAulaSessao(payload: {
+    aulaChave: string;
+    cursoId?: string;
+    cursoNome?: string;
+    turmaId?: string;
+    turmaCodigo: string;
+    siglaDisciplina?: string;
+    numeroAula: number;
+    dataAula: string;
+    horarioInicio?: string;
+    horarioFim?: string;
+    salaAula?: string;
+    avaliacaoTipo?: LessonExamType;
+    notaMaxima?: number | null;
+    notaMinima?: number | null;
+    descricaoMapa?: string;
+    tituloMapa?: string;
+    professoresConfirmados?: string;
+  }): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; createdNew?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/aulas-sessoes/abrir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao abrir aula.' };
+      if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      return { success: true, sessao: data.sessao, createdNew: Boolean(data.createdNew) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao abrir aula.' };
+    }
+  }
+
+  public async atualizarAlunosAulaSessao(
+    sessaoId: string,
+    updates: Array<{
+      alunoId: string;
+      presente?: boolean;
+      justificativaFalta?: string | null;
+      notaProva?: number | null;
+      observacao?: string | null;
+    }>
+  ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/alunos`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-skip-preloader': 'true'
+        },
+        body: JSON.stringify({
+          actor: this.state.currentUser,
+          updates
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar alunos da aula.' };
+      if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      return { success: true, sessao: data.sessao };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao atualizar alunos da aula.' };
+    }
+  }
+
+  public async encerrarAulaSessao(
+    sessaoId: string
+  ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/encerrar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao encerrar aula.' };
+      if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      return { success: true, sessao: data.sessao };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao encerrar aula.' };
     }
   }
 }
