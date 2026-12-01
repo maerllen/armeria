@@ -22,6 +22,7 @@ import { formatMasp, formatPhone } from '../utils/masks';
 import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
+import { getLocalTodayIso } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
   Clock,
@@ -2915,6 +2916,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                 <h3 className="text-base font-extrabold text-slate-100">
                   Detalhes da Aula — {cftpDetailCell.turma}
                 </h3>
+                {cftpDetailCell.isoDate < getLocalTodayIso() && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase">
+                    Encerrada
+                  </span>
+                )}
               </div>
               <button
                 type="button"

@@ -21,7 +21,9 @@ import { showTopAlert } from './TopLayerAlert';
 import { ModalReciboGestaoCursos } from './ModalReciboGestaoCursos';
 import {
   CFTP_SLOT_DEFINITIONS,
-  lookupCourseLessonSchedule
+  lookupCourseLessonSchedule,
+  getLocalTodayIso,
+  formatIsoToBrDate
 } from '../utils/cftpScheduleFormat';
 import {
   PrevisaoGastosCursoPanel,
@@ -537,17 +539,29 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     setRemProfessorUserId('');
     setRemSelectedCaixaIds([]);
     setRemAmmoSelections([]);
+    const coursePlan = course.lessonPlanId
+      ? lessonPlans.find((p) => p.id === course.lessonPlanId)
+      : undefined;
     const schedMatch = lookupCourseLessonSchedule(
       academyCourses,
       course.id,
       turmaCodigo,
-      lesson.lessonNumber
+      lesson.lessonNumber,
+      coursePlan?.subject || 'MEAF'
     );
+    const todayIso = getLocalTodayIso();
+    if (schedMatch?.dataAula && schedMatch.dataAula < todayIso) {
+      showTopAlert(
+        `A Aula ${lesson.lessonNumber} (${formatIsoToBrDate(schedMatch.dataAula)}) é de data anterior e consta como encerrada.`,
+        'warning'
+      );
+      return;
+    }
     const matchedSlot = schedMatch
       ? CFTP_SLOT_DEFINITIONS.find((s) => s.start === schedMatch.horarioInicio) || CFTP_SLOT_DEFINITIONS[0]
       : CFTP_SLOT_DEFINITIONS[0];
 
-    setRemDataAula(schedMatch?.dataAula || new Date().toISOString().slice(0, 10));
+    setRemDataAula(schedMatch?.dataAula || todayIso);
     setRemSlotId(matchedSlot.id);
     setRemSalaAula(schedMatch?.salaAula || '');
     setRemObservacoes('');
@@ -696,6 +710,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     }
     if (!remSenderPassword.trim()) {
       showTopAlert('Digite sua senha para assinar eletronicamente a remessa como remetente.', 'warning');
+      return;
+    }
+    if (remDataAula && remDataAula < getLocalTodayIso()) {
+      showTopAlert('Não é possível abrir aula ou emitir remessa para datas anteriores a hoje; aulas de dias anteriores constam como encerradas.', 'warning');
       return;
     }
 
@@ -1226,6 +1244,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                 </label>
                 <input
                   type="date"
+                  min={getLocalTodayIso()}
                   value={remDataAula}
                   onChange={(e) => setRemDataAula(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 focus:border-amber-500 outline-none"
@@ -1776,6 +1795,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                       <strong className="text-slate-200">
                         {activeLessonPlan?.name || activeFormacaoCourse.lessonPlanName || 'Não vinculado'}
                       </strong>
+                      {activeLessonPlan && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-mono font-bold">
+                          Exclusivo {String(activeLessonPlan.subject || 'MEAF').toUpperCase()}
+                        </span>
+                      )}
                       {activeFormacaoCourse.startDate ? ` • Início: ${activeFormacaoCourse.startDate}` : ''}
                       {activeFormacaoCourse.endDate ? ` • Término: ${activeFormacaoCourse.endDate}` : ''}
                     </p>
@@ -1925,10 +1949,23 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                             ? [`${lesson.weaponType || 'Arma'} ${lesson.weaponModel} ${lesson.caliberName || ''}`]
                             : [];
 
+                        const schedForLesson = lookupCourseLessonSchedule(
+                          academyCourses,
+                          activeFormacaoCourse.id,
+                          activeTurma.turmaCodigo,
+                          lesson.lessonNumber,
+                          activeLessonPlan.subject || 'MEAF'
+                        );
+                        const isLessonPastDay = Boolean(
+                          schedForLesson?.dataAula && schedForLesson.dataAula < getLocalTodayIso()
+                        );
+
                         return (
                           <div
                             key={lesson.lessonNumber}
-                            className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-800/25 transition"
+                            className={`p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-800/25 transition ${
+                              isLessonPastDay ? 'opacity-75' : ''
+                            }`}
                           >
                             <div className="space-y-1.5 flex-1 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
@@ -1949,6 +1986,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                                 >
                                   {liveFire ? 'ESTANDE • TIRO REAL' : needsWeapon ? 'ESTANDE • MANEJO' : 'SALA DE AULA'}
                                 </span>
+                                {schedForLesson?.dataAula && (
+                                  <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] font-mono text-slate-300">
+                                    {formatIsoToBrDate(schedForLesson.dataAula)}
+                                  </span>
+                                )}
                               </div>
 
                               {(lesson.description || lesson.content) && (
@@ -1996,22 +2038,29 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                             </div>
 
                             <div className="shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openPrepareRemessaFromLesson(
-                                    activeFormacaoCourse,
-                                    activeTurma.turmaCodigo,
-                                    activeTurma.qtdAlunos,
-                                    lesson,
-                                    activeTurma.professores
-                                  )
-                                }
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                                <span>Preparar Remessa</span>
-                              </button>
+                              {isLessonPastDay ? (
+                                <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-400 font-bold text-xs whitespace-nowrap">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Encerrada</span>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPrepareRemessaFromLesson(
+                                      activeFormacaoCourse,
+                                      activeTurma.turmaCodigo,
+                                      activeTurma.qtdAlunos,
+                                      lesson,
+                                      activeTurma.professores
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>Preparar Remessa</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         );

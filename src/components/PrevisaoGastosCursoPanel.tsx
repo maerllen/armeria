@@ -21,7 +21,11 @@ import {
   escapeHtmlText,
   buildStandardDocumentTitle
 } from '../utils/printHelper';
-import { formatIsoToBrDate, normalizeDateToIso } from '../utils/cftpScheduleFormat';
+import {
+  formatIsoToBrDate,
+  normalizeDateToIso,
+  doesLessonPlanMatchSubject
+} from '../utils/cftpScheduleFormat';
 import {
   Printer,
   BarChart3,
@@ -1337,9 +1341,10 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
           .map((r) => ({
             iso: normalizeDateToIso(r.data),
             turmaKey: normStr(r.turma),
-            sigla: normStr(r.sigla)
+            sigla: normStr(r.sigla),
+            disciplina: String(r.disciplina || '')
           }))
-          .filter((x) => x.iso && x.turmaKey)
+          .filter((x) => x.iso && x.turmaKey && doesLessonPlanMatchSubject(plan, x.sigla, x.disciplina))
           .sort((a, b) => a.iso.localeCompare(b.iso));
 
         const seqCounter = new Map<string, number>();

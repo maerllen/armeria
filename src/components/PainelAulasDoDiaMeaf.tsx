@@ -21,7 +21,8 @@ import {
   normCftpTurmaKey,
   normPersonName,
   formatIsoToBrDate,
-  formatHourHumanPt
+  formatHourHumanPt,
+  resolveLessonPlanForCourseSubject
 } from '../utils/cftpScheduleFormat';
 import {
   CalendarDays,
@@ -541,9 +542,6 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
     for (const course of cftpCourses) {
       const rows = Array.isArray(course.moduleSchedule) ? course.moduleSchedule : [];
-      const plan: LessonPlan | undefined = course.lessonPlanId
-        ? lessonPlans.find((p) => p.id === course.lessonPlanId)
-        : undefined;
 
       // Contagem sequencial de aulas por turma + sigla no curso
       const orderedCourseRows = rows
@@ -639,7 +637,13 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
         const firstProfId = profs.find((p) => p.id)?.id || allUsers[0]?.id || '';
 
-        // Cruzar com plano de aula
+        // Cruzar com plano de aula EXCLUSIVO da matéria desta aula
+        const plan: LessonPlan | undefined = resolveLessonPlanForCourseSubject(
+          course,
+          lessonPlans,
+          item.sigla,
+          String(item.r.disciplina || '')
+        );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
         const planInfo = extractLessonPlanDetails(planLesson);
         const shotsStudent = Number(planLesson?.shotsPerStudent || 0);

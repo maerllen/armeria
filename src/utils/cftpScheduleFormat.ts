@@ -1,4 +1,4 @@
-import { AcademyCourse, GestaoCursosRemessa } from '../types';
+import { AcademyCourse, GestaoCursosRemessa, LessonPlan } from '../types';
 
 export interface CftpSlotDefinition {
   id: 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5';
@@ -81,6 +81,156 @@ export function normPersonName(v?: string | null): string {
 
 function normText(v?: string | null): string {
   return normCftpTurmaKey(v);
+}
+
+/**
+ * Retorna a data local atual no formato YYYY-MM-DD.
+ */
+export function getLocalTodayIso(nowMs?: number): string {
+  const d = nowMs !== undefined ? new Date(nowMs) : new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * Normaliza o código/sigla da matéria de uma aula ou plano de aula.
+ * Garante distinção rigorosa entre MEAF, TAP, DP (Defesa Pessoal) e demais disciplinas
+ * (evitando, por exemplo, que "Direito Penal" seja confundido com "DP").
+ */
+export function normalizeSubjectCode(
+  rawSigla?: string | null,
+  rawDisciplina?: string | null
+): string {
+  const clean = (v?: string | null) =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const sig = clean(rawSigla);
+  const disc = clean(rawDisciplina);
+
+  if (
+    sig === 'MEAF' ||
+    /\bMEAF\b/.test(sig) ||
+    disc === 'MEAF' ||
+    disc.includes('MANEJO E EMPREGO DE ARMAS') ||
+    disc.includes('ARMAMENTO E TIRO')
+  ) {
+    return 'MEAF';
+  }
+
+  if (
+    sig === 'TAP' ||
+    /\bTAP\b/.test(sig) ||
+    disc === 'TAP' ||
+    disc.includes('TECNICAS DE ACOES POLICIAIS') ||
+    disc.includes('TECNICA DE ACOES POLICIAIS')
+  ) {
+    return 'TAP';
+  }
+
+  const isDireito =
+    disc.includes('DIREITO PENAL') ||
+    disc.includes('DIREITO PROCESSUAL') ||
+    disc.includes('DIREITO PUBLICO') ||
+    disc.includes('DIREITO PRIVADO');
+
+  if (!isDireito && (sig === 'DP' || /\bDP\b/.test(sig) || disc === 'DP' || disc.includes('DEFESA PESSOAL'))) {
+    return 'DP';
+  }
+
+  return sig || disc;
+}
+
+/**
+ * Verifica se um Plano/Mapa de Aula pertence exclusivamente à matéria informada.
+ */
+export function doesLessonPlanMatchSubject(
+  plan: LessonPlan | undefined | null,
+  lessonSigla?: string | null,
+  lessonDisciplina?: string | null
+): boolean {
+  if (!plan) return false;
+  const planSubject = normalizeSubjectCode(plan.subject || 'MEAF');
+  const targetSubject = normalizeSubjectCode(lessonSigla, lessonDisciplina);
+  return Boolean(planSubject && targetSubject && planSubject === targetSubject);
+}
+
+/**
+ * Resolve o Plano/Mapa de Aula aplicável a uma aula de determinada matéria em um curso.
+ * Regra estrita: um plano de aula pertence EXCLUSIVAMENTE à sua matéria vinculada.
+ * - Se o plano vinculado ao curso (course.lessonPlanId) for da mesma matéria, utiliza-o.
+ * - Caso contrário, busca apenas planos de Formação daquela MESMA matéria compatíveis com o curso
+ *   (carreira/ano). Se não existir plano da própria matéria, retorna undefined — jamais herda plano de outra matéria.
+ */
+export function resolveLessonPlanForCourseSubject(
+  course: AcademyCourse | undefined | null,
+  lessonPlans: LessonPlan[],
+  lessonSigla?: string | null,
+  lessonDisciplina?: string | null
+): LessonPlan | undefined {
+  if (!course || !Array.isArray(lessonPlans) || lessonPlans.length === 0) return undefined;
+  const targetSubject = normalizeSubjectCode(lessonSigla, lessonDisciplina);
+  if (!targetSubject) return undefined;
+
+  // 1) Plano diretamente vinculado ao curso — SOMENTE se pertencer à mesma matéria
+  if (course.lessonPlanId) {
+    const linked = lessonPlans.find((p) => p.id === course.lessonPlanId);
+    if (linked && doesLessonPlanMatchSubject(linked, lessonSigla, lessonDisciplina)) {
+      return linked;
+    }
+  }
+
+  // 2) Buscar plano exclusivo da mesma matéria (Formação) compatível com carreira/ano do curso
+  const normCareer = (v?: string | null) =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+
+  const courseCareer = normCareer(course.career);
+  const courseYear =
+    (course.startDate && /^\d{4}/.test(course.startDate) && course.startDate.slice(0, 4)) ||
+    (course.endDate && /^\d{4}/.test(course.endDate) && course.endDate.slice(0, 4)) ||
+    '';
+
+  const sameSubjectPlans = lessonPlans.filter((p) => {
+    const isFormacao = String(p.type || '').toLowerCase().includes('formação');
+    if (!isFormacao) return false;
+    return doesLessonPlanMatchSubject(p, lessonSigla, lessonDisciplina);
+  });
+
+  if (sameSubjectPlans.length === 0) return undefined;
+
+  // Filtrar por compatibilidade de carreira se o curso possuir carreira informada
+  const careerCompatible = sameSubjectPlans.filter((p) => {
+    if (!courseCareer) return true;
+    const planCareers = [
+      ...(Array.isArray(p.careers) ? p.careers : []),
+      ...(p.career ? String(p.career).split(',') : [])
+    ]
+      .map((c) => normCareer(c))
+      .filter(Boolean);
+    if (planCareers.length === 0) return true;
+    return planCareers.some((pc) => pc === courseCareer || pc.includes(courseCareer) || courseCareer.includes(pc));
+  });
+
+  if (careerCompatible.length === 0) return undefined;
+
+  // Preferir o plano cujo ano vigente coincide com o ano do curso (ou o mais recente)
+  return careerCompatible.slice().sort((a, b) => {
+    const aYear = String(a.year || a.effectiveDate || '').slice(0, 4);
+    const bYear = String(b.year || b.effectiveDate || '').slice(0, 4);
+    const aYearMatch = courseYear && aYear === courseYear ? 1 : 0;
+    const bYearMatch = courseYear && bYear === courseYear ? 1 : 0;
+    if (aYearMatch !== bYearMatch) return bYearMatch - aYearMatch;
+    return bYear.localeCompare(aYear) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  })[0];
 }
 
 export function formatIsoToBrDate(raw?: string | null): string {
@@ -223,12 +373,14 @@ export function lookupCourseLessonSchedule(
 
   if (rows.length === 0) return null;
 
-  // Filtrar por sigla se informada, senão tentar priorizar disciplinas de tiro/armamento ou contar sequencialmente
-  const filtered = targetSigla
-    ? rows.filter((x) => x.siglaKey === targetSigla)
+  // Filtrar estritamente pela sigla/matéria se informada — nunca herdar aulas de outra matéria
+  const targetSubjCode = targetSigla ? normalizeSubjectCode(siglaDisciplina) : '';
+  const filtered = targetSubjCode
+    ? rows.filter((x) => normalizeSubjectCode(x.raw.sigla, x.raw.disciplina) === targetSubjCode)
     : rows;
 
-  const pool = filtered.length > 0 ? filtered : rows;
+  if (targetSubjCode && filtered.length === 0) return null;
+  const pool = filtered;
   const targetIdx = Math.max(0, Number(numeroAula) - 1);
   const chosen = pool[targetIdx] || pool[0];
   if (!chosen) return null;

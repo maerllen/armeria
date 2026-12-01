@@ -17,7 +17,8 @@ import { ModalRecibosMovimentacaoAula, buildPaneReceiptSentence } from './ModalR
 import {
   normCftpTurmaKey,
   normPersonName,
-  formatHourHumanPt
+  formatHourHumanPt,
+  resolveLessonPlanForCourseSubject
 } from '../utils/cftpScheduleFormat';
 import {
   Clock,
@@ -237,9 +238,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
     for (const course of cftpCourses) {
       const rawRows = Array.isArray(course.moduleSchedule) ? course.moduleSchedule : [];
-      const plan: LessonPlan | undefined = course.lessonPlanId
-        ? lessonPlans.find((p) => p.id === course.lessonPlanId)
-        : undefined;
 
       const sortedRows = rawRows
         .map((r) => ({
@@ -349,6 +347,13 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         if (hasDirectRemessa) isMine = true;
 
         const slotMeta = SLOT_DEF[item.slotId];
+        // Adota SOMENTE o Mapa/Plano de Aula pertencente exclusivamente à matéria desta aula
+        const plan: LessonPlan | undefined = resolveLessonPlanForCourseSubject(
+          course,
+          lessonPlans,
+          item.sigla,
+          String(item.r.disciplina || '')
+        );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
         const shotsStudent = Number(planLesson?.shotsPerStudent || 0);
         const shotsProf =
@@ -508,6 +513,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   }, [activeLessonRemessas]);
 
   const openLessonWorkspace = (lesson: UserLessonRow) => {
+    if (lesson.isoDate < todayIso) {
+      showTopAlert('Aulas de dias anteriores já constam como encerradas e não podem ser abertas.', 'warning');
+      return;
+    }
     setActiveLessonKey(lesson.key);
     const rems = getRemessasForLesson(lesson);
     const existingConfirmed = rems.find((r) => r.professoresConfirmados)?.professoresConfirmados;
@@ -528,6 +537,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
   const handleConfirmStartClass = async () => {
     if (!activeLesson) return;
+    if (activeLesson.isoDate < todayIso) {
+      showTopAlert('Não é possível abrir ou iniciar aulas de dias anteriores; elas constam como encerradas.', 'warning');
+      return;
+    }
     if (confirmedProfNames.length === 0) {
       showTopAlert('Confirme ao menos um professor para iniciar a aula.', 'warning');
       return;
@@ -780,13 +793,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
       {/* PAINEL DA AULA ATIVA / INICIAR AULA (QUANDO SELECIONADA) */}
       {activeLesson && (() => {
+        const isPastDay = activeLesson.isoDate < todayIso;
         const msToStart = activeLesson.startDateObj.getTime() - nowTs;
         const msToEnd = activeLesson.endDateObj.getTime() - nowTs;
         const within30MinOfEnd = msToEnd <= 30 * 60 * 1000;
         const isStarted = activeLessonRemessas.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
         const isClosed =
-          activeLessonRemessas.length > 0 &&
-          activeLessonRemessas.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA');
+          isPastDay ||
+          (activeLessonRemessas.length > 0 &&
+            activeLessonRemessas.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA'));
         const pendingSignRems = activeLessonRemessas.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
         const activePanes = panes.filter((p) =>
           activeLessonRemessas.some((r) => r.id === p.remessaId)
@@ -950,8 +965,14 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
               {activeLessonRemessas.length === 0 ? (
                 <p className="text-xs text-slate-400">
-                  Nenhum material ou munição foi despachado ainda para esta aula (sugestão de munição com +10%:{' '}
-                  <strong className="font-mono text-emerald-400">{activeLesson.municaoSugerida10Pct} un.</strong>).
+                  {activeLesson.municaoSugerida10Pct > 0 ? (
+                    <>
+                      Nenhum material ou munição foi despachado ainda para esta aula (sugestão de munição com +10%:{' '}
+                      <strong className="font-mono text-emerald-400">{activeLesson.municaoSugerida10Pct} un.</strong>).
+                    </>
+                  ) : (
+                    'Nenhum material ou munição vinculado a esta aula.'
+                  )}
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -1153,27 +1174,36 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   const msToEnd = lesson.endDateObj.getTime() - nowTs;
                   const minutesToStart = msToStart / 60000;
                   const isToday = lesson.isoDate === todayIso;
+                  const isPastDay = lesson.isoDate < todayIso;
                   const lessonRems = getRemessasForLesson(lesson);
-                  const pendingSignCount = lessonRems.filter(
-                    (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
-                  ).length;
-                  const pendingHasArmas = lessonRems.some(
-                    (r) =>
-                      r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
-                      ((r.caixas || []).length > 0 || r.tipoRecibo === 'ARMAS_MATERIAIS')
-                  );
-                  const pendingHasMun = lessonRems.some(
-                    (r) =>
-                      r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
-                      ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
-                  );
+                  const pendingSignCount = isPastDay
+                    ? 0
+                    : lessonRems.filter(
+                        (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                      ).length;
+                  const pendingHasArmas =
+                    !isPastDay &&
+                    lessonRems.some(
+                      (r) =>
+                        r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                        ((r.caixas || []).length > 0 || r.tipoRecibo === 'ARMAS_MATERIAIS')
+                    );
+                  const pendingHasMun =
+                    !isPastDay &&
+                    lessonRems.some(
+                      (r) =>
+                        r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                        ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
+                    );
                   const isStarted = lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
                   const isClosed =
-                    lessonRems.length > 0 &&
-                    lessonRems.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA');
-                  // Libera botão "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido/pendente)
+                    isPastDay ||
+                    (lessonRems.length > 0 &&
+                      lessonRems.every((r) => r.status === 'DEVOLVIDA' || r.status === 'AULA_ENCERRADA'));
+                  // Aulas de dias anteriores constam como encerradas e nunca podem ser abertas.
+                  // Para hoje/futuras, libera "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido/pendente).
                   const canStartNow =
-                    !isClosed && (minutesToStart <= 60 || isStarted || lessonRems.length > 0);
+                    !isClosed && !isPastDay && (minutesToStart <= 60 || isStarted || lessonRems.length > 0);
                   const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
 
                   return (
@@ -1184,7 +1214,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           ? 'bg-amber-500/10'
                           : pendingSignCount > 0
                             ? 'bg-amber-500/[0.04]'
-                            : ''
+                            : isPastDay
+                              ? 'opacity-75'
+                              : ''
                       }`}
                     >
                       <td className="px-4 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
@@ -1200,7 +1232,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <p className="font-semibold text-slate-100">
-                            Aula {lesson.aulaNumero} ({lesson.sigla}) — {lesson.tituloAula}
+                            Aula {lesson.aulaNumero} ({lesson.sigla})
+                            {lesson.tituloAula && lesson.tituloAula !== `Aula ${lesson.aulaNumero}`
+                              ? ` — ${lesson.tituloAula}`
+                              : ''}
                           </p>
                           {pendingSignCount > 0 && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
@@ -1225,7 +1260,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {isClosed ? (
                           <div className="inline-flex items-center gap-2">
-                            <span className="text-[11px] font-bold text-emerald-400">Encerrada</span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                                isPastDay && lessonRems.length === 0
+                                  ? 'bg-slate-800/80 border-slate-700 text-slate-400'
+                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                              }`}
+                            >
+                              Encerrada
+                            </span>
                             {lessonRems.length > 0 && (
                               <button
                                 type="button"
@@ -1280,7 +1323,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         ) : (
                           <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                             {msToEnd < 0
-                              ? 'Horário passado'
+                              ? 'Encerrada'
                               : `Libera 1h antes (${lesson.horarioInicio})`}
                           </span>
                         )}

@@ -40,6 +40,35 @@ function safeJsonParse<T>(raw: any, fallback: T): T {
   }
 }
 
+function getBrazilTodayIso(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+  } catch {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+}
+
+function normalizeIsoDateOnly(raw: any): string {
+  if (!raw) return '';
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${raw.getFullYear()}-${pad(raw.getMonth() + 1)}-${pad(raw.getDate())}`;
+  }
+  const s = String(raw).trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const br = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  return '';
+}
+
 async function ensureGestaoCursosSchema(pool: any): Promise<void> {
   if (schemaEnsured) return;
   try {
@@ -1121,6 +1150,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         return res.status(400).json({ error: 'Informe a turma para a movimentação.' });
       }
 
+      const requestedDateIso = normalizeIsoDateOnly(dataAula);
+      if (requestedDateIso && requestedDateIso < getBrazilTodayIso()) {
+        connection.release();
+        return res.status(400).json({
+          error: 'Não é possível abrir aula ou emitir remessa para datas anteriores a hoje; aulas de dias anteriores constam como encerradas.'
+        });
+      }
+
       const selectedCaixaIds: string[] = Array.isArray(caixaIds)
         ? Array.from(new Set(caixaIds.map((id: any) => String(id || '').trim()).filter(Boolean)))
         : [];
@@ -2160,10 +2197,18 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
+      const cleanDate = normalizeIsoDateOnly(dataAula) || null;
+      const serverTodayIso = getBrazilTodayIso();
+      if (cleanDate && cleanDate < serverTodayIso) {
+        connection.release();
+        return res.status(400).json({
+          error: 'Não é possível abrir aulas ou emitir recibos de dias anteriores; aulas anteriores a hoje constam como encerradas.'
+        });
+      }
+
       await connection.beginTransaction();
 
       const createdRemessaIds: string[] = [];
-      const cleanDate = dataAula ? String(dataAula).slice(0, 10) : null;
       const usedCaixaIdsInBatch = new Set<string>();
 
       // A) Recibo(s) de Armas e Materiais (1 folha separada por recibo/arma/turma)
@@ -2543,6 +2588,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await connection.beginTransaction();
 
       const cleanProfs = String(professoresConfirmados || actorUser.name).trim().slice(0, 490);
+      const serverTodayIso = getBrazilTodayIso();
 
       for (const remId of allIds) {
         const [remRows]: any = await connection.query(
@@ -2551,6 +2597,15 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         );
         if (!remRows || remRows.length === 0) continue;
         const rem = remRows[0];
+
+        const remDateIso = normalizeIsoDateOnly(rem.DATA_AULA);
+        if (remDateIso && remDateIso < serverTodayIso) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({
+            error: 'Não é possível abrir ou iniciar aulas de dias anteriores; aulas anteriores a hoje constam como encerradas.'
+          });
+        }
 
         // Se ainda estiver AGUARDANDO_ASSINATURA_PROFESSOR (ex.: deixada no Cofre do Estande ou emitida hoje), exigir senha e assinar!
         if (rem.STATUS_REMESSA === 'AGUARDANDO_ASSINATURA_PROFESSOR') {
