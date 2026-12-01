@@ -69,7 +69,9 @@ import {
   DesempenhoGrupo,
   DesempenhoResultado,
   GestaoCursosCaixa,
-  GestaoCursosRemessa
+  GestaoCursosRemessa,
+  GestaoCursosPaneArma,
+  GestaoCursosDefeitoTipo
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
 
@@ -130,6 +132,7 @@ export interface AppState {
   weaponCustodyHistory: WeaponCustodyMovement[];
   gestaoCursosCaixas: GestaoCursosCaixa[];
   gestaoCursosRemessas: GestaoCursosRemessa[];
+  gestaoCursosPanes: GestaoCursosPaneArma[];
 }
 
 class StorageService {
@@ -189,7 +192,8 @@ class StorageService {
     cautelasMunicoes: [],
     weaponCustodyHistory: [],
     gestaoCursosCaixas: [],
-    gestaoCursosRemessas: []
+    gestaoCursosRemessas: [],
+    gestaoCursosPanes: []
   };
 
   constructor() {
@@ -263,7 +267,8 @@ class StorageService {
         materialTransfersRes,
         weaponCustodyHistoryRes,
         gestaoCursosCaixasRes,
-        gestaoCursosRemessasRes
+        gestaoCursosRemessasRes,
+        gestaoCursosPanesRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -318,7 +323,8 @@ class StorageService {
         fetchSync('/api/material-transfers'),
         fetchSync('/api/weapons-custody-history'),
         fetchSync('/api/gestao-cursos/caixas'),
-        fetchSync('/api/gestao-cursos/remessas')
+        fetchSync('/api/gestao-cursos/remessas'),
+        fetchSync('/api/gestao-cursos/panes')
       ]);
 
       this.state.users = usersRes || [];
@@ -374,6 +380,7 @@ class StorageService {
       this.state.weaponCustodyHistory = weaponCustodyHistoryRes || [];
       this.state.gestaoCursosCaixas = Array.isArray(gestaoCursosCaixasRes) ? gestaoCursosCaixasRes : [];
       this.state.gestaoCursosRemessas = Array.isArray(gestaoCursosRemessasRes) ? gestaoCursosRemessasRes : [];
+      this.state.gestaoCursosPanes = Array.isArray(gestaoCursosPanesRes) ? gestaoCursosPanesRes : [];
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -6222,6 +6229,263 @@ class StorageService {
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao assinar recebimento.' };
+    }
+  }
+
+  public getGestaoCursosPanes(): GestaoCursosPaneArma[] {
+    return this.state.gestaoCursosPanes || [];
+  }
+
+  public async emitirLoteAulasDoDiaMeaf(payload: {
+    dataAula: string;
+    remetentePassword: string;
+    remessaArmasMateriais?: {
+      cursoId?: string;
+      cursoNome?: string;
+      turmaId?: string;
+      turmaCodigo: string;
+      quantidadeAlunos: number;
+      planoAulaId?: string;
+      planoAulaNome?: string;
+      numeroAula: number;
+      tituloAula?: string;
+      classificacaoAula?: string;
+      horarioInicio?: string;
+      horarioFim?: string;
+      salaAula?: string;
+      siglaDisciplina?: string;
+      professorUserId: string;
+      professoresEquipeNomes?: string;
+      caixaIds: string[];
+      observacoes?: string;
+    } | null;
+    remessasMunicoes: Array<{
+      cursoId?: string;
+      cursoNome?: string;
+      turmaId?: string;
+      turmaCodigo: string;
+      quantidadeAlunos: number;
+      planoAulaId?: string;
+      planoAulaNome?: string;
+      numeroAula: number;
+      tituloAula?: string;
+      classificacaoAula?: string;
+      horarioInicio?: string;
+      horarioFim?: string;
+      salaAula?: string;
+      siglaDisciplina?: string;
+      professorUserId: string;
+      professoresEquipeNomes?: string;
+      municoes: Array<{
+        estoqueMunicaoId: string;
+        quantidadeEnviada: number;
+        quantidadePrevista?: number;
+      }>;
+      observacoes?: string;
+    }>;
+  }): Promise<{ success: boolean; remessaIds?: string[]; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/aulas-do-dia/emitir-lote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao emitir recibos das aulas do dia.' };
+      await this.refreshFromServer();
+      return { success: true, remessaIds: data.remessaIds || [] };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao emitir recibos das aulas do dia.' };
+    }
+  }
+
+  public async iniciarAulaRemessa(
+    remessaId: string,
+    payload: {
+      professoresConfirmados: string;
+      siblingRemessaIds?: string[];
+      professorPassword?: string;
+    }
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/iniciar-aula`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao iniciar aula.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao iniciar aula.' };
+    }
+  }
+
+  public async registrarPaneArmaRemessa(
+    remessaId: string,
+    payload: {
+      numeroSerie: string;
+      defeitoTipo: GestaoCursosDefeitoTipo;
+      defeitoDescricao?: string;
+      tirosNaAula: number;
+    }
+  ): Promise<{
+    success: boolean;
+    paneId?: string;
+    caixaNome?: string;
+    tirosAcumuladosTotal?: number;
+    fraseRecibo?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/registrar-pane`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar pane.' };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        paneId: data.paneId,
+        caixaNome: data.caixaNome,
+        tirosAcumuladosTotal: data.tirosAcumuladosTotal,
+        fraseRecibo: data.fraseRecibo
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao registrar pane.' };
+    }
+  }
+
+  public async fecharAulaRemessa(
+    remessaId: string,
+    payload: {
+      professorPassword: string;
+      tirosNaAulaPorArma: number;
+      weaponRemessaId?: string;
+      ammoRemessaIds?: string[];
+      destinoArmas: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'NENHUM';
+      localEntregaArmas?: 'COFRE_ESTANDE' | 'EM_MAOS';
+      proximoProfessorArmasId?: string;
+      proximoProfessorArmasPassword?: string;
+      proximaAulaInfo?: {
+        numeroAula?: number;
+        tituloAula?: string;
+        dataAula?: string;
+        horarioInicio?: string;
+        horarioFim?: string;
+        salaAula?: string;
+        turmaCodigo?: string;
+        professoresEquipeNomes?: string;
+      };
+      meafReceiverUserId?: string;
+      meafReceiverPassword?: string;
+      sobrasMunicoes?: Array<{
+        remessaMunicaoId: string;
+        quantidadeUtilizada: number;
+        quantidadeSobra: number;
+      }>;
+      destinoSobra: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA';
+      proximoProfessorSobraId?: string;
+      proximoProfessorSobraPassword?: string;
+      observacoesDevolucao?: string;
+    }
+  ): Promise<{
+    success: boolean;
+    generatedRemessaIds?: string[];
+    provisorioVaultCode?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/fechar-aula`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao fechar aula.' };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        generatedRemessaIds: data.generatedRemessaIds || [],
+        provisorioVaultCode: data.provisorioVaultCode
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao fechar aula.' };
+    }
+  }
+
+  public async realocarMunicaoProvisorioCftp(payload: {
+    estoqueOrigemId: string;
+    cofreDestinoId: string;
+    quantidade: number;
+  }): Promise<{ success: boolean; destinoCodigo?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/provisorio-cftp/realocar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao realocar munição.' };
+      await this.refreshFromServer();
+      return { success: true, destinoCodigo: data.destinoCodigo };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao realocar munição.' };
+    }
+  }
+
+  public async receberManutencaoPaneMeaf(
+    paneId: string,
+    payload: {
+      manutencaoDescricao: string;
+      cofreDestinoId?: string;
+      meafPassword: string;
+    }
+  ): Promise<{
+    success: boolean;
+    manutencaoId?: string;
+    tirosAdicionados?: number;
+    totalShotsAfter?: number;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/panes/${encodeURIComponent(paneId)}/receber-manutencao`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao concluir manutenção da arma.' };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        manutencaoId: data.manutencaoId,
+        tirosAdicionados: data.tirosAdicionados,
+        totalShotsAfter: data.totalShotsAfter
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao concluir manutenção da arma.' };
     }
   }
 

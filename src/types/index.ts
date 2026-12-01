@@ -2770,9 +2770,60 @@ export interface GestaoCursosRemessaMunicao {
   dataDevolucao?: string | null;
 }
 
+export type GestaoCursosTipoRecibo =
+  | 'ARMAS_MATERIAIS'
+  | 'MUNICOES'
+  | 'SOBRA_MUNICOES'
+  | 'COMPLETO';
+
+export type GestaoCursosLocalEntrega = 'EM_MAOS' | 'COFRE_ESTANDE' | 'SETOR_MEAF';
+
+export type GestaoCursosDefeitoTipo =
+  | 'Ejeção'
+  | 'Extração'
+  | 'Percussão'
+  | 'Parada de Cano'
+  | 'Desconhecido'
+  | 'Outros';
+
+export type GestaoCursosStatusPane =
+  | 'RETIRADA_CAIXA'
+  | 'RECEBIDA_MEAF'
+  | 'MANUTENCAO_CONCLUIDA';
+
+export interface GestaoCursosPaneArma {
+  id: string;
+  remessaId: string;
+  caixaId?: string | null;
+  caixaNome?: string | null;
+  armaId: string;
+  numeroSerieArma: string;
+  tipoArma?: string | null;
+  calibreArma?: string | null;
+  fabricanteArma?: string | null;
+  modeloArma?: string | null;
+  defeitoTipo: GestaoCursosDefeitoTipo;
+  defeitoDescricao?: string | null;
+  tirosAulaPane: number;
+  tirosAcumuladosTotal: number;
+  professorRelatoId: string;
+  professorRelatoNome: string;
+  professorRelatoMasp?: string | null;
+  statusPane: GestaoCursosStatusPane;
+  recebidaMeafPorId?: string | null;
+  recebidaMeafPorNome?: string | null;
+  recebidaMeafEm?: string | null;
+  manutencaoDescricao?: string | null;
+  manutencaoConcluidaEm?: string | null;
+  manutencaoIdFk?: string | null;
+  cofreDestinoId?: string | null;
+  createdAt: string;
+}
+
 export interface GestaoCursosRemessa {
   id: string;
   protocolo: string;
+  tipoRecibo?: GestaoCursosTipoRecibo;
   tipoCurso: AcademyCourseType;
   cursoId?: string | null;
   cursoNome?: string | null;
@@ -2784,6 +2835,17 @@ export interface GestaoCursosRemessa {
   numeroAula: number;
   tituloAula?: string | null;
   classificacaoAula?: LessonContentClassification | string | null;
+  dataAula?: string | null; // YYYY-MM-DD
+  horarioInicio?: string | null; // HH:mm
+  horarioFim?: string | null; // HH:mm
+  salaAula?: string | null;
+  siglaDisciplina?: string | null;
+  localEntrega?: GestaoCursosLocalEntrega;
+  remessaOrigemId?: string | null;
+  professorAnteriorNome?: string | null;
+  professorAnteriorMasp?: string | null;
+  tirosAcumuladosLinha?: number;
+  tirosAulaAtual?: number;
   unitId: string;
   departmentId?: string | null;
   status: GestaoCursosStatusRemessa;
@@ -2796,18 +2858,22 @@ export interface GestaoCursosRemessa {
   professorNome: string;
   professorMasp: string;
   professoresEquipeNomes?: string | null;
+  professoresConfirmados?: string | null;
   assinaturaProfessorHash?: string | null;
   assinaturaProfessorEm?: string | null;
   aulaIniciadaEm?: string | null;
   aulaFechadaEm?: string | null;
   devolucaoAssinadaProfessorEm?: string | null;
   devolucaoAssinadaCofreEm?: string | null;
+  devolvidoPorNome?: string | null;
+  recebidoDevolucaoNome?: string | null;
   observacoes?: string | null;
   observacoesDevolucao?: string | null;
   createdAt: string;
   updatedAt?: string;
   caixas: GestaoCursosRemessaCaixa[];
   municoes: GestaoCursosRemessaMunicao[];
+  panes?: GestaoCursosPaneArma[];
 }
 
 export type GestaoCursosNivelEstoque = 'VERMELHO' | 'AMARELO' | 'VERDE';

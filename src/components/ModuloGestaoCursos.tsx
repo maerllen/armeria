@@ -644,8 +644,9 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
       showTopAlert('Não há outros lotes de munição disponíveis no Cofre Munições da MEAF.', 'warning');
       return;
     }
-    const suggestedQty =
-      remExpectedShots > 0 ? Math.min(remExpectedShots, Number(firstAvail.quantity || 0)) : 50;
+    const suggestedWithTenPercent =
+      remExpectedShots > 0 ? Math.ceil(remExpectedShots * 1.1) : 50;
+    const suggestedQty = Math.min(suggestedWithTenPercent, Number(firstAvail.quantity || 0));
     setRemAmmoSelections((prev) => [
       ...prev,
       { estoqueMunicaoId: firstAvail.id, quantidadeEnviada: Math.max(1, suggestedQty) }

@@ -20,6 +20,8 @@ import { storage } from '../services/storage';
 import { buildStandardDocumentTitle, printWithWindowTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { formatMasp, formatPhone } from '../utils/masks';
 import { TopLayerAlert } from './TopLayerAlert';
+import { PainelMinhasAulas } from './PainelMinhasAulas';
+import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import {
   Calendar,
   Clock,
@@ -359,8 +361,20 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const [designacoesCftpList, setDesignacoesCftpList] = useState<DesignacaoEquipeTurmaCftp[]>([]);
   const [turmasCftpList, setTurmasCftpList] = useState<TurmaCftp[]>([]);
 
-  // Mode: 'cftp' (Calendário por Curso de Formação CFTP) or 'meu-relatorio' (Meu Relatório de Aulas)
-  const [calendarViewMode, setCalendarViewMode] = useState<'cftp' | 'meu-relatorio' | 'legacy'>('cftp');
+  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'aulas-do-dia' (MEAF), or 'legacy'
+  const [calendarViewMode, setCalendarViewMode] = useState<'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'aulas-do-dia' | 'legacy'>('cftp');
+
+  const isCurrentUserMeaf = useMemo(() => {
+    if (!currentUser) return false;
+    const uid = String(currentUser.unitId || '').toLowerCase().trim();
+    if (uid === 'unit-acad-meaf') return true;
+    const unitObj = storage.getAllUnits().find(u => u.id === currentUser.unitId);
+    const uName = String(unitObj?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    return uName.includes('MEAF');
+  }, [currentUser, loading]);
   const [selectedCftpCourseId, setSelectedCftpCourseId] = useState<string>('');
   const [cftpSelectedSubject, setCftpSelectedSubject] = useState<string>('');
   const [cftpFilterTurma, setCftpFilterTurma] = useState<string>('TODAS');
@@ -2269,11 +2283,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
 
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-bold">
+          <div className="flex flex-wrap items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-bold gap-0.5">
+            <button
+              type="button"
+              onClick={() => setCalendarViewMode('minhas-aulas')}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                calendarViewMode === 'minhas-aulas'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Minhas aulas</span>
+            </button>
             <button
               type="button"
               onClick={() => setCalendarViewMode('cftp')}
-              className={`px-3 py-1.5 rounded-lg transition ${
+              className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap shrink-0 ${
                 calendarViewMode === 'cftp'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
@@ -2284,7 +2310,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
             <button
               type="button"
               onClick={handleOpenMeuRelatorio}
-              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 ${
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
                 calendarViewMode === 'meu-relatorio'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
@@ -2293,6 +2319,20 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
               <FileText className="w-3.5 h-3.5" />
               <span>Meu Relatório</span>
             </button>
+            {isCurrentUserMeaf && (
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('aulas-do-dia')}
+                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                  calendarViewMode === 'aulas-do-dia'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-amber-300 hover:text-white'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>Aulas do dia</span>
+              </button>
+            )}
           </div>
 
           {((calendarViewMode === 'cftp' && selectedCftpCourseObj && cftpSelectedSubject) ||
@@ -2347,6 +2387,30 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           </button>
         </div>
       </div>
+
+      {/* MODO MINHAS AULAS: MOVIMENTAÇÃO DE AULA (INICIAR, CONTAGEM REGRESSIVA, PANE, FECHAR, SOBRAS) */}
+      {calendarViewMode === 'minhas-aulas' && currentUser && (
+        <PainelMinhasAulas
+          currentUser={currentUser}
+          cftpCourses={cftpCourses}
+          equipesCftpList={equipesCftpList}
+          designacoesCftpList={designacoesCftpList}
+          turmasCftpList={turmasCftpList}
+          onRefresh={loadData}
+        />
+      )}
+
+      {/* MODO AULAS DO DIA (EXCLUSIVO USUÁRIOS VINCULADOS À UNIDADE MEAF) */}
+      {calendarViewMode === 'aulas-do-dia' && currentUser && isCurrentUserMeaf && (
+        <PainelAulasDoDiaMeaf
+          currentUser={currentUser}
+          cftpCourses={cftpCourses}
+          equipesCftpList={equipesCftpList}
+          designacoesCftpList={designacoesCftpList}
+          turmasCftpList={turmasCftpList}
+          onRefresh={loadData}
+        />
+      )}
 
       {/* MODO CFTP: 1. SELECIONAR CURSO CFTP -> 2. SELECIONAR MATÉRIA -> CALENDÁRIO POR PERÍODOS E HORÁRIOS */}
       {calendarViewMode === 'cftp' && (
