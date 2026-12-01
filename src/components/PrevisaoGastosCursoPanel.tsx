@@ -24,7 +24,10 @@ import {
 import {
   formatIsoToBrDate,
   normalizeDateToIso,
-  doesLessonPlanMatchSubject
+  doesLessonPlanMatchSubject,
+  isCaliber12Gauge,
+  normCftpTurmaKey,
+  resolveCftpSlotFromRaw
 } from '../utils/cftpScheduleFormat';
 import {
   Printer,
@@ -40,7 +43,9 @@ import {
   Layers,
   GraduationCap,
   CalendarClock,
-  ArrowRight
+  ArrowRight,
+  Package,
+  ArrowUpDown
 } from 'lucide-react';
 
 interface PrevisaoGastosCursoPanelProps {
@@ -256,6 +261,93 @@ function getLessonCalibers(lesson: LessonPlanItem): string[] {
   return Array.from(set);
 }
 
+/**
+ * Resolve a descrição da arma de tiro da aula (ex.: "TIRO DE REVÓLVER", "TIRO DE ESPINGARDA").
+ */
+function buildShotWeaponDescription(
+  lesson: LessonPlanItem,
+  targetCaliber: string
+): { primaryDesc: string; weaponDetail: string } {
+  const normCal = normStr(targetCaliber);
+  const weaponsArr = Array.isArray(lesson.weapons) ? lesson.weapons : [];
+  const matchedWeapon =
+    weaponsArr.find((w) => normStr(w.caliberName) === normCal) ||
+    weaponsArr[0] ||
+    null;
+
+  const rawType = String(matchedWeapon?.weaponType || lesson.weaponType || '').trim();
+  const rawModel = String(matchedWeapon?.weaponModel || lesson.weaponModel || '').trim();
+  const rawUsed = String(lesson.weaponUsed || '').trim();
+  const rawTitle = String(lesson.title || lesson.name || '').trim();
+
+  let primaryDesc = '';
+  if (rawType) {
+    primaryDesc = `TIRO DE ${rawType.toUpperCase()}`;
+  } else if (rawUsed) {
+    const up = rawUsed.toUpperCase();
+    primaryDesc = up.startsWith('TIRO') ? up : `TIRO DE ${up}`;
+  } else if (rawTitle) {
+    const up = rawTitle.toUpperCase();
+    primaryDesc = up.startsWith('TIRO') ? up : `TIRO — ${up}`;
+  } else {
+    primaryDesc = `TIRO DE ${targetCaliber.toUpperCase()}`;
+  }
+
+  const detailParts: string[] = [];
+  if (rawModel) detailParts.push(rawModel);
+  if (rawTitle && normStr(rawTitle) !== normStr(primaryDesc)) detailParts.push(rawTitle);
+
+  return {
+    primaryDesc,
+    weaponDetail: detailParts.join(' • ')
+  };
+}
+
+/**
+ * Calcula munições com margem de segurança (+10%) e arredondamento em múltiplos de 50
+ * (ou múltiplos de 25 para calibre 12 GA), retornando também o número de caixas a separar.
+ */
+function computeAmmoSeparationWithBoxes(
+  baseShots: number,
+  caliberName: string,
+  weaponDesc: string
+): {
+  baseShots: number;
+  withSafetyMargin: number;
+  roundedAmmo: number;
+  boxSize: 25 | 50;
+  boxesCount: number;
+  is12Ga: boolean;
+} {
+  const cleanBase = Math.max(0, Math.ceil(Number(baseShots || 0)));
+  const is12Ga = isCaliber12Gauge(caliberName) || isCaliber12Gauge(weaponDesc);
+  const boxSize: 25 | 50 = is12Ga ? 25 : 50;
+
+  if (cleanBase <= 0) {
+    return {
+      baseShots: 0,
+      withSafetyMargin: 0,
+      roundedAmmo: 0,
+      boxSize,
+      boxesCount: 0,
+      is12Ga
+    };
+  }
+
+  const withSafetyMargin = Math.ceil(Number((cleanBase * 1.1).toFixed(6)));
+  const roundedAmmo = Math.ceil(withSafetyMargin / boxSize) * boxSize;
+  const boxesCount = roundedAmmo / boxSize;
+
+  return {
+    baseShots: cleanBase,
+    withSafetyMargin,
+    roundedAmmo,
+    boxSize,
+    boxesCount,
+    is12Ga
+  };
+}
+
 interface CaliberForecastRow {
   calKey: string;
   caliberName: string;
@@ -307,6 +399,29 @@ interface LessonForecastRow {
   maxWeaponsNeeded: number;
 }
 
+interface TurmaLessonSeparationRow {
+  key: string;
+  courseId: string;
+  courseName: string;
+  turmaCodigo: string;
+  qtdAlunos: number;
+  lessonNumber: number;
+  weaponShotDesc: string;
+  weaponDetail: string;
+  caliberName: string;
+  studentShots: number;
+  instructorShots: number;
+  baseShots: number;
+  withSafetyMargin: number;
+  roundedAmmo: number;
+  boxSize: 25 | 50;
+  boxesCount: number;
+  is12Ga: boolean;
+  lessonDateIso: string;
+  lessonDateBr: string;
+  formattedLine: string;
+}
+
 interface ComputedForecastData {
   courseLabel: string;
   isProjectedStock: boolean;
@@ -315,6 +430,7 @@ interface ComputedForecastData {
   weaponSpecsRows: WeaponSpecForecastRow[];
   lessonRows: LessonForecastRow[];
   turmaRows: TurmaForecastRow[];
+  turmaLessonSeparationRows: TurmaLessonSeparationRow[];
   totalAmmoNeeded: number;
   totalAmmoAvailable: number;
   totalSobra: number;
@@ -495,12 +611,41 @@ function buildForecastForCourses(params: {
   >();
 
   const weaponSpecDemand = new Map<string, WeaponSpecForecastRow>();
+  const turmaLessonSeparationRows: TurmaLessonSeparationRow[] = [];
 
   for (const course of targetCourses) {
     const plan = lessonPlans.find((p) => p.id === course.lessonPlanId);
     if (!plan) continue;
     const courseTurmas = targetTurmas.filter((t) => t.cursoId === course.id);
     if (courseTurmas.length === 0) continue;
+
+    // Indexar datas reais de cada aula por turma na grade (moduleSchedule) para a matéria do plano
+    const lessonDateByTurmaAndNum = new Map<string, { iso: string; br: string }>();
+    if (Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0) {
+      const groupedByTurma = new Map<
+        string,
+        Array<{ iso: string; slotOrder: number }>
+      >();
+      for (const sRow of course.moduleSchedule) {
+        if (!doesLessonPlanMatchSubject(plan, sRow.sigla, sRow.disciplina)) continue;
+        const iso = normalizeDateToIso(sRow.data);
+        const tNorm = normCftpTurmaKey(sRow.turma);
+        if (!iso || !tNorm) continue;
+        const slotOrder = resolveCftpSlotFromRaw(sRow.horario)?.order || 1;
+        const arr = groupedByTurma.get(tNorm) || [];
+        arr.push({ iso, slotOrder });
+        groupedByTurma.set(tNorm, arr);
+      }
+      groupedByTurma.forEach((entries, tNorm) => {
+        entries.sort((a, b) => a.iso.localeCompare(b.iso) || a.slotOrder - b.slotOrder);
+        entries.forEach((entry, idx) => {
+          lessonDateByTurmaAndNum.set(`${tNorm}|${idx + 1}`, {
+            iso: entry.iso,
+            br: formatIsoToBrDate(entry.iso)
+          });
+        });
+      });
+    }
 
     const maxStudentsCourseTurma = Math.max(...courseTurmas.map((t) => t.qtdAlunos), 0);
 
@@ -584,11 +729,47 @@ function buildForecastForCourses(params: {
         tt.instructorShots += calc.instructorShots;
         tt.totalShots += calc.totalShots;
 
+        const schedDate = lessonDateByTurmaAndNum.get(
+          `${normCftpTurmaKey(t.turmaCodigo)}|${lesson.lessonNumber}`
+        );
+
         for (const cal of lessonCalibers) {
           const ck = normStr(cal);
+          const calShareShots = Math.ceil(calc.totalShots / divisor);
+          const calStudentShots = Math.ceil((t.qtdAlunos * calc.shotsPerStudent) / divisor);
+          const calInstShots = Math.ceil(calc.instructorShots / divisor);
           const calEntry = tt.caliberTotals.get(ck) || { caliberName: cal, shots: 0 };
-          calEntry.shots += Math.ceil(calc.totalShots / divisor);
+          calEntry.shots += calShareShots;
           tt.caliberTotals.set(ck, calEntry);
+
+          const { primaryDesc, weaponDetail } = buildShotWeaponDescription(lesson, cal);
+          const sep = computeAmmoSeparationWithBoxes(calShareShots, cal, primaryDesc);
+          const dateBr = schedDate?.br || 'A definir';
+          const boxWord = sep.boxesCount === 1 ? 'caixa de munições' : 'caixas de munições';
+          const formattedLine = `${t.turmaCodigo} – AULA ${lesson.lessonNumber} – ${primaryDesc} – ${sep.roundedAmmo.toLocaleString('pt-BR')} munições ${cal} – ${sep.boxesCount} ${boxWord} – ${dateBr}`;
+
+          turmaLessonSeparationRows.push({
+            key: `${course.id}|${normStr(t.turmaCodigo)}|${lesson.lessonNumber}|${ck}`,
+            courseId: course.id,
+            courseName: course.name,
+            turmaCodigo: t.turmaCodigo,
+            qtdAlunos: t.qtdAlunos,
+            lessonNumber: lesson.lessonNumber,
+            weaponShotDesc: primaryDesc,
+            weaponDetail,
+            caliberName: cal,
+            studentShots: calStudentShots,
+            instructorShots: calInstShots,
+            baseShots: sep.baseShots,
+            withSafetyMargin: sep.withSafetyMargin,
+            roundedAmmo: sep.roundedAmmo,
+            boxSize: sep.boxSize,
+            boxesCount: sep.boxesCount,
+            is12Ga: sep.is12Ga,
+            lessonDateIso: schedDate?.iso || '',
+            lessonDateBr: dateBr,
+            formattedLine
+          });
         }
         turmaMap.set(tKey, tt);
       }
@@ -694,6 +875,14 @@ function buildForecastForCourses(params: {
   const warningCount = caliberRows.filter((r) => r.traffic.level === 'AMARELO').length;
   const healthyCount = caliberRows.filter((r) => r.traffic.level === 'VERDE').length;
 
+  const sortedSeparationRows = turmaLessonSeparationRows.sort(
+    (a, b) =>
+      a.courseName.localeCompare(b.courseName, 'pt-BR') ||
+      a.turmaCodigo.localeCompare(b.turmaCodigo, 'pt-BR', { numeric: true }) ||
+      a.lessonNumber - b.lessonNumber ||
+      a.caliberName.localeCompare(b.caliberName, 'pt-BR')
+  );
+
   return {
     courseLabel,
     isProjectedStock,
@@ -704,6 +893,7 @@ function buildForecastForCourses(params: {
       (a, b) => a.courseName.localeCompare(b.courseName, 'pt-BR') || a.lessonNumber - b.lessonNumber
     ),
     turmaRows,
+    turmaLessonSeparationRows: sortedSeparationRows,
     totalAmmoNeeded,
     totalAmmoAvailable,
     totalSobra,
@@ -984,6 +1174,21 @@ function renderReportSectionHtml(params: {
     )
     .join('');
 
+  const separationTableHtml = data.turmaLessonSeparationRows
+    .map(
+      (s) => `
+      <tr>
+        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(s.turmaCodigo)}</td>
+        <td style="text-align:center;font-weight:700;white-space:nowrap;">AULA ${s.lessonNumber}</td>
+        <td style="font-weight:700;">${escapeHtmlText(s.weaponShotDesc)}</td>
+        <td style="text-align:right;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${s.roundedAmmo.toLocaleString('pt-BR')} munições</td>
+        <td style="text-align:center;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${escapeHtmlText(s.caliberName)}</td>
+        <td style="text-align:center;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${s.boxesCount} ${s.boxesCount === 1 ? 'caixa' : 'caixas'} (×${s.boxSize})</td>
+        <td style="text-align:center;font-family:'Courier New',monospace;white-space:nowrap;">${escapeHtmlText(s.lessonDateBr)}</td>
+      </tr>`
+    )
+    .join('');
+
   return `
     <div class="report-section ${pageBreakAfter ? 'page-break' : ''}">
       <div class="header">
@@ -1057,10 +1262,28 @@ function renderReportSectionHtml(params: {
         </tbody>
       </table>
 
+      <h2>3. Separação de Munições e Caixas por Turma e Aula de Tiro (Prof. + 10% Segurança • Múlt. 50 / 12 GA Múlt. 25)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Turma</th>
+            <th style="text-align:center;">Aula</th>
+            <th>Descrição da Arma do Tiro</th>
+            <th style="text-align:right;">Qtd. Munições</th>
+            <th style="text-align:center;">Calibre</th>
+            <th style="text-align:center;">Caixas a Separar</th>
+            <th style="text-align:center;">Data da Aula</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${separationTableHtml || '<tr><td colspan="7" style="text-align:center;color:#64748b;">Nenhuma aula de tiro encontrada.</td></tr>'}
+        </tbody>
+      </table>
+
       ${
         weaponTableHtml
           ? `
-        <h2>3. Armamento Previsto no Mapa de Aula (1 Arma por Aluno)</h2>
+        <h2>4. Armamento Previsto no Mapa de Aula (1 Arma por Aluno)</h2>
         <table>
           <thead>
             <tr>
@@ -1075,7 +1298,7 @@ function renderReportSectionHtml(params: {
           : ''
       }
 
-      <h2>${weaponTableHtml ? '4' : '3'}. Detalhamento por Aula com Tiro Real</h2>
+      <h2>${weaponTableHtml ? '5' : '4'}. Detalhamento por Aula com Tiro Real</h2>
       <table>
         <thead>
           <tr>
@@ -1183,6 +1406,7 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
   const [selectedTurma, setSelectedTurma] = useState<string>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedLessonNumber, setSelectedLessonNumber] = useState<string>('ALL');
+  const [separationSortMode, setSeparationSortMode] = useState<'TURMA' | 'DATA'>('TURMA');
 
   // Unidade MEAF
   const meafUnitIds = useMemo(() => {
@@ -1546,6 +1770,132 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
   const caliberChartSvg = useMemo(() => buildCaliberChartSvg(forecast), [forecast]);
   const lessonChartSvg = useMemo(() => buildLessonChartSvg(forecast), [forecast]);
   const turmaChartSvg = useMemo(() => buildTurmaChartSvg(forecast), [forecast]);
+
+  // Tabela de separação por Turma × Aula de Tiro (respeitando filtro de mês e ordenação)
+  const displayedSeparationRows = useMemo(() => {
+    const filtered = forecast.turmaLessonSeparationRows.filter((row) => {
+      if (selectedMonth !== 'ALL' && row.lessonDateIso) {
+        return row.lessonDateIso.startsWith(selectedMonth);
+      }
+      return true;
+    });
+
+    if (separationSortMode === 'DATA') {
+      return filtered.slice().sort(
+        (a, b) =>
+          (a.lessonDateIso || '9999-99-99').localeCompare(b.lessonDateIso || '9999-99-99') ||
+          a.turmaCodigo.localeCompare(b.turmaCodigo, 'pt-BR', { numeric: true }) ||
+          a.lessonNumber - b.lessonNumber ||
+          a.caliberName.localeCompare(b.caliberName, 'pt-BR')
+      );
+    }
+
+    return filtered;
+  }, [forecast.turmaLessonSeparationRows, selectedMonth, separationSortMode]);
+
+  const separationTotalsByCaliber = useMemo(() => {
+    const map = new Map<
+      string,
+      { caliberName: string; boxSize: 25 | 50; totalAmmo: number; totalBoxes: number; rowsCount: number }
+    >();
+    for (const r of displayedSeparationRows) {
+      const key = `${normStr(r.caliberName)}|${r.boxSize}`;
+      const curr = map.get(key) || {
+        caliberName: r.caliberName,
+        boxSize: r.boxSize,
+        totalAmmo: 0,
+        totalBoxes: 0,
+        rowsCount: 0
+      };
+      curr.totalAmmo += r.roundedAmmo;
+      curr.totalBoxes += r.boxesCount;
+      curr.rowsCount += 1;
+      map.set(key, curr);
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalAmmo - a.totalAmmo);
+  }, [displayedSeparationRows]);
+
+  const handlePrintSeparationTable = () => {
+    if (displayedSeparationRows.length === 0) return;
+
+    const totalAmmoAll = displayedSeparationRows.reduce((acc, r) => acc + r.roundedAmmo, 0);
+    const totalBoxesAll = displayedSeparationRows.reduce((acc, r) => acc + r.boxesCount, 0);
+
+    const caliberChipsHtml = separationTotalsByCaliber
+      .map(
+        (c) =>
+          `<div class="kpi"><div class="k">Calibre ${escapeHtmlText(c.caliberName)} (cx ×${c.boxSize})</div><div class="v">${c.totalAmmo.toLocaleString('pt-BR')} un. / ${c.totalBoxes} cx</div></div>`
+      )
+      .join('');
+
+    const rowsHtml = displayedSeparationRows
+      .map(
+        (s) => `
+      <tr>
+        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(s.turmaCodigo)}</td>
+        <td style="text-align:center;font-weight:700;white-space:nowrap;">AULA ${s.lessonNumber}</td>
+        <td>
+          <div style="font-weight:700;">${escapeHtmlText(s.weaponShotDesc)}</div>
+          <div style="font-size:8.5px;color:#475569;margin-top:1px;">${escapeHtmlText(s.formattedLine)}</div>
+        </td>
+        <td style="text-align:right;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">
+          ${s.roundedAmmo.toLocaleString('pt-BR')} munições ${escapeHtmlText(s.caliberName)}
+          <div style="font-size:8px;font-weight:400;color:#64748b;">Base: ${s.baseShots} (${s.studentShots} al. + ${s.instructorShots} prof.) • +10%: ${s.withSafetyMargin}</div>
+        </td>
+        <td style="text-align:center;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${escapeHtmlText(s.caliberName)}</td>
+        <td style="text-align:center;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${s.boxesCount} ${s.boxesCount === 1 ? 'caixa' : 'caixas'} (×${s.boxSize})</td>
+        <td style="text-align:center;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${escapeHtmlText(s.lessonDateBr)}</td>
+      </tr>`
+      )
+      .join('');
+
+    const filterSummary = `Escopo: ${forecast.courseLabel} | Turma: ${selectedTurma === 'ALL' ? 'Todas' : selectedTurma} | Mês: ${selectedMonth === 'ALL' ? 'Todos' : formatYearMonth(selectedMonth)} | Aula: ${selectedLessonNumber === 'ALL' ? 'Todas com Tiro Real' : `Aula ${selectedLessonNumber}`} | Ordenação: ${separationSortMode === 'DATA' ? 'Por Data da Aula' : 'Por Turma / Aula'}`;
+
+    const sectionHtml = `
+      <div class="report-section">
+        <div class="header">
+          <div class="header-left">
+            <img src="${escapeHtmlText(logoUrl)}" alt="Brasão PCMG" />
+            <div>
+              <h1>Polícia Civil de Minas Gerais • ACADEPOL / MEAF</h1>
+              <p><strong>SEPARAÇÃO DE MUNIÇÕES E CAIXAS POR TURMA E AULA DE TIRO</strong></p>
+              <p>Cálculo com munição de alunos + professor + 10% de margem de segurança • Arredondamento: múltiplos de 50 (12 GA: múltiplos de 25)</p>
+            </div>
+          </div>
+          <div style="text-align:right;font-size:9.5px;color:#334155;">
+            <div><strong>Total Geral:</strong> ${totalAmmoAll.toLocaleString('pt-BR')} munições (${totalBoxesAll} caixas)</div>
+            <div>Emissão: ${escapeHtmlText(new Date().toLocaleString('pt-BR'))}</div>
+          </div>
+        </div>
+
+        <div class="filters"><strong>Filtros Aplicados:</strong> ${escapeHtmlText(filterSummary)}</div>
+
+        <div class="kpi-grid">${caliberChipsHtml}</div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Turma</th>
+              <th style="text-align:center;">Aula</th>
+              <th>Descrição da Arma do Tiro / Resumo de Separação</th>
+              <th style="text-align:right;">Quantidade de Munições</th>
+              <th style="text-align:center;">Calibre</th>
+              <th style="text-align:center;">Caixas a Separar</th>
+              <th style="text-align:center;">Data da Aula</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+
+    const docTitle = buildStandardDocumentTitle(
+      'Separação de Munições e Caixas por Turma e Aula de Tiro',
+      selectedYear === 'ALL' ? 'CFTP' : selectedYear,
+      forecast.courseLabel
+    );
+
+    printDocumentInPage(wrapPrintHtml(docTitle, sectionHtml), docTitle);
+  };
 
   // Impressão do relatório ativo
   const handlePrintCurrentReport = () => {
@@ -2264,6 +2614,195 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
           </div>
         </div>
       )}
+
+      {/* ================================================================= */}
+      {/* TABELA DE SEPARAÇÃO DE MUNIÇÕES E CAIXAS POR TURMA E AULA DE TIRO */}
+      {/* ================================================================= */}
+      <div className="bg-slate-900 border border-amber-500/35 rounded-2xl overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/50">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-amber-400 shrink-0" />
+              <h4 className="text-xs font-bold uppercase font-mono tracking-wider text-slate-100">
+                Separação de Munições e Caixas por Turma e Aula de Tiro
+              </h4>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Considera alunos + munição do professor + <strong className="text-amber-300">10% de margem de segurança</strong>, arredondado em{' '}
+              <strong className="text-slate-200">múltiplos de 50</strong> (calibre{' '}
+              <strong className="text-sky-300">12 GA em múltiplos de 25</strong>).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-xl p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSeparationSortMode('TURMA')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold transition ${
+                  separationSortMode === 'TURMA'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ArrowUpDown className="w-3 h-3" />
+                <span>Por Turma / Aula</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSeparationSortMode('DATA')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold transition ${
+                  separationSortMode === 'DATA'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Calendar className="w-3 h-3" />
+                <span>Por Data</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handlePrintSeparationTable}
+              disabled={displayedSeparationRows.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Imprimir Separação</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Resumo total de caixas a separar por calibre */}
+        {separationTotalsByCaliber.length > 0 && (
+          <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-950/30 flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono uppercase text-slate-400 font-bold mr-1">
+              Total de Caixas a Separar:
+            </span>
+            {separationTotalsByCaliber.map((c) => (
+              <span
+                key={`${c.caliberName}-${c.boxSize}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono tabular-nums"
+              >
+                <span className="font-bold text-sky-300">{c.caliberName}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-100 font-bold">
+                  {c.totalAmmo.toLocaleString('pt-BR')} un.
+                </span>
+                <span className="text-slate-500">·</span>
+                <span className="text-amber-300 font-bold">
+                  {c.totalBoxes} {c.totalBoxes === 1 ? 'caixa' : 'caixas'} (×{c.boxSize})
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-950/70 text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800">
+              <tr>
+                <th className="px-4 py-2.5 whitespace-nowrap">Turma</th>
+                <th className="px-3 py-2.5 text-center whitespace-nowrap">Aula</th>
+                <th className="px-4 py-2.5">Descrição da Arma do Tiro</th>
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Quantidade de Munições</th>
+                <th className="px-3 py-2.5 text-center whitespace-nowrap">Calibre</th>
+                <th className="px-4 py-2.5 text-center whitespace-nowrap">Caixas a Separar</th>
+                <th className="px-4 py-2.5 text-center whitespace-nowrap">Data da Aula</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {displayedSeparationRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500 italic">
+                    Nenhuma aula de tiro encontrada para as turmas e filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                displayedSeparationRows.map((row, idx) => {
+                  const prevRow = idx > 0 ? displayedSeparationRows[idx - 1] : null;
+                  const isNewTurmaGroup =
+                    separationSortMode === 'TURMA' &&
+                    prevRow &&
+                    (prevRow.turmaCodigo !== row.turmaCodigo || prevRow.courseId !== row.courseId);
+
+                  return (
+                    <tr
+                      key={row.key}
+                      className={`hover:bg-slate-800/35 transition ${
+                        isNewTurmaGroup ? 'border-t-2 border-t-amber-500/40' : ''
+                      }`}
+                    >
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <div className="font-bold text-amber-300">{row.turmaCodigo}</div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          {row.qtdAlunos} aluno(s)
+                          {activeTargetCourses.length > 1 ? ` · ${row.courseName}` : ''}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <span className="inline-block px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono font-bold text-amber-400">
+                          AULA {row.lessonNumber}
+                        </span>
+                      </td>
+
+                      <td className="px-4 py-2.5">
+                        <div className="font-bold text-slate-100">{row.weaponShotDesc}</div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                          {row.formattedLine}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="font-mono font-bold text-emerald-300 tabular-nums">
+                          {row.roundedAmmo.toLocaleString('pt-BR')} munições{' '}
+                          <span className="text-sky-300">{row.caliberName}</span>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          Base: {row.baseShots.toLocaleString('pt-BR')} ({row.studentShots} al. +{' '}
+                          {row.instructorShots} prof.) · +10%: {row.withSafetyMargin.toLocaleString('pt-BR')}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded border font-mono font-bold text-[11px] ${
+                            row.is12Ga
+                              ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                              : 'bg-slate-800/80 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {row.caliberName}
+                        </span>
+                      </td>
+
+                      <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 font-mono font-bold tabular-nums">
+                          {row.boxesCount}{' '}
+                          {row.boxesCount === 1 ? 'caixa de munições' : 'caixas de munições'}
+                        </span>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                          múltiplos de {row.boxSize}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-2.5 text-center font-mono font-bold whitespace-nowrap tabular-nums">
+                        {row.lessonDateIso ? (
+                          <span className="text-slate-100">{row.lessonDateBr}</span>
+                        ) : (
+                          <span className="text-slate-500 font-normal italic">A definir</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* ================================================================= */}
       {/* ARMAMENTO PREVISTO NO MAPA DE AULA (1 ARMA POR ALUNO) — SEM STATUS*/}
