@@ -52,13 +52,35 @@ export const CFTP_SLOT_DEFINITIONS: CftpSlotDefinition[] = [
   }
 ];
 
-function normText(v?: string | null): string {
+export function normCftpTurmaKey(raw?: string | null): string {
+  const noAccent = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  const compact = noAccent.replace(/[\s\-_]+/g, '');
+  if (!compact) return '';
+  const m = compact.match(/^([A-Z]{1,6})0*(\d{1,3})([A-Z]*)$/);
+  if (m) {
+    const num = parseInt(m[2], 10);
+    if (!isNaN(num) && num > 0) {
+      return `${m[1]}${String(num).padStart(2, '0')}${m[3] || ''}`;
+    }
+  }
+  return compact;
+}
+
+export function normPersonName(v?: string | null): string {
   return String(v || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
-    .replace(/[\s\-_]+/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
+}
+
+function normText(v?: string | null): string {
+  return normCftpTurmaKey(v);
 }
 
 export function formatIsoToBrDate(raw?: string | null): string {

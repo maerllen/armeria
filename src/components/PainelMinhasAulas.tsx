@@ -15,6 +15,11 @@ import { formatMasp } from '../utils/masks';
 import { showTopAlert } from './TopLayerAlert';
 import { ModalRecibosMovimentacaoAula, buildPaneReceiptSentence } from './ModalRecibosMovimentacaoAula';
 import {
+  normCftpTurmaKey,
+  normPersonName,
+  formatHourHumanPt
+} from '../utils/cftpScheduleFormat';
+import {
   Clock,
   Play,
   Square,
@@ -126,12 +131,7 @@ function formatBr(iso: string): string {
 }
 
 function normKey(v?: string | null): string {
-  return String(v || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .replace(/[\s\-_]+/g, '')
-    .trim();
+  return normCftpTurmaKey(v);
 }
 
 function isMeafUnit(unitId?: string | null, unitName?: string | null): boolean {
@@ -167,7 +167,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   onRefresh
 }) => {
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
-  const [filterScope, setFilterScope] = useState<'proximas' | 'hoje' | 'todas'>('proximas');
+  const [filterScope, setFilterScope] = useState<'hoje' | 'proximas' | 'todas'>('hoje');
   const [activeLessonKey, setActiveLessonKey] = useState<string | null>(null);
 
   // Estado de confirmação / edição de professores ao Iniciar Aula
@@ -230,7 +230,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   // Montar todas as aulas do usuário logado em ordem cronológica + detectar próxima aula consecutiva
   const myLessons = useMemo<UserLessonRow[]>(() => {
     const uid = String(currentUser.id || '').trim();
-    const uNameLow = String(currentUser.name || '').trim().toLowerCase();
+    const uNameNorm = normPersonName(currentUser.name);
 
     const allScheduledByCourse: Array<UserLessonRow & { isMine: boolean }> = [];
     const seen = new Set<string>();
@@ -283,8 +283,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           if (d.cursoId !== course.id) return false;
           if (normKey(d.turma) !== item.turmaKey) return false;
           if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
-          const p = (d.primeiraAula || '').slice(0, 10);
-          const u = (d.ultimaAula || '').slice(0, 10);
+          const p = normalizeIso(d.primeiraAula || '');
+          const u = normalizeIso(d.ultimaAula || '');
           if (p && item.iso < p) return false;
           if (u && item.iso > u) return false;
           return true;
@@ -304,28 +304,44 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           ];
           for (const s of slots) {
             const cleanNome = String(s.nome || '').trim();
-            if (!cleanNome) continue;
-            if ((uid && s.id && String(s.id).trim() === uid) || cleanNome.toLowerCase() === uNameLow) {
-              isMine = true;
-            }
+            if (!cleanNome && !s.id) continue;
             const mu =
               (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
-              allUsers.find((u) => u.name.trim().toLowerCase() === cleanNome.toLowerCase());
-            if (!profs.some((p) => p.nome.toLowerCase() === cleanNome.toLowerCase())) {
-              profs.push({ id: mu?.id || s.id, nome: mu?.name || cleanNome, masp: mu?.masp });
+              (cleanNome
+                ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome))
+                : undefined);
+            const resolvedName = mu?.name || cleanNome;
+            const resolvedId = mu?.id || s.id;
+            if (
+              (uid && resolvedId && String(resolvedId).trim() === uid) ||
+              (uNameNorm && resolvedName && normPersonName(resolvedName) === uNameNorm)
+            ) {
+              isMine = true;
+            }
+            if (
+              resolvedName &&
+              !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
+            ) {
+              profs.push({ id: resolvedId, nome: resolvedName, masp: mu?.masp });
             }
           }
         }
 
-        // Também considerar minha se houver remessa atribuída diretamente ao usuário logado
-        const hasDirectRemessa = remessas.some(
-          (rem) =>
-            rem.status !== 'CANCELADA' &&
-            rem.professorUserId === uid &&
-            String(rem.dataAula || '').slice(0, 10) === item.iso &&
-            normKey(rem.turmaCodigo) === item.turmaKey &&
-            Number(rem.numeroAula) === aulaNum
-        );
+        // Também considerar minha se houver remessa atribuída diretamente ao usuário logado ou à equipe confirmada
+        const hasDirectRemessa = remessas.some((rem) => {
+          if (rem.status === 'CANCELADA') return false;
+          const sameDate = !rem.dataAula || String(rem.dataAula).slice(0, 10) === item.iso;
+          if (!sameDate) return false;
+          if (normKey(rem.turmaCodigo) !== item.turmaKey) return false;
+          if (Number(rem.numeroAula) !== aulaNum) return false;
+          if (uid && rem.professorUserId === uid) return true;
+          if (uNameNorm && normPersonName(rem.professorNome) === uNameNorm) return true;
+          const equipeJoined = normPersonName(
+            `${rem.professoresConfirmados || ''} ${rem.professoresEquipeNomes || ''}`
+          );
+          if (uNameNorm && equipeJoined.includes(uNameNorm)) return true;
+          return false;
+        });
         if (hasDirectRemessa) isMine = true;
 
         const slotMeta = SLOT_DEF[item.slotId];
@@ -729,14 +745,14 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             Minhas Aulas — {currentUser.name}
           </h3>
           <p className="text-xs text-slate-400">
-            Ordem cronológica de todas as suas aulas no CFTP. O botão <strong>Iniciar Aula</strong> é liberado faltando 1h para o início.
+            Aulas de hoje ({formatBr(todayIso)}) em que você consta como professor no CFTP — gerencie materiais, armas e munições de cada aula.
           </p>
         </div>
 
         <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
           {(
             [
-              ['hoje', 'Hoje'],
+              ['hoje', `Hoje (${myLessons.filter((l) => l.isoDate === todayIso).length})`],
               ['proximas', 'Hoje e Próximas'],
               ['todas', `Todas (${myLessons.length})`]
             ] as const
@@ -1101,9 +1117,13 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       {filteredLessons.length === 0 ? (
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center">
           <Clock className="w-8 h-8 text-slate-500 mx-auto mb-2" />
-          <p className="text-sm font-bold text-slate-200">Nenhuma aula encontrada neste filtro.</p>
+          <p className="text-sm font-bold text-slate-200">
+            {filterScope === 'hoje'
+              ? `Você não possui aulas designadas para hoje (${formatBr(todayIso)}).`
+              : 'Nenhuma aula encontrada neste filtro.'}
+          </p>
           <p className="text-xs text-slate-400 mt-1">
-            Alterne para &quot;Todas&quot; para consultar todo o seu cronograma no Curso de Formação.
+            Alterne para &quot;Hoje e Próximas&quot; ou &quot;Todas&quot; para consultar todo o seu cronograma no Curso de Formação.
           </p>
         </div>
       ) : (
@@ -1116,8 +1136,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   <th className="px-4 py-3">Horário</th>
                   <th className="px-4 py-3">Turma</th>
                   <th className="px-4 py-3">Sala / Local</th>
-                  <th className="px-4 py-3">Disciplina / Aula</th>
-                  <th className="px-4 py-3 text-right">Ação</th>
+                  <th className="px-4 py-3">Disciplina / Professores</th>
+                  <th className="px-4 py-3 text-right">Materiais / Ação</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -1125,6 +1145,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   const msToStart = lesson.startDateObj.getTime() - nowTs;
                   const msToEnd = lesson.endDateObj.getTime() - nowTs;
                   const minutesToStart = msToStart / 60000;
+                  const isToday = lesson.isoDate === todayIso;
                   const lessonRems = getRemessasForLesson(lesson);
                   const isStarted = lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
                   const isClosed =
@@ -1133,6 +1154,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   // Libera botão "Iniciar Aula" faltando <= 1h para o início (ou se já estiver ativa/com material recebido)
                   const canStartNow =
                     !isClosed && (minutesToStart <= 60 || isStarted || lessonRems.length > 0);
+                  const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
 
                   return (
                     <tr
@@ -1145,17 +1167,21 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         {lesson.brDate}
                       </td>
                       <td className="px-4 py-3 font-mono text-amber-300 tabular-nums whitespace-nowrap">
-                        {lesson.horarioInicio} às {lesson.horarioFim}
+                        {slotDesc}
                       </td>
                       <td className="px-4 py-3 font-bold text-slate-200 whitespace-nowrap">
                         Turma {lesson.turmaLabel}
                       </td>
-                      <td className="px-4 py-3 text-slate-300">{lesson.sala || '—'}</td>
+                      <td className="px-4 py-3 text-slate-300 whitespace-nowrap">{lesson.sala || '—'}</td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-100">
                           Aula {lesson.aulaNumero} ({lesson.sigla}) — {lesson.tituloAula}
                         </p>
-                        <p className="text-[11px] text-slate-400 truncate max-w-xs">{lesson.cursoNome}</p>
+                        <p className="text-[11px] text-slate-400 truncate max-w-sm">
+                          {lesson.professores.length > 0
+                            ? `Prof.: ${lesson.professores.map((p) => p.nome).join(', ')}`
+                            : lesson.cursoNome}
+                        </p>
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {isClosed ? (
@@ -1182,8 +1208,22 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                             }`}
                           >
                             <Play className="w-3.5 h-3.5" />
-                            <span>{isStarted ? 'Aula em Andamento' : 'Iniciar Aula'}</span>
+                            <span>{isStarted ? 'Gerir Aula / Materiais' : 'Iniciar Aula'}</span>
                           </button>
+                        ) : isToday ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openLessonWorkspace(lesson)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs whitespace-nowrap transition"
+                            >
+                              <Package className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Gerir Materiais</span>
+                            </button>
+                            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                              Inicia às {lesson.horarioInicio}
+                            </span>
+                          </div>
                         ) : (
                           <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                             {msToEnd < 0

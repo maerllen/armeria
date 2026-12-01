@@ -15,6 +15,12 @@ import { formatMasp, formatTimestamp } from '../utils/masks';
 import { showTopAlert } from './TopLayerAlert';
 import { ModalRecibosMovimentacaoAula, buildPaneReceiptSentence } from './ModalRecibosMovimentacaoAula';
 import {
+  normCftpTurmaKey,
+  normPersonName,
+  formatIsoToBrDate,
+  formatHourHumanPt
+} from '../utils/cftpScheduleFormat';
+import {
   CalendarDays,
   Printer,
   Crosshair,
@@ -99,12 +105,7 @@ function normalizeDateIso(raw: string): string {
 }
 
 function normKey(v?: string | null): string {
-  return String(v || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .replace(/[\s\-_]+/g, '')
-    .trim();
+  return normCftpTurmaKey(v);
 }
 
 function isMeafUnit(unitId?: string | null, unitName?: string | null): boolean {
@@ -130,7 +131,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
   turmasCftpList,
   onRefresh
 }) => {
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayIso());
+  const selectedDate = getTodayIso();
   const [activeSubTab, setActiveSubTab] = useState<'lote' | 'provisorio' | 'panes'>('lote');
 
   // Form states para emissão em lote
@@ -295,8 +296,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           if (d.cursoId !== course.id) return false;
           if (normKey(d.turma) !== item.turmaKey) return false;
           if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
-          const p = (d.primeiraAula || '').slice(0, 10);
-          const u = (d.ultimaAula || '').slice(0, 10);
+          const p = normalizeDateIso(d.primeiraAula || '');
+          const u = normalizeDateIso(d.ultimaAula || '');
           if (p && item.iso < p) return false;
           if (u && item.iso > u) return false;
           return true;
@@ -317,14 +318,20 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           ];
           for (const s of slots) {
             const cleanNome = String(s.nome || '').trim();
-            if (!cleanNome) continue;
+            if (!cleanNome && !s.id) continue;
             const matchedUser =
               (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
-              allUsers.find((u) => u.name.trim().toLowerCase() === cleanNome.toLowerCase());
-            if (!profs.some((p) => p.nome.toLowerCase() === cleanNome.toLowerCase())) {
+              (cleanNome
+                ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome))
+                : undefined);
+            const resolvedName = matchedUser?.name || cleanNome;
+            if (
+              resolvedName &&
+              !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
+            ) {
               profs.push({
                 id: matchedUser?.id || s.id,
-                nome: matchedUser?.name || cleanNome,
+                nome: resolvedName,
                 masp: matchedUser?.masp
               });
             }
@@ -646,14 +653,10 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         </div>
 
         {activeSubTab === 'lote' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-xs font-semibold text-slate-400">Data:</label>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100 focus:border-amber-500 focus:outline-none"
-            />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-mono font-bold text-amber-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 tabular-nums">
+              Dia Atual: {formatIsoToBrDate(selectedDate)}
+            </span>
             {remessasDoDia.length > 0 && (
               <button
                 type="button"
@@ -675,10 +678,10 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center">
               <CalendarDays className="w-8 h-8 text-slate-500 mx-auto mb-2" />
               <p className="text-sm font-bold text-slate-200">
-                Nenhuma aula agendada no Calendário CFTP para {selectedDate.split('-').reverse().join('/')}.
+                Nenhuma aula agendada no Calendário CFTP para o dia atual ({formatIsoToBrDate(selectedDate)}).
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                Altere a data acima para visualizar e gerar recibos de outro dia de instrução.
+                Esta tela exibe exclusivamente as aulas programadas para hoje no Curso de Formação.
               </p>
             </div>
           ) : (
@@ -763,21 +766,25 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-slate-950/80 text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800">
                       <tr>
-                        <th className="px-3 py-2.5">Incluir</th>
-                        <th className="px-3 py-2.5">Horário / Turma / Sala</th>
-                        <th className="px-3 py-2.5">Professor Recebedor (1º padrão)</th>
-                        <th className="px-3 py-2.5">Lote Cofre Munições</th>
-                        <th className="px-3 py-2.5 text-right">Previsto / +10%</th>
-                        <th className="px-3 py-2.5 text-right">Qtd. Entregar</th>
+                        <th className="px-2.5 py-2.5 text-center w-10">Inc.</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Data</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Horário</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Turma</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Sala</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Professor Recebedor</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Lote Cofre Munições</th>
+                        <th className="px-3 py-2.5 text-right whitespace-nowrap">Previsto / +10%</th>
+                        <th className="px-3 py-2.5 text-right whitespace-nowrap">QTD Entrega</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
                       {lessonsOfDay.map((lesson) => {
                         const cfg = getAmmoCfgForLesson(lesson);
                         const receiverId = getReceiverForLesson(lesson);
+                        const horarioDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
                         return (
                           <tr key={lesson.key} className="hover:bg-slate-950/50">
-                            <td className="px-3 py-3">
+                            <td className="px-2.5 py-3 text-center">
                               <input
                                 type="checkbox"
                                 checked={cfg.included}
@@ -788,20 +795,25 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   }))
                                 }
                                 className="w-4 h-4 accent-amber-500 rounded"
+                                aria-label={`Incluir Aula ${lesson.aulaNumero} da Turma ${lesson.turmaLabel}`}
                               />
                             </td>
-                            <td className="px-3 py-3">
-                              <p className="font-mono font-bold text-amber-300 tabular-nums">
-                                {lesson.horarioInicio}–{lesson.horarioFim} • Turma {lesson.turmaLabel}
-                              </p>
-                              <p className="text-slate-200 font-semibold">
-                                Aula {lesson.aulaNumero} ({lesson.sigla}) — {lesson.tituloAula}
-                              </p>
+                            <td className="px-3 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
+                              {formatIsoToBrDate(lesson.isoDate)}
+                            </td>
+                            <td className="px-3 py-3 font-mono text-amber-300 tabular-nums whitespace-nowrap">
+                              {horarioDesc}
+                            </td>
+                            <td className="px-3 py-3 whitespace-nowrap">
+                              <p className="font-bold text-slate-100">Turma {lesson.turmaLabel}</p>
                               <p className="text-[11px] text-slate-400">
-                                {lesson.sala || 'Estande/Sala'} • {lesson.quantidadeAlunos} aluno(s)
+                                Aula {lesson.aulaNumero} ({lesson.sigla}) • {lesson.quantidadeAlunos} al.
                               </p>
                             </td>
-                            <td className="px-3 py-3 min-w-[200px]">
+                            <td className="px-3 py-3 text-slate-200 whitespace-nowrap">
+                              {lesson.sala || '—'}
+                            </td>
+                            <td className="px-3 py-3 min-w-[190px]">
                               <select
                                 value={receiverId}
                                 onChange={(e) =>
@@ -832,7 +844,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 </optgroup>
                               </select>
                             </td>
-                            <td className="px-3 py-3 min-w-[210px]">
+                            <td className="px-3 py-3 min-w-[200px]">
                               <select
                                 disabled={!cfg.included}
                                 value={cfg.estoqueMunicaoId}
@@ -856,11 +868,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 })}
                               </select>
                             </td>
-                            <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                               <span className="text-slate-400 block">{lesson.municaoPrevista} prev.</span>
                               <span className="text-emerald-400 font-bold">{lesson.municaoSugerida10Pct} (+10%)</span>
                             </td>
-                            <td className="px-3 py-3 text-right">
+                            <td className="px-3 py-3 text-right whitespace-nowrap">
                               <input
                                 type="number"
                                 min={0}
