@@ -3702,61 +3702,331 @@ apiRouter.post('/weapons/:id/maintenance', async (req: Request, res: Response) =
 });
 
 apiRouter.post('/maintenances/:id/receive', async (req: Request, res: Response) => {
+  const pool = getPool();
+  const connection = await pool.getConnection();
   try {
-    const { id } = req.params;
-    const { returnDate, returnArmorerName, returnServiceDescription, actor } = req.body;
+    const rawId = decodeURIComponent(String(req.params.id || '')).trim();
+    const { returnDate, returnArmorerName, returnServiceDescription, targetVaultSpaceId, actor } = req.body || {};
 
-    if (!returnServiceDescription || !returnServiceDescription.trim()) {
+    const cleanServiceDesc = String(returnServiceDescription || '').trim();
+    if (!cleanServiceDesc) {
+      connection.release();
       return res.status(400).json({ error: 'Informe o tipo de serviço que foi realizado na arma.' });
     }
 
-    const pool = getPool();
-    const [maints]: any = await pool.query('SELECT * FROM MANUTENCOES_ARMAS WHERE ID_MANUTENCOES_ARMAS = ?', [id]);
-    if (!maints || maints.length === 0) {
-      return res.status(404).json({ error: 'Registro de manutenção não encontrado.' });
+    const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    const returnDateVal =
+      typeof returnDate === 'string' && isoDateRegex.test(returnDate.trim())
+        ? returnDate.trim()
+        : new Date().toISOString().split('T')[0];
+
+    // Verificar ator autenticado obrigatório
+    let verifiedActorId: string | null = actor?.id ? String(actor.id).trim() : null;
+    let verifiedActorName: string = String(actor?.name || '').trim();
+    if (!verifiedActorId) {
+      connection.release();
+      return res.status(401).json({
+        error: 'Usuário autenticado obrigatório para concluir manutenção.'
+      });
     }
 
-    const maint = maints[0];
-    const weaponId = maint.ARMA_ID_MANUTENCOES_ARMAS;
-    const returnDateVal = returnDate || new Date().toISOString().split('T')[0];
-    const armorerVal = returnArmorerName || actor?.name || 'Armeiro';
-
-    // Update maintenance to CONCLUIDA
-    await pool.query(
-      `UPDATE MANUTENCOES_ARMAS SET
-        STATUS_MANUTENCAO = 'CONCLUIDA',
-        DATA_RETORNO = ?,
-        ARMEIRO_RETORNO_ID = ?,
-        ARMEIRO_RETORNO_NOME = ?,
-        DESCRICAO_RETORNO = ?
-       WHERE ID_MANUTENCOES_ARMAS = ?`,
-      [returnDateVal, actor?.id || null, armorerVal, returnServiceDescription.trim(), id]
+    const [uRows]: any = await connection.query(
+      `SELECT u.ID_USUARIOS, u.NOME_USUARIOS, u.PERFIL_USUARIOS, un.NOME_UNIDADES
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       WHERE u.ID_USUARIOS = ? LIMIT 1`,
+      [verifiedActorId]
     );
+    if (!uRows || uRows.length === 0) {
+      connection.release();
+      return res.status(401).json({
+        error: 'Usuário autenticado não encontrado.'
+      });
+    }
+    const u = uRows[0];
+    const role = String(u.PERFIL_USUARIOS || '');
+    const unitName = String(u.NOME_UNIDADES || '').toUpperCase();
+    const isAuthorized =
+      ['Geral', 'Administrador', 'Armeiro', 'Explosivista'].includes(role) ||
+      unitName.includes('MEAF');
+    if (!isAuthorized) {
+      connection.release();
+      return res.status(403).json({
+        error: 'Usuário sem permissão para concluir manutenção e receber armamento no cofre.'
+      });
+    }
+    verifiedActorId = String(u.ID_USUARIOS);
+    verifiedActorName = String(u.NOME_USUARIOS || verifiedActorName);
 
-    // Restore weapon status to 'No Cofre' and restore vault space from COFRE_ORIGINAL_ID
-    const targetVaultId = maint.COFRE_ORIGINAL_ID || null;
-    await pool.query(
+    const armorerVal = String(returnArmorerName || verifiedActorName || 'Armeiro').trim().slice(0, 200);
+
+    await connection.beginTransaction();
+
+    let maint: any = null;
+    let openPane: any = null;
+    let weaponId = '';
+
+    // 1) Localizar origem: ID de manutenção, pane:<paneId> (legado), ou weapon:<weaponId> (fallback)
+    if (rawId.startsWith('pane:')) {
+      const paneId = rawId.slice(5).trim();
+      const [paneRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PANES_ARMAS WHERE ID_PANE = ? FOR UPDATE',
+        [paneId]
+      );
+      if (!paneRows || paneRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Registro de pane não encontrado.' });
+      }
+      openPane = paneRows[0];
+      if (openPane.STATUS_PANE === 'MANUTENCAO_CONCLUIDA') {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({ error: 'Esta pane já teve a manutenção concluída.' });
+      }
+      weaponId = String(openPane.ARMA_ID);
+
+      if (openPane.MANUTENCAO_ID_FK) {
+        const [mRows]: any = await connection.query(
+          'SELECT * FROM MANUTENCOES_ARMAS WHERE ID_MANUTENCOES_ARMAS = ? FOR UPDATE',
+          [openPane.MANUTENCAO_ID_FK]
+        );
+        if (mRows && mRows.length > 0 && mRows[0].STATUS_MANUTENCAO === 'EM_ANDAMENTO') {
+          maint = mRows[0];
+        }
+      }
+    } else if (rawId.startsWith('weapon:')) {
+      weaponId = rawId.slice(7).trim();
+      const [openMaints]: any = await connection.query(
+        `SELECT * FROM MANUTENCOES_ARMAS
+         WHERE ARMA_ID_MANUTENCOES_ARMAS = ? AND STATUS_MANUTENCAO = 'EM_ANDAMENTO'
+         ORDER BY DATA_ENVIO DESC LIMIT 1 FOR UPDATE`,
+        [weaponId]
+      );
+      if (openMaints && openMaints.length > 0) {
+        maint = openMaints[0];
+      }
+    } else {
+      const [maints]: any = await connection.query(
+        'SELECT * FROM MANUTENCOES_ARMAS WHERE ID_MANUTENCOES_ARMAS = ? FOR UPDATE',
+        [rawId]
+      );
+      if (!maints || maints.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Registro de manutenção não encontrado.' });
+      }
+      maint = maints[0];
+      if (maint.STATUS_MANUTENCAO === 'CONCLUIDA') {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({ error: 'Este registro de manutenção já foi concluído anteriormente.' });
+      }
+      weaponId = String(maint.ARMA_ID_MANUTENCOES_ARMAS);
+    }
+
+    // 2) Travar a arma e validar existência
+    const [wRows]: any = await connection.query(
+      'SELECT ID_ARMAS, NUMERO_SERIE_ARMAS, COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS, TIROS_DISPARADOS_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
+      [weaponId]
+    );
+    if (!wRows || wRows.length === 0) {
+      await connection.rollback();
+      connection.release();
+      return res.status(404).json({ error: 'Armamento vinculado não encontrado.' });
+    }
+    const weaponRow = wRows[0];
+
+    // 3) Verificar se há pane em aberto vinculada a esta manutenção ou a esta arma
+    if (!openPane) {
+      try {
+        const [paneRows]: any = await connection.query(
+          `SELECT * FROM GESTAO_CURSOS_PANES_ARMAS
+           WHERE STATUS_PANE != 'MANUTENCAO_CONCLUIDA'
+             AND (MANUTENCAO_ID_FK = ? OR ARMA_ID = ?)
+           ORDER BY CREATED_AT DESC LIMIT 1 FOR UPDATE`,
+          [maint?.ID_MANUTENCOES_ARMAS || '', weaponId]
+        );
+        if (paneRows && paneRows.length > 0) {
+          openPane = paneRows[0];
+        }
+      } catch (paneErr: any) {
+        if (paneErr?.code !== 'ER_NO_SUCH_TABLE') {
+          throw paneErr;
+        }
+      }
+    }
+
+    // 4) Validar cofre de destino se informado explicitamente
+    let validatedTargetVaultId: string | null = null;
+    const requestedVaultId = String(targetVaultSpaceId || '').trim();
+    if (requestedVaultId) {
+      const [vRows]: any = await connection.query(
+        'SELECT ID_COFRES FROM COFRES WHERE ID_COFRES = ? LIMIT 1',
+        [requestedVaultId]
+      );
+      if (vRows && vRows.length > 0) {
+        validatedTargetVaultId = String(vRows[0].ID_COFRES);
+      }
+    }
+    const targetVaultId =
+      validatedTargetVaultId ||
+      maint?.COFRE_ORIGINAL_ID ||
+      weaponRow.LOCAL_ANTERIOR_COFRE_ID_ARMAS ||
+      weaponRow.COFRE_ID_ARMAS ||
+      null;
+
+    // 5) Se houver pane aberta, somar tiros acumulados da pane ao acervo da arma
+    let tirosAdicionados = 0;
+    let totalShotsAfter = Number(weaponRow.TIROS_DISPARADOS_ARMAS || 0);
+    if (openPane) {
+      const pendingShots = Math.max(0, Math.trunc(Number(openPane.TIROS_ACUMULADOS_TOTAL || 0)));
+      if (pendingShots > 0) {
+        tirosAdicionados = pendingShots;
+        totalShotsAfter = totalShotsAfter + pendingShots;
+        await connection.query(
+          'UPDATE ARMAS SET TIROS_DISPARADOS_ARMAS = ? WHERE ID_ARMAS = ?',
+          [totalShotsAfter, weaponId]
+        );
+        const regId = `reg-tiro-pane-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const motivoTiros = `Retorno pós-manutenção de pane (${openPane.DEFEITO_TIPO || 'Defeito'}) em aula CFTP — ${pendingShots} disparos acumulados`;
+        await connection.query(
+          `INSERT INTO REGISTROS_TIROS_ARMAS
+            (ID_REGISTROS_TIROS, ARMA_ID, NUMERO_SERIE, QUANTIDADE_TIROS, MOTIVO, POLICIAL_NOME, POLICIAL_MASP, TOTAL_TIROS_APOS)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            regId,
+            weaponId,
+            String(weaponRow.NUMERO_SERIE_ARMAS || ''),
+            pendingShots,
+            motivoTiros.slice(0, 490),
+            String(openPane.PROFESSOR_RELATO_NOME || armorerVal).slice(0, 250),
+            String(openPane.PROFESSOR_RELATO_MASP || '').slice(0, 60),
+            totalShotsAfter
+          ]
+        );
+      }
+    }
+
+    // 6) Atualizar ou criar registro em MANUTENCOES_ARMAS como CONCLUIDA
+    let finalMaintId = maint?.ID_MANUTENCOES_ARMAS || '';
+    if (maint && finalMaintId) {
+      await connection.query(
+        `UPDATE MANUTENCOES_ARMAS SET
+          STATUS_MANUTENCAO = 'CONCLUIDA',
+          DATA_RETORNO = ?,
+          ARMEIRO_RETORNO_ID = ?,
+          ARMEIRO_RETORNO_NOME = ?,
+          DESCRICAO_RETORNO = ?,
+          TIROS_NO_MOMENTO = ?,
+          COFRE_ORIGINAL_ID = COALESCE(?, COFRE_ORIGINAL_ID)
+         WHERE ID_MANUTENCOES_ARMAS = ?`,
+        [
+          returnDateVal,
+          verifiedActorId,
+          armorerVal,
+          cleanServiceDesc,
+          totalShotsAfter,
+          targetVaultId,
+          finalMaintId
+        ]
+      );
+    } else {
+      finalMaintId = `maint-${openPane ? 'pane-' : ''}${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const envioDesc = openPane
+        ? `Pane em aula CFTP (${openPane.DEFEITO_TIPO})${openPane.DEFEITO_DESCRICAO ? `: ${openPane.DEFEITO_DESCRICAO}` : ''} • Relatado por Prof. ${openPane.PROFESSOR_RELATO_NOME} (Caixa ${openPane.CAIXA_NOME || 'N/I'})`
+        : 'Recebimento de manutenção regularizado no módulo de armamento.';
+      await connection.query(
+        `INSERT INTO MANUTENCOES_ARMAS
+          (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
+           DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
+           TIROS_NO_MOMENTO, STATUS_MANUTENCAO, DATA_RETORNO,
+           ARMEIRO_RETORNO_ID, ARMEIRO_RETORNO_NOME, DESCRICAO_RETORNO, COFRE_ORIGINAL_ID)
+         VALUES (?, ?, ?, 'Interna', ?, ?, ?, ?, ?, 'CONCLUIDA', ?, ?, ?, ?, ?)`,
+        [
+          finalMaintId,
+          weaponId,
+          String(weaponRow.NUMERO_SERIE_ARMAS || ''),
+          returnDateVal,
+          openPane?.PROFESSOR_RELATO_ID || verifiedActorId,
+          openPane?.PROFESSOR_RELATO_NOME || armorerVal,
+          envioDesc.slice(0, 1000),
+          totalShotsAfter,
+          returnDateVal,
+          verifiedActorId,
+          armorerVal,
+          cleanServiceDesc,
+          targetVaultId
+        ]
+      );
+    }
+
+    // 7) Se houver pane vinculada, concluir também em GESTAO_CURSOS_PANES_ARMAS
+    if (openPane) {
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_PANES_ARMAS
+         SET STATUS_PANE = 'MANUTENCAO_CONCLUIDA',
+             RECEBIDA_MEAF_POR_ID = COALESCE(RECEBIDA_MEAF_POR_ID, ?),
+             RECEBIDA_MEAF_POR_NOME = COALESCE(RECEBIDA_MEAF_POR_NOME, ?),
+             RECEBIDA_MEAF_EM = COALESCE(RECEBIDA_MEAF_EM, NOW()),
+             MANUTENCAO_DESCRICAO = ?,
+             MANUTENCAO_CONCLUIDA_EM = NOW(),
+             MANUTENCAO_ID_FK = ?,
+             COFRE_DESTINO_ID = ?
+         WHERE ID_PANE = ?`,
+        [
+          verifiedActorId || '',
+          armorerVal,
+          cleanServiceDesc,
+          finalMaintId,
+          targetVaultId,
+          openPane.ID_PANE
+        ]
+      );
+    }
+
+    // 8) Restaurar status da arma para 'No Cofre' e limpar observação de pane/localização
+    await connection.query(
       `UPDATE ARMAS SET
         STATUS_ARMAS = 'No Cofre',
         COFRE_ID_ARMAS = COALESCE(?, COFRE_ID_ARMAS),
         LOCAL_ANTERIOR_COFRE_ID_ARMAS = NULL,
+        OBSERVACAO_LOCALIZACAO_ARMAS = NULL,
         DATA_ULTIMA_MANUTENCAO_ARMAS = ?,
         RESPONSAVEL_ULTIMA_MANUTENCAO_ARMAS = ?
        WHERE ID_ARMAS = ?`,
       [targetVaultId, returnDateVal, armorerVal, weaponId]
     );
 
+    await connection.commit();
+    connection.release();
+
+    const auditSummary = openPane
+      ? `Arma ${weaponRow.NUMERO_SERIE_ARMAS} (Pane: ${openPane.DEFEITO_TIPO}) teve manutenção concluída e retornou ao cofre. +${tirosAdicionados} tiros computados (total: ${totalShotsAfter}). Serviço: ${cleanServiceDesc}`
+      : `Arma ${weaponRow.NUMERO_SERIE_ARMAS} recebida da manutenção. Retornada ao cofre de origem. Serviço: ${cleanServiceDesc}`;
+
     await insertAuditLog(
       'Manutenção',
       'Concluir',
-      `Arma ${maint.NUMERO_SERIE_ARMAS} recebida da manutenção. Retornada ao cofre de origem. Serviço: ${returnServiceDescription.trim()}`,
+      auditSummary,
       actor,
       req.ip
     );
 
-    return res.json({ success: true });
+    return res.json({
+      success: true,
+      manutencaoId: finalMaintId,
+      paneConcluida: Boolean(openPane),
+      tirosAdicionados,
+      totalShotsAfter
+    });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    try {
+      await connection.rollback();
+    } catch {}
+    connection.release();
+    console.error('Erro em POST /maintenances/:id/receive:', err);
+    return res.status(500).json({ error: err.message || 'Erro ao concluir recebimento da manutenção.' });
   }
 });
 

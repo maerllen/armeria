@@ -2955,7 +2955,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
 
       const [wRows]: any = await connection.query(
-        'SELECT ID_ARMAS, TIPO_ARMAS, CALIBRE_ARMAS, FABRICANTE_ARMAS, MODELO_ARMAS, NUMERO_SERIE_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
+        'SELECT ID_ARMAS, TIPO_ARMAS, CALIBRE_ARMAS, FABRICANTE_ARMAS, MODELO_ARMAS, NUMERO_SERIE_ARMAS, COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS, TIROS_DISPARADOS_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
         [foundItem.armaId]
       );
       const weapon = wRows?.[0] || {
@@ -2964,7 +2964,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         CALIBRE_ARMAS: foundItem.weaponCaliber,
         FABRICANTE_ARMAS: foundItem.weaponManufacturer,
         MODELO_ARMAS: foundItem.weaponModel,
-        NUMERO_SERIE_ARMAS: foundItem.weaponSerialNumber
+        NUMERO_SERIE_ARMAS: foundItem.weaponSerialNumber,
+        COFRE_ID_ARMAS: null,
+        LOCAL_ANTERIOR_COFRE_ID_ARMAS: null,
+        TIROS_DISPARADOS_ARMAS: 0
       };
 
       // 1) Remover a arma da caixa (GESTAO_CURSOS_CAIXA_ITENS) — só volta para caixa quando usuário MEAF incluir manualmente!
@@ -2990,14 +2993,36 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const tirosAnteriores = Number(rem.TIROS_ACUMULADOS_LINHA || 0);
       const tirosTotalPane = tirosAnteriores + cleanTirosAula;
 
+      // 3.1) Abrir registro EM_ANDAMENTO em MANUTENCOES_ARMAS para manter histórico e recebimento unificados
+      const maintId = `maint-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const originalVaultId = weapon.LOCAL_ANTERIOR_COFRE_ID_ARMAS || weapon.COFRE_ID_ARMAS || null;
+      const envioDesc = `Pane em aula CFTP (${cleanDefeito})${cleanDesc ? `: ${cleanDesc}` : ''} • Relatado por Prof. ${actorUser.name} (Caixa ${foundRc.CAIXA_NOME || 'N/I'})`;
+      await connection.query(
+        `INSERT INTO MANUTENCOES_ARMAS
+          (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
+           DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
+           TIROS_NO_MOMENTO, STATUS_MANUTENCAO, COFRE_ORIGINAL_ID)
+         VALUES (?, ?, ?, 'Interna', CURDATE(), ?, ?, ?, ?, 'EM_ANDAMENTO', ?)`,
+        [
+          maintId,
+          weapon.ID_ARMAS,
+          weapon.NUMERO_SERIE_ARMAS,
+          actorUser.id,
+          actorUser.name,
+          envioDesc.slice(0, 1000),
+          Number(weapon.TIROS_DISPARADOS_ARMAS || 0),
+          originalVaultId
+        ]
+      );
+
       const paneId = `gc-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       await connection.query(
         `INSERT INTO GESTAO_CURSOS_PANES_ARMAS
           (ID_PANE, REMESSA_ID, CAIXA_ID, CAIXA_NOME, ARMA_ID, NUMERO_SERIE_ARMA,
            TIPO_ARMA, CALIBRE_ARMA, FABRICANTE_ARMA, MODELO_ARMA,
            DEFEITO_TIPO, DEFEITO_DESCRICAO, TIROS_AULA_PANE, TIROS_ACUMULADOS_TOTAL,
-           PROFESSOR_RELATO_ID, PROFESSOR_RELATO_NOME, PROFESSOR_RELATO_MASP, STATUS_PANE)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RETIRADA_CAIXA')`,
+           PROFESSOR_RELATO_ID, PROFESSOR_RELATO_NOME, PROFESSOR_RELATO_MASP, STATUS_PANE, MANUTENCAO_ID_FK)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RETIRADA_CAIXA', ?)`,
         [
           paneId,
           id,
@@ -3015,7 +3040,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           tirosTotalPane,
           actorUser.id,
           actorUser.name,
-          actorUser.masp
+          actorUser.masp,
+          maintId
         ]
       );
 
@@ -3024,6 +3050,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await connection.query(
         `UPDATE ARMAS
          SET STATUS_ARMAS = 'Manutenção',
+             LOCAL_ANTERIOR_COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
              OBSERVACAO_LOCALIZACAO_ARMAS = ?
          WHERE ID_ARMAS = ?`,
         [obsArma.slice(0, 250), weapon.ID_ARMAS]
@@ -4141,39 +4168,86 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         String(pane.PROFESSOR_RELATO_MASP || '')
       );
 
-      // 2) Criar registro oficial no histórico de manutenção da arma (MANUTENCOES_ARMAS)
-      const maintId = `maint-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const envioDesc = `Pane em aula CFTP (${pane.DEFEITO_TIPO})${pane.DEFEITO_DESCRICAO ? `: ${pane.DEFEITO_DESCRICAO}` : ''} • Relatado por Prof. ${pane.PROFESSOR_RELATO_NOME} (Caixa ${pane.CAIXA_NOME || 'N/I'})`;
-      await connection.query(
-        `INSERT INTO MANUTENCOES_ARMAS
-          (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
-           DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
-           TIROS_NO_MOMENTO, STATUS_MANUTENCAO, DATA_RETORNO,
-           ARMEIRO_RETORNO_ID, ARMEIRO_RETORNO_NOME, DESCRICAO_RETORNO, COFRE_ORIGINAL_ID)
-         VALUES (?, ?, ?, 'INTERNA', CURDATE(), ?, ?, ?, ?, 'CONCLUIDA', CURDATE(), ?, ?, ?, ?)`,
-        [
-          maintId,
-          pane.ARMA_ID,
-          pane.NUMERO_SERIE_ARMA,
-          meafUser.id,
-          meafUser.name,
-          envioDesc,
-          totalShotsAfter,
-          meafUser.id,
-          meafUser.name,
-          cleanManutDesc,
-          targetCofreId
-        ]
-      );
+      // 2) Atualizar registro EM_ANDAMENTO existente em MANUTENCOES_ARMAS (ou criar caso seja pane legada)
+      let maintId = String(pane.MANUTENCAO_ID_FK || '').trim();
+      let existingMaint: any = null;
+      if (maintId) {
+        const [mRows]: any = await connection.query(
+          'SELECT ID_MANUTENCOES_ARMAS FROM MANUTENCOES_ARMAS WHERE ID_MANUTENCOES_ARMAS = ? FOR UPDATE',
+          [maintId]
+        );
+        existingMaint = mRows?.[0] || null;
+      }
+      if (!existingMaint) {
+        const [openMaintRows]: any = await connection.query(
+          `SELECT ID_MANUTENCOES_ARMAS FROM MANUTENCOES_ARMAS
+           WHERE ARMA_ID_MANUTENCOES_ARMAS = ? AND STATUS_MANUTENCAO = 'EM_ANDAMENTO'
+           ORDER BY DATA_ENVIO DESC LIMIT 1 FOR UPDATE`,
+          [pane.ARMA_ID]
+        );
+        if (openMaintRows && openMaintRows.length > 0) {
+          existingMaint = openMaintRows[0];
+          maintId = existingMaint.ID_MANUTENCOES_ARMAS;
+        }
+      }
+
+      if (existingMaint && maintId) {
+        await connection.query(
+          `UPDATE MANUTENCOES_ARMAS
+           SET STATUS_MANUTENCAO = 'CONCLUIDA',
+               DATA_RETORNO = CURDATE(),
+               ARMEIRO_RETORNO_ID = ?,
+               ARMEIRO_RETORNO_NOME = ?,
+               DESCRICAO_RETORNO = ?,
+               TIROS_NO_MOMENTO = ?,
+               COFRE_ORIGINAL_ID = COALESCE(?, COFRE_ORIGINAL_ID)
+           WHERE ID_MANUTENCOES_ARMAS = ?`,
+          [
+            meafUser.id,
+            meafUser.name,
+            cleanManutDesc,
+            totalShotsAfter,
+            targetCofreId,
+            maintId
+          ]
+        );
+      } else {
+        maintId = `maint-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const envioDesc = `Pane em aula CFTP (${pane.DEFEITO_TIPO})${pane.DEFEITO_DESCRICAO ? `: ${pane.DEFEITO_DESCRICAO}` : ''} • Relatado por Prof. ${pane.PROFESSOR_RELATO_NOME} (Caixa ${pane.CAIXA_NOME || 'N/I'})`;
+        await connection.query(
+          `INSERT INTO MANUTENCOES_ARMAS
+            (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
+             DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
+             TIROS_NO_MOMENTO, STATUS_MANUTENCAO, DATA_RETORNO,
+             ARMEIRO_RETORNO_ID, ARMEIRO_RETORNO_NOME, DESCRICAO_RETORNO, COFRE_ORIGINAL_ID)
+           VALUES (?, ?, ?, 'Interna', CURDATE(), ?, ?, ?, ?, 'CONCLUIDA', CURDATE(), ?, ?, ?, ?)`,
+          [
+            maintId,
+            pane.ARMA_ID,
+            pane.NUMERO_SERIE_ARMA,
+            pane.PROFESSOR_RELATO_ID || meafUser.id,
+            pane.PROFESSOR_RELATO_NOME || meafUser.name,
+            envioDesc.slice(0, 1000),
+            totalShotsAfter,
+            meafUser.id,
+            meafUser.name,
+            cleanManutDesc,
+            targetCofreId
+          ]
+        );
+      }
 
       // 3) Retornar a arma ao Cofre ('No Cofre'), SEM recolocar automaticamente na caixa
       await connection.query(
         `UPDATE ARMAS
          SET STATUS_ARMAS = 'No Cofre',
              COFRE_ID_ARMAS = COALESCE(?, COFRE_ID_ARMAS),
-             OBSERVACAO_LOCALIZACAO_ARMAS = NULL
+             LOCAL_ANTERIOR_COFRE_ID_ARMAS = NULL,
+             OBSERVACAO_LOCALIZACAO_ARMAS = NULL,
+             DATA_ULTIMA_MANUTENCAO_ARMAS = CURDATE(),
+             RESPONSAVEL_ULTIMA_MANUTENCAO_ARMAS = ?
          WHERE ID_ARMAS = ?`,
-        [targetCofreId, pane.ARMA_ID]
+        [targetCofreId, meafUser.name, pane.ARMA_ID]
       );
 
       // 4) Atualizar registro de pane

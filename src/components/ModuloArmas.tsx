@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { User, Weapon, Caliber, VaultSpace, Department, Unit, Movement, WeaponTransfer, WeaponCustodyMovement, isUserExplosivista } from '../types';
 import { formatTimestamp } from '../utils/masks';
 import { storage } from '../services/storage';
-import { Crosshair, Plus, Edit2, Trash2, History, AlertCircle, Check, Wrench, Shield, Search, Info, Layers, X, Building, ChevronRight, Eye, Filter, ArrowRightLeft, FileText, Inbox, Clock, SlidersHorizontal, RotateCcw, Printer, CheckCircle2, ArrowUpRight, ArrowDownLeft, UserPlus } from 'lucide-react';
+import { Crosshair, Plus, Edit2, Trash2, History, AlertCircle, AlertTriangle, Check, Wrench, Shield, Search, Info, Layers, X, Building, ChevronRight, Eye, Filter, ArrowRightLeft, FileText, Inbox, Clock, SlidersHorizontal, RotateCcw, Printer, CheckCircle2, ArrowUpRight, ArrowDownLeft, UserPlus } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TransferWeaponModal } from './ModalTransferirArmas';
 import { TransferReceiptModal } from './ModalReciboTransferencia';
@@ -1414,27 +1414,39 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                               )}
                             </div>
                           </div>
-                        ) : (
-                        <span className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-md border ${
-                          w.status === 'No Cofre'
-                            ? 'bg-emerald-950 text-emerald-400 border-emerald-800'
-                            : w.status === 'Cautela Pendente'
-                            ? 'bg-amber-950 text-amber-300 border-amber-800 animate-pulse'
-                            : w.status === 'Com o Policial'
-                            ? 'bg-sky-950 text-sky-300 border-sky-700 max-w-[280px] truncate'
-                            : w.status === 'Acautelada'
-                            ? 'bg-purple-950 text-purple-300 border-purple-800 max-w-[280px] truncate'
-                            : w.status === 'Em Trânsito'
-                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
-                            : w.status === 'Pendente de Recibo'
-                            ? 'bg-amber-500/30 text-amber-300 border-amber-500/50'
-                            : w.status === 'Manutenção' || w.status === 'Em Manutenção'
-                            ? 'bg-amber-500/25 text-amber-300 border-amber-500/50'
-                            : 'bg-purple-950 text-purple-300 border-purple-800'
-                        }`} title={isCustodyActive ? `${w.status} — ${officerDisplay}` : w.status}>
-                          {isCustodyActive ? `${w.status} — ${officerDisplay}` : w.status}
-                        </span>
-                        )}
+                        ) : (() => {
+                          const activePaneCard =
+                            w.status === 'Manutenção' || w.status === 'Em Manutenção'
+                              ? storage.getGestaoCursosPanes().find(p => p.armaId === w.id && p.statusPane !== 'MANUTENCAO_CONCLUIDA')
+                              : null;
+                          return (
+                            <span className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-md border ${
+                              w.status === 'No Cofre'
+                                ? 'bg-emerald-950 text-emerald-400 border-emerald-800'
+                                : w.status === 'Cautela Pendente'
+                                ? 'bg-amber-950 text-amber-300 border-amber-800 animate-pulse'
+                                : w.status === 'Com o Policial'
+                                ? 'bg-sky-950 text-sky-300 border-sky-700 max-w-[280px] truncate'
+                                : w.status === 'Acautelada'
+                                ? 'bg-purple-950 text-purple-300 border-purple-800 max-w-[280px] truncate'
+                                : w.status === 'Em Trânsito'
+                                ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                                : w.status === 'Pendente de Recibo'
+                                ? 'bg-amber-500/30 text-amber-300 border-amber-500/50'
+                                : activePaneCard
+                                ? 'bg-red-500/20 text-red-300 border-red-500/45'
+                                : w.status === 'Manutenção' || w.status === 'Em Manutenção'
+                                ? 'bg-amber-500/25 text-amber-300 border-amber-500/50'
+                                : 'bg-purple-950 text-purple-300 border-purple-800'
+                            }`} title={activePaneCard ? `Pane em aula: ${activePaneCard.defeitoTipo}` : isCustodyActive ? `${w.status} — ${officerDisplay}` : w.status}>
+                              {activePaneCard
+                                ? 'Manutenção (Pane)'
+                                : isCustodyActive
+                                ? `${w.status} — ${officerDisplay}`
+                                : w.status}
+                            </span>
+                          );
+                        })()}
 
                         <div className="flex items-center space-x-1">
                           {(w.shotCount || 0) > 0 && (
@@ -1633,6 +1645,29 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                     </p>
                     <p className="text-[11px] opacity-85">
                       Último cofre registrado antes da saída: <strong className="text-slate-100">{lastVault ? lastVault.code : 'No Cofre de Origem'}</strong>
+                    </p>
+                  </div>
+                );
+              })()}
+
+              {(selectedWeaponDetail.status === 'Manutenção' || selectedWeaponDetail.status === 'Em Manutenção') && (() => {
+                const detailActivePane = storage
+                  .getGestaoCursosPanes()
+                  .find(p => p.armaId === selectedWeaponDetail.id && p.statusPane !== 'MANUTENCAO_CONCLUIDA');
+                if (!detailActivePane) return null;
+                return (
+                  <div className="p-3 rounded-xl text-xs space-y-1 border bg-red-950/35 border-red-500/40 text-red-200">
+                    <div className="font-bold flex items-center space-x-1.5 text-red-300">
+                      <AlertTriangle className="w-4 h-4 text-red-400" />
+                      <span>Arma Retirada por Pane em Aula — Aguardando Manutenção</span>
+                    </div>
+                    <p>
+                      Defeito relatado: <strong className="text-red-100">{detailActivePane.defeitoTipo}</strong>
+                      {detailActivePane.caixaNome ? ` • Caixa: ${detailActivePane.caixaNome}` : ''}
+                    </p>
+                    <p className="text-[11px] opacity-90">
+                      Relatado por: <strong>{detailActivePane.professorRelatoNome}</strong> • Tiros acumulados para computar no retorno:{' '}
+                      <strong className="font-mono text-amber-300">+{detailActivePane.tirosAcumuladosTotal}</strong>
                     </p>
                   </div>
                 );
@@ -1858,20 +1893,39 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                   );
                 })()}
 
-                {/* Maintenance Actions: Send to Maintenance vs Receive from Maintenance */}
-                {canManageMaintenance && (selectedWeaponDetail.status === 'Manutenção' || selectedWeaponDetail.status === 'Em Manutenção') ? (
-                  <button
-                    onClick={() => {
-                      setWeaponToReceive(selectedWeaponDetail);
-                      setShowReceiveMaintenanceModal(true);
-                    }}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-2 rounded-xl border border-emerald-500/40 transition flex items-center space-x-1.5 shadow-lg shadow-emerald-950/40"
-                    title="Confirmar retorno da arma ao cofre e registrar tipo de serviço realizado"
-                  >
-                    <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-                    <span>(RECEBER DA MANUTENÇÃO)</span>
-                  </button>
-                ) : canManageMaintenance && selectedWeaponDetail.status === 'No Cofre' ? (
+                {/* Maintenance Actions: Send to Maintenance vs Receive from Maintenance / Pane */}
+                {canManageMaintenance && (selectedWeaponDetail.status === 'Manutenção' || selectedWeaponDetail.status === 'Em Manutenção') ? (() => {
+                  const detailActivePane = storage
+                    .getGestaoCursosPanes()
+                    .find(p => p.armaId === selectedWeaponDetail.id && p.statusPane !== 'MANUTENCAO_CONCLUIDA');
+                  return (
+                    <button
+                      onClick={() => {
+                        setWeaponToReceive(selectedWeaponDetail);
+                        setShowReceiveMaintenanceModal(true);
+                      }}
+                      className={
+                        detailActivePane
+                          ? 'bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs px-3 py-2 rounded-xl border border-amber-400/40 transition flex items-center space-x-1.5 shadow-lg shadow-amber-950/40'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-2 rounded-xl border border-emerald-500/40 transition flex items-center space-x-1.5 shadow-lg shadow-emerald-950/40'
+                      }
+                      title={
+                        detailActivePane
+                          ? 'Concluir manutenção da arma com pane, computar tiros acumulados e retornar ao cofre'
+                          : 'Confirmar retorno da arma ao cofre e registrar tipo de serviço realizado'
+                      }
+                    >
+                      {detailActivePane ? (
+                        <Wrench className="w-4 h-4 text-amber-100" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                      )}
+                      <span>
+                        {detailActivePane ? 'Concluir Manutenção (Pane)' : 'Receber da Manutenção'}
+                      </span>
+                    </button>
+                  );
+                })() : canManageMaintenance && selectedWeaponDetail.status === 'No Cofre' ? (
                   <button
                     onClick={() => handleOpenMaintenance(selectedWeaponDetail)}
                     className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition flex items-center space-x-1.5"
@@ -2236,8 +2290,18 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
             setShowReceiveMaintenanceModal(false);
             setWeaponToReceive(null);
           }}
-          onSuccess={() => {
-            setSuccessMsg(`Arma ${weaponToReceive.serialNumber} recebida da manutenção e retornada ao cofre de origem com sucesso.`);
+          onSuccess={(result) => {
+            if (result?.paneConcluida) {
+              const shotsNote =
+                result.tirosAdicionados && result.tirosAdicionados > 0
+                  ? ` +${result.tirosAdicionados} tiros acumulados foram somados ao histórico (total: ${result.totalShotsAfter || 0}).`
+                  : '';
+              setSuccessMsg(
+                `Manutenção da arma com pane ${weaponToReceive.serialNumber} concluída!${shotsNote} Arma retornada ao cofre (fora da caixa até inclusão manual).`
+              );
+            } else {
+              setSuccessMsg(`Arma ${weaponToReceive.serialNumber} recebida da manutenção e retornada ao cofre de origem com sucesso.`);
+            }
             setShowReceiveMaintenanceModal(false);
             setWeaponToReceive(null);
             setSelectedWeaponDetail(null);

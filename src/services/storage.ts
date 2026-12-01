@@ -1416,8 +1416,15 @@ class StorageService {
     returnDate: string;
     returnArmorerName: string;
     returnServiceDescription: string;
-  }): Promise<boolean> {
-    const res = await fetch(`/api/maintenances/${maintenanceId}/receive`, {
+    targetVaultSpaceId?: string;
+  }): Promise<{
+    success: boolean;
+    manutencaoId?: string;
+    paneConcluida?: boolean;
+    tirosAdicionados?: number;
+    totalShotsAfter?: number;
+  }> {
+    const res = await fetch(`/api/maintenances/${encodeURIComponent(maintenanceId)}/receive`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1428,7 +1435,7 @@ class StorageService {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Erro ao receber arma da manutenção.');
     await this.refreshFromServer();
-    return true;
+    return data;
   }
 
   // --- EXTERNAL WORKSHOPS ---
