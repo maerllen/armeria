@@ -232,7 +232,7 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
        u.PERFIL_USUARIOS as role,
        u.DEPARTAMENTO_ID_USUARIOS as departmentId,
        u.UNIDADE_ID_USUARIOS as unitId,
-       u.COORDENADOR_CURSO_USUARIOS as isCourseCoordinator,
+       u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
        u.SENHA_USUARIOS as passwordHash,
        un.NOME_UNIDADES as unitName
      FROM USUARIOS u
@@ -1046,9 +1046,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              e.COFRE_ID_ESTOQUE_MUNICOES as cofreId,
              e.UNIDADE_ID_ESTOQUE_MUNICOES as unitId,
              e.QUANTIDADE_ESTOQUE_MUNICOES as quantidade,
-             e.FABRICANTE_ESTOQUE_MUNICOES as fabricante,
-             e.LOTE_MUNICAO_ESTOQUE_MUNICOES as lote,
-             e.TIPO_MUNICAO_ESTOQUE_MUNICOES as tipoMunicao,
+             e.FABRICANTE_MUNICAO as fabricante,
+             e.LOTE_MUNICAO as lote,
+             e.TIPO_MUNICAO as tipoMunicao,
              cal.NOME_CALIBRES as calibreNome,
              cof.CODIGO_COFRES as cofreCodigo,
              un.NOME_UNIDADES as unitName
@@ -1297,7 +1297,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                    OBSERVACAO_LOCALIZACAO_ARMAS = ?,
                    LOCAL_ANTERIOR_COFRE_ID_ARMAS = COALESCE(COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS)
                WHERE ID_ARMAS = ?`,
-              [locNote.slice(0, 490), it.armaId]
+              [locNote.slice(0, 250), it.armaId]
             );
           } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
             const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
@@ -1359,8 +1359,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const [stRows]: any = await connection.query(
           `SELECT ID_ESTOQUE_MUNICOES, QUANTIDADE_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES,
                   COFRE_ID_ESTOQUE_MUNICOES, DEPARTAMENTO_ID_ESTOQUE_MUNICOES, UNIDADE_ID_ESTOQUE_MUNICOES,
-                  FABRICANTE_ESTOQUE_MUNICOES, TIPO_MUNICAO_ESTOQUE_MUNICOES, PESO_MUNICAO_ESTOQUE_MUNICOES,
-                  LOTE_MUNICAO_ESTOQUE_MUNICOES, ANO_FABRICACAO_ESTOQUE_MUNICOES, DESTINACAO_ESTOQUE_MUNICOES
+                  FABRICANTE_MUNICAO, TIPO_MUNICAO, PESO_MUNICAO,
+                  LOTE_MUNICAO, ANO_FABRICACAO_MUNICAO, DESTINACAO_MUNICAO
            FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ? FOR UPDATE`,
           [rm.ESTOQUE_MUNICAO_ID]
         );
@@ -1393,6 +1393,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         const ammoMovId = `ammo-gc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const motivo = `(Gestão de Cursos) ${rem.CURSO_NOME || 'Curso'} • Turma ${turmaLabel} • Aula ${rem.NUMERO_AULA} • Prof. ${profDisplayNames}`;
+        const obsDetalhes = [
+          `Protocolo ${rem.PROTOCOLO} • Dupla assinatura confirmada`,
+          st.FABRICANTE_MUNICAO ? `Fab: ${st.FABRICANTE_MUNICAO}` : '',
+          st.TIPO_MUNICAO ? `Tipo: ${st.TIPO_MUNICAO}` : '',
+          st.LOTE_MUNICAO ? `Lote: ${st.LOTE_MUNICAO}` : ''
+        ]
+          .filter(Boolean)
+          .join(' | ');
         try {
           await connection.query(
             `INSERT INTO MOVIMENTACOES_MUNICOES
@@ -1400,14 +1408,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
                TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
                DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
-               FABRICANTE_MOVIMENTACOES_MUNICOES, TIPO_MUNICAO_MOVIMENTACOES_MUNICOES,
-               PESO_MUNICAO_MOVIMENTACOES_MUNICOES, LOTE_MUNICAO_MOVIMENTACOES_MUNICOES,
-               ANO_FABRICACAO_MOVIMENTACOES_MUNICOES, DESTINACAO_MOVIMENTACOES_MUNICOES,
-               RESPONSAVEL_TIPO_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
+               TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
                RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
                USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
                OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
-             VALUES (?, ?, ?, ?, ?, 'Saída', ?, ?, ?, ?, ?, ?, ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
+             VALUES (?, ?, ?, ?, ?, 'Saída', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
             [
               ammoMovId,
               st.CALIBRE_ID_ESTOQUE_MUNICOES,
@@ -1416,18 +1421,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               st.DEPARTAMENTO_ID_ESTOQUE_MUNICOES || rem.DEPARTAMENTO_ID,
               qtyToDeduct,
               motivo.slice(0, 250),
-              st.FABRICANTE_ESTOQUE_MUNICOES || null,
-              st.TIPO_MUNICAO_ESTOQUE_MUNICOES || null,
-              st.PESO_MUNICAO_ESTOQUE_MUNICOES || null,
-              st.LOTE_MUNICAO_ESTOQUE_MUNICOES || null,
-              st.ANO_FABRICACAO_ESTOQUE_MUNICOES || null,
-              st.DESTINACAO_ESTOQUE_MUNICOES || null,
               professor.id,
               professor.name,
               professor.masp,
               rem.REMETENTE_USER_ID,
               rem.REMETENTE_NOME,
-              `Protocolo ${rem.PROTOCOLO} • Dupla assinatura confirmada`
+              obsDetalhes.slice(0, 490)
             ]
           );
         } catch (_extColErr) {
