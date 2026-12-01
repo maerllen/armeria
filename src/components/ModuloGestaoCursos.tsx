@@ -1,0 +1,2388 @@
+import React, { useMemo, useState } from 'react';
+import {
+  User,
+  Department,
+  Unit,
+  VaultSpace,
+  Caliber,
+  AmmunitionStock,
+  Weapon,
+  AcademyCourse,
+  LessonPlanItem,
+  GestaoCursosCaixa,
+  GestaoCursosRemessa,
+  canAccessGestaoCursos,
+  isMeafUnitObj,
+  DEFAULT_SYSTEM_LOGO
+} from '../types';
+import { storage } from '../services/storage';
+import { formatMasp, formatTimestamp } from '../utils/masks';
+import { showTopAlert } from './TopLayerAlert';
+import { ModalReciboGestaoCursos } from './ModalReciboGestaoCursos';
+import {
+  PrevisaoGastosCursoPanel,
+  evaluateStockTrafficLight,
+  isLiveFireLesson,
+  isWeaponPracticeLesson,
+  computeLessonAmmoNeed
+} from './PrevisaoGastosCursoPanel';
+import {
+  GraduationCap,
+  Award,
+  LayoutGrid,
+  Package,
+  ArrowRightLeft,
+  BarChart3,
+  Plus,
+  Edit3,
+  Trash2,
+  Crosshair,
+  Disc,
+  Users,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  KeyRound,
+  FileCheck2,
+  X,
+  Search,
+  ShieldAlert,
+  Clock,
+  Send,
+  Ban,
+  Info
+} from 'lucide-react';
+
+interface ModuloGestaoCursosProps {
+  currentUser: User;
+  users: User[];
+  departments: Department[];
+  units: Unit[];
+  vaultSpaces: VaultSpace[];
+  calibers: Caliber[];
+  ammoStocks: AmmunitionStock[];
+  weapons: Weapon[];
+  logoUrl?: string;
+  onRefresh: () => Promise<void> | void;
+}
+
+type TopCourseTab = 'FORMACAO' | 'CONTINUADO';
+type FormacaoSubTab = 'TURMAS_GRADE' | 'CAIXAS' | 'MOVIMENTACOES' | 'PREVISAO';
+
+function normStr(v?: string | null): string {
+  return String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isCourseOngoing(course: AcademyCourse): boolean {
+  if (!course.endDate) return true;
+  const end = new Date(`${course.endDate}T23:59:59`);
+  if (Number.isNaN(end.getTime())) return true;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return end >= today;
+}
+
+export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
+  currentUser,
+  users,
+  units,
+  vaultSpaces,
+  calibers,
+  ammoStocks,
+  weapons,
+  logoUrl = DEFAULT_SYSTEM_LOGO,
+  onRefresh
+}) => {
+  const hasAccess = canAccessGestaoCursos(currentUser, units);
+
+  // Dados ao vivo do storage
+  const academyCourses = storage.getAcademyCourses();
+  const lessonPlans = storage.getLessonPlans();
+  const turmasCftp = storage.getTurmasCftp();
+  const alunosTurmaCftp = storage.getAlunosTurmaCftp();
+  const courseClasses = storage.getCourseClasses();
+  const designacoesEquipe = storage.getDesignacoesEquipeCftp();
+  const materiais = storage.getMateriais();
+  const caixas = storage.getGestaoCursosCaixas();
+  const remessas = storage.getGestaoCursosRemessas();
+
+  // Tabs
+  const [topTab, setTopTab] = useState<TopCourseTab>('FORMACAO');
+  const [formacaoSubTab, setFormacaoSubTab] = useState<FormacaoSubTab>('TURMAS_GRADE');
+  const [continuadoSubTab, setContinuadoSubTab] = useState<'CURSOS' | 'CAIXAS' | 'MOVIMENTACOES'>('CURSOS');
+
+  // Seleção de Curso e Turma (Formação)
+  const formacaoCourses = useMemo(
+    () => academyCourses.filter((c) => c.type === 'Formação'),
+    [academyCourses]
+  );
+  const ongoingFormacaoCourses = useMemo(() => {
+    const ongoing = formacaoCourses.filter(isCourseOngoing);
+    return ongoing.length > 0 ? ongoing : formacaoCourses;
+  }, [formacaoCourses]);
+
+  const continuadoCourses = useMemo(
+    () => academyCourses.filter((c) => c.type === 'Ensino Continuado'),
+    [academyCourses]
+  );
+
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const activeFormacaoCourse = useMemo(() => {
+    if (selectedCourseId) {
+      const found = formacaoCourses.find((c) => c.id === selectedCourseId);
+      if (found) return found;
+    }
+    return ongoingFormacaoCourses[0] || null;
+  }, [selectedCourseId, formacaoCourses, ongoingFormacaoCourses]);
+
+  const [selectedTurmaCodigo, setSelectedTurmaCodigo] = useState<string>('');
+
+  // MEAF Unit IDs
+  const meafUnitIds = useMemo(() => {
+    const set = new Set<string>(['unit-acad-meaf']);
+    units.forEach((u) => {
+      if (isMeafUnitObj(u)) set.add(u.id);
+    });
+    if (currentUser.unitId) set.add(currentUser.unitId);
+    return set;
+  }, [units, currentUser.unitId]);
+
+  const vaultCodeById = useMemo(() => {
+    const map = new Map<string, string>();
+    vaultSpaces.forEach((v) => map.set(v.id, v.code));
+    return map;
+  }, [vaultSpaces]);
+
+  const caliberNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    calibers.forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [calibers]);
+
+  // Armas e Materiais da unidade MEAF
+  const meafWeapons = useMemo(
+    () => weapons.filter((w) => meafUnitIds.has(w.unitId || '')),
+    [weapons, meafUnitIds]
+  );
+
+  const meafMaterials = useMemo(
+    () => materiais.filter((m) => meafUnitIds.has(m.unidadeId || '')),
+    [materiais, meafUnitIds]
+  );
+
+  const meafAmmoStocks = useMemo(
+    () => ammoStocks.filter((s) => meafUnitIds.has(s.unitId || '') && Number(s.quantity || 0) > 0),
+    [ammoStocks, meafUnitIds]
+  );
+
+  const meafAmmoTotalsByCaliber = useMemo(() => {
+    const map = new Map<string, number>();
+    meafAmmoStocks.forEach((s) => {
+      const cname = caliberNameById.get(s.caliberId) || s.caliberId;
+      const k = normStr(cname);
+      map.set(k, (map.get(k) || 0) + Number(s.quantity || 0));
+    });
+    return map;
+  }, [meafAmmoStocks, caliberNameById]);
+
+  // Armas já alocadas em alguma caixa
+  const weaponToBoxMap = useMemo(() => {
+    const map = new Map<string, GestaoCursosCaixa>();
+    caixas.forEach((box) => {
+      (box.itens || []).forEach((it) => {
+        if (it.tipoItem === 'ARMA' && it.armaId) {
+          map.set(it.armaId, box);
+        }
+      });
+    });
+    return map;
+  }, [caixas]);
+
+  // Turmas resolvidas do curso de formação selecionado
+  const activeCourseTurmas = useMemo(() => {
+    if (!activeFormacaoCourse) return [];
+    const cId = activeFormacaoCourse.id;
+    const list: Array<{
+      id: string;
+      turmaCodigo: string;
+      qtdAlunos: number;
+      professores: string[];
+      activeBoxesCount: number;
+    }> = [];
+    const seen = new Set<string>();
+
+    const getProfsForTurma = (turmaCod: string): string[] => {
+      const profSet = new Set<string>();
+      designacoesEquipe
+        .filter((d) => d.cursoId === cId && normStr(d.turma) === normStr(turmaCod))
+        .forEach((d) => {
+          [d.equipe01, d.equipe02, d.equipe03, d.equipe04, d.equipe05, d.equipe06].forEach((p) => {
+            if (p && p.trim()) profSet.add(p.trim());
+          });
+        });
+      return Array.from(profSet);
+    };
+
+    const countBoxesForTurma = (turmaCod: string) =>
+      caixas.filter(
+        (b) => b.status === 'Em Aula' && normStr(b.turmaAtual) === normStr(turmaCod)
+      ).length;
+
+    turmasCftp
+      .filter((t) => t.cursoId === cId)
+      .forEach((t) => {
+        const key = normStr(t.turma);
+        if (seen.has(key)) return;
+        seen.add(key);
+        const alunosCount = alunosTurmaCftp.filter(
+          (a) =>
+            (a.turmaCftpId && a.turmaCftpId === t.id) ||
+            (a.cursoId === cId && normStr(a.turma) === key)
+        ).length;
+        list.push({
+          id: t.id,
+          turmaCodigo: t.turma,
+          qtdAlunos: alunosCount,
+          professores: getProfsForTurma(t.turma),
+          activeBoxesCount: countBoxesForTurma(t.turma)
+        });
+      });
+
+    courseClasses
+      .filter((cc) => cc.courseId === cId)
+      .forEach((cc) => {
+        const classLabel = String(cc.name || cc.turmaNumber || cc.code || cc.turmaCalendario || 'Turma').trim();
+        const key = normStr(classLabel);
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push({
+          id: cc.id,
+          turmaCodigo: classLabel,
+          qtdAlunos: Number(cc.studentCount || 0),
+          professores: getProfsForTurma(classLabel),
+          activeBoxesCount: countBoxesForTurma(classLabel)
+        });
+      });
+
+    if (list.length === 0 && Array.isArray(activeFormacaoCourse.moduleSchedule)) {
+      const schedNames: string[] = Array.from(
+        new Set<string>(
+          activeFormacaoCourse.moduleSchedule.map((r) => String(r.turma || '').trim()).filter(Boolean)
+        )
+      );
+      schedNames.forEach((name: string) => {
+        const key = normStr(name);
+        if (seen.has(key)) return;
+        seen.add(key);
+        const alunosCount = alunosTurmaCftp.filter(
+          (a) => a.cursoId === cId && normStr(a.turma) === key
+        ).length;
+        list.push({
+          id: `${cId}-${name}`,
+          turmaCodigo: name,
+          qtdAlunos: alunosCount,
+          professores: getProfsForTurma(name),
+          activeBoxesCount: countBoxesForTurma(name)
+        });
+      });
+    }
+
+    return list.sort((a, b) => a.turmaCodigo.localeCompare(b.turmaCodigo, 'pt-BR', { numeric: true }));
+  }, [activeFormacaoCourse, turmasCftp, alunosTurmaCftp, courseClasses, designacoesEquipe, caixas]);
+
+  const activeTurma = useMemo(() => {
+    if (!selectedTurmaCodigo) return activeCourseTurmas[0] || null;
+    return (
+      activeCourseTurmas.find((t) => t.turmaCodigo === selectedTurmaCodigo) ||
+      activeCourseTurmas[0] ||
+      null
+    );
+  }, [activeCourseTurmas, selectedTurmaCodigo]);
+
+  const activeLessonPlan = useMemo(() => {
+    if (!activeFormacaoCourse?.lessonPlanId) return null;
+    return lessonPlans.find((p) => p.id === activeFormacaoCourse.lessonPlanId) || null;
+  }, [activeFormacaoCourse, lessonPlans]);
+
+  // =========================================================================
+  // MODAL CRIAR / EDITAR CAIXA (ARMAS OU MATERIAIS)
+  // =========================================================================
+  const [boxModalOpen, setBoxModalOpen] = useState(false);
+  const [editingBoxId, setEditingBoxId] = useState<string | null>(null);
+  const [boxNome, setBoxNome] = useState('');
+  const [boxTipo, setBoxTipo] = useState<'ARMAS' | 'MATERIAIS'>('ARMAS');
+  const [boxTipoCurso, setBoxTipoCurso] = useState<'Formação' | 'Ensino Continuado'>('Formação');
+  const [boxDescricao, setBoxDescricao] = useState('');
+  const [boxSelectedWeaponIds, setBoxSelectedWeaponIds] = useState<string[]>([]);
+  const [boxMaterialQtyMap, setBoxMaterialQtyMap] = useState<Record<string, number>>({});
+  const [boxWeaponSearch, setBoxWeaponSearch] = useState('');
+  const [boxWeaponModelFilter, setBoxWeaponModelFilter] = useState('ALL');
+  const [boxQuickPickCount, setBoxQuickPickCount] = useState<number>(15);
+  const [boxSaving, setBoxSaving] = useState(false);
+
+  const openNewBoxModal = (tipo: 'ARMAS' | 'MATERIAIS', cursoTipo: 'Formação' | 'Ensino Continuado') => {
+    setEditingBoxId(null);
+    setBoxNome('');
+    setBoxTipo(tipo);
+    setBoxTipoCurso(cursoTipo);
+    setBoxDescricao('');
+    setBoxSelectedWeaponIds([]);
+    setBoxMaterialQtyMap({});
+    setBoxWeaponSearch('');
+    setBoxWeaponModelFilter('ALL');
+    setBoxQuickPickCount(activeTurma?.qtdAlunos && activeTurma.qtdAlunos > 0 ? activeTurma.qtdAlunos : 15);
+    setBoxModalOpen(true);
+  };
+
+  const openEditBoxModal = (box: GestaoCursosCaixa) => {
+    if (box.status !== 'No Cofre') {
+      showTopAlert(`Não é possível editar a caixa "${box.nome}" com status "${box.status}".`, 'warning');
+      return;
+    }
+    setEditingBoxId(box.id);
+    setBoxNome(box.nome);
+    setBoxTipo(box.tipoCaixa);
+    setBoxTipoCurso(box.tipoCurso === 'Ensino Continuado' ? 'Ensino Continuado' : 'Formação');
+    setBoxDescricao(box.descricao || '');
+    if (box.tipoCaixa === 'ARMAS') {
+      setBoxSelectedWeaponIds((box.itens || []).map((i) => i.armaId || '').filter(Boolean));
+      setBoxMaterialQtyMap({});
+    } else {
+      const mMap: Record<string, number> = {};
+      (box.itens || []).forEach((i) => {
+        if (i.materialId) mMap[i.materialId] = Number(i.quantidade || 1);
+      });
+      setBoxMaterialQtyMap(mMap);
+      setBoxSelectedWeaponIds([]);
+    }
+    setBoxWeaponSearch('');
+    setBoxWeaponModelFilter('ALL');
+    setBoxModalOpen(true);
+  };
+
+  const availableWeaponsForBoxModal = useMemo(() => {
+    return meafWeapons.filter((w) => {
+      if (w.status !== 'No Cofre') return false;
+      const existingBox = weaponToBoxMap.get(w.id);
+      if (existingBox && existingBox.id !== editingBoxId) return false;
+      return true;
+    });
+  }, [meafWeapons, weaponToBoxMap, editingBoxId]);
+
+  const weaponModelOptions = useMemo(() => {
+    const set = new Set<string>();
+    availableWeaponsForBoxModal.forEach((w) => {
+      set.add(`${w.type} - ${w.caliber} - ${w.manufacturer} - ${w.model}`);
+    });
+    return Array.from(set).sort();
+  }, [availableWeaponsForBoxModal]);
+
+  const filteredWeaponsForBoxModal = useMemo(() => {
+    const q = normStr(boxWeaponSearch);
+    return availableWeaponsForBoxModal.filter((w) => {
+      const spec = `${w.type} - ${w.caliber} - ${w.manufacturer} - ${w.model}`;
+      if (boxWeaponModelFilter !== 'ALL' && spec !== boxWeaponModelFilter) return false;
+      if (!q) return true;
+      return normStr(`${spec} ${w.serialNumber}`).includes(q);
+    });
+  }, [availableWeaponsForBoxModal, boxWeaponModelFilter, boxWeaponSearch]);
+
+  const handleQuickSelectWeapons = () => {
+    const n = Math.max(1, Math.trunc(Number(boxQuickPickCount || 1)));
+    const candidates = filteredWeaponsForBoxModal
+      .filter((w) => !boxSelectedWeaponIds.includes(w.id))
+      .slice(0, n)
+      .map((w) => w.id);
+    if (candidates.length === 0) {
+      showTopAlert('Nenhuma arma disponível correspondente ao filtro atual.', 'warning');
+      return;
+    }
+    setBoxSelectedWeaponIds((prev) => Array.from(new Set([...prev, ...candidates])));
+  };
+
+  const handleSaveBox = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!boxNome.trim()) {
+      showTopAlert('Informe o nome da caixa (ex.: Caixa de Revólveres, Caixa de Carregadores).', 'warning');
+      return;
+    }
+    if (boxTipo === 'ARMAS' && boxSelectedWeaponIds.length === 0) {
+      showTopAlert('Selecione ao menos uma arma disponível no Cofre de Armas da MEAF.', 'warning');
+      return;
+    }
+    const matItems = Object.entries(boxMaterialQtyMap)
+      .map(([materialId, quantidade]) => ({ materialId, quantidade: Math.trunc(Number(quantidade || 0)) }))
+      .filter((x) => x.quantidade > 0);
+    if (boxTipo === 'MATERIAIS' && matItems.length === 0) {
+      showTopAlert('Informe a quantidade de ao menos um material do Cofre de Materiais da MEAF.', 'warning');
+      return;
+    }
+
+    setBoxSaving(true);
+    try {
+      const res = await storage.saveGestaoCursosCaixa({
+        id: editingBoxId || undefined,
+        nome: boxNome.trim(),
+        tipoCaixa: boxTipo,
+        tipoCurso: boxTipoCurso,
+        descricao: boxDescricao.trim() || undefined,
+        weaponIds: boxTipo === 'ARMAS' ? boxSelectedWeaponIds : undefined,
+        materialItems: boxTipo === 'MATERIAIS' ? matItems : undefined
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao salvar caixa.', 'error');
+        return;
+      }
+      showTopAlert(`Caixa "${boxNome.trim()}" salva com sucesso!`, 'success');
+      setBoxModalOpen(false);
+      await onRefresh();
+    } finally {
+      setBoxSaving(false);
+    }
+  };
+
+  const handleDeleteBox = async (box: GestaoCursosCaixa) => {
+    if (box.status !== 'No Cofre') {
+      showTopAlert(`A caixa "${box.nome}" não pode ser excluída enquanto estiver "${box.status}".`, 'warning');
+      return;
+    }
+    const res = await storage.deleteGestaoCursosCaixa(box.id);
+    if (!res.success) {
+      showTopAlert(res.error || 'Erro ao excluir caixa.', 'error');
+      return;
+    }
+    showTopAlert(`Caixa "${box.nome}" excluída.`, 'success');
+    await onRefresh();
+  };
+
+  // =========================================================================
+  // NOVA REMESSA (1ª ASSINATURA: REMETENTE MEAF)
+  // =========================================================================
+  const [remessaFormOpen, setRemessaFormOpen] = useState(false);
+  const [remTipoCurso, setRemTipoCurso] = useState<'Formação' | 'Ensino Continuado'>('Formação');
+  const [remCourseId, setRemCourseId] = useState('');
+  const [remTurmaCodigo, setRemTurmaCodigo] = useState('');
+  const [remQtdAlunos, setRemQtdAlunos] = useState<number>(0);
+  const [remNumeroAula, setRemNumeroAula] = useState<number>(1);
+  const [remTituloAula, setRemTituloAula] = useState('');
+  const [remClassificacaoAula, setRemClassificacaoAula] = useState<string>('TIRO');
+  const [remExpectedShots, setRemExpectedShots] = useState<number>(0);
+  const [remExpectedCalibers, setRemExpectedCalibers] = useState<string[]>([]);
+  const [remProfessorUserId, setRemProfessorUserId] = useState('');
+  const [remEquipeNomes, setRemEquipeNomes] = useState('');
+  const [remSelectedCaixaIds, setRemSelectedCaixaIds] = useState<string[]>([]);
+  const [remAmmoSelections, setRemAmmoSelections] = useState<
+    Array<{ estoqueMunicaoId: string; quantidadeEnviada: number }>
+  >([]);
+  const [remObservacoes, setRemObservacoes] = useState('');
+  const [remSenderPassword, setRemSenderPassword] = useState('');
+  const [remSubmitting, setRemSubmitting] = useState(false);
+
+  // Filtro de remessas
+  const [remessaStatusFilter, setRemessaStatusFilter] = useState<string>('ALL');
+
+  // Modal de 2ª Assinatura (Professor)
+  const [signProfessorRemessa, setSignProfessorRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [signProfMasp, setSignProfMasp] = useState('');
+  const [signProfPassword, setSignProfPassword] = useState('');
+  const [signProfSubmitting, setSignProfSubmitting] = useState(false);
+
+  // Modal de Recibo
+  const [receiptRemessa, setReceiptRemessa] = useState<GestaoCursosRemessa | null>(null);
+
+  const openPrepareRemessaFromLesson = (
+    course: AcademyCourse,
+    turmaCodigo: string,
+    qtdAlunos: number,
+    lesson: LessonPlanItem,
+    professores: string[]
+  ) => {
+    const ammoCalc = computeLessonAmmoNeed(lesson, qtdAlunos);
+    const cals: string[] = [];
+    if (Array.isArray(lesson.weapons)) {
+      lesson.weapons.forEach((w) => {
+        if (w.caliberName) cals.push(w.caliberName);
+      });
+    }
+    if (cals.length === 0 && lesson.caliberName) cals.push(lesson.caliberName);
+
+    setRemTipoCurso(course.type === 'Ensino Continuado' ? 'Ensino Continuado' : 'Formação');
+    setRemCourseId(course.id);
+    setRemTurmaCodigo(turmaCodigo);
+    setRemQtdAlunos(qtdAlunos);
+    setRemNumeroAula(lesson.lessonNumber);
+    setRemTituloAula(lesson.title || lesson.name || `Aula ${lesson.lessonNumber}`);
+    setRemClassificacaoAula(
+      isLiveFireLesson(lesson) ? 'TIRO' : isWeaponPracticeLesson(lesson) ? 'MANEJO' : 'TEÓRICA'
+    );
+    setRemExpectedShots(ammoCalc.totalShots);
+    setRemExpectedCalibers(Array.from(new Set(cals)));
+    setRemEquipeNomes(professores.join(', '));
+    setRemProfessorUserId('');
+    setRemSelectedCaixaIds([]);
+    setRemAmmoSelections([]);
+    setRemObservacoes('');
+    setRemSenderPassword('');
+    setRemessaFormOpen(true);
+    if (course.type === 'Formação') {
+      setTopTab('FORMACAO');
+      setFormacaoSubTab('MOVIMENTACOES');
+    } else {
+      setTopTab('CONTINUADO');
+      setContinuadoSubTab('MOVIMENTACOES');
+    }
+  };
+
+  const openBlankRemessa = (tipo: 'Formação' | 'Ensino Continuado', course?: AcademyCourse) => {
+    const chosenCourse =
+      course || (tipo === 'Formação' ? activeFormacaoCourse : continuadoCourses[0]) || null;
+    setRemTipoCurso(tipo);
+    setRemCourseId(chosenCourse?.id || '');
+    setRemTurmaCodigo(tipo === 'Formação' ? activeTurma?.turmaCodigo || '' : 'Turma Única');
+    setRemQtdAlunos(tipo === 'Formação' ? activeTurma?.qtdAlunos || 0 : 0);
+    setRemNumeroAula(1);
+    setRemTituloAula('');
+    setRemClassificacaoAula('TIRO');
+    setRemExpectedShots(0);
+    setRemExpectedCalibers([]);
+    setRemEquipeNomes(tipo === 'Formação' ? (activeTurma?.professores || []).join(', ') : '');
+    setRemProfessorUserId('');
+    setRemSelectedCaixaIds([]);
+    setRemAmmoSelections([]);
+    setRemObservacoes('');
+    setRemSenderPassword('');
+    setRemessaFormOpen(true);
+  };
+
+  // Caixas disponíveis no cofre para envio
+  const availableCaixasNoCofre = useMemo(
+    () => caixas.filter((c) => c.status === 'No Cofre'),
+    [caixas]
+  );
+
+  // Validação em tempo real da compatibilidade de armas/munições na remessa
+  const remessaCompatibility = useMemo(() => {
+    const selectedBoxes = availableCaixasNoCofre.filter((c) => remSelectedCaixaIds.includes(c.id));
+    let totalWeaponsSelected = 0;
+    let totalMaterialsSelected = 0;
+    selectedBoxes.forEach((b) => {
+      if (b.tipoCaixa === 'ARMAS') {
+        totalWeaponsSelected += (b.itens || []).length;
+      } else {
+        totalMaterialsSelected += (b.itens || []).reduce((acc, i) => acc + Number(i.quantidade || 0), 0);
+      }
+    });
+
+    const totalAmmoSelected = remAmmoSelections.reduce(
+      (acc, m) => acc + Math.max(0, Number(m.quantidadeEnviada || 0)),
+      0
+    );
+
+    const needsWeapons = remClassificacaoAula === 'TIRO' || remClassificacaoAula === 'MANEJO';
+    const requiredWeapons = needsWeapons ? Math.max(0, Number(remQtdAlunos || 0)) : 0;
+    const weaponCourseLabel =
+      academyCourses.find((c) => c.id === remCourseId)?.name || 'Curso de Formação';
+
+    const weaponTraffic = evaluateStockTrafficLight(
+      totalWeaponsSelected,
+      requiredWeapons,
+      weaponCourseLabel
+    );
+
+    // Avaliar munição selecionada contra a demanda da aula
+    const ammoNeeded = remClassificacaoAula === 'TIRO' ? Math.max(0, Number(remExpectedShots || 0)) : 0;
+    const ammoMatchIncompatible = ammoNeeded > 0 && totalAmmoSelected < ammoNeeded;
+
+    // Avaliar cada lote selecionado contra o saldo do cofre
+    const ammoLotStatuses = remAmmoSelections.map((sel) => {
+      const stock = meafAmmoStocks.find((s) => s.id === sel.estoqueMunicaoId);
+      const avail = Number(stock?.quantity || 0);
+      const calName = stock ? caliberNameById.get(stock.caliberId) || stock.caliberId : 'Calibre';
+      return {
+        estoqueMunicaoId: sel.estoqueMunicaoId,
+        caliberName: calName,
+        available: avail,
+        requested: sel.quantidadeEnviada,
+        traffic: evaluateStockTrafficLight(avail, sel.quantidadeEnviada, weaponCourseLabel)
+      };
+    });
+
+    return {
+      totalWeaponsSelected,
+      totalMaterialsSelected,
+      totalAmmoSelected,
+      requiredWeapons,
+      weaponTraffic,
+      weaponIncompatible: requiredWeapons > 0 && totalWeaponsSelected < requiredWeapons,
+      ammoNeeded,
+      ammoMatchIncompatible,
+      ammoLotStatuses
+    };
+  }, [
+    availableCaixasNoCofre,
+    remSelectedCaixaIds,
+    remAmmoSelections,
+    remClassificacaoAula,
+    remQtdAlunos,
+    remExpectedShots,
+    academyCourses,
+    remCourseId,
+    meafAmmoStocks,
+    caliberNameById
+  ]);
+
+  const handleAddAmmoRow = () => {
+    const firstAvail = meafAmmoStocks.find(
+      (s) => !remAmmoSelections.some((sel) => sel.estoqueMunicaoId === s.id)
+    );
+    if (!firstAvail) {
+      showTopAlert('Não há outros lotes de munição disponíveis no Cofre Munições da MEAF.', 'warning');
+      return;
+    }
+    const suggestedQty =
+      remExpectedShots > 0 ? Math.min(remExpectedShots, Number(firstAvail.quantity || 0)) : 50;
+    setRemAmmoSelections((prev) => [
+      ...prev,
+      { estoqueMunicaoId: firstAvail.id, quantidadeEnviada: Math.max(1, suggestedQty) }
+    ]);
+  };
+
+  const handleCreateRemessa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!remTurmaCodigo.trim()) {
+      showTopAlert('Informe a turma da movimentação.', 'warning');
+      return;
+    }
+    if (!remProfessorUserId) {
+      showTopAlert('Selecione o professor recebedor responsável.', 'warning');
+      return;
+    }
+    if (remSelectedCaixaIds.length === 0 && remAmmoSelections.length === 0) {
+      showTopAlert('Selecione ao menos uma caixa (armas/materiais) ou um lote de munição.', 'warning');
+      return;
+    }
+    if (!remSenderPassword.trim()) {
+      showTopAlert('Digite sua senha para assinar eletronicamente a remessa como remetente.', 'warning');
+      return;
+    }
+
+    const chosenCourse = academyCourses.find((c) => c.id === remCourseId);
+    const chosenPlan = chosenCourse?.lessonPlanId
+      ? lessonPlans.find((p) => p.id === chosenCourse.lessonPlanId)
+      : null;
+
+    setRemSubmitting(true);
+    try {
+      const res = await storage.createGestaoCursosRemessa({
+        tipoCurso: remTipoCurso,
+        cursoId: chosenCourse?.id,
+        cursoNome: chosenCourse?.name || remTipoCurso,
+        turmaCodigo: remTurmaCodigo.trim(),
+        quantidadeAlunos: Math.max(0, Math.trunc(Number(remQtdAlunos || 0))),
+        planoAulaId: chosenPlan?.id,
+        planoAulaNome: chosenPlan?.name,
+        numeroAula: Math.max(1, Math.trunc(Number(remNumeroAula || 1))),
+        tituloAula: remTituloAula.trim() || undefined,
+        classificacaoAula: remClassificacaoAula,
+        professorUserId: remProfessorUserId,
+        professoresEquipeNomes: remEquipeNomes.trim() || undefined,
+        caixaIds: remSelectedCaixaIds,
+        municoes: remAmmoSelections
+          .filter((m) => m.estoqueMunicaoId && Number(m.quantidadeEnviada) > 0)
+          .map((m) => ({
+            estoqueMunicaoId: m.estoqueMunicaoId,
+            quantidadeEnviada: Math.trunc(Number(m.quantidadeEnviada)),
+            quantidadePrevista: remExpectedShots > 0 ? remExpectedShots : Math.trunc(Number(m.quantidadeEnviada))
+          })),
+        observacoes: remObservacoes.trim() || undefined,
+        remetentePassword: remSenderPassword
+      });
+
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao emitir remessa.', 'error');
+        return;
+      }
+
+      showTopAlert(
+        `Remessa ${res.protocolo} criada e assinada pelo remetente! Agora aguarda assinatura do professor recebedor para efetivar a movimentação.`,
+        'success'
+      );
+      setRemessaFormOpen(false);
+      setRemSenderPassword('');
+      await onRefresh();
+    } finally {
+      setRemSubmitting(false);
+    }
+  };
+
+  const handleOpenSignProfessor = (rem: GestaoCursosRemessa) => {
+    setSignProfessorRemessa(rem);
+    setSignProfMasp(rem.professorMasp || '');
+    setSignProfPassword('');
+  };
+
+  const handleConfirmProfessorSignature = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signProfessorRemessa) return;
+    if (!signProfPassword.trim()) {
+      showTopAlert('Informe a senha do professor recebedor para confirmar a movimentação.', 'warning');
+      return;
+    }
+
+    setSignProfSubmitting(true);
+    try {
+      const res = await storage.assinarProfessorGestaoCursosRemessa(signProfessorRemessa.id, {
+        professorMasp: signProfMasp,
+        professorPassword: signProfPassword
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Falha na assinatura do professor.', 'error');
+        return;
+      }
+      showTopAlert(
+        `Recebimento assinado! Munições debitadas do Cofre Munições e armas/materiais colocados em status "Em Aula".`,
+        'success'
+      );
+      setSignProfessorRemessa(null);
+      setSignProfPassword('');
+      await onRefresh();
+    } finally {
+      setSignProfSubmitting(false);
+    }
+  };
+
+  const handleCancelRemessa = async (rem: GestaoCursosRemessa) => {
+    const res = await storage.cancelarGestaoCursosRemessa(rem.id);
+    if (!res.success) {
+      showTopAlert(res.error || 'Não foi possível cancelar a remessa.', 'error');
+      return;
+    }
+    showTopAlert(`Remessa ${rem.protocolo} cancelada e caixas liberadas.`, 'info');
+    await onRefresh();
+  };
+
+  // Filtrar caixas e remessas pela aba atual (Formação / Continuado)
+  const currentCourseType: 'Formação' | 'Ensino Continuado' =
+    topTab === 'FORMACAO' ? 'Formação' : 'Ensino Continuado';
+
+  const visibleRemessas = useMemo(() => {
+    return remessas.filter((r) => {
+      if (r.tipoCurso !== currentCourseType) return false;
+      if (remessaStatusFilter !== 'ALL' && r.status !== remessaStatusFilter) return false;
+      return true;
+    });
+  }, [remessas, currentCourseType, remessaStatusFilter]);
+
+  const sortedUsersForProfessor = useMemo(() => {
+    return [...users].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+  }, [users]);
+
+  if (!hasAccess) {
+    return (
+      <div className="bg-slate-900 border border-red-500/40 rounded-2xl p-8 text-center space-y-3">
+        <ShieldAlert className="w-10 h-10 text-red-400 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-100">Acesso Restrito — Gestão de Cursos MEAF</h2>
+        <p className="text-xs text-slate-400 max-w-lg mx-auto">
+          Este módulo é visível e acessível apenas para usuários com <strong>Coordenação de Cursos = Sim</strong> vinculados à unidade <strong>MEAF</strong>.
+        </p>
+      </div>
+    );
+  }
+
+  // Sub-componente reutilizável para gerenciamento de caixas
+  const renderCaixasManager = () => {
+    const boxesToShow = caixas; // Caixas da unidade MEAF podem ser usadas tanto em Formação quanto Continuado
+    return (
+      <div className="space-y-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Package className="w-4 h-4 text-amber-400" />
+              <span>Gerir Materiais de Aula (Caixas de Armas e Caixas de Materiais — MEAF)</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Agrupe armas do <strong>Cofre de Armas da MEAF</strong> e carregadores/munições de manejo do <strong>Cofre de Materiais</strong> em caixas nomeadas.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openNewBoxModal('ARMAS', currentCourseType)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nova Caixa de Armas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openNewBoxModal('MATERIAIS', currentCourseType)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nova Caixa de Materiais</span>
+            </button>
+          </div>
+        </div>
+
+        {boxesToShow.length === 0 ? (
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
+            <Package className="w-9 h-9 text-slate-600 mx-auto" />
+            <p className="text-sm font-semibold text-slate-300">Nenhuma caixa cadastrada na unidade MEAF</p>
+            <p className="text-xs text-slate-500">
+              Crie caixas como &ldquo;Caixa de Revólveres&rdquo; ou &ldquo;Caixa de Carregadores&rdquo; para montar remessas de aula.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {boxesToShow.map((box) => {
+              const isArmas = box.tipoCaixa === 'ARMAS';
+              const totalCount = isArmas
+                ? (box.itens || []).length
+                : (box.itens || []).reduce((acc, i) => acc + Number(i.quantidade || 0), 0);
+
+              // Agrupar resumo de itens
+              const summaryMap = new Map<string, number>();
+              (box.itens || []).forEach((it) => {
+                const label =
+                  it.tipoItem === 'ARMA'
+                    ? `${it.weaponType || 'Arma'} ${it.weaponCaliber || ''} ${it.weaponManufacturer || ''} ${it.weaponModel || ''}`.trim()
+                    : it.materialNome || it.descricaoSnapshot || 'Material';
+                summaryMap.set(label, (summaryMap.get(label) || 0) + Number(it.quantidade || 1));
+              });
+
+              // Compatibilidade com turma selecionada (quando em Formação)
+              const turmaStudents = topTab === 'FORMACAO' && activeTurma ? activeTurma.qtdAlunos : 0;
+              const isBoxShortForTurma = isArmas && turmaStudents > 0 && totalCount < turmaStudents;
+
+              return (
+                <div
+                  key={box.id}
+                  className={`bg-slate-900 border rounded-2xl p-4 flex flex-col justify-between gap-3 transition ${
+                    box.status === 'Em Aula'
+                      ? 'border-sky-500/50'
+                      : box.status === 'Aguardando Assinatura'
+                      ? 'border-amber-500/45'
+                      : 'border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {isArmas ? (
+                            <Crosshair className="w-4 h-4 text-amber-400 shrink-0" />
+                          ) : (
+                            <Package className="w-4 h-4 text-cyan-400 shrink-0" />
+                          )}
+                          <h4 className="text-sm font-bold text-slate-100 truncate">{box.nome}</h4>
+                        </div>
+                        <span className="text-[10px] font-mono uppercase text-slate-400">
+                          {isArmas ? 'Cofre de Armas MEAF' : 'Cofre de Materiais MEAF'} •{' '}
+                          <strong className="text-slate-200 tabular-nums">{totalCount}</strong>{' '}
+                          {isArmas ? 'arma(s)' : 'un.'}
+                        </span>
+                      </div>
+
+                      {/* Status Badge + Hover Tooltip when Em Aula */}
+                      {box.status === 'Em Aula' ? (
+                        <div className="relative group shrink-0">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[11px] font-bold cursor-help">
+                            <Info className="w-3 h-3" />
+                            <span>Em Aula</span>
+                          </span>
+                          <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-30 w-64 rounded-xl bg-slate-950 border border-sky-500/50 p-3 shadow-2xl text-left">
+                            <p className="text-[10px] font-mono uppercase text-sky-400 font-bold mb-1">
+                              Em Aula — Posse Atual
+                            </p>
+                            <p className="text-xs text-slate-200">
+                              <span className="text-slate-400">Turma:</span>{' '}
+                              <strong className="text-amber-300">{box.turmaAtual || '—'}</strong>
+                            </p>
+                            <p className="text-xs text-slate-200 mt-1">
+                              <span className="text-slate-400">Professores:</span>{' '}
+                              <strong className="text-slate-100">{box.professoresAtuais || '—'}</strong>
+                            </p>
+                          </div>
+                        </div>
+                      ) : box.status === 'Aguardando Assinatura' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold shrink-0">
+                          <Clock className="w-3 h-3" />
+                          <span>Aguard. Assinatura</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold shrink-0">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>No Cofre</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {box.descricao && (
+                      <p className="text-[11px] text-slate-400">{box.descricao}</p>
+                    )}
+
+                    {/* Itens agrupados */}
+                    <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl p-2.5 space-y-1">
+                      {Array.from(summaryMap.entries()).map(([label, qty]) => (
+                        <div key={label} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-300 truncate">{label}</span>
+                          <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                            {qty}x
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {isBoxShortForTurma && (
+                      <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Turma {activeTurma?.turmaCodigo} tem {turmaStudents} alunos (combine com outra caixa se necessário).
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                    <span className="text-[10px] text-slate-500 font-mono truncate">
+                      {box.status === 'Em Aula'
+                        ? `Turma ${box.turmaAtual || '—'}`
+                        : `Criada por ${box.criadoPorNome || 'MEAF'}`}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={box.status !== 'No Cofre'}
+                        onClick={() => openEditBoxModal(box)}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 transition"
+                        title="Editar caixa"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={box.status !== 'No Cofre'}
+                        onClick={() => handleDeleteBox(box)}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-500/20 disabled:opacity-40 text-red-400 transition"
+                        title="Excluir caixa"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Sub-componente reutilizável para Movimentações & Dupla Assinatura
+  const renderMovimentacoesManager = () => {
+    const coursesForType = currentCourseType === 'Formação' ? formacaoCourses : continuadoCourses;
+    return (
+      <div className="space-y-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-amber-400" />
+              <span>Movimentações de Aula — Dupla Assinatura (Remetente MEAF + Professor)</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              A movimentação só é efetivada após assinatura eletrônica dos dois envolvidos. Ao assinar o professor, as munições são debitadas do Cofre Munições e armas/materiais entram em status &ldquo;Em Aula&rdquo;.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={remessaStatusFilter}
+              onChange={(e) => setRemessaStatusFilter(e.target.value)}
+              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:border-amber-500 outline-none"
+            >
+              <option value="ALL">Todos os Status</option>
+              <option value="AGUARDANDO_ASSINATURA_PROFESSOR">Aguardando Assinatura</option>
+              <option value="EM_AULA">Em Aula</option>
+              <option value="CANCELADA">Canceladas</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => openBlankRemessa(currentCourseType)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition"
+            >
+              <Send className="w-4 h-4" />
+              <span>Nova Remessa de Aula</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Formulário inline de Nova Remessa */}
+        {remessaFormOpen && (
+          <form
+            onSubmit={handleCreateRemessa}
+            className="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-5"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-amber-400">
+                  Emitir Remessa de Materiais de Aula — {remTipoCurso}
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Etapa 1: Preencha os dados, selecione caixas e munições do cofre MEAF e assine como remetente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRemessaFormOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Contexto do Curso / Turma / Aula */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Curso</label>
+                <select
+                  value={remCourseId}
+                  onChange={(e) => setRemCourseId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                >
+                  <option value="">Selecione o curso...</option>
+                  {coursesForType.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Turma *</label>
+                <input
+                  type="text"
+                  required
+                  value={remTurmaCodigo}
+                  onChange={(e) => setRemTurmaCodigo(e.target.value)}
+                  placeholder="Ex.: T01, A1..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Qtd. Alunos (1 arma/aluno)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={remQtdAlunos}
+                  onChange={(e) => setRemQtdAlunos(Math.max(0, Number(e.target.value || 0)))}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 font-mono focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Nº Aula</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={remNumeroAula}
+                    onChange={(e) => setRemNumeroAula(Math.max(1, Number(e.target.value || 1)))}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 font-mono focus:border-amber-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Tipo Aula</label>
+                  <select
+                    value={remClassificacaoAula}
+                    onChange={(e) => setRemClassificacaoAula(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                  >
+                    <option value="TIRO">TIRO</option>
+                    <option value="MANEJO">MANEJO</option>
+                    <option value="TEÓRICA">TEÓRICA</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Título da Aula</label>
+                <input
+                  type="text"
+                  value={remTituloAula}
+                  onChange={(e) => setRemTituloAula(e.target.value)}
+                  placeholder="Ex.: Fundamentos de Tiro com Pistola"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Professor Recebedor (Assinará Etapa 2) *
+                </label>
+                <select
+                  required
+                  value={remProfessorUserId}
+                  onChange={(e) => {
+                    setRemProfessorUserId(e.target.value);
+                    const found = users.find((u) => u.id === e.target.value);
+                    if (found && !remEquipeNomes.trim()) {
+                      setRemEquipeNomes(found.name);
+                    }
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                >
+                  <option value="">Selecione o professor...</option>
+                  {sortedUsersForProfessor.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} (MASP {formatMasp(u.masp)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Nomes dos Professores (Exibido no Hover &ldquo;Em Aula&rdquo;)
+                </label>
+                <input
+                  type="text"
+                  value={remEquipeNomes}
+                  onChange={(e) => setRemEquipeNomes(e.target.value)}
+                  placeholder="Ex.: Prof. João, Prof. Maria"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Seleção de Caixas Disponíveis no Cofre */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-200">
+                  1. Selecionar Caixas Disponíveis no Cofre ({availableCaixasNoCofre.length})
+                </label>
+                <div className="text-xs font-mono">
+                  Armas selecionadas:{' '}
+                  <strong className={remessaCompatibility.weaponIncompatible ? 'text-red-400' : 'text-emerald-400'}>
+                    {remessaCompatibility.totalWeaponsSelected}
+                  </strong>
+                  {remessaCompatibility.requiredWeapons > 0 && (
+                    <span className="text-slate-400"> / {remessaCompatibility.requiredWeapons} alunos</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Alerta Vermelho persistente se incompatível com quantidade de alunos */}
+              {remessaCompatibility.weaponIncompatible && (
+                <div className="rounded-xl bg-red-500/15 border border-red-500/50 px-3.5 py-2.5 text-xs text-red-200 flex items-center gap-2 font-semibold">
+                  <XCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>
+                    Quantidade de armas incompatível: a aula exige {remessaCompatibility.requiredWeapons} arma(s) (1 por aluno) e as caixas selecionadas somam {remessaCompatibility.totalWeaponsSelected}. Selecione caixas adicionais até atender a turma.
+                  </span>
+                </div>
+              )}
+
+              {availableCaixasNoCofre.length === 0 ? (
+                <p className="text-xs text-slate-500 italic bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  Nenhuma caixa disponível &ldquo;No Cofre&rdquo;. Crie caixas na aba &ldquo;Gerir Materiais de Aula&rdquo;.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                  {availableCaixasNoCofre.map((box) => {
+                    const checked = remSelectedCaixaIds.includes(box.id);
+                    const count =
+                      box.tipoCaixa === 'ARMAS'
+                        ? (box.itens || []).length
+                        : (box.itens || []).reduce((acc, i) => acc + Number(i.quantidade || 0), 0);
+                    return (
+                      <label
+                        key={box.id}
+                        className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
+                          checked
+                            ? 'bg-amber-500/10 border-amber-500/60'
+                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setRemSelectedCaixaIds((prev) =>
+                              e.target.checked ? [...prev, box.id] : prev.filter((id) => id !== box.id)
+                            );
+                          }}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-slate-100 truncate">{box.nome}</p>
+                          <p className="text-[10px] font-mono text-slate-400">
+                            {box.tipoCaixa === 'ARMAS' ? 'Armas' : 'Materiais'} • {count}{' '}
+                            {box.tipoCaixa === 'ARMAS' ? 'arma(s)' : 'un.'}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Seleção de Munições do Cofre Munições */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-200">
+                    2. Retirar Munições do Cofre Munições (MEAF)
+                  </label>
+                  {remExpectedShots > 0 && (
+                    <span className="ml-2 text-[11px] font-mono text-amber-300">
+                      Previsto no Mapa: {remExpectedShots} tiros
+                      {remExpectedCalibers.length > 0 ? ` (${remExpectedCalibers.join(', ')})` : ''}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddAmmoRow}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar Origem (Cofre Munições)</span>
+                </button>
+              </div>
+
+              {remessaCompatibility.ammoMatchIncompatible && (
+                <div className="rounded-xl bg-red-500/15 border border-red-500/50 px-3.5 py-2.5 text-xs text-red-200 flex items-center gap-2 font-semibold">
+                  <XCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>
+                    Munições incompatíveis com o Mapa de Aula: necessário {remessaCompatibility.ammoNeeded} munição(ões) e selecionado {remessaCompatibility.totalAmmoSelected}.
+                  </span>
+                </div>
+              )}
+
+              {remAmmoSelections.length > 0 && (
+                <div className="space-y-2">
+                  {remAmmoSelections.map((sel, idx) => {
+                    const st = meafAmmoStocks.find((s) => s.id === sel.estoqueMunicaoId);
+                    const avail = Number(st?.quantity || 0);
+                    const lotTraffic = evaluateStockTrafficLight(
+                      avail,
+                      sel.quantidadeEnviada,
+                      academyCourses.find((c) => c.id === remCourseId)?.name || 'Curso'
+                    );
+                    return (
+                      <div
+                        key={`${sel.estoqueMunicaoId}-${idx}`}
+                        className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-8">
+                            <select
+                              value={sel.estoqueMunicaoId}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRemAmmoSelections((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, estoqueMunicaoId: val } : row))
+                                );
+                              }}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100 outline-none"
+                            >
+                              {meafAmmoStocks.map((s) => {
+                                const cal = caliberNameById.get(s.caliberId) || s.caliberId;
+                                const vCode = vaultCodeById.get(s.vaultSpaceId) || 'Cofre';
+                                return (
+                                  <option key={s.id} value={s.id}>
+                                    {cal} • Cofre {vCode} • Saldo: {s.quantity} un.
+                                    {s.loteMunicao ? ` • Lote ${s.loteMunicao}` : ''}
+                                    {s.fabricante ? ` (${s.fabricante})` : ''}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="number"
+                              min={1}
+                              value={sel.quantidadeEnviada}
+                              onChange={(e) => {
+                                const qty = Math.max(0, Math.trunc(Number(e.target.value || 0)));
+                                setRemAmmoSelections((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, quantidadeEnviada: qty } : row))
+                                );
+                              }}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100 font-mono outline-none"
+                              placeholder="Qtd."
+                            />
+                          </div>
+                          <div className="sm:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRemAmmoSelections((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-2 rounded-lg text-red-400 hover:bg-red-500/15"
+                              title="Remover lote"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div
+                          className={`text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 ${
+                            lotTraffic.level === 'VERMELHO'
+                              ? 'bg-red-500/15 border-red-500/40 text-red-200'
+                              : lotTraffic.level === 'AMARELO'
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                              : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          }`}
+                        >
+                          {lotTraffic.level === 'VERMELHO' && <XCircle className="w-3.5 h-3.5 shrink-0" />}
+                          {lotTraffic.level === 'AMARELO' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+                          {lotTraffic.level === 'VERDE' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                          <span>
+                            {lotTraffic.message} (Saldo após retirada: {lotTraffic.remainingQty} un. / {lotTraffic.remainingPct}%)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Observações + Assinatura do Remetente */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">Observações</label>
+                <input
+                  type="text"
+                  value={remObservacoes}
+                  onChange={(e) => setRemObservacoes(e.target.value)}
+                  placeholder="Observações opcionais da remessa..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-amber-400 mb-1 font-bold">
+                  1ª Assinatura Eletrônica — Senha de {currentUser.name} *
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={remSenderPassword}
+                  onChange={(e) => setRemSenderPassword(e.target.value)}
+                  placeholder="Digite sua senha para assinar a remessa"
+                  className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-400 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRemessaFormOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={remSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{remSubmitting ? 'Assinando...' : 'Assinar e Emitir Remessa'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Listagem das Remessas */}
+        {visibleRemessas.length === 0 ? (
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
+            Nenhuma remessa registrada para {currentCourseType} com este filtro.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {visibleRemessas.map((rem) => {
+              const isPending = rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR';
+              const isEmAula = rem.status === 'EM_AULA' || rem.status === 'AULA_INICIADA';
+              const totalArmas = (rem.caixas || []).reduce(
+                (acc, c) =>
+                  acc +
+                  (c.itensSnapshot || [])
+                    .filter((i) => i.tipoItem === 'ARMA')
+                    .reduce((s, i) => s + Number(i.quantidade || 1), 0),
+                0
+              );
+              const totalMateriais = (rem.caixas || []).reduce(
+                (acc, c) =>
+                  acc +
+                  (c.itensSnapshot || [])
+                    .filter((i) => i.tipoItem === 'MATERIAL')
+                    .reduce((s, i) => s + Number(i.quantidade || 1), 0),
+                0
+              );
+              const totalMun = (rem.municoes || []).reduce(
+                (acc, m) => acc + Number(m.quantidadeEnviada || 0),
+                0
+              );
+
+              return (
+                <div
+                  key={rem.id}
+                  className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
+                    isPending
+                      ? 'border-amber-500/45'
+                      : isEmAula
+                      ? 'border-sky-500/45'
+                      : 'border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-black text-amber-400">
+                          {rem.protocolo}
+                        </span>
+                        {isPending && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
+                            <Clock className="w-3 h-3" /> Aguardando Assinatura do Professor
+                          </span>
+                        )}
+                        {isEmAula && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
+                            <CheckCircle2 className="w-3 h-3" /> Em Aula (Dupla Assinatura Confirmada)
+                          </span>
+                        )}
+                        {rem.status === 'CANCELADA' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[10px] font-bold">
+                            <Ban className="w-3 h-3" /> Cancelada
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-bold text-slate-100">
+                        {rem.cursoNome || rem.tipoCurso} • Turma {rem.turmaCodigo} ({rem.quantidadeAlunos} alunos) • Aula{' '}
+                        {rem.numeroAula}
+                        {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong> • Professor:{' '}
+                        <strong className="text-slate-200">{rem.professorNome}</strong>
+                        {rem.professoresEquipeNomes && rem.professoresEquipeNomes !== rem.professorNome
+                          ? ` (Equipe: ${rem.professoresEquipeNomes})`
+                          : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isPending && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSignProfessor(rem)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Assinar Recebimento (Professor)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCancelRemessa(rem)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-red-500/20 text-red-300 text-xs font-semibold transition"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Cancelar</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReceiptRemessa(rem)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-semibold text-xs whitespace-nowrap transition"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        <span>Gerar Recibo</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Resumo quantitativo */}
+                  <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/80 text-xs text-slate-300">
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                      <Crosshair className="w-3.5 h-3.5 text-amber-400" />
+                      {totalArmas} arma(s) em {(rem.caixas || []).filter((c) => c.tipoCaixa === 'ARMAS').length} caixa(s)
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                      <Package className="w-3.5 h-3.5 text-cyan-400" />
+                      {totalMateriais} material(is)
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                      <Disc className="w-3.5 h-3.5 text-emerald-400" />
+                      {totalMun} munição(ões)
+                    </span>
+                    <span className="ml-auto text-[11px] font-mono text-slate-500">
+                      Criada em {formatTimestamp(rem.createdAt)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Module Header */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-widest text-amber-400 font-bold bg-amber-500/10 border border-amber-500/30 px-2.5 py-0.5 rounded-md">
+              ACADEPOL • UNIDADE MEAF
+            </span>
+            <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Coordenação de Cursos
+            </span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
+            Gestão de Cursos
+          </h1>
+          <p className="text-xs text-slate-400">
+            Grade de turmas, montagem de caixas de aula, movimentação com dupla assinatura e previsão de gastos de munições e armamento.
+          </p>
+        </div>
+
+        {/* Top-Level Two Tabs: Curso de Formação | Curso Continuado */}
+        <div className="flex items-center gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800 self-start lg:self-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setTopTab('FORMACAO')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition ${
+              topTab === 'FORMACAO'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-amber-400 hover:bg-slate-900'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Curso de Formação</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTopTab('CONTINUADO')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition ${
+              topTab === 'CONTINUADO'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-amber-400 hover:bg-slate-900'
+            }`}
+          >
+            <Award className="w-4 h-4" />
+            <span>Curso Continuado</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* ABA 1: CURSO DE FORMAÇÃO                                          */}
+      {/* ================================================================= */}
+      {topTab === 'FORMACAO' && (
+        <div className="space-y-5">
+          {/* Sub-tabs */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {[
+              { id: 'TURMAS_GRADE' as const, label: 'Turmas & Aulas (Grade)', icon: LayoutGrid },
+              { id: 'CAIXAS' as const, label: 'Gerir Materiais de Aula', icon: Package },
+              {
+                id: 'MOVIMENTACOES' as const,
+                label: 'Movimentações & Assinaturas',
+                icon: ArrowRightLeft,
+                badge: remessas.filter(
+                  (r) => r.tipoCurso === 'Formação' && r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                ).length
+              },
+              { id: 'PREVISAO' as const, label: 'Previsão de Gastos', icon: BarChart3 }
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = formacaoSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFormacaoSubTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition ${
+                    active
+                      ? 'bg-slate-800 border-amber-500/60 text-amber-300'
+                      : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{tab.label}</span>
+                  {tab.badge ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-black font-mono tabular-nums">
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* SUB-ABA 1.1: TURMAS EM GRADE + AULAS E MATERIAIS */}
+          {formacaoSubTab === 'TURMAS_GRADE' && (
+            <div className="space-y-5">
+              {/* Seletor de Curso em Andamento */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                    Curso de Formação em Andamento
+                  </span>
+                  <h2 className="text-base font-bold text-slate-100">
+                    {activeFormacaoCourse
+                      ? `${activeFormacaoCourse.name} (${activeFormacaoCourse.code})`
+                      : 'Nenhum Curso de Formação cadastrado'}
+                  </h2>
+                  {activeFormacaoCourse && (
+                    <p className="text-xs text-slate-400">
+                      Mapa de Aula:{' '}
+                      <strong className="text-slate-200">
+                        {activeLessonPlan?.name || activeFormacaoCourse.lessonPlanName || 'Não vinculado'}
+                      </strong>
+                      {activeFormacaoCourse.startDate ? ` • Início: ${activeFormacaoCourse.startDate}` : ''}
+                      {activeFormacaoCourse.endDate ? ` • Término: ${activeFormacaoCourse.endDate}` : ''}
+                    </p>
+                  )}
+                </div>
+
+                {formacaoCourses.length > 1 && (
+                  <select
+                    value={activeFormacaoCourse?.id || ''}
+                    onChange={(e) => {
+                      setSelectedCourseId(e.target.value);
+                      setSelectedTurmaCodigo('');
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                  >
+                    {formacaoCourses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.code}) {isCourseOngoing(c) ? '• Em andamento' : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {/* Grade de Turmas */}
+              {activeCourseTurmas.length === 0 ? (
+                <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
+                  Nenhuma turma cadastrada para este Curso de Formação. Cadastre as turmas e alunos no módulo &ldquo;Curso de Formação&rdquo;.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-mono uppercase tracking-wider text-slate-400 font-bold">
+                      Turmas do Curso ({activeCourseTurmas.length}) — Selecione uma turma para ver aulas e materiais
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
+                    {activeCourseTurmas.map((t) => {
+                      const isSelected = activeTurma?.turmaCodigo === t.turmaCodigo;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setSelectedTurmaCodigo(t.turmaCodigo)}
+                          className={`text-left rounded-2xl border p-3.5 transition space-y-2 ${
+                            isSelected
+                              ? 'bg-amber-500/12 border-amber-500 shadow-lg shadow-amber-500/10'
+                              : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-sm font-black ${
+                                isSelected ? 'text-amber-300' : 'text-slate-100'
+                              }`}
+                            >
+                              Turma {t.turmaCodigo}
+                            </span>
+                            {t.activeBoxesCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[10px] font-mono font-bold">
+                                {t.activeBoxesCount} cx
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs text-slate-300 font-mono tabular-nums">
+                            <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                            <span>
+                              <strong>{t.qtdAlunos}</strong> aluno(s)
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            {t.professores.length > 0
+                              ? `Prof.: ${t.professores.join(', ')}`
+                              : 'Equipe não designada'}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Aulas e Materiais da Turma Selecionada */}
+              {activeTurma && activeFormacaoCourse && (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                  <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-100">
+                        Aulas e Materiais — Turma {activeTurma.turmaCodigo} ({activeTurma.qtdAlunos} alunos)
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Regra aplicada: 1 arma por aluno em aulas de Manejo/Tiro e cálculo de munição conforme o Mapa de Aula selecionado.
+                      </p>
+                    </div>
+                    {activeTurma.professores.length > 0 && (
+                      <span className="text-[11px] text-slate-300 bg-slate-950 border border-slate-800 px-3 py-1 rounded-lg">
+                        Equipe: <strong className="text-amber-300">{activeTurma.professores.join(', ')}</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  {!activeLessonPlan || !(activeLessonPlan.lessonsData || []).length ? (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      Este Curso de Formação ainda não possui um Mapa de Aula com aulas cadastradas. Vincule um Plano de Aula ao editar o CFTP.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-800/80">
+                      {activeLessonPlan.lessonsData.map((lesson) => {
+                        const liveFire = isLiveFireLesson(lesson);
+                        const needsWeapon = isWeaponPracticeLesson(lesson);
+                        const ammoCalc = computeLessonAmmoNeed(lesson, activeTurma.qtdAlunos);
+                        const weaponsNeeded = needsWeapon ? activeTurma.qtdAlunos : 0;
+
+                        // Calibre principal da aula para semáforo
+                        const lessonCaliber =
+                          (Array.isArray(lesson.weapons) && lesson.weapons[0]?.caliberName) ||
+                          lesson.caliberName ||
+                          '';
+                        const calStock = lessonCaliber
+                          ? meafAmmoTotalsByCaliber.get(normStr(lessonCaliber)) || 0
+                          : 0;
+                        const ammoTraffic = liveFire
+                          ? evaluateStockTrafficLight(calStock, ammoCalc.totalShots, activeFormacaoCourse.name)
+                          : null;
+
+                        const availableWeaponsForCal = lessonCaliber
+                          ? meafWeapons.filter(
+                              (w) =>
+                                w.status === 'No Cofre' &&
+                                normStr(w.caliber) === normStr(lessonCaliber)
+                            ).length
+                          : meafWeapons.filter((w) => w.status === 'No Cofre').length;
+
+                        const weaponTraffic = needsWeapon
+                          ? evaluateStockTrafficLight(
+                              availableWeaponsForCal,
+                              weaponsNeeded,
+                              activeFormacaoCourse.name
+                            )
+                          : null;
+
+                        const weaponLabels =
+                          Array.isArray(lesson.weapons) && lesson.weapons.length > 0
+                            ? lesson.weapons.map((w) => w.label || `${w.weaponType} ${w.weaponModel} ${w.caliberName}`)
+                            : lesson.weaponModel
+                            ? [`${lesson.weaponType || 'Arma'} ${lesson.weaponModel} ${lesson.caliberName || ''}`]
+                            : [];
+
+                        return (
+                          <div
+                            key={lesson.lessonNumber}
+                            className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-800/25 transition"
+                          >
+                            <div className="space-y-1.5 flex-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-xs font-black text-amber-400">
+                                  Aula {lesson.lessonNumber}
+                                </span>
+                                <span className="text-sm font-bold text-slate-100">
+                                  {lesson.title || lesson.name || `Aula ${lesson.lessonNumber}`}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                    liveFire
+                                      ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                                      : needsWeapon
+                                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {liveFire ? 'ESTANDE • TIRO REAL' : needsWeapon ? 'ESTANDE • MANEJO' : 'SALA DE AULA'}
+                                </span>
+                              </div>
+
+                              {(lesson.description || lesson.content) && (
+                                <p className="text-xs text-slate-400 line-clamp-2">
+                                  {lesson.description || lesson.content}
+                                </p>
+                              )}
+
+                              {/* Materiais e Compatibilidade */}
+                              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                                {needsWeapon && (
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
+                                      weaponTraffic?.level === 'VERMELHO'
+                                        ? 'bg-red-500/15 border-red-500/45 text-red-200'
+                                        : weaponTraffic?.level === 'AMARELO'
+                                        ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                                        : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                                    }`}
+                                  >
+                                    <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      Armas: <strong>{weaponsNeeded}</strong> ({weaponLabels.join(' / ') || 'Armamento MEAF'}) • Cofre: {availableWeaponsForCal}
+                                    </span>
+                                  </span>
+                                )}
+
+                                {liveFire && ammoTraffic && (
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold ${
+                                      ammoTraffic.level === 'VERMELHO'
+                                        ? 'bg-red-500/15 border-red-500/45 text-red-200'
+                                        : ammoTraffic.level === 'AMARELO'
+                                        ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                                        : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-200'
+                                    }`}
+                                  >
+                                    <Disc className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      Munição {lessonCaliber || ''}: <strong>{ammoCalc.totalShots}</strong> un. ({ammoCalc.shotsPerStudent}/al. + {ammoCalc.instructorShots} prof.) • Cofre: {calStock}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPrepareRemessaFromLesson(
+                                    activeFormacaoCourse,
+                                    activeTurma.turmaCodigo,
+                                    activeTurma.qtdAlunos,
+                                    lesson,
+                                    activeTurma.professores
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>Preparar Remessa</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUB-ABA 1.2: GERIR MATERIAIS DE AULA (CAIXAS) */}
+          {formacaoSubTab === 'CAIXAS' && renderCaixasManager()}
+
+          {/* SUB-ABA 1.3: MOVIMENTAÇÕES & DUPLA ASSINATURA */}
+          {formacaoSubTab === 'MOVIMENTACOES' && renderMovimentacoesManager()}
+
+          {/* SUB-ABA 1.4: PREVISÃO DE GASTOS */}
+          {formacaoSubTab === 'PREVISAO' && (
+            <PrevisaoGastosCursoPanel
+              courses={academyCourses}
+              lessonPlans={lessonPlans}
+              turmasCftp={turmasCftp}
+              alunosTurmaCftp={alunosTurmaCftp}
+              courseClasses={courseClasses}
+              designacoes={designacoesEquipe}
+              ammoStocks={ammoStocks}
+              calibers={calibers}
+              weapons={weapons}
+              units={units}
+              logoUrl={logoUrl}
+            />
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* ABA 2: CURSO CONTINUADO                                           */}
+      {/* ================================================================= */}
+      {topTab === 'CONTINUADO' && (
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {[
+              { id: 'CURSOS' as const, label: 'Cursos Continuados', icon: Award },
+              { id: 'CAIXAS' as const, label: 'Gerir Materiais de Aula', icon: Package },
+              {
+                id: 'MOVIMENTACOES' as const,
+                label: 'Movimentações & Assinaturas',
+                icon: ArrowRightLeft,
+                badge: remessas.filter(
+                  (r) => r.tipoCurso === 'Ensino Continuado' && r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                ).length
+              }
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = continuadoSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setContinuadoSubTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition ${
+                    active
+                      ? 'bg-slate-800 border-amber-500/60 text-amber-300'
+                      : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{tab.label}</span>
+                  {tab.badge ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-black font-mono tabular-nums">
+                      {tab.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          {continuadoSubTab === 'CURSOS' && (
+            <div className="space-y-4">
+              {continuadoCourses.length === 0 ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
+                  <Award className="w-9 h-9 text-slate-600 mx-auto" />
+                  <p className="text-sm font-semibold text-slate-300">Nenhum Curso Continuado cadastrado</p>
+                  <p className="text-xs text-slate-500">
+                    Você ainda pode emitir remessas avulsas de Ensino Continuado clicando na aba &ldquo;Movimentações &amp; Assinaturas&rdquo;.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {continuadoCourses.map((c) => {
+                    const ongoing = isCourseOngoing(c);
+                    return (
+                      <div
+                        key={c.id}
+                        className="bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-2xl p-4 flex flex-col justify-between gap-3 transition"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[10px] text-amber-400 font-bold">
+                              {c.code || 'CONTINUADO'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                ongoing
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {ongoing ? 'Em Andamento' : 'Encerrado'}
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-bold text-slate-100">{c.name}</h4>
+                          {c.subject && (
+                            <p className="text-xs text-slate-400">Disciplina: {c.subject}</p>
+                          )}
+                          <p className="text-[11px] text-slate-500">
+                            {c.startDate ? `Início: ${c.startDate}` : ''}
+                            {c.endDate ? ` • Fim: ${c.endDate}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openBlankRemessa('Ensino Continuado', c);
+                            setContinuadoSubTab('MOVIMENTACOES');
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Preparar Remessa de Aula</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {continuadoSubTab === 'CAIXAS' && renderCaixasManager()}
+          {continuadoSubTab === 'MOVIMENTACOES' && renderMovimentacoesManager()}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL CRIAR / EDITAR CAIXA DE ARMAS OU MATERIAIS                  */}
+      {/* ================================================================= */}
+      {boxModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveBox}
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl my-auto"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                {boxTipo === 'ARMAS' ? (
+                  <Crosshair className="w-5 h-5 text-amber-400" />
+                ) : (
+                  <Package className="w-5 h-5 text-cyan-400" />
+                )}
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    {editingBoxId ? 'Editar Caixa' : `Nova Caixa de ${boxTipo === 'ARMAS' ? 'Armas' : 'Materiais'}`}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Origem exclusiva: {boxTipo === 'ARMAS' ? 'Cofre de Armas da MEAF' : 'Cofre de Materiais da MEAF'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBoxModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    Nome da Caixa *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={boxNome}
+                    onChange={(e) => setBoxNome(e.target.value)}
+                    placeholder={
+                      boxTipo === 'ARMAS' ? 'Ex.: Caixa de Revólveres, Caixa 1 Pistolas .40' : 'Ex.: Caixa de Carregadores'
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    Descrição (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={boxDescricao}
+                    onChange={(e) => setBoxDescricao(e.target.value)}
+                    placeholder="Identificação adicional da caixa..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              {boxTipo === 'ARMAS' ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={boxWeaponSearch}
+                        onChange={(e) => setBoxWeaponSearch(e.target.value)}
+                        placeholder="Buscar por modelo, calibre, nº série..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100 outline-none"
+                      />
+                    </div>
+                    <select
+                      value={boxWeaponModelFilter}
+                      onChange={(e) => setBoxWeaponModelFilter(e.target.value)}
+                      className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none max-w-xs"
+                    >
+                      <option value="ALL">Todos os Modelos ({availableWeaponsForBoxModal.length})</option>
+                      {weaponModelOptions.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Seleção rápida compatível com quantidade de alunos */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-400">Selecionar rápido:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={boxQuickPickCount}
+                        onChange={(e) => setBoxQuickPickCount(Math.max(1, Number(e.target.value || 1)))}
+                        className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 text-center"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleQuickSelectWeapons}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-bold hover:bg-amber-500/30"
+                      >
+                        + Adicionar do Filtro
+                      </button>
+                    </div>
+                    <span className="text-xs font-mono text-amber-300 font-bold tabular-nums">
+                      {boxSelectedWeaponIds.length} arma(s) selecionada(s)
+                    </span>
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                    {filteredWeaponsForBoxModal.length === 0 ? (
+                      <p className="p-6 text-center text-xs text-slate-500 italic">
+                        Nenhuma arma disponível &ldquo;No Cofre&rdquo; na unidade MEAF para este filtro.
+                      </p>
+                    ) : (
+                      filteredWeaponsForBoxModal.map((w) => {
+                        const checked = boxSelectedWeaponIds.includes(w.id);
+                        return (
+                          <label
+                            key={w.id}
+                            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer text-xs ${
+                              checked ? 'bg-amber-500/10' : 'hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setBoxSelectedWeaponIds((prev) =>
+                                    e.target.checked ? [...prev, w.id] : prev.filter((id) => id !== w.id)
+                                  );
+                                }}
+                                className="accent-amber-500"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-100 truncate">
+                                  {w.type} • {w.caliber} • {w.manufacturer} • {w.model}
+                                </p>
+                                <p className="text-[10px] font-mono text-slate-400">
+                                  S/N: {w.serialNumber} • Cofre: {vaultCodeById.get(w.vaultSpaceId || '') || 'MEAF'}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-400 shrink-0">No Cofre</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-400">
+                    Informe a quantidade de cada material disponível no <strong>Cofre de Materiais da MEAF</strong>:
+                  </p>
+                  <div className="max-h-72 overflow-y-auto border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                    {meafMaterials.filter((m) => Number(m.quantidadeDisponivel || 0) > 0).length === 0 ? (
+                      <p className="p-6 text-center text-xs text-slate-500 italic">
+                        Nenhum material com saldo disponível no Cofre de Materiais da unidade MEAF.
+                      </p>
+                    ) : (
+                      meafMaterials
+                        .filter((m) => Number(m.quantidadeDisponivel || 0) > 0)
+                        .map((m) => {
+                          const qty = boxMaterialQtyMap[m.id] || 0;
+                          return (
+                            <div
+                              key={m.id}
+                              className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${
+                                qty > 0 ? 'bg-cyan-500/10' : ''
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-100 truncate">
+                                  {m.tipoMaterialNome ? `${m.tipoMaterialNome} - ` : ''}
+                                  {m.nome}
+                                </p>
+                                <p className="text-[10px] font-mono text-slate-400">
+                                  Disponível no cofre: <strong className="text-emerald-300">{m.quantidadeDisponivel}</strong>{' '}
+                                  • Local: {m.localGuarda || vaultCodeById.get(m.cofreId || '') || 'MEAF'}
+                                </p>
+                              </div>
+                              <input
+                                type="number"
+                                min={0}
+                                max={m.quantidadeDisponivel}
+                                value={qty}
+                                onChange={(e) => {
+                                  const v = Math.min(
+                                    m.quantidadeDisponivel,
+                                    Math.max(0, Math.trunc(Number(e.target.value || 0)))
+                                  );
+                                  setBoxMaterialQtyMap((prev) => ({ ...prev, [m.id]: v }));
+                                }}
+                                className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-center text-slate-100 outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                          );
+                        })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBoxModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={boxSaving}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+              >
+                {boxSaving ? 'Salvando...' : 'Salvar Caixa'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL 2ª ASSINATURA: PROFESSOR RECEBEDOR                          */}
+      {/* ================================================================= */}
+      {signProfessorRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmProfessorSignature}
+            className="bg-slate-900 border border-emerald-500/50 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-emerald-400 font-bold">
+                  2ª Assinatura Obrigatória — Efetivação da Movimentação
+                </span>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  Assinatura do Professor Recebedor
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSignProfessorRemessa(null)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+              <p>
+                <span className="text-slate-400">Protocolo:</span>{' '}
+                <strong className="font-mono text-amber-400">{signProfessorRemessa.protocolo}</strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Professor Designado:</span>{' '}
+                <strong className="text-slate-100">{signProfessorRemessa.professorNome}</strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Turma / Aula:</span>{' '}
+                <strong className="text-slate-100">
+                  Turma {signProfessorRemessa.turmaCodigo} • Aula {signProfessorRemessa.numeroAula}
+                </strong>
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-[11px] text-amber-200">
+              Ao confirmar com a senha do professor recebedor, as munições serão debitadas do Cofre Munições e todas as caixas, armas e materiais assumirão o status <strong>&ldquo;Em Aula&rdquo;</strong>.
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  MASP do Professor
+                </label>
+                <input
+                  type="text"
+                  value={signProfMasp}
+                  onChange={(e) => setSignProfMasp(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-emerald-400 font-bold mb-1">
+                  Senha do Professor Recebedor *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={signProfPassword}
+                  onChange={(e) => setSignProfPassword(e.target.value)}
+                  placeholder="Digite a senha do professor"
+                  className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSignProfessorRemessa(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={signProfSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{signProfSubmitting ? 'Validando...' : 'Confirmar Assinatura e Retirar'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL DE RECIBO                                                   */}
+      {/* ================================================================= */}
+      {receiptRemessa && (
+        <ModalReciboGestaoCursos
+          remessa={receiptRemessa}
+          logoUrl={logoUrl}
+          onClose={() => setReceiptRemessa(null)}
+        />
+      )}
+    </div>
+  );
+};

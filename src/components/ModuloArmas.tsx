@@ -1360,6 +1360,20 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                 const officerMasp = activeCautela ? activeCautela.requesterMasp : (((w as any).locationNote && (w as any).locationNote.includes('MASP:')) ? (w as any).locationNote.split('MASP:')[1].split(')')[0].trim() : '');
                 const officerDisplay = officerMasp ? `${officerName} (MASP: ${officerMasp})` : officerName;
 
+                const isEmAulaWeapon = w.status === 'Em Aula' || (w.status as string) === 'Em Sala de Aula';
+                const emAulaBox = isEmAulaWeapon
+                  ? storage
+                      .getGestaoCursosCaixas()
+                      .find(b => b.status === 'Em Aula' && (b.itens || []).some(it => it.tipoItem === 'ARMA' && it.armaId === w.id))
+                  : undefined;
+                const locNoteStr = String(w.locationNote || '');
+                const emAulaTurma =
+                  emAulaBox?.turmaAtual ||
+                  (locNoteStr.match(/Turma:\s*([^|]+)/i)?.[1]?.trim() || 'Em Instrução');
+                const emAulaProfessores =
+                  emAulaBox?.professoresAtuais ||
+                  (locNoteStr.match(/Professores?:\s*([^|]+)/i)?.[1]?.trim() || 'Equipe MEAF');
+
                 const isCustodyActive = w.status === 'Acautelada' || w.status === 'Com o Policial';
                 const canDarSaida = canOperateWeaponCustody && (w.status === 'Acautelada' || (Boolean(activeCautela) && w.status !== 'Com o Policial' && w.status !== 'Manutenção' && w.status !== 'Em Manutenção'));
                 const canDarEntrada = canOperateWeaponCustody && w.status === 'Com o Policial';
@@ -1373,6 +1387,34 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                     <div>
                       {/* Status Badge */}
                       <div className="flex items-center justify-between mb-2">
+                        {isEmAulaWeapon ? (
+                          <div className="relative group/emaula inline-block" onClick={e => e.stopPropagation()}>
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-md border bg-sky-950 text-sky-300 border-sky-600/70 cursor-help"
+                              title={`Turma: ${emAulaTurma} | Professores: ${emAulaProfessores}`}
+                            >
+                              Em Aula
+                            </span>
+                            <div className="pointer-events-none opacity-0 group-hover/emaula:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-40 w-64 rounded-xl bg-slate-950 border border-sky-500/50 p-2.5 shadow-2xl text-left">
+                              <div className="text-[10px] font-mono uppercase text-sky-400 font-bold mb-1">
+                                Armamento Em Aula
+                              </div>
+                              <div className="text-[11px] text-slate-200">
+                                <span className="text-slate-400">Turma:</span>{' '}
+                                <strong className="text-amber-300">{emAulaTurma}</strong>
+                              </div>
+                              <div className="text-[11px] text-slate-200 mt-0.5">
+                                <span className="text-slate-400">Professores:</span>{' '}
+                                <strong className="text-slate-100">{emAulaProfessores}</strong>
+                              </div>
+                              {emAulaBox?.nome && (
+                                <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                                  Caixa: {emAulaBox.nome}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
                         <span className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-md border ${
                           w.status === 'No Cofre'
                             ? 'bg-emerald-950 text-emerald-400 border-emerald-800'
@@ -1392,6 +1434,7 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                         }`} title={isCustodyActive ? `${w.status} — ${officerDisplay}` : w.status}>
                           {isCustodyActive ? `${w.status} — ${officerDisplay}` : w.status}
                         </span>
+                        )}
 
                         <div className="flex items-center space-x-1">
                           {(w.shotCount || 0) > 0 && (

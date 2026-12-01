@@ -18,6 +18,7 @@ export type ModuleType =
   | 'cursos'
   | 'ensino-continuado'
   | 'gerencia-cursos'
+  | 'gestao-cursos'
   | 'iniciar-aula-mobile'
   | 'calendario'
   | 'certificados'
@@ -322,6 +323,7 @@ export interface Weapon {
   currentMovementId?: string;
   shotCount?: number; // Quantidade de disparos/tiros efetuados pela arma
   previousVaultSpaceId?: string; // Cofre onde a arma ficava antes de ir para manutenção
+  locationNote?: string | null; // Observação de localização / cautela / em aula (turma e professores)
   createdAt: string;
 }
 
@@ -1179,6 +1181,7 @@ export interface Material {
   quantidade: number;
   quantidadeDisponivel: number;
   quantidadeEmUso: number;
+  quantidadeEmAula?: number;
   quantidadeConsumida: number;
   departamentoId: string;
   departamentoNome?: string;
@@ -1190,6 +1193,7 @@ export interface Material {
   passivoDepositoPoliciais?: boolean; // SIM = true, NÃO = false (visível para cautelas de materiais)
   numeroSerie?: string; // Número de série ou patrimônio
   observacoes?: string;
+  observacaoAula?: string | null; // Turma e professores quando em aula
   criadoPorUsuarioId?: string;
   criadoPorNome?: string;
   createdAt: string;
@@ -2198,7 +2202,25 @@ export const isUserExplosivista = (user?: User | null): boolean => {
   return role === 'Explosivista' || (Boolean(user.cargo) && user.cargo.toLowerCase().includes('explosivista'));
 };
 
-export const getAllowedModulesForUser = (user?: User | null): ModuleType[] => {
+export const isMeafUnitObj = (unit?: Pick<Unit, 'id' | 'name'> | null, unitId?: string | null): boolean => {
+  const idClean = String(unit?.id || unitId || '').toLowerCase().trim();
+  if (idClean === 'unit-acad-meaf') return true;
+  const normName = String(unit?.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!normName) return false;
+  return normName === 'MEAF' || /\bMEAF\b/.test(normName) || normName.includes('MEAF');
+};
+
+export const canAccessGestaoCursos = (user?: User | null, units?: Unit[]): boolean => {
+  if (!user || !user.isCourseCoordinator) return false;
+  const userUnit = Array.isArray(units) ? units.find(u => u.id === user.unitId) : undefined;
+  return isMeafUnitObj(userUnit, user.unitId);
+};
+
+export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): ModuleType[] => {
   if (!user) return ['meu-perfil'];
 
   const role = user.activeRole || user.role;
@@ -2214,6 +2236,9 @@ export const getAllowedModulesForUser = (user?: User | null): ModuleType[] => {
         if (!merged.includes(mod)) {
           merged.push(mod);
         }
+      }
+      if (canAccessGestaoCursos(user, units) && !merged.includes('gestao-cursos')) {
+        merged.push('gestao-cursos');
       }
     }
     if (user.isTeacher && !merged.includes('calendario')) {
@@ -2639,6 +2664,150 @@ export interface DesempenhoGrupo {
   updatedAt?: string;
 }
 
+// =========================================================================
+// MÓDULO GESTÃO DE CURSOS (MEAF — COORDENAÇÃO DE CURSOS)
+// =========================================================================
 
+export type GestaoCursosTipoCaixa = 'ARMAS' | 'MATERIAIS';
+export type GestaoCursosStatusCaixa = 'No Cofre' | 'Aguardando Assinatura' | 'Em Aula';
+export type GestaoCursosStatusRemessa =
+  | 'AGUARDANDO_ASSINATURA_PROFESSOR'
+  | 'EM_AULA'
+  | 'AULA_INICIADA'
+  | 'AULA_ENCERRADA'
+  | 'DEVOLVIDA'
+  | 'CANCELADA';
 
+export interface GestaoCursosCaixaItem {
+  id: string;
+  caixaId: string;
+  tipoItem: 'ARMA' | 'MATERIAL';
+  armaId?: string | null;
+  materialId?: string | null;
+  cofreOrigemId?: string | null;
+  quantidade: number;
+  descricaoSnapshot?: string | null;
+  // Dados enriquecidos ao vivo do cofre/cadastro
+  weaponType?: string;
+  weaponManufacturer?: string;
+  weaponModel?: string;
+  weaponCaliber?: string;
+  weaponSerialNumber?: string;
+  weaponStatus?: string;
+  materialNome?: string;
+  materialTipoNome?: string;
+  materialNumeroSerie?: string | null;
+  materialLocalGuarda?: string;
+  vaultCode?: string;
+}
 
+export interface GestaoCursosCaixa {
+  id: string;
+  nome: string;
+  tipoCaixa: GestaoCursosTipoCaixa;
+  tipoCurso: AcademyCourseType;
+  descricao?: string | null;
+  departmentId?: string | null;
+  unitId: string;
+  status: GestaoCursosStatusCaixa;
+  remessaAtivaId?: string | null;
+  turmaAtual?: string | null;
+  professoresAtuais?: string | null;
+  criadoPorId?: string | null;
+  criadoPorNome?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  itens: GestaoCursosCaixaItem[];
+}
+
+export interface GestaoCursosRemessaItemSnapshot {
+  tipoItem: 'ARMA' | 'MATERIAL';
+  armaId?: string | null;
+  materialId?: string | null;
+  cofreOrigemId?: string | null;
+  quantidade: number;
+  // Campos de arma
+  weaponType?: string;
+  weaponManufacturer?: string;
+  weaponModel?: string;
+  weaponCaliber?: string;
+  weaponSerialNumber?: string;
+  // Campos de material
+  materialNome?: string;
+  materialTipoNome?: string;
+  materialDescricaoCompleta?: string;
+}
+
+export interface GestaoCursosRemessaCaixa {
+  id: string;
+  remessaId: string;
+  caixaId: string;
+  caixaNome: string;
+  tipoCaixa: GestaoCursosTipoCaixa;
+  itensSnapshot: GestaoCursosRemessaItemSnapshot[];
+  devolvida: boolean;
+  dataDevolucao?: string | null;
+}
+
+export interface GestaoCursosRemessaMunicao {
+  id: string;
+  remessaId: string;
+  estoqueMunicaoId: string;
+  cofreId: string;
+  cofreCodigo?: string | null;
+  calibreId: string;
+  calibreNome: string;
+  fabricante?: string | null;
+  lote?: string | null;
+  tipoMunicao?: string | null;
+  quantidadePrevista: number;
+  quantidadeEnviada: number;
+  quantidadeUtilizada: number;
+  quantidadeSobraDevolvida: number;
+  debitadaCofre: boolean;
+  cofreDevolucaoId?: string | null;
+  dataDebito?: string | null;
+  dataDevolucao?: string | null;
+}
+
+export interface GestaoCursosRemessa {
+  id: string;
+  protocolo: string;
+  tipoCurso: AcademyCourseType;
+  cursoId?: string | null;
+  cursoNome?: string | null;
+  turmaId?: string | null;
+  turmaCodigo: string;
+  quantidadeAlunos: number;
+  planoAulaId?: string | null;
+  planoAulaNome?: string | null;
+  numeroAula: number;
+  tituloAula?: string | null;
+  classificacaoAula?: LessonContentClassification | string | null;
+  unitId: string;
+  departmentId?: string | null;
+  status: GestaoCursosStatusRemessa;
+  remetenteUserId: string;
+  remetenteNome: string;
+  remetenteMasp: string;
+  assinaturaRemetenteHash: string;
+  assinaturaRemetenteEm: string;
+  professorUserId: string;
+  professorNome: string;
+  professorMasp: string;
+  professoresEquipeNomes?: string | null;
+  assinaturaProfessorHash?: string | null;
+  assinaturaProfessorEm?: string | null;
+  aulaIniciadaEm?: string | null;
+  aulaFechadaEm?: string | null;
+  devolucaoAssinadaProfessorEm?: string | null;
+  devolucaoAssinadaCofreEm?: string | null;
+  observacoes?: string | null;
+  observacoesDevolucao?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+  caixas: GestaoCursosRemessaCaixa[];
+  municoes: GestaoCursosRemessaMunicao[];
+}
+
+export type GestaoCursosNivelEstoque = 'VERMELHO' | 'AMARELO' | 'VERDE';

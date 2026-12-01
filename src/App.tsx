@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { User, Department, Unit, VaultSpace, Caliber, AmmunitionStock, Weapon, Movement, AmmunitionMovement, ModuleType, getAllowedModulesForUser, getSystemLogo, DEFAULT_SYSTEM_LOGO } from './types';
+import { User, Department, Unit, VaultSpace, Caliber, AmmunitionStock, Weapon, Movement, AmmunitionMovement, ModuleType, getAllowedModulesForUser, canAccessGestaoCursos, getSystemLogo, DEFAULT_SYSTEM_LOGO } from './types';
 import { storage } from './services/storage';
 import { Navbar } from './components/BarraNavegacao';
 import { Sidebar } from './components/BarraLateral';
@@ -30,6 +30,7 @@ import { ModuloCautelaMateriais } from './components/ModuloCautelaMateriais';
 import { ModuloWhatsapp } from './components/ModuloWhatsapp';
 import { PortalSessaoTemporariaWhatsapp } from './components/PortalSessaoTemporariaWhatsapp';
 import { ManualModule } from './components/ModuloManual';
+import { ModuloGestaoCursos } from './components/ModuloGestaoCursos';
 import { Shield, Users, Crosshair, Disc, Vault, ArrowRightLeft, FileText, AlertTriangle, Key, Activity, Clock, Bomb, Dog } from 'lucide-react';
 import { formatTimestamp } from './utils/masks';
 import { usePreloader } from './context/PreloaderContext';
@@ -50,6 +51,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'materiais': 'Módulo de Materiais',
   'iniciar-aula-mobile': 'Iniciar Aula',
   'cursos': 'Curso de Formação',
+  'gestao-cursos': 'Gestão de Cursos',
   'ensino-continuado': 'Ensino Continuado',
   'gerencia-cursos': 'Gerência de Cursos',
   'calendario': 'Calendário Curso de Formação',
@@ -162,13 +164,18 @@ export default function App() {
   }, []);
 
   // Security guard: ensure active module is strictly accessible by current user's role
+  const allUnitsForAccess = useMemo(() => {
+    const all = storage.getAllUnits();
+    return all.length > 0 ? all : units;
+  }, [units, dataSyncTick]);
+
   useEffect(() => {
     if (!currentUser) return;
-    const allowed = getAllowedModulesForUser(currentUser);
+    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess);
     if (!allowed.includes(activeModule)) {
       setActiveModule(allowed[0] || 'meu-perfil');
     }
-  }, [currentUser, activeModule]);
+  }, [currentUser, activeModule, allUnitsForAccess]);
 
   // "O usuário administrador não poderá movimentar armas, munições ou materiais, apenas cadastrar e visualizar."
   const effectiveUser = useMemo(() => {
@@ -693,6 +700,7 @@ export default function App() {
         <Sidebar
           currentUser={effectiveUser}
           departments={departments}
+          units={allUnitsForAccess}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}
           pendingMovementsCount={pendingMovementsCount}
@@ -708,7 +716,7 @@ export default function App() {
         <main className="flex-1 p-3 sm:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 overflow-y-auto max-w-[1700px] mx-auto w-full min-w-0 min-h-0 space-y-4 sm:space-y-6">
           
           {/* Dashboard Summary Cards (Oculto nos módulos especificados a pedido) */}
-          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'cofre', 'materiais', 'manual', 'cursos', 'calendario', 'veterinario', 'relatorio', 'whatsapp'].includes(activeModule) && (
+          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'calendario', 'veterinario', 'relatorio', 'whatsapp'].includes(activeModule) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 print:hidden">
               <div className="glass-card hover:border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex items-center space-x-3.5 transition-all">
                 <div className="p-2 sm:p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20 shrink-0">
@@ -945,6 +953,21 @@ export default function App() {
             />
           )}
 
+          {activeModule === 'gestao-cursos' && effectiveUser && canAccessGestaoCursos(effectiveUser, allUnitsForAccess) && (
+            <ModuloGestaoCursos
+              currentUser={effectiveUser}
+              users={storage.getUsersForFormacao(effectiveUser)}
+              departments={storage.getAllDepartments()}
+              units={allUnitsForAccess}
+              vaultSpaces={vaultSpaces}
+              calibers={calibers}
+              ammoStocks={ammoStocks}
+              weapons={weapons}
+              logoUrl={currentLogo}
+              onRefresh={refreshData}
+            />
+          )}
+
           {activeModule === 'ensino-continuado' && (
             <AcademyModule
               currentUser={currentUser}
@@ -1056,6 +1079,7 @@ export default function App() {
       {deviceInfo.isMobile && effectiveUser && (
         <MobileBottomNav
           currentUser={effectiveUser}
+          units={allUnitsForAccess}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { User as UserType, Department, ModuleType, getAllowedModulesForUser } from '../types';
+import { User as UserType, Department, Unit, ModuleType, getAllowedModulesForUser } from '../types';
 import {
   User,
   Building2,
@@ -20,7 +20,8 @@ import {
   Package,
   Bomb,
   Dog,
-  MessageCircle
+  MessageCircle,
+  ClipboardList
 } from 'lucide-react';
 import { formatMasp } from '../utils/masks';
 import { ThemeToggle } from './AlternadorTema';
@@ -28,6 +29,7 @@ import { ThemeToggle } from './AlternadorTema';
 interface SidebarProps {
   currentUser: UserType | null;
   departments?: Department[];
+  units?: Unit[];
   activeModule: ModuleType;
   onSelectModule: (module: ModuleType) => void;
   pendingMovementsCount?: number;
@@ -42,6 +44,7 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   currentUser,
   departments = [],
+  units = [],
   activeModule,
   onSelectModule,
   pendingMovementsCount = 0,
@@ -52,7 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile = false,
   onCloseMobile
 }) => {
-  const allowedModules = getAllowedModulesForUser(currentUser);
+  const allowedModules = getAllowedModulesForUser(currentUser, units);
 
   // Lista dos módulos do sistema na ordem exata solicitada
   const navItems: { 
@@ -156,6 +159,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Curso de Formação',
       icon: GraduationCap,
       visible: allowedModules.includes('cursos')
+    },
+    {
+      id: 'gestao-cursos',
+      label: 'Gestão de Cursos',
+      icon: ClipboardList,
+      visible: allowedModules.includes('gestao-cursos')
     },
     {
       id: 'ensino-continuado',

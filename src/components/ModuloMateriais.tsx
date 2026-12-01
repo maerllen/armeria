@@ -2141,7 +2141,23 @@ export const MaterialModule: React.FC<MaterialModuleProps> = ({
                 const vaultObj = getVaultForMaterial(mat);
                 const isSelectedForPrint = selectedPrintIds.includes(mat.id);
                 const activeCautelas = activeCautelasByMaterialId.get(mat.id) || [];
-                const isAcautelado = activeCautelas.length > 0 || Number(mat.quantidadeEmUso || 0) > 0;
+                const qtdEmAula = Number(mat.quantidadeEmAula || 0);
+                const emAulaBoxes = qtdEmAula > 0
+                  ? storage
+                      .getGestaoCursosCaixas()
+                      .filter(b => b.status === 'Em Aula' && (b.itens || []).some(it => it.tipoItem === 'MATERIAL' && it.materialId === mat.id))
+                  : [];
+                const emAulaFallbackEntries =
+                  qtdEmAula > 0 && emAulaBoxes.length === 0 && mat.observacaoAula
+                    ? String(mat.observacaoAula)
+                        .split(';;')
+                        .map(chunk => ({
+                          turma: chunk.match(/Turma:\s*([^|]+)/i)?.[1]?.trim() || 'Em Instrução',
+                          professores: chunk.match(/Professores?:\s*([^|]+)/i)?.[1]?.trim() || 'Equipe MEAF',
+                          caixa: chunk.match(/Caixa:\s*([^|]+)/i)?.[1]?.trim()
+                        }))
+                    : [];
+                const isAcautelado = activeCautelas.length > 0 || Number(mat.quantidadeEmUso || 0) > qtdEmAula;
 
                 return (
                   <div
@@ -2149,6 +2165,8 @@ export const MaterialModule: React.FC<MaterialModuleProps> = ({
                     className={`bg-slate-900/70 rounded-2xl border p-4 transition ${
                       isSelectedForPrint
                         ? 'border-amber-500/60 bg-amber-500/5'
+                        : qtdEmAula > 0
+                        ? 'border-sky-500/45 hover:border-sky-400/70'
                         : isAcautelado
                         ? 'border-orange-500/40 hover:border-orange-400/60'
                         : 'border-slate-800 hover:border-slate-700'
@@ -2173,10 +2191,60 @@ export const MaterialModule: React.FC<MaterialModuleProps> = ({
                         <div className="space-y-2 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-base font-black text-slate-100">{mat.nome}</h3>
+                            {qtdEmAula > 0 && (
+                              <div className="relative group/matemaula inline-block">
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] font-black uppercase px-2.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/50 cursor-help"
+                                  title={
+                                    emAulaBoxes.length > 0
+                                      ? emAulaBoxes.map(b => `Turma: ${b.turmaAtual || '—'} | Professores: ${b.professoresAtuais || '—'}`).join(' • ')
+                                      : mat.observacaoAula || `Em Aula (${qtdEmAula} un.)`
+                                  }
+                                >
+                                  <span>EM AULA ({qtdEmAula} un.)</span>
+                                </span>
+                                <div className="pointer-events-none opacity-0 group-hover/matemaula:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-40 w-64 rounded-xl bg-slate-950 border border-sky-500/50 p-2.5 shadow-2xl text-left space-y-1.5">
+                                  <div className="text-[10px] font-mono uppercase text-sky-400 font-bold">
+                                    Material Em Aula ({qtdEmAula} un.)
+                                  </div>
+                                  {emAulaBoxes.length > 0 ? (
+                                    emAulaBoxes.map(b => (
+                                      <div key={b.id} className="text-[11px] text-slate-200 border-t border-slate-800 pt-1 first:border-t-0 first:pt-0">
+                                        <div>
+                                          <span className="text-slate-400">Turma:</span>{' '}
+                                          <strong className="text-amber-300">{b.turmaAtual || '—'}</strong>
+                                        </div>
+                                        <div>
+                                          <span className="text-slate-400">Professores:</span>{' '}
+                                          <strong className="text-slate-100">{b.professoresAtuais || '—'}</strong>
+                                        </div>
+                                        <div className="text-[10px] text-slate-400 font-mono">Caixa: {b.nome}</div>
+                                      </div>
+                                    ))
+                                  ) : emAulaFallbackEntries.length > 0 ? (
+                                    emAulaFallbackEntries.map((e, i) => (
+                                      <div key={i} className="text-[11px] text-slate-200 border-t border-slate-800 pt-1 first:border-t-0 first:pt-0">
+                                        <div>
+                                          <span className="text-slate-400">Turma:</span>{' '}
+                                          <strong className="text-amber-300">{e.turma}</strong>
+                                        </div>
+                                        <div>
+                                          <span className="text-slate-400">Professores:</span>{' '}
+                                          <strong className="text-slate-100">{e.professores}</strong>
+                                        </div>
+                                        {e.caixa && <div className="text-[10px] text-slate-400 font-mono">Caixa: {e.caixa}</div>}
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="text-[11px] text-slate-300">Em aula (MEAF)</div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                             {isAcautelado ? (
                               <span className="text-[11px] font-black uppercase px-2.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/50 flex items-center gap-1">
                                 <UserCheck className="w-3.5 h-3.5" />
-                                <span>ACAUTELADO ({mat.quantidadeEmUso || activeCautelas.reduce((acc, c) => acc + Number(c.quantidade || 0), 0)} un.)</span>
+                                <span>ACAUTELADO ({Math.max(0, Number(mat.quantidadeEmUso || 0) - qtdEmAula) || activeCautelas.reduce((acc, c) => acc + Number(c.quantidade || 0), 0)} un.)</span>
                               </span>
                             ) : Number(mat.quantidadeDisponivel || 0) > 0 ? (
                               <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">

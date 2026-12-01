@@ -85,6 +85,10 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
     );
     return allWeaps.filter(w => {
       if (w.vaultSpaceId === vaultId && w.status === 'No Cofre') return true;
+      const isEmAulaStatus = w.status === 'Em Aula' || (w.status as string) === 'Em Sala de Aula';
+      if (isEmAulaStatus) {
+        return w.vaultSpaceId === vaultId || w.previousVaultSpaceId === vaultId;
+      }
       const isCustodyStatus = w.status === 'Acautelada' || w.status === 'Com o Policial';
       const activeCaut = activeCautelas.find(c => c.weaponId === w.id);
       if (isCustodyStatus || activeCaut) {
@@ -95,6 +99,58 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
         );
       }
       return false;
+    });
+  };
+
+  const getEmAulaInfoForWeapon = (w: Weapon): { turma: string; professores: string; caixa?: string } => {
+    const boxes = storage.getGestaoCursosCaixas();
+    const matchedBox = boxes.find(
+      b => b.status === 'Em Aula' && (b.itens || []).some(it => it.tipoItem === 'ARMA' && it.armaId === w.id)
+    );
+    if (matchedBox) {
+      return {
+        turma: matchedBox.turmaAtual || 'Turma não informada',
+        professores: matchedBox.professoresAtuais || 'Professor não informado',
+        caixa: matchedBox.nome
+      };
+    }
+    const note = String(w.locationNote || '');
+    const turmaMatch = note.match(/Turma:\s*([^|]+)/i);
+    const profMatch = note.match(/Professores?:\s*([^|]+)/i);
+    const caixaMatch = note.match(/Caixa:\s*([^|]+)/i);
+    return {
+      turma: turmaMatch ? turmaMatch[1].trim() : 'Em Instrução',
+      professores: profMatch ? profMatch[1].trim() : 'Equipe MEAF',
+      caixa: caixaMatch ? caixaMatch[1].trim() : undefined
+    };
+  };
+
+  const getEmAulaInfoForMaterial = (materialId: string, observacaoAula?: string | null): Array<{ turma: string; professores: string; caixa?: string; qty?: number }> => {
+    const boxes = storage.getGestaoCursosCaixas().filter(b => b.status === 'Em Aula');
+    const matched: Array<{ turma: string; professores: string; caixa?: string; qty?: number }> = [];
+    for (const b of boxes) {
+      const item = (b.itens || []).find(it => it.tipoItem === 'MATERIAL' && it.materialId === materialId);
+      if (item) {
+        matched.push({
+          turma: b.turmaAtual || 'Turma não informada',
+          professores: b.professoresAtuais || 'Professor não informado',
+          caixa: b.nome,
+          qty: Number(item.quantidade || 1)
+        });
+      }
+    }
+    if (matched.length > 0) return matched;
+    const raw = String(observacaoAula || '').trim();
+    if (!raw) return [];
+    return raw.split(';;').map(chunk => {
+      const turmaMatch = chunk.match(/Turma:\s*([^|]+)/i);
+      const profMatch = chunk.match(/Professores?:\s*([^|]+)/i);
+      const caixaMatch = chunk.match(/Caixa:\s*([^|]+)/i);
+      return {
+        turma: turmaMatch ? turmaMatch[1].trim() : 'Em Instrução',
+        professores: profMatch ? profMatch[1].trim() : 'Equipe MEAF',
+        caixa: caixaMatch ? caixaMatch[1].trim() : undefined
+      };
     });
   };
 
@@ -1960,8 +2016,10 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
                           <tbody className="divide-y divide-slate-800/80">
                             {storedWeapons.map((w) => {
                               const { activeCaut, custodyUserName } = getCustodyNamesForWeapon(w);
+                              const isEmAula = w.status === 'Em Aula' || (w.status as string) === 'Em Sala de Aula';
+                              const emAulaInfo = isEmAula ? getEmAulaInfoForWeapon(w) : null;
                               const isComOPolicial = w.status === 'Com o Policial';
-                              const isAcautelada = w.status === 'Acautelada' || (Boolean(activeCaut) && !isComOPolicial && w.status !== 'No Cofre');
+                              const isAcautelada = !isEmAula && (w.status === 'Acautelada' || (Boolean(activeCaut) && !isComOPolicial && w.status !== 'No Cofre'));
                               return (
                                 <tr key={w.id} className="hover:bg-slate-900/50">
                                   <td className="py-2.5 px-3 font-semibold text-slate-100">
@@ -1970,7 +2028,34 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
                                   <td className="py-2.5 px-3 font-mono font-bold text-amber-400">{w.serialNumber}</td>
                                   <td className="py-2.5 px-3 text-slate-300">{w.caliber}</td>
                                   <td className="py-2.5 px-3">
-                                    {isComOPolicial ? (
+                                    {isEmAula && emAulaInfo ? (
+                                      <div className="relative group inline-block">
+                                        <span
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/45 cursor-help"
+                                          title={`Professores: ${emAulaInfo.professores} | Turma: ${emAulaInfo.turma}`}
+                                        >
+                                          Em Aula
+                                        </span>
+                                        <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-40 w-64 rounded-xl bg-slate-950 border border-sky-500/50 p-2.5 shadow-2xl text-left">
+                                          <div className="text-[10px] font-mono uppercase text-sky-400 font-bold mb-1">
+                                            Armamento Em Aula
+                                          </div>
+                                          <div className="text-[11px] text-slate-200">
+                                            <span className="text-slate-400">Turma:</span>{' '}
+                                            <strong className="text-amber-300">{emAulaInfo.turma}</strong>
+                                          </div>
+                                          <div className="text-[11px] text-slate-200 mt-0.5">
+                                            <span className="text-slate-400">Professores:</span>{' '}
+                                            <strong className="text-slate-100">{emAulaInfo.professores}</strong>
+                                          </div>
+                                          {emAulaInfo.caixa && (
+                                            <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                                              Caixa: {emAulaInfo.caixa}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ) : isComOPolicial ? (
                                       <div className="space-y-0.5">
                                         <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">
                                           Com o Policial
@@ -2295,11 +2380,51 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800/80">
-                            {storedMaterials.map((m) => (
+                            {storedMaterials.map((m) => {
+                              const qtdEmAula = Number(m.quantidadeEmAula || 0);
+                              const emAulaEntries = qtdEmAula > 0 ? getEmAulaInfoForMaterial(m.id, m.observacaoAula) : [];
+                              const tooltipSummary = emAulaEntries
+                                .map(e => `Turma: ${e.turma} | Professores: ${e.professores}`)
+                                .join(' • ');
+                              return (
                               <tr key={m.id} className="hover:bg-slate-900/50">
                                 <td className="py-2.5 px-3">
                                   <div className="font-bold text-slate-100">{m.nome}</div>
                                   {m.numeroSerie && <div className="text-[10px] font-mono text-amber-400">S/N: {m.numeroSerie}</div>}
+                                  {qtdEmAula > 0 && (
+                                    <div className="relative group inline-block mt-1">
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/45 cursor-help"
+                                        title={tooltipSummary || `Em Aula (${qtdEmAula} un.)`}
+                                      >
+                                        Em Aula ({qtdEmAula} un.)
+                                      </span>
+                                      <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-40 w-64 rounded-xl bg-slate-950 border border-sky-500/50 p-2.5 shadow-2xl text-left space-y-1.5">
+                                        <div className="text-[10px] font-mono uppercase text-sky-400 font-bold">
+                                          Material Em Aula ({qtdEmAula} un.)
+                                        </div>
+                                        {emAulaEntries.length > 0 ? (
+                                          emAulaEntries.map((entry, idx) => (
+                                            <div key={idx} className="text-[11px] text-slate-200 border-t border-slate-800 pt-1 first:border-t-0 first:pt-0">
+                                              <div>
+                                                <span className="text-slate-400">Turma:</span>{' '}
+                                                <strong className="text-amber-300">{entry.turma}</strong>
+                                              </div>
+                                              <div>
+                                                <span className="text-slate-400">Professores:</span>{' '}
+                                                <strong className="text-slate-100">{entry.professores}</strong>
+                                              </div>
+                                              {entry.caixa && (
+                                                <div className="text-[10px] text-slate-400 font-mono">Caixa: {entry.caixa}</div>
+                                              )}
+                                            </div>
+                                          ))
+                                        ) : (
+                                          <div className="text-[11px] text-slate-300">{m.observacaoAula || 'Em instrução MEAF'}</div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-300">{m.tipoMaterialNome || '-'}</td>
                                 <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-400">
@@ -2318,7 +2443,8 @@ export const VaultModule: React.FC<VaultModuleProps> = ({
                                   </span>
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

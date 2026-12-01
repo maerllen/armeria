@@ -67,7 +67,9 @@ import {
   DesempenhoMarcador,
   DesempenhoAtividade,
   DesempenhoGrupo,
-  DesempenhoResultado
+  DesempenhoResultado,
+  GestaoCursosCaixa,
+  GestaoCursosRemessa
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
 
@@ -126,6 +128,8 @@ export interface AppState {
   explosivoTransfers: ExplosivoTransfer[];
   materialTransfers: MaterialTransfer[];
   weaponCustodyHistory: WeaponCustodyMovement[];
+  gestaoCursosCaixas: GestaoCursosCaixa[];
+  gestaoCursosRemessas: GestaoCursosRemessa[];
 }
 
 class StorageService {
@@ -183,7 +187,9 @@ class StorageService {
     aeronaves: [],
     cautelasArmas: [],
     cautelasMunicoes: [],
-    weaponCustodyHistory: []
+    weaponCustodyHistory: [],
+    gestaoCursosCaixas: [],
+    gestaoCursosRemessas: []
   };
 
   constructor() {
@@ -255,7 +261,9 @@ class StorageService {
         cautelasArmasRes,
         cautelasMunicoesRes,
         materialTransfersRes,
-        weaponCustodyHistoryRes
+        weaponCustodyHistoryRes,
+        gestaoCursosCaixasRes,
+        gestaoCursosRemessasRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -308,7 +316,9 @@ class StorageService {
         fetchSync('/api/cautelas-armas'),
         fetchSync('/api/cautelas-municoes'),
         fetchSync('/api/material-transfers'),
-        fetchSync('/api/weapons-custody-history')
+        fetchSync('/api/weapons-custody-history'),
+        fetchSync('/api/gestao-cursos/caixas'),
+        fetchSync('/api/gestao-cursos/remessas')
       ]);
 
       this.state.users = usersRes || [];
@@ -362,6 +372,8 @@ class StorageService {
       this.state.cautelasArmas = cautelasArmasRes || [];
       this.state.cautelasMunicoes = cautelasMunicoesRes || [];
       this.state.weaponCustodyHistory = weaponCustodyHistoryRes || [];
+      this.state.gestaoCursosCaixas = Array.isArray(gestaoCursosCaixasRes) ? gestaoCursosCaixasRes : [];
+      this.state.gestaoCursosRemessas = Array.isArray(gestaoCursosRemessasRes) ? gestaoCursosRemessasRes : [];
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -6088,6 +6100,144 @@ class StorageService {
       return { success: true, resultados: Array.isArray(data.resultados) ? data.resultados : [] };
     } catch (err: any) {
       return { success: false, resultados: [], error: err.message };
+    }
+  }
+
+  // --- GESTÃO DE CURSOS (MEAF - CAIXAS E REMESSAS COM DUPLA ASSINATURA) ---
+  public getGestaoCursosCaixas(): GestaoCursosCaixa[] {
+    return this.state.gestaoCursosCaixas || [];
+  }
+
+  public getGestaoCursosRemessas(): GestaoCursosRemessa[] {
+    return this.state.gestaoCursosRemessas || [];
+  }
+
+  public async saveGestaoCursosCaixa(payload: {
+    id?: string;
+    nome: string;
+    tipoCaixa: 'ARMAS' | 'MATERIAIS';
+    tipoCurso: 'Formação' | 'Ensino Continuado';
+    descricao?: string;
+    weaponIds?: string[];
+    materialItems?: Array<{ materialId: string; quantidade: number }>;
+  }): Promise<{ success: boolean; id?: string; error?: string }> {
+    try {
+      const isEdit = Boolean(payload.id);
+      const url = isEdit
+        ? `/api/gestao-cursos/caixas/${encodeURIComponent(payload.id!)}`
+        : '/api/gestao-cursos/caixas';
+      const res = await fetch(url, {
+        method: isEdit ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar caixa.' };
+      await this.refreshFromServer();
+      return { success: true, id: data.id || payload.id };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar caixa.' };
+    }
+  }
+
+  public async deleteGestaoCursosCaixa(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/caixas/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir caixa.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao excluir caixa.' };
+    }
+  }
+
+  public async createGestaoCursosRemessa(payload: {
+    tipoCurso: 'Formação' | 'Ensino Continuado';
+    cursoId?: string;
+    cursoNome?: string;
+    turmaId?: string;
+    turmaCodigo: string;
+    quantidadeAlunos: number;
+    planoAulaId?: string;
+    planoAulaNome?: string;
+    numeroAula: number;
+    tituloAula?: string;
+    classificacaoAula?: string;
+    professorUserId: string;
+    professoresEquipeNomes?: string;
+    caixaIds: string[];
+    municoes: Array<{
+      estoqueMunicaoId: string;
+      quantidadeEnviada: number;
+      quantidadePrevista?: number;
+    }>;
+    observacoes?: string;
+    remetentePassword: string;
+  }): Promise<{ success: boolean; id?: string; protocolo?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/remessas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao criar remessa.' };
+      await this.refreshFromServer();
+      return { success: true, id: data.id, protocolo: data.protocolo };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao criar remessa.' };
+    }
+  }
+
+  public async assinarProfessorGestaoCursosRemessa(
+    remessaId: string,
+    payload: {
+      professorMasp?: string;
+      professorPassword: string;
+    }
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/assinar-professor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao assinar recebimento.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao assinar recebimento.' };
+    }
+  }
+
+  public async cancelarGestaoCursosRemessa(remessaId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/cancelar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao cancelar remessa.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao cancelar remessa.' };
     }
   }
 }

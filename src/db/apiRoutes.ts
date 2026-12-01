@@ -3,6 +3,7 @@ import { getPool, dbConfig } from './mysql';
 import { registerWhatsappRoutes } from './whatsappRoutes';
 import { registerDesempenhoRoutes } from './desempenhoRoutes';
 import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
+import { registerGestaoCursosRoutes } from './gestaoCursosRoutes';
 import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
@@ -10728,6 +10729,7 @@ apiRouter.get('/materiais', async (req: Request, res: Response) => {
         QUANTIDADE_MATERIAIS as quantidade,
         QUANTIDADE_DISPONIVEL_MATERIAIS as quantidade_disponivel,
         QUANTIDADE_EM_USO_MATERIAIS as quantidade_em_uso,
+        COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) as quantidade_em_aula,
         QUANTIDADE_CONSUMIDA_MATERIAIS as quantidade_consumida,
         DEPARTAMENTO_ID_MATERIAIS as departamento_id,
         DEPARTAMENTO_NOME_MATERIAIS as departamento_nome,
@@ -10739,6 +10741,7 @@ apiRouter.get('/materiais', async (req: Request, res: Response) => {
         PASSIVO_DEPOSITO_POLICIAIS as passivo_deposito_policiais,
         NUMERO_SERIE_MATERIAIS as numero_serie,
         OBSERVACOES_MATERIAIS as observacoes,
+        OBSERVACAO_AULA_MATERIAIS as observacao_aula,
         CRIADO_POR_USUARIO_ID_MATERIAIS as criado_por_usuario_id,
         CRIADO_POR_NOME_MATERIAIS as criado_por_nome,
         DATA_CRIACAO_MATERIAIS as data_criacao,
@@ -10757,7 +10760,41 @@ apiRouter.get('/materiais', async (req: Request, res: Response) => {
     }
 
     query += ' ORDER BY NOME_MATERIAIS ASC';
-    const [rows]: any = await pool.query(query, params);
+    let rows: any = [];
+    try {
+      [rows] = await pool.query(query, params);
+    } catch (_colErr) {
+      let fallbackQuery = `
+        SELECT 
+          ID_MATERIAIS as id,
+          TIPO_MATERIAL_ID_MATERIAIS as tipo_material_id,
+          TIPO_MATERIAL_NOME_MATERIAIS as tipo_material_nome,
+          NOME_MATERIAIS as nome,
+          QUANTIDADE_MATERIAIS as quantidade,
+          QUANTIDADE_DISPONIVEL_MATERIAIS as quantidade_disponivel,
+          QUANTIDADE_EM_USO_MATERIAIS as quantidade_em_uso,
+          QUANTIDADE_CONSUMIDA_MATERIAIS as quantidade_consumida,
+          DEPARTAMENTO_ID_MATERIAIS as departamento_id,
+          DEPARTAMENTO_NOME_MATERIAIS as departamento_nome,
+          UNIDADE_ID_MATERIAIS as unidade_id,
+          UNIDADE_NOME_MATERIAIS as unidade_nome,
+          VALIDADE_MATERIAIS as validade,
+          LOCAL_GUARDA_MATERIAIS as local_guarda,
+          COFRE_ID_MATERIAIS as vault_space_id,
+          PASSIVO_DEPOSITO_POLICIAIS as passivo_deposito_policiais,
+          NUMERO_SERIE_MATERIAIS as numero_serie,
+          OBSERVACOES_MATERIAIS as observacoes,
+          CRIADO_POR_USUARIO_ID_MATERIAIS as criado_por_usuario_id,
+          CRIADO_POR_NOME_MATERIAIS as criado_por_nome,
+          DATA_CRIACAO_MATERIAIS as data_criacao,
+          DATA_ATUALIZACAO_MATERIAIS as data_atualizacao
+        FROM MATERIAIS WHERE 1=1
+      `;
+      if (departamentoId) fallbackQuery += ' AND DEPARTAMENTO_ID_MATERIAIS = ?';
+      if (unidadeId) fallbackQuery += ' AND UNIDADE_ID_MATERIAIS = ?';
+      fallbackQuery += ' ORDER BY NOME_MATERIAIS ASC';
+      [rows] = await pool.query(fallbackQuery, params);
+    }
     const mapped = (rows || []).map((r: any) => ({
       id: r.id,
       tipoMaterialId: r.tipo_material_id || '',
@@ -10766,6 +10803,7 @@ apiRouter.get('/materiais', async (req: Request, res: Response) => {
       quantidade: Number(r.quantidade || 0),
       quantidadeDisponivel: Number(r.quantidade_disponivel ?? r.quantidade ?? 0),
       quantidadeEmUso: Number(r.quantidade_em_uso || 0),
+      quantidadeEmAula: Number(r.quantidade_em_aula || 0),
       quantidadeConsumida: Number(r.quantidade_consumida || 0),
       departamentoId: r.departamento_id,
       departamentoNome: r.departamento_nome,
@@ -10777,6 +10815,7 @@ apiRouter.get('/materiais', async (req: Request, res: Response) => {
       passivoDepositoPoliciais: r.passivo_deposito_policiais !== undefined && r.passivo_deposito_policiais !== null ? Boolean(r.passivo_deposito_policiais) : true,
       numeroSerie: r.numero_serie,
       observacoes: r.observacoes,
+      observacaoAula: r.observacao_aula || null,
       criadoPorUsuarioId: r.criado_por_usuario_id,
       criadoPorNome: r.criado_por_nome,
       createdAt: r.data_criacao,
@@ -25425,6 +25464,9 @@ registerDesempenhoRoutes(apiRouter, { getPool, insertAuditLog });
 
 // --- API DE RELATÓRIOS PDF DE ARMAMENTO (INTEGRAÇÃO MAKE.COM / WHATSAPP) ---
 registerRelatoriosArmasApiRoutes(apiRouter, { getPool, insertAuditLog });
+
+// --- MÓDULO GESTÃO DE CURSOS (MEAF — COORDENAÇÃO DE CURSOS) ---
+registerGestaoCursosRoutes(apiRouter, { getPool, insertAuditLog, hashPassword });
 
 
 
