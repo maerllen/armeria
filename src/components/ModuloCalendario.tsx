@@ -605,100 +605,111 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     setTimeout(() => setFeedback(null), 4000);
   };
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      await storage.refreshFromServer();
-      const loaded = storage.getCalendarRecords().map(r => ({
-        ...r,
-        turma_calendario: formatTurmaCode(r.turma_calendario)
-      }));
-      setRecords(loaded);
+  const applyStorageSnapshot = () => {
+    const loaded = storage.getCalendarRecords().map(r => ({
+      ...r,
+      turma_calendario: formatTurmaCode(r.turma_calendario)
+    }));
+    setRecords(loaded);
 
-      // Load Equipes, Auxiliar Equipes & Users
-      const loadedEquipes = storage.getEquipesCalendario ? storage.getEquipesCalendario() : [];
-      setEquipesList(loadedEquipes);
+    // Load Equipes, Auxiliar Equipes & Users
+    const loadedEquipes = storage.getEquipesCalendario ? storage.getEquipesCalendario() : [];
+    setEquipesList(loadedEquipes);
 
-      const loadedAuxiliar = storage.getAuxiliarTabelaEquipe ? storage.getAuxiliarTabelaEquipe() : [];
-      setAuxiliarEquipesList(loadedAuxiliar);
+    const loadedAuxiliar = storage.getAuxiliarTabelaEquipe ? storage.getAuxiliarTabelaEquipe() : [];
+    setAuxiliarEquipesList(loadedAuxiliar);
 
-      const loadedUsers = storage.getUsersForFormacao
-        ? storage.getUsersForFormacao(currentUser)
-        : (storage.getUsers ? storage.getUsers() : []);
-      setSystemUsers(loadedUsers);
+    const loadedUsers = storage.getUsersForFormacao
+      ? storage.getUsersForFormacao(currentUser)
+      : (storage.getUsers ? storage.getUsers() : []);
+    setSystemUsers(loadedUsers);
 
-      // Load Cursos de Formação CFTP, Equipes, Designações e Turmas
-      const academyCourses = storage.getAcademyCourses ? storage.getAcademyCourses() : [];
-      const onlyFormacao = academyCourses.filter((c: AcademyCourse) => c.type === 'Formação');
-      setCftpCourses(onlyFormacao);
-      if (onlyFormacao.length > 0) {
-        setReportCourseId(prev => prev || onlyFormacao[0].id);
-      }
-      setEquipesCftpList(storage.getEquipesProfessoresCftp ? storage.getEquipesProfessoresCftp() : []);
-      setDesignacoesCftpList(storage.getDesignacoesEquipeCftp ? storage.getDesignacoesEquipeCftp() : []);
-      setTurmasCftpList(storage.getTurmasCftp ? storage.getTurmasCftp() : []);
+    // Load Cursos de Formação CFTP, Equipes, Designações e Turmas
+    const academyCourses = storage.getAcademyCourses ? storage.getAcademyCourses() : [];
+    const onlyFormacao = academyCourses.filter((c: AcademyCourse) => c.type === 'Formação');
+    setCftpCourses(onlyFormacao);
+    if (onlyFormacao.length > 0) {
+      setReportCourseId(prev => prev || onlyFormacao[0].id);
+    }
+    setEquipesCftpList(storage.getEquipesProfessoresCftp ? storage.getEquipesProfessoresCftp() : []);
+    setDesignacoesCftpList(storage.getDesignacoesEquipeCftp ? storage.getDesignacoesEquipeCftp() : []);
+    setTurmasCftpList(storage.getTurmasCftp ? storage.getTurmasCftp() : []);
 
-      const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
-      const courseClasses = storage.getCourseClasses ? storage.getCourseClasses() : [];
-      setCreatedTurmasList(courseClasses);
+    const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
+    const courseClasses = storage.getCourseClasses ? storage.getCourseClasses() : [];
+    setCreatedTurmasList(courseClasses);
 
-      const combined: { name: string; code?: string; dates?: string; module?: string; year?: number }[] = [];
+    const combined: { name: string; code?: string; dates?: string; module?: string; year?: number }[] = [];
 
-      DEFAULT_FORMACAO_COURSES.forEach((c) => {
+    DEFAULT_FORMACAO_COURSES.forEach((c) => {
+      combined.push({
+        name: c,
+        code: 'CFP-2026',
+        dates: '2026-01-01 a 2026-12-31',
+        module: 'Módulo I',
+        year: 2026
+      });
+    });
+
+    academyCourses.forEach((ac: AcademyCourse) => {
+      if (ac.name && !combined.some((c) => c.name.toLowerCase() === ac.name.toLowerCase())) {
+        const datesStr = ac.startDate && ac.endDate
+          ? `${ac.startDate} a ${ac.endDate}`
+          : (ac.dates && ac.dates.length > 0 ? ac.dates.join(', ') : '2026-01-01 a 2026-12-31');
         combined.push({
-          name: c,
+          name: ac.name,
+          code: ac.code || 'CFP-2026',
+          dates: datesStr,
+          module: ac.module || 'Módulo I',
+          year: ac.startDate ? new Date(ac.startDate).getFullYear() : 2026
+        });
+      }
+    });
+
+    lessonPlans.forEach((lp: LessonPlan) => {
+      if (lp.name && !combined.some((c) => c.name.toLowerCase() === lp.name.toLowerCase())) {
+        combined.push({
+          name: lp.name,
           code: 'CFP-2026',
+          dates: '2026-01-01 a 2026-12-31',
+          module: 'Módulo I',
+          year: lp.year || 2026
+        });
+      }
+    });
+
+    courseClasses.forEach((cc) => {
+      if (cc.courseName && !combined.some((c) => c.name.toLowerCase() === cc.courseName.toLowerCase())) {
+        combined.push({
+          name: cc.courseName,
+          code: cc.code || 'CFP-2026',
           dates: '2026-01-01 a 2026-12-31',
           module: 'Módulo I',
           year: 2026
         });
-      });
-
-      academyCourses.forEach((ac: AcademyCourse) => {
-        if (ac.name && !combined.some((c) => c.name.toLowerCase() === ac.name.toLowerCase())) {
-          const datesStr = ac.startDate && ac.endDate
-            ? `${ac.startDate} a ${ac.endDate}`
-            : (ac.dates && ac.dates.length > 0 ? ac.dates.join(', ') : '2026-01-01 a 2026-12-31');
-          combined.push({
-            name: ac.name,
-            code: ac.code || 'CFP-2026',
-            dates: datesStr,
-            module: ac.module || 'Módulo I',
-            year: ac.startDate ? new Date(ac.startDate).getFullYear() : 2026
-          });
-        }
-      });
-
-      lessonPlans.forEach((lp: LessonPlan) => {
-        if (lp.name && !combined.some((c) => c.name.toLowerCase() === lp.name.toLowerCase())) {
-          combined.push({
-            name: lp.name,
-            code: 'CFP-2026',
-            dates: '2026-01-01 a 2026-12-31',
-            module: 'Módulo I',
-            year: lp.year || 2026
-          });
-        }
-      });
-
-      courseClasses.forEach((cc) => {
-        if (cc.courseName && !combined.some((c) => c.name.toLowerCase() === cc.courseName.toLowerCase())) {
-          combined.push({
-            name: cc.courseName,
-            code: cc.code || 'CFP-2026',
-            dates: '2026-01-01 a 2026-12-31',
-            module: 'Módulo I',
-            year: 2026
-          });
-        }
-      });
-
-      setFormacaoCoursesList(combined);
-
-      // Set default course for equipe form if empty
-      if (!equipeForm.nome_do_curso && combined.length > 0) {
-        setEquipeForm((prev) => ({ ...prev, nome_do_curso: combined[0].name }));
       }
+    });
+
+    setFormacaoCoursesList(combined);
+
+    // Set default course for equipe form if empty
+    if (!equipeForm.nome_do_curso && combined.length > 0) {
+      setEquipeForm((prev) => ({ ...prev, nome_do_curso: combined[0].name }));
+    }
+  };
+
+  useEffect(() => {
+    const unsubscribe = storage.subscribe(() => {
+      applyStorageSnapshot();
+    });
+    return unsubscribe;
+  }, [currentUser?.id]);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      await storage.refreshFromServer();
+      applyStorageSnapshot();
     } catch (err: any) {
       showToast('error', 'Erro ao carregar os dados do calendário: ' + err.message);
     } finally {

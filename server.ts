@@ -9,6 +9,7 @@ import { testConnection, initializeDatabaseSchema, dbConfig, getPool } from './s
 import { apiRouter } from './src/db/apiRoutes';
 import { registerRelatoriosArquivosRoute } from './src/db/relatoriosArmasApi';
 import { renderTermosDeServicoHtml, renderPoliticaDePrivacidadeHtml } from './src/server/legalPages';
+import { realtimeMutationMiddleware, registerRealtimeStreamRoute } from './src/server/realtimeHub';
 
 async function startServer() {
   const app = express();
@@ -26,6 +27,10 @@ async function startServer() {
     })
   );
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+  // Lightweight authenticated SSE stream for real-time cross-client updates
+  registerRealtimeStreamRoute(app, getPool);
+  app.use('/api', realtimeMutationMiddleware);
 
   // Mount MySQL CRUD endpoints
   app.use('/api', apiRouter);

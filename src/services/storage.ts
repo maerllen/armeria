@@ -196,7 +196,27 @@ class StorageService {
     gestaoCursosPanes: []
   };
 
+  private realtimeClientId: string =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `rt_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  private stateListeners = new Set<() => void>();
+  private realtimeSource: EventSource | null = null;
+  private realtimeUserId: string | null = null;
+  private realtimeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private realtimeReconnectDelay = 2000;
+  private realtimeLastEventSeq = 0;
+  private realtimeDisconnectedAt = 0;
+  private pendingRealtimeDomains = new Set<string>();
+  private realtimeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private isRealtimeFlushing = false;
+  private visibilityListener: (() => void) | null = null;
+
   constructor() {
+    // Expose tab client ID so mutating fetch calls tag their origin without redundant self-refresh
+    if (typeof window !== 'undefined') {
+      (window as any).__ARMARIA_RT_CLIENT_ID = this.realtimeClientId;
+    }
     // Session state restored from sessionStorage if present (only session user reference)
     try {
       const savedUser = sessionStorage.getItem('armeria_session_user');
@@ -205,6 +225,302 @@ class StorageService {
       }
     } catch {
       this.state.currentUser = null;
+    }
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  private notifyListeners() {
+    for (const listener of this.stateListeners) {
+      try {
+        listener();
+      } catch (err) {
+        console.error('[StorageService] Listener error:', err);
+      }
+    }
+  }
+
+  public startRealtimeSync(userId: string) {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined' || !userId) return;
+    if (this.realtimeUserId === userId && this.realtimeSource && this.realtimeSource.readyState !== EventSource.CLOSED) {
+      return;
+    }
+    this.stopRealtimeSync();
+    this.realtimeUserId = userId;
+    this.realtimeReconnectDelay = 2000;
+
+    const openStream = () => {
+      if (!this.realtimeUserId) return;
+      if (this.realtimeSource) {
+        try {
+          this.realtimeSource.close();
+        } catch {}
+        this.realtimeSource = null;
+      }
+
+      const params = new URLSearchParams({
+        userId: this.realtimeUserId,
+        clientId: this.realtimeClientId
+      });
+      if (this.realtimeLastEventSeq > 0) {
+        params.set('lastEventId', String(this.realtimeLastEventSeq));
+      }
+
+      const source = new EventSource(`/api/realtime/stream?${params.toString()}`);
+      this.realtimeSource = source;
+
+      source.addEventListener('connected', (evt: MessageEvent) => {
+        this.realtimeReconnectDelay = 2000;
+        try {
+          const payload = JSON.parse(evt.data || '{}');
+          if (typeof payload.seq === 'number' && payload.seq > this.realtimeLastEventSeq) {
+            this.realtimeLastEventSeq = payload.seq;
+          }
+        } catch {}
+        if (this.realtimeDisconnectedAt > 0 && Date.now() - this.realtimeDisconnectedAt > 8000) {
+          this.queueRealtimeDomains(['gestao-cursos', 'weapons', 'ammo', 'materials']);
+        }
+        this.realtimeDisconnectedAt = 0;
+      });
+
+      source.addEventListener('data-change', (evt: MessageEvent) => {
+        try {
+          const payload = JSON.parse(evt.data || '{}');
+          if (typeof payload.seq === 'number' && payload.seq > this.realtimeLastEventSeq) {
+            this.realtimeLastEventSeq = payload.seq;
+          }
+          if (payload.sourceClientId && payload.sourceClientId === this.realtimeClientId) {
+            return;
+          }
+          if (Array.isArray(payload.domains) && payload.domains.length > 0) {
+            this.queueRealtimeDomains(payload.domains);
+          }
+        } catch {}
+      });
+
+      source.onerror = () => {
+        if (!this.realtimeDisconnectedAt) {
+          this.realtimeDisconnectedAt = Date.now();
+        }
+        try {
+          source.close();
+        } catch {}
+        if (this.realtimeSource === source) {
+          this.realtimeSource = null;
+        }
+        if (!this.realtimeUserId) return;
+        if (this.realtimeReconnectTimer) clearTimeout(this.realtimeReconnectTimer);
+        const delay = this.realtimeReconnectDelay;
+        this.realtimeReconnectDelay = Math.min(15000, Math.round(this.realtimeReconnectDelay * 1.8));
+        this.realtimeReconnectTimer = setTimeout(() => {
+          this.realtimeReconnectTimer = null;
+          openStream();
+        }, delay);
+      };
+    };
+
+    openStream();
+
+    this.visibilityListener = () => {
+      if (document.visibilityState === 'visible' && this.realtimeUserId) {
+        if (!this.realtimeSource || this.realtimeSource.readyState === EventSource.CLOSED) {
+          if (this.realtimeReconnectTimer) {
+            clearTimeout(this.realtimeReconnectTimer);
+            this.realtimeReconnectTimer = null;
+          }
+          this.realtimeReconnectDelay = 2000;
+          openStream();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityListener);
+  }
+
+  public stopRealtimeSync() {
+    this.realtimeUserId = null;
+    if (this.realtimeReconnectTimer) {
+      clearTimeout(this.realtimeReconnectTimer);
+      this.realtimeReconnectTimer = null;
+    }
+    if (this.realtimeFlushTimer) {
+      clearTimeout(this.realtimeFlushTimer);
+      this.realtimeFlushTimer = null;
+    }
+    this.pendingRealtimeDomains.clear();
+    if (this.realtimeSource) {
+      try {
+        this.realtimeSource.close();
+      } catch {}
+      this.realtimeSource = null;
+    }
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
+  }
+
+  private queueRealtimeDomains(domains: string[]) {
+    for (const d of domains) {
+      if (d) this.pendingRealtimeDomains.add(d);
+    }
+    if (this.realtimeFlushTimer) return;
+    this.realtimeFlushTimer = setTimeout(() => {
+      this.realtimeFlushTimer = null;
+      void this.flushRealtimeQueue();
+    }, 350);
+  }
+
+  private async flushRealtimeQueue() {
+    if (this.isRealtimeFlushing || this.pendingRealtimeDomains.size === 0) return;
+    const batch = Array.from(this.pendingRealtimeDomains);
+    this.pendingRealtimeDomains.clear();
+    this.isRealtimeFlushing = true;
+    try {
+      await this.refreshDomains(batch);
+    } finally {
+      this.isRealtimeFlushing = false;
+      if (this.pendingRealtimeDomains.size > 0) {
+        this.queueRealtimeDomains([]);
+      }
+    }
+  }
+
+  // Selective lightweight refresh: fetches ONLY the endpoints affected by real-time changes
+  public async refreshDomains(domains: string[]): Promise<void> {
+    if (!domains || domains.length === 0) return;
+    const fetchSync = (url: string) =>
+      fetch(url, { headers: { 'x-skip-preloader': 'true' } }).then((r) => (r.ok ? r.json() : null));
+
+    const endpointMap: Record<string, Array<{ url: string; apply: (data: any) => void }>> = {
+      'gestao-cursos': [
+        { url: '/api/gestao-cursos/caixas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosCaixas = d; } },
+        { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
+        { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } }
+      ],
+      weapons: [
+        { url: '/api/weapons', apply: (d) => { if (Array.isArray(d)) this.state.weapons = d; } },
+        { url: '/api/movements', apply: (d) => { if (Array.isArray(d)) this.state.movements = d; } },
+        { url: '/api/cautelas-armas', apply: (d) => { if (Array.isArray(d)) this.state.cautelasArmas = d; } },
+        { url: '/api/weapon-transfers', apply: (d) => { if (Array.isArray(d)) this.state.weaponTransfers = d; } },
+        { url: '/api/weapons-custody-history', apply: (d) => { if (Array.isArray(d)) this.state.weaponCustodyHistory = d; } },
+        { url: '/api/weapon-boxes', apply: (d) => { if (Array.isArray(d)) this.state.weaponBoxes = d; } },
+        { url: '/api/weapon-box-replacements', apply: (d) => { if (Array.isArray(d)) this.state.weaponBoxReplacements = d; } },
+        { url: '/api/available-weapon-types', apply: (d) => { if (Array.isArray(d)) this.state.availableWeaponTypes = d; } }
+      ],
+      ammo: [
+        { url: '/api/ammo-stocks', apply: (d) => { if (Array.isArray(d)) this.state.ammoStocks = d; } },
+        { url: '/api/ammo-movements', apply: (d) => { if (Array.isArray(d)) this.state.ammoMovements = d; } },
+        { url: '/api/cautelas-municoes', apply: (d) => { if (Array.isArray(d)) this.state.cautelasMunicoes = d; } },
+        { url: '/api/ammo-transfers', apply: (d) => { if (Array.isArray(d)) this.state.ammoTransfers = d; } },
+        { url: '/api/calibers', apply: (d) => { if (Array.isArray(d)) this.state.calibers = d; } }
+      ],
+      materials: [
+        { url: '/api/tipos-materiais', apply: (d) => { if (Array.isArray(d)) this.state.tiposMateriais = d; } },
+        { url: '/api/materiais', apply: (d) => { if (Array.isArray(d)) this.state.materiais = d; } },
+        { url: '/api/cautelas-materiais', apply: (d) => { if (Array.isArray(d)) this.state.cautelasMateriais = d; } },
+        {
+          url: '/api/material-transfers',
+          apply: (d) => {
+            if (Array.isArray(d)) {
+              this.state.materialTransfers = d;
+              try {
+                localStorage.setItem('pcmg_material_transfers', JSON.stringify(d));
+              } catch {}
+            }
+          }
+        }
+      ],
+      courses: [
+        { url: '/api/courses', apply: (d) => { if (Array.isArray(d)) this.state.courses = d; } },
+        { url: '/api/academy-courses', apply: (d) => { if (Array.isArray(d)) this.state.academyCourses = d; } },
+        { url: '/api/course-classes', apply: (d) => { if (Array.isArray(d)) this.state.courseClasses = d; } },
+        { url: '/api/course-movements', apply: (d) => { if (Array.isArray(d)) this.state.courseMovements = d; } },
+        { url: '/api/lesson-plans', apply: (d) => { if (Array.isArray(d)) this.state.lessonPlans = d; } },
+        { url: '/api/certificados', apply: (d) => { if (Array.isArray(d)) this.state.certificados = d; } }
+      ],
+      calendar: [
+        { url: '/api/calendario-aulas', apply: (d) => { if (Array.isArray(d)) this.state.calendarRecords = d; } },
+        { url: '/api/equipes-calendario', apply: (d) => { if (Array.isArray(d)) this.state.equipesCalendario = d; } },
+        { url: '/api/auxiliar-tabela-equipe', apply: (d) => { if (Array.isArray(d)) this.state.auxiliarTabelaEquipe = d; } },
+        { url: '/api/equipe-professores-cftp', apply: (d) => { if (Array.isArray(d)) this.state.equipesProfessoresCftp = d; } },
+        { url: '/api/turmas-cftp', apply: (d) => { if (Array.isArray(d)) this.state.turmasCftp = d; } },
+        { url: '/api/alunos-turma-cftp', apply: (d) => { if (Array.isArray(d)) this.state.alunosTurmaCftp = d; } },
+        { url: '/api/designacoes-equipe-cftp', apply: (d) => { if (Array.isArray(d)) this.state.designacoesEquipeCftp = d; } }
+      ],
+      users: [
+        { url: '/api/users', apply: (d) => { if (Array.isArray(d)) this.state.users = d; } },
+        { url: '/api/departments', apply: (d) => { if (Array.isArray(d)) this.state.departments = d; } },
+        { url: '/api/units', apply: (d) => { if (Array.isArray(d)) this.state.units = d; } },
+        { url: '/api/vault-spaces', apply: (d) => { if (Array.isArray(d)) this.state.vaultSpaces = d; } },
+        { url: '/api/audit-logs', apply: (d) => { if (Array.isArray(d)) this.state.auditLogs = d; } }
+      ],
+      explosivos: [
+        { url: '/api/explosivos', apply: (d) => { if (Array.isArray(d)) this.state.explosivos = d; } },
+        { url: '/api/movimentacoes-explosivos', apply: (d) => { if (Array.isArray(d)) this.state.movimentacoesExplosivos = d; } },
+        { url: '/api/tipos-explosivos', apply: (d) => { if (Array.isArray(d)) this.state.tiposExplosivos = d; } },
+        { url: '/api/subtipos-explosivos', apply: (d) => { if (Array.isArray(d)) this.state.subtiposExplosivos = d; } },
+        { url: '/api/fabricantes-explosivos', apply: (d) => { if (Array.isArray(d)) this.state.fabricantesExplosivos = d; } }
+      ],
+      canil: [
+        { url: '/api/canis-fisicos', apply: (d) => { if (Array.isArray(d)) this.state.canisFisicos = d; } },
+        { url: '/api/cachorros', apply: (d) => { if (Array.isArray(d)) this.state.cachorros = d; } },
+        { url: '/api/produtos-veterinarios', apply: (d) => { if (Array.isArray(d)) this.state.produtosVeterinarios = d; } },
+        { url: '/api/movimentacoes-veterinarias', apply: (d) => { if (Array.isArray(d)) this.state.movimentacoesVeterinarias = d; } },
+        { url: '/api/relatorios-treinamento-canil', apply: (d) => { if (Array.isArray(d)) this.state.relatoriosTreinamentoCanil = d; } },
+        { url: '/api/topicos-treinamento-canil', apply: (d) => { if (Array.isArray(d)) this.state.topicosTreinamentoCanil = d; } },
+        { url: '/api/relatorios-operacoes-canil', apply: (d) => { if (Array.isArray(d)) this.state.relatoriosOperacoesCanil = d; } },
+        { url: '/api/relatorios-treinamento-policial', apply: (d) => { if (Array.isArray(d)) this.state.relatoriosTreinamentoPolicial = d; } },
+        { url: '/api/relatorios-operacoes-policial', apply: (d) => { if (Array.isArray(d)) this.state.relatoriosOperacoesPolicial = d; } },
+        { url: '/api/relatorios-operacoes-cat', apply: (d) => { if (Array.isArray(d)) this.state.relatoriosOperacoesCat = d; } }
+      ],
+      frota: [
+        { url: '/api/viaturas', apply: (d) => { if (Array.isArray(d)) this.state.viaturas = d; } },
+        { url: '/api/aeronaves', apply: (d) => { if (Array.isArray(d)) this.state.aeronaves = d; } }
+      ]
+    };
+
+    const uniqueTasks = new Map<string, (data: any) => void>();
+    for (const domain of domains) {
+      const entries = endpointMap[domain];
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (!uniqueTasks.has(entry.url)) {
+          uniqueTasks.set(entry.url, entry.apply);
+        }
+      }
+    }
+
+    if (uniqueTasks.size === 0) return;
+
+    try {
+      const entries = Array.from(uniqueTasks.entries());
+      const results = await Promise.all(entries.map(([url]) => fetchSync(url).catch(() => null)));
+      entries.forEach(([, apply], idx) => {
+        if (results[idx] !== null) {
+          apply(results[idx]);
+        }
+      });
+
+      if (domains.includes('users') && this.state.currentUser) {
+        const updatedUser = this.state.users.find((u) => u.id === this.state.currentUser?.id);
+        if (updatedUser) {
+          const currentActiveRole = this.state.currentUser.activeRole || updatedUser.role;
+          this.state.currentUser = {
+            ...updatedUser,
+            activeRole: currentActiveRole
+          };
+          sessionStorage.setItem('armeria_session_user', JSON.stringify(this.state.currentUser));
+        }
+      }
+
+      this.notifyListeners();
+    } catch (err) {
+      console.error('[StorageService] Error during selective realtime refresh:', err);
     }
   }
 

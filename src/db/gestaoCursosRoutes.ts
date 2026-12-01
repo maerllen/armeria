@@ -69,6 +69,151 @@ function normalizeIsoDateOnly(raw: any): string {
   return '';
 }
 
+const EMIT_REMESSA_LOCK_NAME = 'armaria_gc_emit_remessa_v1';
+
+function normalizeMatchKey(value?: string | null): string {
+  return normalizeText(value).replace(/[^A-Z0-9]/g, '');
+}
+
+function normalizeTimeHHMM(value?: string | null): string {
+  const s = String(value || '').trim();
+  const m = s.match(/(\d{1,2})\s*[:hH]\s*(\d{2})/);
+  if (!m) return '';
+  return `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`;
+}
+
+async function acquireEmitRemessaLock(connection: any): Promise<boolean> {
+  const [rows]: any = await connection.query('SELECT GET_LOCK(?, 6) AS gotLock', [EMIT_REMESSA_LOCK_NAME]);
+  return Number(rows?.[0]?.gotLock || 0) === 1;
+}
+
+async function releaseEmitRemessaLock(connection: any): Promise<void> {
+  try {
+    await connection.query('SELECT RELEASE_LOCK(?)', [EMIT_REMESSA_LOCK_NAME]);
+  } catch {
+    // ignore
+  }
+}
+
+async function findDuplicateActiveRemessa(
+  connection: any,
+  params: {
+    dataAula?: string | null;
+    cursoId?: string | null;
+    cursoNome?: string | null;
+    turmaCodigo: string;
+    numeroAula: number;
+    siglaDisciplina?: string | null;
+    horarioInicio?: string | null;
+    category: 'ARMAS_MATERIAIS' | 'MUNICOES';
+  }
+): Promise<{ protocolo: string; remetenteNome: string; status: string } | null> {
+  const cleanDate = normalizeIsoDateOnly(params.dataAula);
+  const numAula = Math.max(1, Math.trunc(Number(params.numeroAula || 1)));
+  const targetTurmaKey = normalizeMatchKey(params.turmaCodigo);
+  const targetCursoId = String(params.cursoId || '').trim();
+  const targetCursoNome = normalizeMatchKey(params.cursoNome);
+  const targetSigla = normalizeText(params.siglaDisciplina);
+  const targetHorario = normalizeTimeHHMM(params.horarioInicio);
+
+  const whereDate = cleanDate ? 'DATE(r.DATA_AULA) = ?' : 'r.DATA_AULA IS NULL';
+  const queryParams = cleanDate ? [cleanDate, numAula] : [numAula];
+
+  const [rows]: any = await connection.query(
+    `SELECT
+       r.ID_REMESSA,
+       r.PROTOCOLO,
+       r.TIPO_RECIBO,
+       r.STATUS_REMESSA,
+       r.CURSO_ID,
+       r.CURSO_NOME,
+       r.TURMA_CODIGO,
+       r.NUMERO_AULA,
+       r.SIGLA_DISCIPLINA,
+       r.HORARIO_INICIO,
+       r.REMETENTE_NOME,
+       (SELECT COUNT(*) FROM GESTAO_CURSOS_REMESSA_CAIXAS rc WHERE rc.REMESSA_ID = r.ID_REMESSA) AS caixasCount,
+       (SELECT COUNT(*) FROM GESTAO_CURSOS_REMESSA_MUNICOES rm WHERE rm.REMESSA_ID = r.ID_REMESSA) AS municoesCount
+     FROM GESTAO_CURSOS_REMESSAS r
+     WHERE r.STATUS_REMESSA != 'CANCELADA'
+       AND ${whereDate}
+       AND r.NUMERO_AULA = ?
+     FOR UPDATE`,
+    queryParams
+  );
+
+  for (const row of rows || []) {
+    if (normalizeMatchKey(row.TURMA_CODIGO) !== targetTurmaKey) continue;
+
+    const rowCursoId = String(row.CURSO_ID || '').trim();
+    if (targetCursoId && rowCursoId && targetCursoId !== rowCursoId) continue;
+    if ((!targetCursoId || !rowCursoId) && targetCursoNome && row.CURSO_NOME) {
+      if (normalizeMatchKey(row.CURSO_NOME) !== targetCursoNome) continue;
+    }
+
+    const rowSigla = normalizeText(row.SIGLA_DISCIPLINA);
+    if (targetSigla && rowSigla && targetSigla !== rowSigla) continue;
+
+    const rowHorario = normalizeTimeHHMM(row.HORARIO_INICIO);
+    if (targetHorario && rowHorario && targetHorario !== rowHorario) continue;
+
+    const hasBoxes = row.TIPO_RECIBO === 'ARMAS_MATERIAIS' || Number(row.caixasCount || 0) > 0;
+    const hasAmmo = row.TIPO_RECIBO === 'MUNICOES' || Number(row.municoesCount || 0) > 0;
+
+    if (params.category === 'ARMAS_MATERIAIS' && hasBoxes) {
+      return {
+        protocolo: String(row.PROTOCOLO || ''),
+        remetenteNome: String(row.REMETENTE_NOME || 'MEAF'),
+        status: String(row.STATUS_REMESSA || '')
+      };
+    }
+    if (params.category === 'MUNICOES' && hasAmmo) {
+      return {
+        protocolo: String(row.PROTOCOLO || ''),
+        remetenteNome: String(row.REMETENTE_NOME || 'MEAF'),
+        status: String(row.STATUS_REMESSA || '')
+      };
+    }
+  }
+
+  return null;
+}
+
+async function findActiveRemessaUsingBox(
+  connection: any,
+  caixaId: string
+): Promise<{ protocolo: string; remetenteNome: string } | null> {
+  const [rows]: any = await connection.query(
+    `SELECT r.PROTOCOLO, r.REMETENTE_NOME
+     FROM GESTAO_CURSOS_REMESSA_CAIXAS rc
+     INNER JOIN GESTAO_CURSOS_REMESSAS r ON r.ID_REMESSA = rc.REMESSA_ID
+     WHERE rc.CAIXA_ID = ?
+       AND r.STATUS_REMESSA IN ('AGUARDANDO_ASSINATURA_PROFESSOR', 'EM_AULA', 'AGUARDANDO_RECEBIMENTO_MEAF')
+     LIMIT 1`,
+    [caixaId]
+  );
+  if (rows && rows.length > 0) {
+    return {
+      protocolo: String(rows[0].PROTOCOLO || ''),
+      remetenteNome: String(rows[0].REMETENTE_NOME || 'MEAF')
+    };
+  }
+  return null;
+}
+
+async function getPendingReservedAmmoQty(connection: any, estoqueMunicaoId: string): Promise<number> {
+  const [rows]: any = await connection.query(
+    `SELECT COALESCE(SUM(rm.QUANTIDADE_ENVIADA), 0) AS reservedQty
+     FROM GESTAO_CURSOS_REMESSA_MUNICOES rm
+     INNER JOIN GESTAO_CURSOS_REMESSAS r ON r.ID_REMESSA = rm.REMESSA_ID
+     WHERE rm.ESTOQUE_MUNICAO_ID = ?
+       AND rm.DEBITADA_COFRE = 0
+       AND r.STATUS_REMESSA IN ('AGUARDANDO_ASSINATURA_PROFESSOR', 'EM_AULA')`,
+    [estoqueMunicaoId]
+  );
+  return Math.max(0, Math.trunc(Number(rows?.[0]?.reservedQty || 0)));
+}
+
 async function ensureGestaoCursosSchema(pool: any): Promise<void> {
   if (schemaEnsured) return;
   try {
@@ -1182,7 +1327,62 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
+      const gotLock = await acquireEmitRemessaLock(connection);
+      if (!gotLock) {
+        connection.release();
+        return res.status(409).json({
+          error: 'Outra remessa está sendo registrada neste momento. Aguarde um instante e tente novamente.'
+        });
+      }
+      let hasEmitLock = true;
+      const releaseConn = async () => {
+        if (hasEmitLock) {
+          hasEmitLock = false;
+          await releaseEmitRemessaLock(connection);
+        }
+        connection.release();
+      };
+
       await connection.beginTransaction();
+
+      // Bloqueio autoritativo contra duplicação de remessas para a mesma aula/turma/data
+      const parsedNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
+      if (selectedCaixaIds.length > 0) {
+        const dupBox = await findDuplicateActiveRemessa(connection, {
+          dataAula: requestedDateIso || null,
+          cursoId: cursoId || null,
+          cursoNome: cursoNome || null,
+          turmaCodigo: cleanTurma,
+          numeroAula: parsedNumAula,
+          horarioInicio: horarioInicio || null,
+          category: 'ARMAS_MATERIAIS'
+        });
+        if (dupBox) {
+          await connection.rollback();
+          await releaseConn();
+          return res.status(409).json({
+            error: `Remessa duplicada bloqueada: já existe uma remessa de armas/materiais (${dupBox.protocolo}, emitida por ${dupBox.remetenteNome}) para a Turma ${cleanTurma} • Aula ${parsedNumAula}.`
+          });
+        }
+      }
+      if (selectedMunicoes.length > 0) {
+        const dupAmmo = await findDuplicateActiveRemessa(connection, {
+          dataAula: requestedDateIso || null,
+          cursoId: cursoId || null,
+          cursoNome: cursoNome || null,
+          turmaCodigo: cleanTurma,
+          numeroAula: parsedNumAula,
+          horarioInicio: horarioInicio || null,
+          category: 'MUNICOES'
+        });
+        if (dupAmmo) {
+          await connection.rollback();
+          await releaseConn();
+          return res.status(409).json({
+            error: `Remessa duplicada bloqueada: já existe uma remessa de munições (${dupAmmo.protocolo}, emitida por ${dupAmmo.remetenteNome}) para a Turma ${cleanTurma} • Aula ${parsedNumAula}.`
+          });
+        }
+      }
 
       const remessaId = `gc-rem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const now = new Date();
@@ -1205,15 +1405,23 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         );
         if (!cRows || cRows.length === 0) {
           await connection.rollback();
-          connection.release();
+          await releaseConn();
           return res.status(404).json({ error: `Caixa não encontrada (${cId}).` });
         }
         const box = cRows[0];
         if (box.STATUS_CAIXA !== 'No Cofre') {
           await connection.rollback();
-          connection.release();
+          await releaseConn();
           return res.status(409).json({
             error: `A caixa "${box.NOME_CAIXA}" não está disponível no cofre (status atual: ${box.STATUS_CAIXA}).`
+          });
+        }
+        const activeBoxRef = await findActiveRemessaUsingBox(connection, cId);
+        if (activeBoxRef) {
+          await connection.rollback();
+          await releaseConn();
+          return res.status(409).json({
+            error: `A caixa "${box.NOME_CAIXA}" já está vinculada à remessa ativa ${activeBoxRef.protocolo} (emitida por ${activeBoxRef.remetenteNome}).`
           });
         }
 
@@ -1243,7 +1451,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         if (!boxItems || boxItems.length === 0) {
           await connection.rollback();
-          connection.release();
+          await releaseConn();
           return res.status(400).json({ error: `A caixa "${box.NOME_CAIXA}" está vazia.` });
         }
 
@@ -1252,7 +1460,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           if (it.tipoItem === 'ARMA') {
             if (it.weaponStatus !== 'No Cofre') {
               await connection.rollback();
-              connection.release();
+              await releaseConn();
               return res.status(409).json({
                 error: `A arma ${it.weaponType} ${it.weaponModel} (S/N ${it.weaponSerialNumber}) da caixa "${box.NOME_CAIXA}" não está "No Cofre" (status: ${it.weaponStatus}).`
               });
@@ -1272,7 +1480,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             const needQty = Number(it.quantidade || 1);
             if (Number(it.materialDisp || 0) < needQty) {
               await connection.rollback();
-              connection.release();
+              await releaseConn();
               return res.status(409).json({
                 error: `Saldo insuficiente de "${it.materialNome}" no Cofre de Materiais (disponível: ${it.materialDisp || 0}, necessário na caixa: ${needQty}).`
               });
@@ -1301,8 +1509,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
-      // Validar munições selecionadas (sem debitar ainda — debita na assinatura do professor!)
+      // Validar munições selecionadas (considerando saldo físico menos reservas pendentes)
       const munRowsToInsert: any[] = [];
+      const batchReservedByStock = new Map<string, number>();
       for (const mReq of selectedMunicoes) {
         const [stRows]: any = await connection.query(
           `SELECT
@@ -1321,29 +1530,34 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
            LEFT JOIN CALIBRES cal ON cal.ID_CALIBRES = e.CALIBRE_ID_ESTOQUE_MUNICOES
            LEFT JOIN COFRES cof ON cof.ID_COFRES = e.COFRE_ID_ESTOQUE_MUNICOES
            LEFT JOIN UNIDADES un ON un.ID_UNIDADES = e.UNIDADE_ID_ESTOQUE_MUNICOES
-           WHERE e.ID_ESTOQUE_MUNICOES = ?`,
+           WHERE e.ID_ESTOQUE_MUNICOES = ?
+           FOR UPDATE`,
           [mReq.estoqueMunicaoId]
         );
         if (!stRows || stRows.length === 0) {
           await connection.rollback();
-          connection.release();
+          await releaseConn();
           return res.status(400).json({ error: 'Estoque de munição selecionado não encontrado.' });
         }
         const st = stRows[0];
         if (!isMeafUnitNameOrId(st.unitId, st.unitName)) {
           await connection.rollback();
-          connection.release();
+          await releaseConn();
           return res.status(400).json({
             error: `O estoque de munição (${st.calibreNome}) selecionado não pertence à unidade MEAF.`
           });
         }
-        if (Number(st.quantidade || 0) < mReq.quantidadeEnviada) {
+        const pendingReserved = await getPendingReservedAmmoQty(connection, st.id);
+        const alreadyInReq = batchReservedByStock.get(st.id) || 0;
+        const effectiveAvail = Math.max(0, Number(st.quantidade || 0) - pendingReserved - alreadyInReq);
+        if (effectiveAvail < mReq.quantidadeEnviada) {
           await connection.rollback();
-          connection.release();
-          return res.status(400).json({
-            error: `Saldo insuficiente de munição ${st.calibreNome} no cofre ${st.cofreCodigo || ''} (disponível: ${st.quantidade}, solicitado: ${mReq.quantidadeEnviada}).`
+          await releaseConn();
+          return res.status(409).json({
+            error: `Saldo insuficiente de munição ${st.calibreNome} no cofre ${st.cofreCodigo || ''} (livre: ${effectiveAvail}, reservado em remessas pendentes: ${pendingReserved}, solicitado: ${mReq.quantidadeEnviada}).`
           });
         }
+        batchReservedByStock.set(st.id, alreadyInReq + mReq.quantidadeEnviada);
 
         munRowsToInsert.push({
           estoqueMunicaoId: st.id,
@@ -1445,7 +1659,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
 
       await connection.commit();
-      connection.release();
+      await releaseConn();
 
       await insertAuditLog(
         'Cursos',
@@ -1459,6 +1673,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     } catch (err: any) {
       try {
         await connection.rollback();
+      } catch {}
+      try {
+        await releaseEmitRemessaLock(connection);
       } catch {}
       connection.release();
       console.error('Erro em POST /gestao-cursos/remessas:', err);
@@ -2228,10 +2445,29 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
+      const gotBatchLock = await acquireEmitRemessaLock(connection);
+      if (!gotBatchLock) {
+        connection.release();
+        return res.status(409).json({
+          error: 'Outro usuário está emitindo recibos neste instante. Aguarde um segundo e tente novamente.'
+        });
+      }
+      let hasBatchEmitLock = true;
+      const releaseBatchConn = async () => {
+        if (hasBatchEmitLock) {
+          hasBatchEmitLock = false;
+          await releaseEmitRemessaLock(connection);
+        }
+        connection.release();
+      };
+
       await connection.beginTransaction();
 
       const createdRemessaIds: string[] = [];
       const usedCaixaIdsInBatch = new Set<string>();
+      const seenWeaponLessonKeysInBatch = new Set<string>();
+      const seenAmmoLessonKeysInBatch = new Set<string>();
+      const batchReservedByStock = new Map<string, number>();
 
       // A) Recibo(s) de Armas e Materiais (1 folha separada por recibo/arma/turma)
       for (let wIdx = 0; wIdx < rawWeaponBlocks.length; wIdx++) {
@@ -2239,7 +2475,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const prof = await fetchDbUser(pool, { id: String(wBlock.professorUserId || '') });
         if (!prof) {
           await connection.rollback();
-          connection.release();
+          await releaseBatchConn();
           return res.status(400).json({
             error: `Selecione um professor recebedor válido para o recibo de armas e materiais #${wIdx + 1}.`
           });
@@ -2250,7 +2486,42 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const nowIso = new Date().toISOString();
         const sigHash = makeSignatureHash(protocolo, meafUser.id, meafUser.masp, 'REMETENTE', nowIso);
         const turmaLabel = String(wBlock.turmaCodigo || 'Turma').trim();
+        const numAulaW = Math.max(1, Math.trunc(Number(wBlock.numeroAula || 1)));
         const equipeFinal = String(wBlock.professoresEquipeNomes || prof.name).trim();
+
+        const weaponLessonBatchKey = [
+          String(wBlock.cursoId || '').trim(),
+          normalizeMatchKey(turmaLabel),
+          numAulaW,
+          normalizeText(wBlock.siglaDisciplina),
+          normalizeTimeHHMM(wBlock.horarioInicio)
+        ].join('|');
+        if (seenWeaponLessonKeysInBatch.has(weaponLessonBatchKey)) {
+          await connection.rollback();
+          await releaseBatchConn();
+          return res.status(409).json({
+            error: `Recibo duplicado no lote: a Turma ${turmaLabel} • Aula ${numAulaW} foi incluída mais de uma vez para armas/materiais.`
+          });
+        }
+        seenWeaponLessonKeysInBatch.add(weaponLessonBatchKey);
+
+        const dupWeaponRemessa = await findDuplicateActiveRemessa(connection, {
+          dataAula: cleanDate,
+          cursoId: wBlock.cursoId || null,
+          cursoNome: wBlock.cursoNome || null,
+          turmaCodigo: turmaLabel,
+          numeroAula: numAulaW,
+          siglaDisciplina: wBlock.siglaDisciplina || null,
+          horarioInicio: wBlock.horarioInicio || null,
+          category: 'ARMAS_MATERIAIS'
+        });
+        if (dupWeaponRemessa) {
+          await connection.rollback();
+          await releaseBatchConn();
+          return res.status(409).json({
+            error: `Recibo duplicado bloqueado: já existe uma remessa de armas/materiais (${dupWeaponRemessa.protocolo}, emitida por ${dupWeaponRemessa.remetenteNome}) para a Turma ${turmaLabel} • Aula ${numAulaW} nesta data.`
+          });
+        }
 
         const selectedCaixaIds: string[] = Array.from(
           new Set(wBlock.caixaIds.map((c: any) => String(c || '').trim()).filter(Boolean))
@@ -2260,7 +2531,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         for (const cId of selectedCaixaIds) {
           if (usedCaixaIdsInBatch.has(cId)) {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(400).json({
               error: 'A mesma caixa de armas/materiais não pode ser incluída em dois recibos simultâneos.'
             });
@@ -2273,15 +2544,23 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           );
           if (!cRows || cRows.length === 0) {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(404).json({ error: `Caixa não encontrada (${cId}).` });
           }
           const box = cRows[0];
           if (box.STATUS_CAIXA !== 'No Cofre') {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(409).json({
               error: `A caixa "${box.NOME_CAIXA}" não está disponível no cofre (status: ${box.STATUS_CAIXA}).`
+            });
+          }
+          const activeBoxRef = await findActiveRemessaUsingBox(connection, cId);
+          if (activeBoxRef) {
+            await connection.rollback();
+            await releaseBatchConn();
+            return res.status(409).json({
+              error: `A caixa "${box.NOME_CAIXA}" já foi remetida no protocolo ${activeBoxRef.protocolo} (por ${activeBoxRef.remetenteNome}).`
             });
           }
 
@@ -2305,7 +2584,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             if (it.tipoItem === 'ARMA') {
               if (it.weaponStatus !== 'No Cofre') {
                 await connection.rollback();
-                connection.release();
+                await releaseBatchConn();
                 return res.status(409).json({
                   error: `Arma S/N ${it.weaponSerialNumber} da caixa "${box.NOME_CAIXA}" não está "No Cofre".`
                 });
@@ -2325,7 +2604,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               const needQty = Number(it.quantidade || 1);
               if (Number(it.materialDisp || 0) < needQty) {
                 await connection.rollback();
-                connection.release();
+                await releaseBatchConn();
                 return res.status(409).json({
                   error: `Saldo insuficiente de "${it.materialNome}" no Cofre de Materiais.`
                 });
@@ -2422,7 +2701,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const prof = await fetchDbUser(pool, { id: String(aBlock.professorUserId || '') });
         if (!prof) {
           await connection.rollback();
-          connection.release();
+          await releaseBatchConn();
           return res.status(400).json({
             error: `Selecione um professor recebedor válido para a aula ${aBlock.numeroAula || idx + 1} (Turma ${aBlock.turmaCodigo || ''}).`
           });
@@ -2433,7 +2712,42 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const nowIso = new Date().toISOString();
         const sigHash = makeSignatureHash(protocolo, meafUser.id, meafUser.masp, 'REMETENTE', nowIso);
         const turmaLabel = String(aBlock.turmaCodigo || 'Turma').trim();
+        const numAulaA = Math.max(1, Math.trunc(Number(aBlock.numeroAula || 1)));
         const equipeFinal = String(aBlock.professoresEquipeNomes || prof.name).trim();
+
+        const ammoLessonBatchKey = [
+          String(aBlock.cursoId || '').trim(),
+          normalizeMatchKey(turmaLabel),
+          numAulaA,
+          normalizeText(aBlock.siglaDisciplina),
+          normalizeTimeHHMM(aBlock.horarioInicio)
+        ].join('|');
+        if (seenAmmoLessonKeysInBatch.has(ammoLessonBatchKey)) {
+          await connection.rollback();
+          await releaseBatchConn();
+          return res.status(409).json({
+            error: `Recibo duplicado no lote: a Turma ${turmaLabel} • Aula ${numAulaA} foi incluída mais de uma vez para munições.`
+          });
+        }
+        seenAmmoLessonKeysInBatch.add(ammoLessonBatchKey);
+
+        const dupAmmoRemessa = await findDuplicateActiveRemessa(connection, {
+          dataAula: cleanDate,
+          cursoId: aBlock.cursoId || null,
+          cursoNome: aBlock.cursoNome || null,
+          turmaCodigo: turmaLabel,
+          numeroAula: numAulaA,
+          siglaDisciplina: aBlock.siglaDisciplina || null,
+          horarioInicio: aBlock.horarioInicio || null,
+          category: 'MUNICOES'
+        });
+        if (dupAmmoRemessa) {
+          await connection.rollback();
+          await releaseBatchConn();
+          return res.status(409).json({
+            error: `Recibo duplicado bloqueado: já existe uma remessa de munições (${dupAmmoRemessa.protocolo}, emitida por ${dupAmmoRemessa.remetenteNome}) para a Turma ${turmaLabel} • Aula ${numAulaA} nesta data.`
+          });
+        }
 
         const munEntries: any[] = [];
         for (const mReq of aBlock.municoes || []) {
@@ -2450,27 +2764,32 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              LEFT JOIN CALIBRES cal ON cal.ID_CALIBRES = e.CALIBRE_ID_ESTOQUE_MUNICOES
              LEFT JOIN COFRES cof ON cof.ID_COFRES = e.COFRE_ID_ESTOQUE_MUNICOES
              LEFT JOIN UNIDADES un ON un.ID_UNIDADES = e.UNIDADE_ID_ESTOQUE_MUNICOES
-             WHERE e.ID_ESTOQUE_MUNICOES = ?`,
+             WHERE e.ID_ESTOQUE_MUNICOES = ?
+             FOR UPDATE`,
             [String(mReq.estoqueMunicaoId)]
           );
           if (!stRows || stRows.length === 0) {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(400).json({ error: 'Lote de munição não encontrado no Cofre Munições.' });
           }
           const st = stRows[0];
           if (!isMeafUnitNameOrId(st.unitId, st.unitName)) {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(400).json({ error: `O lote ${st.calibreNome} não pertence à unidade MEAF.` });
           }
-          if (Number(st.quantidade || 0) < qty) {
+          const pendingReserved = await getPendingReservedAmmoQty(connection, st.id);
+          const alreadyInBatch = batchReservedByStock.get(st.id) || 0;
+          const effectiveAvail = Math.max(0, Number(st.quantidade || 0) - pendingReserved - alreadyInBatch);
+          if (effectiveAvail < qty) {
             await connection.rollback();
-            connection.release();
+            await releaseBatchConn();
             return res.status(409).json({
-              error: `Saldo insuficiente de ${st.calibreNome} no cofre ${st.cofreCodigo || ''} (disponível: ${st.quantidade}, solicitado: ${qty}).`
+              error: `Saldo insuficiente de ${st.calibreNome} no cofre ${st.cofreCodigo || ''} (livre: ${effectiveAvail}, reservado em remessas pendentes: ${pendingReserved}, solicitado: ${qty}).`
             });
           }
+          batchReservedByStock.set(st.id, alreadyInBatch + qty);
 
           munEntries.push({
             estoqueMunicaoId: st.id,
@@ -2559,7 +2878,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
 
       await connection.commit();
-      connection.release();
+      await releaseBatchConn();
 
       await insertAuditLog(
         'Cursos',
@@ -2573,6 +2892,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     } catch (err: any) {
       try {
         await connection.rollback();
+      } catch {}
+      try {
+        await releaseEmitRemessaLock(connection);
       } catch {}
       connection.release();
       console.error('Erro em POST /gestao-cursos/aulas-do-dia/emitir-lote:', err);

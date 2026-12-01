@@ -701,6 +701,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
 
   const handleCreateRemessa = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (remSubmitting) return;
     if (!remTurmaCodigo.trim()) {
       showTopAlert('Informe a turma da movimentação.', 'warning');
       return;
@@ -729,6 +730,46 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
 
     const chosenSlot =
       CFTP_SLOT_DEFINITIONS.find((s) => s.id === remSlotId) || CFTP_SLOT_DEFINITIONS[0];
+
+    const normTurmaCmp = (v?: string) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+    const targetTurmaKey = normTurmaCmp(remTurmaCodigo);
+    const targetNumAula = Math.max(1, Math.trunc(Number(remNumeroAula || 1)));
+    const targetDateIso = String(remDataAula || '').slice(0, 10);
+    const matchingExisting = remessas.filter((r) => {
+      if (r.status === 'CANCELADA') return false;
+      if (normTurmaCmp(r.turmaCodigo) !== targetTurmaKey) return false;
+      if (Number(r.numeroAula || 0) !== targetNumAula) return false;
+      if (chosenCourse?.id && r.cursoId && r.cursoId !== chosenCourse.id) return false;
+      if (targetDateIso && String(r.dataAula || '').slice(0, 10) !== targetDateIso) return false;
+      if (chosenSlot?.start && r.horarioInicio && String(r.horarioInicio).slice(0, 5) !== chosenSlot.start.slice(0, 5)) return false;
+      return true;
+    });
+
+    if (remSelectedCaixaIds.length > 0) {
+      const dupBox = matchingExisting.find((r) => r.tipoRecibo === 'ARMAS_MATERIAIS' || r.caixas.length > 0);
+      if (dupBox) {
+        showTopAlert(
+          `Remessa duplicada bloqueada: já existe uma remessa de armas/materiais (${dupBox.protocolo}) para a Turma ${remTurmaCodigo.trim()} • Aula ${targetNumAula}.`,
+          'warning'
+        );
+        return;
+      }
+    }
+    if (remAmmoSelections.some((m) => m.estoqueMunicaoId && Number(m.quantidadeEnviada) > 0)) {
+      const dupAmmo = matchingExisting.find((r) => r.tipoRecibo === 'MUNICOES' || r.municoes.length > 0);
+      if (dupAmmo) {
+        showTopAlert(
+          `Remessa duplicada bloqueada: já existe uma remessa de munições (${dupAmmo.protocolo}) para a Turma ${remTurmaCodigo.trim()} • Aula ${targetNumAula}.`,
+          'warning'
+        );
+        return;
+      }
+    }
 
     setRemSubmitting(true);
     try {

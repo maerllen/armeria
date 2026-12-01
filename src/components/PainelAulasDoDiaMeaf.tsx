@@ -118,6 +118,7 @@ function extractLessonPlanDetails(planLesson?: LessonPlanItem): {
   isLiveFire: boolean;
   isManejoOnly: boolean;
   usesWeapons: boolean;
+  hasWeaponOrAmmoPrediction: boolean;
   weaponSpecs: LessonWeaponSummarySpec[];
   weaponGroupKey: string;
   weaponSummaryLabel: string;
@@ -130,7 +131,8 @@ function extractLessonPlanDetails(planLesson?: LessonPlanItem): {
     return {
       isLiveFire: false,
       isManejoOnly: false,
-      usesWeapons: true,
+      usesWeapons: false,
+      hasWeaponOrAmmoPrediction: false,
       weaponSpecs: [],
       weaponGroupKey: 'GERAL',
       weaponSummaryLabel: '',
@@ -145,7 +147,13 @@ function extractLessonPlanDetails(planLesson?: LessonPlanItem): {
   const hasExplicitWeapon =
     (Array.isArray(planLesson.weapons) && planLesson.weapons.length > 0) ||
     Boolean(planLesson.weaponType || planLesson.weaponModel || planLesson.weaponUsed);
+  const hasAmmoPrediction =
+    liveFire ||
+    Number(planLesson.shotsPerStudent || 0) > 0 ||
+    Number(planLesson.instructorShots || 0) > 0 ||
+    Boolean(planLesson.caliberName && String(planLesson.caliberName).trim());
   const practice = isWeaponPracticeLesson(planLesson) || hasExplicitWeapon;
+  const hasWeaponOrAmmoPrediction = hasExplicitWeapon || hasAmmoPrediction || practice;
   const manejoOnly = !liveFire && practice;
 
   const specs: LessonWeaponSummarySpec[] = [];
@@ -228,7 +236,8 @@ function extractLessonPlanDetails(planLesson?: LessonPlanItem): {
   return {
     isLiveFire: liveFire,
     isManejoOnly: manejoOnly,
-    usesWeapons: practice,
+    usesWeapons: hasWeaponOrAmmoPrediction,
+    hasWeaponOrAmmoPrediction,
     weaponSpecs: specs,
     weaponGroupKey,
     weaponSummaryLabel,
@@ -343,6 +352,7 @@ export interface ScheduledDayLesson {
   isLiveFire: boolean;
   isManejoOnly: boolean;
   usesWeapons: boolean;
+  hasWeaponOrAmmoPrediction: boolean;
   weaponSpecs: LessonWeaponSummarySpec[];
   weaponGroupKey: string;
   weaponSummaryLabel: string;
@@ -695,6 +705,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           isLiveFire: munPrevista > 0 || planInfo.isLiveFire,
           isManejoOnly: munPrevista === 0 && planInfo.isManejoOnly,
           usesWeapons: munPrevista > 0 || planInfo.usesWeapons,
+          hasWeaponOrAmmoPrediction: munPrevista > 0 || planInfo.hasWeaponOrAmmoPrediction,
           weaponSpecs: planInfo.weaponSpecs,
           weaponGroupKey: planInfo.weaponGroupKey,
           weaponSummaryLabel: planInfo.weaponSummaryLabel,
@@ -723,10 +734,15 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     );
   }, [cftpCourses, selectedDate, lessonPlans, turmasCftpList, alunosTurmaCftp, designacoesCftpList, equipesCftpList, allUsers]);
 
-  // Aulas elegíveis para Recibo de Armamento e Materiais (MEAF, TAP, DP que usam armas ou são apenas manejo)
+  // Aulas elegíveis para Recibo de Armamento e Materiais:
+  // TAP e DP só ficam disponíveis se o mapa de aula tiver previsão explícita de armas ou munições.
   const weaponEligibleLessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
-    const withWeapons = allAllowedLessonsOfDay.filter((l) => l.usesWeapons || l.isManejoOnly || l.isLiveFire);
-    return withWeapons.length > 0 ? withWeapons : allAllowedLessonsOfDay;
+    return allAllowedLessonsOfDay.filter((l) => {
+      if (l.materiaCode === 'TAP' || l.materiaCode === 'DP') {
+        return l.hasWeaponOrAmmoPrediction;
+      }
+      return l.hasWeaponOrAmmoPrediction || l.usesWeapons || l.isManejoOnly || l.isLiveFire || !l.planoAulaId;
+    });
   }, [allAllowedLessonsOfDay]);
 
   // Aulas elegíveis para Recibos Individuais de Munições (SOMENTE aulas que tenham munições)
@@ -760,6 +776,41 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     );
   }, [remessas, selectedDate]);
 
+  // Mapeamento de aulas que já possuem recibo emitido hoje (bloqueia duplicação pelo mesmo ou outro usuário)
+  const { emittedWeaponByLessonKey, emittedAmmoByLessonKey } = useMemo(() => {
+    const weaponMap = new Map<string, GestaoCursosRemessa>();
+    const ammoMap = new Map<string, GestaoCursosRemessa>();
+    const normHHMM = (raw?: string) => {
+      const m = String(raw || '').match(/(\d{1,2})\s*[:hH]\s*(\d{2})/);
+      return m ? `${String(Number(m[1])).padStart(2, '0')}:${m[2]}` : '';
+    };
+
+    const matchesLesson = (r: GestaoCursosRemessa, l: ScheduledDayLesson) => {
+      if (normKey(r.turmaCodigo) !== normKey(l.turmaLabel)) return false;
+      if (Number(r.numeroAula || 0) !== l.aulaNumero) return false;
+      if (r.cursoId && l.cursoId && r.cursoId !== l.cursoId) return false;
+      if (r.siglaDisciplina && l.sigla && normUpperAscii(r.siglaDisciplina) !== normUpperAscii(l.sigla)) return false;
+      const rH = normHHMM(r.horarioInicio);
+      const lH = normHHMM(l.horarioInicio);
+      if (rH && lH && rH !== lH) return false;
+      return true;
+    };
+
+    for (const l of allAllowedLessonsOfDay) {
+      const foundWeapon = remessasDoDia.find(
+        (r) => (r.tipoRecibo === 'ARMAS_MATERIAIS' || r.caixas.length > 0) && matchesLesson(r, l)
+      );
+      if (foundWeapon) weaponMap.set(l.key, foundWeapon);
+
+      const foundAmmo = remessasDoDia.find(
+        (r) => (r.tipoRecibo === 'MUNICOES' || r.municoes.length > 0) && matchesLesson(r, l)
+      );
+      if (foundAmmo) ammoMap.set(l.key, foundAmmo);
+    }
+
+    return { emittedWeaponByLessonKey: weaponMap, emittedAmmoByLessonKey: ammoMap };
+  }, [allAllowedLessonsOfDay, remessasDoDia]);
+
   // Devoluções de professores aguardando recebimento e assinatura do usuário MEAF logado
   const devolucoesPendentesMeaf = useMemo(() => {
     return remessas.filter((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
@@ -786,15 +837,20 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     [panes]
   );
 
+  const unemittedWeaponLessonsOfDay = useMemo(
+    () => weaponEligibleLessonsOfDay.filter((l) => !emittedWeaponByLessonKey.has(l.key)),
+    [weaponEligibleLessonsOfDay, emittedWeaponByLessonKey]
+  );
+
   // Inicialização automática dos recibos de armamento/materiais:
-  // Caso haja 2+ turmas no dia com armas diferentes, já cria 1 recibo por grupo de arma!
+  // Caso haja 2+ turmas no dia com armas diferentes, já cria 1 recibo por grupo de arma (ignorando aulas já emitidas)!
   const defaultWeaponReceipts = useMemo<WeaponReceiptDraft[]>(() => {
-    if (weaponEligibleLessonsOfDay.length === 0) return [];
+    if (unemittedWeaponLessonsOfDay.length === 0) return [];
     const seenGroups = new Set<string>();
     const drafts: WeaponReceiptDraft[] = [];
 
     // Prioriza MEAF primeiro, depois TAP/DP
-    const ordered = [...weaponEligibleLessonsOfDay].sort((a, b) => {
+    const ordered = [...unemittedWeaponLessonsOfDay].sort((a, b) => {
       const rank = (m: AllowedMateriaCode) => (m === 'MEAF' ? 0 : m === 'TAP' ? 1 : 2);
       return rank(a.materiaCode) - rank(b.materiaCode) || a.slotOrder - b.slotOrder;
     });
@@ -812,22 +868,25 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     }
 
     return drafts;
-  }, [weaponEligibleLessonsOfDay]);
+  }, [unemittedWeaponLessonsOfDay]);
 
   const effectiveWeaponReceipts = useMemo<WeaponReceiptDraft[]>(() => {
     const base = weaponReceiptsOverride !== null ? weaponReceiptsOverride : defaultWeaponReceipts;
-    return base.map((d) => {
-      const lesson =
-        weaponEligibleLessonsOfDay.find((l) => l.key === d.lessonKey) ||
-        weaponEligibleLessonsOfDay[0] ||
-        null;
-      return {
-        ...d,
-        lessonKey: lesson?.key || '',
-        professorUserId: d.professorUserId || lesson?.primeiroProfessorUserId || ''
-      };
-    });
-  }, [weaponReceiptsOverride, defaultWeaponReceipts, weaponEligibleLessonsOfDay]);
+    return base
+      .map((d) => {
+        const lesson =
+          weaponEligibleLessonsOfDay.find((l) => l.key === d.lessonKey) ||
+          unemittedWeaponLessonsOfDay[0] ||
+          null;
+        if (!lesson) return null;
+        return {
+          ...d,
+          lessonKey: lesson.key,
+          professorUserId: d.professorUserId || lesson.primeiroProfessorUserId || ''
+        };
+      })
+      .filter((x): x is WeaponReceiptDraft => Boolean(x));
+  }, [weaponReceiptsOverride, defaultWeaponReceipts, weaponEligibleLessonsOfDay, unemittedWeaponLessonsOfDay]);
 
   const updateWeaponReceipt = (draftId: string, updater: (draft: WeaponReceiptDraft) => WeaponReceiptDraft) => {
     setWeaponReceiptsOverride((prev) => {
@@ -838,10 +897,14 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
   const handleAddWeaponReceipt = () => {
     const usedLessonKeys = new Set(effectiveWeaponReceipts.map((d) => d.lessonKey));
-    const nextLesson =
-      weaponEligibleLessonsOfDay.find((l) => !usedLessonKeys.has(l.key)) ||
-      weaponEligibleLessonsOfDay[0];
-    if (!nextLesson) return;
+    const nextLesson = unemittedWeaponLessonsOfDay.find((l) => !usedLessonKeys.has(l.key));
+    if (!nextLesson) {
+      showTopAlert(
+        'Todas as aulas elegíveis de armamento/materiais do dia já possuem recibo emitido ou estão abertas abaixo.',
+        'warning'
+      );
+      return;
+    }
     setWeaponReceiptsOverride([
       ...effectiveWeaponReceipts,
       {
@@ -912,15 +975,39 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
   const handleEmitirLoteDia = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingBatch) return;
     if (!meafPassword.trim()) {
       showTopAlert('Digite sua senha MEAF para assinar como remetente dos recibos do dia.', 'warning');
       return;
     }
 
+    const seenDraftLessonKeys = new Set<string>();
+    for (const draft of effectiveWeaponReceipts) {
+      if (draft.boxIds.length === 0) continue;
+      const lesson = weaponEligibleLessonsOfDay.find((l) => l.key === draft.lessonKey);
+      if (!lesson) continue;
+      const alreadyEmitted = emittedWeaponByLessonKey.get(lesson.key);
+      if (alreadyEmitted) {
+        showTopAlert(
+          `Recibo duplicado bloqueado: a Turma ${lesson.turmaLabel} • Aula ${lesson.aulaNumero} já possui remessa de armas/materiais (${alreadyEmitted.protocolo}).`,
+          'warning'
+        );
+        return;
+      }
+      if (seenDraftLessonKeys.has(lesson.key)) {
+        showTopAlert(
+          `A Turma ${lesson.turmaLabel} • Aula ${lesson.aulaNumero} foi selecionada em mais de um recibo de armamento simultaneamente.`,
+          'warning'
+        );
+        return;
+      }
+      seenDraftLessonKeys.add(lesson.key);
+    }
+
     const remessasArmasMateriais = effectiveWeaponReceipts
       .map((draft, idx) => {
         const lesson = weaponEligibleLessonsOfDay.find((l) => l.key === draft.lessonKey);
-        if (!lesson || draft.boxIds.length === 0) return null;
+        if (!lesson || draft.boxIds.length === 0 || emittedWeaponByLessonKey.has(lesson.key)) return null;
         return {
           cursoId: lesson.cursoId,
           cursoNome: lesson.cursoNome,
@@ -951,6 +1038,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
     const remessasMunicoes = ammoLessonsOfDay
       .map((lesson) => {
+        if (emittedAmmoByLessonKey.has(lesson.key)) return null;
         const cfg = getAmmoCfgForLesson(lesson);
         if (!cfg.included || !cfg.estoqueMunicaoId || cfg.quantidade <= 0) return null;
         return {
@@ -983,7 +1071,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
     if (remessasArmasMateriais.length === 0 && remessasMunicoes.length === 0) {
       showTopAlert(
-        'Selecione ao menos uma caixa de armas/materiais em um recibo ou habilite a munição de ao menos uma aula.',
+        'Selecione ao menos uma caixa de armas/materiais em um recibo pendente ou habilite a munição de ao menos uma aula ainda não emitida.',
         'warning'
       );
       return;
@@ -1245,14 +1333,26 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                   <button
                     type="button"
                     onClick={handleAddWeaponReceipt}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold whitespace-nowrap shrink-0 transition"
+                    disabled={unemittedWeaponLessonsOfDay.length <= effectiveWeaponReceipts.length}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-amber-300 text-xs font-bold whitespace-nowrap shrink-0 transition"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Adicionar Outro Recibo (Outra Turma / Arma)</span>
                   </button>
                 </div>
 
-                {caixasDisponiveis.length === 0 ? (
+                {weaponEligibleLessonsOfDay.length === 0 ? (
+                  <p className="text-xs text-slate-300 bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-3">
+                    Nenhuma aula de <strong>MEAF</strong>, <strong>TAP</strong> ou <strong>DP</strong> possui previsão de armas ou munições no mapa de aula para hoje. Aulas de TAP e DP sem previsão de armamento/munição não ficam disponíveis para seleção.
+                  </p>
+                ) : effectiveWeaponReceipts.length === 0 ? (
+                  <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3.5 py-3 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      Todas as aulas elegíveis de armamento e materiais de hoje já possuem recibo emitido ({emittedWeaponByLessonKey.size} aula(s)). Para evitar duplicidade, não é permitido gerar nova remessa para a mesma aula.
+                    </span>
+                  </p>
+                ) : caixasDisponiveis.length === 0 ? (
                   <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3.5 py-2.5">
                     Não há caixas com status &quot;No Cofre&quot; disponíveis no momento (verifique Gestão de Cursos).
                   </p>
@@ -1263,6 +1363,13 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         weaponEligibleLessonsOfDay.find((l) => l.key === draft.lessonKey) ||
                         weaponEligibleLessonsOfDay[0];
                       if (!lesson) return null;
+
+                      const existingWeaponRemessa = emittedWeaponByLessonKey.get(lesson.key);
+                      const usedInOtherDraftKeys = new Set(
+                        effectiveWeaponReceipts
+                          .filter((other) => other.draftId !== draft.draftId)
+                          .map((other) => other.lessonKey)
+                      );
 
                       const boxUsedInOtherDraftIndex = (boxId: string): number =>
                         effectiveWeaponReceipts.findIndex(
@@ -1312,6 +1419,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   • {lesson.weaponSummaryLabel}
                                 </span>
                               )}
+                              {existingWeaponRemessa && (
+                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
+                                  Já emitido • {existingWeaponRemessa.protocolo} ({existingWeaponRemessa.remetenteNome})
+                                </span>
+                              )}
                             </div>
 
                             {effectiveWeaponReceipts.length > 1 && (
@@ -1326,11 +1438,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                             )}
                           </div>
 
-                          {/* Seletor de Aula (MEAF/TAP/DP) + Seletor de 1 Professor Recebedor */}
+                          {/* Seletor de Aula (MEAF/TAP/DP — somente com previsão de armas ou munições no mapa de aula) + Seletor de 1 Professor Recebedor */}
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                             <div>
                               <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
-                                Aula Vinculada (MEAF, TAP ou DP — Manejo / Armamento)
+                                Aula Vinculada (Separada por Turma / Horário)
                               </label>
                               <select
                                 value={draft.lessonKey}
@@ -1349,13 +1461,26 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   if (groupLessons.length === 0) return null;
                                   return (
                                     <optgroup key={code} label={`Matéria ${code} (${groupLessons.length})`}>
-                                      {groupLessons.map((l) => (
-                                        <option key={l.key} value={l.key}>
-                                          {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode}) —{' '}
-                                          {l.isManejoOnly ? '[Apenas Manejo]' : '[Tiro]'}
-                                          {l.weaponSummaryLabel ? ` • ${l.weaponSummaryLabel}` : ''}
-                                        </option>
-                                      ))}
+                                      {groupLessons.map((l) => {
+                                        const emittedInfo = emittedWeaponByLessonKey.get(l.key);
+                                        const usedOther = usedInOtherDraftKeys.has(l.key);
+                                        return (
+                                          <option
+                                            key={l.key}
+                                            value={l.key}
+                                            disabled={Boolean(emittedInfo) || usedOther}
+                                          >
+                                            {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode}) —{' '}
+                                            {l.isManejoOnly ? '[Apenas Manejo]' : '[Tiro]'}
+                                            {l.weaponSummaryLabel ? ` • ${l.weaponSummaryLabel}` : ''}
+                                            {emittedInfo
+                                              ? ` • [JÁ EMITIDO: ${emittedInfo.protocolo}]`
+                                              : usedOther
+                                                ? ' • [EM OUTRO RECIBO]'
+                                                : ''}
+                                          </option>
+                                        );
+                                      })}
                                     </optgroup>
                                   );
                                 })}
@@ -1368,6 +1493,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 <span>Professor Recebedor (1 Professor por Recibo)</span>
                               </label>
                               <select
+                                disabled={Boolean(existingWeaponRemessa)}
                                 value={draft.professorUserId}
                                 onChange={(e) =>
                                   updateWeaponReceipt(draft.draftId, (d) => ({
@@ -1375,7 +1501,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                     professorUserId: e.target.value
                                   }))
                                 }
-                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 disabled:opacity-40 focus:border-amber-500 focus:outline-none"
                               >
                                 {lesson.professores.length > 0 && (
                                   <optgroup label="Professores da Aula">
@@ -1434,11 +1560,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   const otherIdx = boxUsedInOtherDraftIndex(box.id);
                                   const usedElsewhere = otherIdx >= 0;
                                   return (
-                                    <button
-                                      key={box.id}
-                                      type="button"
-                                      disabled={usedElsewhere}
-                                      onClick={() => toggleBoxForReceipt(draft.draftId, box.id)}
+                                      <button
+                                        key={box.id}
+                                        type="button"
+                                        disabled={usedElsewhere || Boolean(existingWeaponRemessa)}
+                                        onClick={() => toggleBoxForReceipt(draft.draftId, box.id)}
                                       className={`text-left rounded-xl border p-3 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                                         checked
                                           ? 'bg-amber-500/15 border-amber-500/70 text-slate-100'
@@ -1490,7 +1616,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                     <button
                                       key={box.id}
                                       type="button"
-                                      disabled={usedElsewhere}
+                                      disabled={usedElsewhere || Boolean(existingWeaponRemessa)}
                                       onClick={() => toggleBoxForReceipt(draft.draftId, box.id)}
                                       className={`text-left rounded-xl border p-3 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                                         checked
@@ -1549,24 +1675,26 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Matérias:</span>
-                    {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
-                      const active = selectedMaterias[code];
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          onClick={() => toggleMateria(code)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap ${
-                            active
-                              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                              : 'bg-slate-950 border-slate-700 text-slate-400 hover:border-amber-500/50 hover:text-slate-100'
-                          }`}
-                        >
-                          <span>{active ? '✓' : '+'} {code}</span>
-                          <span className="font-mono text-[10px] opacity-80">({materiaAmmoCountsToday[code]})</span>
-                        </button>
-                      );
-                    })}
+                    {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[])
+                      .filter((code) => code === 'MEAF' || materiaAmmoCountsToday[code] > 0)
+                      .map((code) => {
+                        const active = selectedMaterias[code];
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => toggleMateria(code)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap ${
+                              active
+                                ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                                : 'bg-slate-950 border-slate-700 text-slate-400 hover:border-amber-500/50 hover:text-slate-100'
+                            }`}
+                          >
+                            <span>{active ? '✓' : '+'} {code}</span>
+                            <span className="font-mono text-[10px] opacity-80">({materiaAmmoCountsToday[code]})</span>
+                          </button>
+                        );
+                      })}
                   </div>
                 </div>
 
@@ -1589,29 +1717,36 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                       {ammoLessonsOfDay.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="px-4 py-6 text-center text-xs text-slate-400">
-                            Nenhuma aula com previsão de munição para as matérias selecionadas hoje. Aulas apenas de manejo aparecem no Bloco 1 acima; se houver tiro em <strong>TAP</strong> ou <strong>DP</strong>, ative os botões no cabeçalho.
+                            Nenhuma aula com previsão de munição para as matérias selecionadas hoje. Aulas apenas de manejo aparecem no Bloco 1 acima.
                           </td>
                         </tr>
                       ) : ammoLessonsOfDay.map((lesson) => {
+                        const existingAmmoRemessa = emittedAmmoByLessonKey.get(lesson.key);
+                        const isAlreadyEmitted = Boolean(existingAmmoRemessa);
                         const cfg = getAmmoCfgForLesson(lesson);
+                        const effectiveIncluded = !isAlreadyEmitted && cfg.included;
                         const receiverId = getReceiverForLesson(lesson);
                         const horarioDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
                         const { matching: matchingStocks, others: otherStocks } = getMatchingAmmoStocksForLesson(lesson);
                         const caliberLabel = lesson.expectedCalibers.join(' / ');
                         const liveSuggestion = resolveLessonAmmoSuggestion(lesson, cfg.estoqueMunicaoId || undefined);
                         return (
-                          <tr key={lesson.key} className="hover:bg-slate-950/50">
+                          <tr
+                            key={lesson.key}
+                            className={isAlreadyEmitted ? 'bg-emerald-950/15 opacity-75' : 'hover:bg-slate-950/50'}
+                          >
                             <td className="px-2.5 py-3 text-center">
                               <input
                                 type="checkbox"
-                                checked={cfg.included}
+                                checked={effectiveIncluded}
+                                disabled={isAlreadyEmitted}
                                 onChange={(e) =>
                                   setAmmoConfigByLessonKey((prev) => ({
                                     ...prev,
                                     [lesson.key]: { ...cfg, included: e.target.checked }
                                   }))
                                 }
-                                className="w-4 h-4 accent-amber-500 rounded"
+                                className="w-4 h-4 accent-amber-500 rounded disabled:opacity-40"
                                 aria-label={`Incluir Aula ${lesson.aulaNumero} da Turma ${lesson.turmaLabel}`}
                               />
                             </td>
@@ -1631,12 +1766,18 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   Calibre: {caliberLabel}
                                 </span>
                               )}
+                              {existingAmmoRemessa && (
+                                <span className="block mt-1 text-[10px] font-mono font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded px-1.5 py-0.5 w-fit">
+                                  Já emitido • {existingAmmoRemessa.protocolo} ({existingAmmoRemessa.remetenteNome})
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-3 text-slate-200 whitespace-nowrap">
                               {lesson.sala || '—'}
                             </td>
                             <td className="px-3 py-3 min-w-[190px]">
                               <select
+                                disabled={isAlreadyEmitted}
                                 value={receiverId}
                                 onChange={(e) =>
                                   setReceiverByLessonKey((prev) => ({
@@ -1644,7 +1785,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                     [lesson.key]: e.target.value
                                   }))
                                 }
-                                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 disabled:opacity-40 focus:border-amber-500 focus:outline-none"
                               >
                                 {lesson.professores.length > 0 && (
                                   <optgroup label="Professores da Aula">
@@ -1668,7 +1809,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                             </td>
                             <td className="px-3 py-3 min-w-[220px]">
                               <select
-                                disabled={!cfg.included}
+                                disabled={!effectiveIncluded}
                                 value={cfg.estoqueMunicaoId}
                                 onChange={(e) => {
                                   const nextStockId = e.target.value;
@@ -1742,7 +1883,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 type="number"
                                 min={0}
                                 step={liveSuggestion.step}
-                                disabled={!cfg.included}
+                                disabled={!effectiveIncluded}
                                 value={cfg.quantidade}
                                 onChange={(e) =>
                                   setAmmoConfigByLessonKey((prev) => ({

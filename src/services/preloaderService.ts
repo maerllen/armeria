@@ -206,8 +206,20 @@ class PreloaderService {
       // Requisições GET normais (leitura de dados da tela/background) não bloqueiam a interface.
       const isMutatingOrAuth = method !== 'GET' || urlString.includes('/api/auth/login') || urlString.includes('/api/auth/change-password');
 
+      let effectiveInit = init;
+      if (isApiCall && method !== 'GET') {
+        const rtClientId = (window as any).__ARMARIA_RT_CLIENT_ID;
+        if (typeof rtClientId === 'string' && rtClientId) {
+          const mergedHeaders = new Headers(init?.headers || (typeof input === 'object' && 'headers' in input ? (input as Request).headers : undefined));
+          if (!mergedHeaders.has('x-realtime-client-id')) {
+            mergedHeaders.set('x-realtime-client-id', rtClientId);
+          }
+          effectiveInit = { ...(init || {}), headers: mergedHeaders };
+        }
+      }
+
       if (!isApiCall || skipPreloader || !isMutatingOrAuth) {
-        return originalFetch(input, init);
+        return originalFetch(input, effectiveInit);
       }
 
       // Define mensagens contextuais conforme o endpoint e método
@@ -215,7 +227,7 @@ class PreloaderService {
       const taskId = self.start(message, submessage, type);
 
       try {
-        const response = await originalFetch(input, init);
+        const response = await originalFetch(input, effectiveInit);
         return response;
       } finally {
         self.stop(taskId);

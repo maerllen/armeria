@@ -93,14 +93,10 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [dataSyncTick, setDataSyncTick] = useState(0);
 
-  // Load all app data based on logged in user
-  const refreshData = async () => {
-    const active = storage.getCurrentUser();
-    if (active) {
-      await storage.refreshFromServer();
-      const freshUser = storage.getCurrentUser();
+  const syncReactStateFromStorage = React.useCallback(() => {
+    const freshUser = storage.getCurrentUser();
+    if (freshUser) {
       setCurrentUser(freshUser);
-
       setAllUsers(storage.getUsers(freshUser));
       setDepartments(storage.getDepartments(freshUser));
       setUnits(storage.getUnits(freshUser));
@@ -111,11 +107,40 @@ export default function App() {
       setWeapons(storage.getWeapons(freshUser));
       setMovements(storage.getMovements(freshUser));
       setCourses(storage.getCourses());
-      setDataSyncTick(t => t + 1);
+      setDataSyncTick((t) => t + 1);
+    } else {
+      setCurrentUser(null);
+    }
+  }, []);
+
+  // Load all app data based on logged in user
+  const refreshData = async () => {
+    const active = storage.getCurrentUser();
+    if (active) {
+      await storage.refreshFromServer();
+      syncReactStateFromStorage();
     } else {
       setCurrentUser(null);
     }
   };
+
+  // Subscribe to lightweight server-pushed real-time updates (even when idle)
+  useEffect(() => {
+    const unsubscribe = storage.subscribe(syncReactStateFromStorage);
+    return unsubscribe;
+  }, [syncReactStateFromStorage]);
+
+  useEffect(() => {
+    const userId = currentUser?.id;
+    if (!userId) {
+      storage.stopRealtimeSync();
+      return;
+    }
+    storage.startRealtimeSync(userId);
+    return () => {
+      storage.stopRealtimeSync();
+    };
+  }, [currentUser?.id]);
 
   const isMobileUrlMode = React.useMemo(() => {
     if (typeof window === 'undefined') return false;
