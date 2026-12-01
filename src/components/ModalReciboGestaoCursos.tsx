@@ -9,6 +9,8 @@ import {
   escapeHtmlText,
   buildStandardDocumentTitle
 } from '../utils/printHelper';
+import { resolveRemessaCftpScheduleLabel } from '../utils/cftpScheduleFormat';
+import { storage } from '../services/storage';
 import {
   X,
   Printer,
@@ -194,6 +196,17 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
 
   const isDualSigned = Boolean(remessa.assinaturaRemetenteHash && remessa.assinaturaProfessorHash);
 
+  const scheduleResolved = useMemo(
+    () => resolveRemessaCftpScheduleLabel(remessa, storage.getAcademyCourses()),
+    [remessa]
+  );
+  const cftpScheduleLine = [
+    scheduleResolved.fullLabel,
+    scheduleResolved.salaAula ? `Sala/Local: ${scheduleResolved.salaAula}` : ''
+  ]
+    .filter(Boolean)
+    .join(' • ');
+
   const handlePrint = () => {
     const docTitle = buildStandardDocumentTitle(
       'Recibo de Remessa de Aula (Gestão de Cursos MEAF)',
@@ -312,6 +325,10 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
     <div class="meta-card">
       <div class="k">Aula</div>
       <div class="v">Aula ${remessa.numeroAula}${remessa.tituloAula ? ` — ${escapeHtmlText(remessa.tituloAula)}` : ''}</div>
+    </div>
+    <div class="meta-card" style="grid-column: span 3;">
+      <div class="k">Data e Horário da Aula (CFTP)</div>
+      <div class="v">${escapeHtmlText(cftpScheduleLine)}</div>
     </div>
     <div class="meta-card">
       <div class="k">Remetente (Coordenação MEAF)</div>
@@ -497,6 +514,9 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
               <p className="text-[11px] text-amber-400 font-mono mt-0.5">
                 Turma {remessa.turmaCodigo} • Aula {remessa.numeroAula}
                 {remessa.tituloAula ? ` (${remessa.tituloAula})` : ''}
+              </p>
+              <p className="text-[11px] text-slate-200 font-semibold mt-1">
+                {cftpScheduleLine}
               </p>
             </div>
             <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3">

@@ -11,6 +11,8 @@ import {
   buildStandardDocumentTitle
 } from '../utils/printHelper';
 import { buildGestaoCursosReceiptLines } from './ModalReciboGestaoCursos';
+import { resolveRemessaCftpScheduleLabel } from '../utils/cftpScheduleFormat';
+import { storage } from '../services/storage';
 import {
   X,
   Printer,
@@ -222,10 +224,14 @@ function renderSingleReceiptHtml(
       </div>
     `;
 
+  const courses = storage.getAcademyCourses();
+  const { fullLabel: cftpDateSlotLabel, salaAula: resolvedSala } = resolveRemessaCftpScheduleLabel(
+    remessa,
+    courses
+  );
   const scheduleInfo = [
-    remessa.dataAula ? formatBrDateSafe(remessa.dataAula) : '',
-    remessa.horarioInicio && remessa.horarioFim ? `${remessa.horarioInicio} às ${remessa.horarioFim}` : '',
-    remessa.salaAula ? `Sala/Local: ${remessa.salaAula}` : ''
+    cftpDateSlotLabel,
+    resolvedSala ? `Sala/Local: ${resolvedSala}` : ''
   ]
     .filter(Boolean)
     .join(' • ');
@@ -263,7 +269,7 @@ function renderSingleReceiptHtml(
           <div class="v">Aula ${remessa.numeroAula}${remessa.siglaDisciplina ? ` (${escapeHtmlText(remessa.siglaDisciplina)})` : ''}${remessa.tituloAula ? ` — ${escapeHtmlText(remessa.tituloAula)}` : ''}</div>
         </div>
         <div class="meta-card">
-          <div class="k">Data / Horário / Local</div>
+          <div class="k">Data e Horário da Aula (CFTP)</div>
           <div class="v">${escapeHtmlText(scheduleInfo || 'Conforme grade CFTP')}</div>
         </div>
         <div class="meta-card">
@@ -485,6 +491,11 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
             const isSobra = rem.tipoRecibo === 'SOBRA_MUNICOES';
             const localLabel = getLocalEntregaLabel(rem.localEntrega);
 
+            const { fullLabel: cftpDateSlotLabel, salaAula: resolvedSala } = resolveRemessaCftpScheduleLabel(
+              rem,
+              storage.getAcademyCourses()
+            );
+
             return (
               <div
                 key={rem.id}
@@ -504,11 +515,13 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                     <h4 className="text-sm font-bold text-slate-100 mt-0.5">
                       {getTipoReciboLabel(rem.tipoRecibo)}
                     </h4>
+                    <p className="text-xs text-slate-300 font-medium mt-0.5">
+                      {cftpDateSlotLabel}
+                      {resolvedSala ? ` • ${resolvedSala}` : ''}
+                    </p>
                     <p className="text-xs text-slate-400">
                       Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
-                      {rem.dataAula ? ` • ${formatBrDateSafe(rem.dataAula)}` : ''}
-                      {rem.horarioInicio ? ` (${rem.horarioInicio} às ${rem.horarioFim || ''})` : ''}
-                      {rem.salaAula ? ` • ${rem.salaAula}` : ''}
+                      {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
                     </p>
                   </div>
 

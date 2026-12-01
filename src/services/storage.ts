@@ -6180,6 +6180,10 @@ class StorageService {
     classificacaoAula?: string;
     professorUserId: string;
     professoresEquipeNomes?: string;
+    dataAula?: string;
+    horarioInicio?: string;
+    horarioFim?: string;
+    salaAula?: string;
     caixaIds: string[];
     municoes: Array<{
       estoqueMunicaoId: string;

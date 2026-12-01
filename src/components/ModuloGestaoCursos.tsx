@@ -20,6 +20,10 @@ import { formatMasp, formatTimestamp } from '../utils/masks';
 import { showTopAlert } from './TopLayerAlert';
 import { ModalReciboGestaoCursos } from './ModalReciboGestaoCursos';
 import {
+  CFTP_SLOT_DEFINITIONS,
+  lookupCourseLessonSchedule
+} from '../utils/cftpScheduleFormat';
+import {
   PrevisaoGastosCursoPanel,
   evaluateStockTrafficLight,
   isLiveFireLesson,
@@ -480,6 +484,9 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     Array<{ estoqueMunicaoId: string; quantidadeEnviada: number }>
   >([]);
   const [remObservacoes, setRemObservacoes] = useState('');
+  const [remDataAula, setRemDataAula] = useState('');
+  const [remSlotId, setRemSlotId] = useState<'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5'>('slot1');
+  const [remSalaAula, setRemSalaAula] = useState('');
   const [remSenderPassword, setRemSenderPassword] = useState('');
   const [remSubmitting, setRemSubmitting] = useState(false);
 
@@ -526,6 +533,19 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     setRemProfessorUserId('');
     setRemSelectedCaixaIds([]);
     setRemAmmoSelections([]);
+    const schedMatch = lookupCourseLessonSchedule(
+      academyCourses,
+      course.id,
+      turmaCodigo,
+      lesson.lessonNumber
+    );
+    const matchedSlot = schedMatch
+      ? CFTP_SLOT_DEFINITIONS.find((s) => s.start === schedMatch.horarioInicio) || CFTP_SLOT_DEFINITIONS[0]
+      : CFTP_SLOT_DEFINITIONS[0];
+
+    setRemDataAula(schedMatch?.dataAula || new Date().toISOString().slice(0, 10));
+    setRemSlotId(matchedSlot.id);
+    setRemSalaAula(schedMatch?.salaAula || '');
     setRemObservacoes('');
     setRemSenderPassword('');
     setRemessaFormOpen(true);
@@ -554,6 +574,9 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     setRemProfessorUserId('');
     setRemSelectedCaixaIds([]);
     setRemAmmoSelections([]);
+    setRemDataAula(new Date().toISOString().slice(0, 10));
+    setRemSlotId('slot1');
+    setRemSalaAula('');
     setRemObservacoes('');
     setRemSenderPassword('');
     setRemessaFormOpen(true);
@@ -677,6 +700,9 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
       ? lessonPlans.find((p) => p.id === chosenCourse.lessonPlanId)
       : null;
 
+    const chosenSlot =
+      CFTP_SLOT_DEFINITIONS.find((s) => s.id === remSlotId) || CFTP_SLOT_DEFINITIONS[0];
+
     setRemSubmitting(true);
     try {
       const res = await storage.createGestaoCursosRemessa({
@@ -692,6 +718,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
         classificacaoAula: remClassificacaoAula,
         professorUserId: remProfessorUserId,
         professoresEquipeNomes: remEquipeNomes.trim() || undefined,
+        dataAula: remDataAula || undefined,
+        horarioInicio: chosenSlot.start,
+        horarioFim: chosenSlot.end,
+        salaAula: remSalaAula.trim() || undefined,
         caixaIds: remSelectedCaixaIds,
         municoes: remAmmoSelections
           .filter((m) => m.estoqueMunicaoId && Number(m.quantidadeEnviada) > 0)
@@ -1161,6 +1191,49 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   value={remEquipeNomes}
                   onChange={(e) => setRemEquipeNomes(e.target.value)}
                   placeholder="Ex.: Prof. João, Prof. Maria"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Data, Horário (CFTP) e Local */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Data da Aula (CFTP)
+                </label>
+                <input
+                  type="date"
+                  value={remDataAula}
+                  onChange={(e) => setRemDataAula(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 focus:border-amber-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Horário da Aula (Descrição no Recibo)
+                </label>
+                <select
+                  value={remSlotId}
+                  onChange={(e) => setRemSlotId(e.target.value as 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5')}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
+                >
+                  {CFTP_SLOT_DEFINITIONS.map((slot) => (
+                    <option key={slot.id} value={slot.id}>
+                      {slot.description}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                  Sala / Estande (Opcional)
+                </label>
+                <input
+                  type="text"
+                  value={remSalaAula}
+                  onChange={(e) => setRemSalaAula(e.target.value)}
+                  placeholder="Ex.: Estande 01, Sala 04..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 outline-none"
                 />
               </div>
@@ -1928,6 +2001,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               calibers={calibers}
               weapons={weapons}
               units={units}
+              remessas={remessas}
               logoUrl={logoUrl}
             />
           )}
