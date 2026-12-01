@@ -474,10 +474,17 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     [panes]
   );
 
-  const effectiveWeaponLesson = useMemo(
-    () => lessonsOfDay.find((l) => l.key === selectedWeaponLessonKey) || lessonsOfDay[0] || null,
-    [lessonsOfDay, selectedWeaponLessonKey]
-  );
+  const effectiveWeaponLesson = useMemo(() => {
+    if (selectedWeaponLessonKey) {
+      const found = allAllowedLessonsOfDay.find((l) => l.key === selectedWeaponLessonKey);
+      if (found) return found;
+    }
+    return (
+      allAllowedLessonsOfDay.find((l) => l.materiaCode === 'MEAF') ||
+      allAllowedLessonsOfDay[0] ||
+      null
+    );
+  }, [allAllowedLessonsOfDay, selectedWeaponLessonKey]);
 
   const getReceiverForLesson = (lesson: ScheduledDayLesson) =>
     receiverByLessonKey[lesson.key] || lesson.primeiroProfessorUserId || '';
@@ -723,37 +730,15 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
       {/* TAB 1: AULAS DO DIA & EMISSÃO SEPARADA POR FOLHA */}
       {activeSubTab === 'lote' && (
         <form onSubmit={handleEmitirLoteDia} className="space-y-5">
-          {lessonsOfDay.length === 0 ? (
-            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+          {allAllowedLessonsOfDay.length === 0 ? (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
               <CalendarDays className="w-8 h-8 text-slate-500 mx-auto" />
-              <div>
-                <p className="text-sm font-bold text-slate-200">
-                  Nenhuma aula encontrada para as matérias selecionadas hoje ({formatIsoToBrDate(selectedDate)}).
-                </p>
-                <p className="text-xs text-slate-400 mt-1">
-                  Por padrão são exibidas as aulas da matéria <strong>MEAF</strong>. Você também pode selecionar <strong>TAP</strong> e <strong>DP</strong> abaixo.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
-                  const active = selectedMaterias[code];
-                  return (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => toggleMateria(code)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                        active
-                          ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-amber-500/50 hover:text-white'
-                      }`}
-                    >
-                      <span>{active ? '✓' : '+'} {code}</span>
-                      <span className="font-mono text-[10px] opacity-80">({materiaCountsToday[code]})</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <p className="text-sm font-bold text-slate-200">
+                Nenhuma aula de MEAF, TAP ou DP agendada no Calendário CFTP para hoje ({formatIsoToBrDate(selectedDate)}).
+              </p>
+              <p className="text-xs text-slate-400">
+                Esta tela exibe exclusivamente as aulas programadas para a data atual das matérias <strong>MEAF</strong>, <strong>TAP</strong> e <strong>DP</strong>.
+              </p>
             </div>
           ) : (
             <>
@@ -761,13 +746,13 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
-                    <Crosshair className="w-4 h-4 text-amber-400" />
+                    <Crosshair className="w-4 h-4 text-amber-400 shrink-0" />
                     <div>
                       <h3 className="text-sm font-bold text-slate-100">
                         1. Recibo Único de Armamento e Materiais (Folha Separada)
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Normalmente vinculado à primeira aula do dia/sequência — o recebedor padrão é o primeiro professor listado (editável).
+                        Selecione uma aula de <strong>MEAF</strong>, <strong>TAP</strong> ou <strong>DP</strong> do dia — o recebedor padrão é o primeiro professor listado (editável).
                       </p>
                     </div>
                   </div>
@@ -776,11 +761,19 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                     onChange={(e) => setSelectedWeaponLessonKey(e.target.value)}
                     className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
                   >
-                    {lessonsOfDay.map((l) => (
-                      <option key={l.key} value={l.key}>
-                        {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.sigla})
-                      </option>
-                    ))}
+                    {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
+                      const groupLessons = allAllowedLessonsOfDay.filter((l) => l.materiaCode === code);
+                      if (groupLessons.length === 0) return null;
+                      return (
+                        <optgroup key={code} label={`Matéria ${code} (${groupLessons.length})`}>
+                          {groupLessons.map((l) => (
+                            <option key={l.key} value={l.key}>
+                              {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode})
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -872,7 +865,13 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {lessonsOfDay.map((lesson) => {
+                      {lessonsOfDay.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="px-4 py-6 text-center text-xs text-slate-400">
+                            Nenhuma aula encontrada para as matérias marcadas acima hoje. Selecione <strong>MEAF</strong>, <strong>TAP</strong> ou <strong>DP</strong> nos botões do cabeçalho para listar as aulas correspondentes.
+                          </td>
+                        </tr>
+                      ) : lessonsOfDay.map((lesson) => {
                         const cfg = getAmmoCfgForLesson(lesson);
                         const receiverId = getReceiverForLesson(lesson);
                         const horarioDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
