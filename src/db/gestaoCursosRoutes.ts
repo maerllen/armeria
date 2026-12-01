@@ -1822,6 +1822,227 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   });
 
   // =========================================================================
+  // 6B. EXCLUIR MOVIMENTAÇÃO / REMESSA (EXCLUSIVO COORDENAÇÃO DE CURSOS MEAF)
+  //     Reverte com segurança caixas/armas/materiais/munições se ainda ativos
+  // =========================================================================
+  apiRouter.delete('/gestao-cursos/remessas/:id', async (req: Request, res: Response) => {
+    const pool = getPool();
+    await ensureGestaoCursosSchema(pool);
+    const connection = await pool.getConnection();
+
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        connection.release();
+        return res.status(400).json({ error: 'Identificador da movimentação inválido.' });
+      }
+
+      const { actor } = req.body || {};
+      const coordUser = await verifyMeafCoordinator(pool, actor);
+      if (!coordUser) {
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas usuários com Coordenação de Cursos (Sim) vinculados à unidade MEAF podem excluir movimentações.'
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const [remRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+        [id]
+      );
+      if (!remRows || remRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Movimentação não encontrada.' });
+      }
+      const rem = remRows[0];
+      const status = String(rem.STATUS_REMESSA || '');
+
+      const isActiveCheckout = status === 'EM_AULA' || status === 'AULA_INICIADA';
+      const shouldReleaseUnreturnedBoxes =
+        status === 'AGUARDANDO_ASSINATURA_PROFESSOR' || isActiveCheckout || status === 'AULA_ENCERRADA';
+
+      if (shouldReleaseUnreturnedBoxes) {
+        const [rcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ?',
+          [id]
+        );
+
+        for (const rc of rcRows || []) {
+          if (Boolean(rc.DEVOLVIDA)) continue;
+
+          // Verificar se esta remessa ainda é a detentora ativa da caixa
+          const [boxRows]: any = await connection.query(
+            'SELECT ID_CAIXA, REMESSA_ATIVA_ID FROM GESTAO_CURSOS_CAIXAS WHERE ID_CAIXA = ? FOR UPDATE',
+            [rc.CAIXA_ID]
+          );
+          const boxStillHeldByThisRemessa =
+            boxRows && boxRows.length > 0 && String(boxRows[0].REMESSA_ATIVA_ID || '') === id;
+
+          if (boxStillHeldByThisRemessa) {
+            if (isActiveCheckout || status === 'AULA_ENCERRADA') {
+              const snapshotItems = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+              for (const it of snapshotItems) {
+                if (it.retiradaPane) continue;
+                if (it.tipoItem === 'ARMA' && it.armaId) {
+                  await connection.query(
+                    `UPDATE ARMAS
+                     SET STATUS_ARMAS = 'No Cofre',
+                         COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
+                         OBSERVACAO_LOCALIZACAO_ARMAS = NULL
+                     WHERE ID_ARMAS = ? AND STATUS_ARMAS = 'Em Aula'`,
+                    [it.armaId]
+                  );
+                } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+                  const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+                  await connection.query(
+                    `UPDATE MATERIAIS
+                     SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS + ?,
+                         QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?),
+                         QUANTIDADE_EM_AULA_MATERIAIS = GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?),
+                         OBSERVACAO_AULA_MATERIAIS = CASE WHEN GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?) = 0 THEN NULL ELSE OBSERVACAO_AULA_MATERIAIS END
+                     WHERE ID_MATERIAIS = ?`,
+                    [qty, qty, qty, qty, it.materialId]
+                  );
+                }
+              }
+            }
+
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_CAIXAS
+               SET STATUS_CAIXA = 'No Cofre', REMESSA_ATIVA_ID = NULL, TURMA_ATUAL = NULL, PROFESSORES_ATUAIS = NULL
+               WHERE ID_CAIXA = ? AND REMESSA_ATIVA_ID = ?`,
+              [rc.CAIXA_ID, id]
+            );
+          }
+        }
+
+        // Garantir que nenhuma caixa fique presa apontando para esta remessa
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_CAIXAS
+           SET STATUS_CAIXA = 'No Cofre', REMESSA_ATIVA_ID = NULL, TURMA_ATUAL = NULL, PROFESSORES_ATUAIS = NULL
+           WHERE REMESSA_ATIVA_ID = ?`,
+          [id]
+        );
+      }
+
+      // Estornar munições debitadas caso a aula ainda esteja ativa (não encerrada/devolvida)
+      if (isActiveCheckout) {
+        const [rmRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ?',
+          [id]
+        );
+        for (const rm of rmRows || []) {
+          if (!Boolean(rm.DEBITADA_COFRE)) continue;
+          const qtyToRestore = Math.max(
+            0,
+            Math.trunc(Number(rm.QUANTIDADE_ENVIADA || 0)) -
+              Math.trunc(Number(rm.QUANTIDADE_SOBRA_DEVOLVIDA || 0))
+          );
+          if (qtyToRestore <= 0) continue;
+
+          const [stRows]: any = await connection.query(
+            `SELECT ID_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES, COFRE_ID_ESTOQUE_MUNICOES,
+                    UNIDADE_ID_ESTOQUE_MUNICOES, DEPARTAMENTO_ID_ESTOQUE_MUNICOES
+             FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ? FOR UPDATE`,
+            [rm.ESTOQUE_MUNICAO_ID]
+          );
+
+          if (stRows && stRows.length > 0) {
+            const st = stRows[0];
+            await connection.query(
+              'UPDATE ESTOQUE_MUNICOES SET QUANTIDADE_ESTOQUE_MUNICOES = QUANTIDADE_ESTOQUE_MUNICOES + ? WHERE ID_ESTOQUE_MUNICOES = ?',
+              [qtyToRestore, st.ID_ESTOQUE_MUNICOES]
+            );
+
+            const ammoMovId = `ammo-gc-del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const motivo = `(Estorno Exclusão Gestão de Cursos) Prot. ${rem.PROTOCOLO} • Turma ${rem.TURMA_CODIGO} • Aula ${rem.NUMERO_AULA}`;
+            try {
+              await connection.query(
+                `INSERT INTO MOVIMENTACOES_MUNICOES
+                  (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
+                   UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
+                   TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
+                   DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
+                   TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
+                   RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
+                   USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
+                   OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
+                 VALUES (?, ?, ?, ?, ?, 'Entrada', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
+                [
+                  ammoMovId,
+                  st.CALIBRE_ID_ESTOQUE_MUNICOES,
+                  st.COFRE_ID_ESTOQUE_MUNICOES,
+                  st.UNIDADE_ID_ESTOQUE_MUNICOES || rem.UNIDADE_ID,
+                  st.DEPARTAMENTO_ID_ESTOQUE_MUNICOES || rem.DEPARTAMENTO_ID,
+                  qtyToRestore,
+                  motivo.slice(0, 250),
+                  coordUser.id,
+                  coordUser.name,
+                  coordUser.masp,
+                  coordUser.id,
+                  coordUser.name,
+                  `Estorno automático por exclusão da movimentação ${rem.PROTOCOLO} por ${coordUser.name}`.slice(0, 490)
+                ]
+              );
+            } catch (_extErr) {
+              await connection.query(
+                `INSERT INTO MOVIMENTACOES_MUNICOES
+                  (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
+                   TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
+                   DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
+                   DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
+                 VALUES (?, ?, ?, 'Entrada', ?, ?, ?, ?, NOW())`,
+                [
+                  ammoMovId,
+                  st.CALIBRE_ID_ESTOQUE_MUNICOES,
+                  st.COFRE_ID_ESTOQUE_MUNICOES,
+                  qtyToRestore,
+                  motivo.slice(0, 250),
+                  coordUser.name,
+                  st.DEPARTAMENTO_ID_ESTOQUE_MUNICOES || rem.DEPARTAMENTO_ID || null
+                ]
+              );
+            }
+          }
+        }
+      }
+
+      // Desvincular eventuais referências de remessa de origem e remover registros filhos + movimentação
+      await connection.query(
+        'UPDATE GESTAO_CURSOS_REMESSAS SET REMESSA_ORIGEM_ID = NULL WHERE REMESSA_ORIGEM_ID = ?',
+        [id]
+      );
+      await connection.query('DELETE FROM GESTAO_CURSOS_PANES_ARMAS WHERE REMESSA_ID = ?', [id]);
+      await connection.query('DELETE FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ?', [id]);
+      await connection.query('DELETE FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ?', [id]);
+      await connection.query('DELETE FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ?', [id]);
+
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Excluir',
+        `Movimentação ${rem.PROTOCOLO} (Turma ${rem.TURMA_CODIGO}, Aula ${rem.NUMERO_AULA}, status anterior: ${status}) excluída na Gestão de Cursos MEAF por ${coordUser.name}`,
+        coordUser,
+        req.ip
+      );
+
+      return res.json({ success: true });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em DELETE /gestao-cursos/remessas/:id:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao excluir movimentação.' });
+    }
+  });
+
+  // =========================================================================
   // 7. LISTAR PANES / DEFEITOS DE ARMAS REPORTADOS EM AULA
   // =========================================================================
   apiRouter.get('/gestao-cursos/panes', async (_req: Request, res: Response) => {

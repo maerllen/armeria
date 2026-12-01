@@ -502,6 +502,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   // Modal de Recibo
   const [receiptRemessa, setReceiptRemessa] = useState<GestaoCursosRemessa | null>(null);
 
+  // Modal de Exclusão de Movimentação
+  const [deleteConfirmRemessa, setDeleteConfirmRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [deletingRemessa, setDeletingRemessa] = useState(false);
+
   const openPrepareRemessaFromLesson = (
     course: AcademyCourse,
     turmaCodigo: string,
@@ -795,6 +799,24 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     }
     showTopAlert(`Remessa ${rem.protocolo} cancelada e caixas liberadas.`, 'info');
     await onRefresh();
+  };
+
+  const handleConfirmDeleteRemessa = async () => {
+    if (!deleteConfirmRemessa) return;
+    setDeletingRemessa(true);
+    try {
+      const target = deleteConfirmRemessa;
+      const res = await storage.deleteGestaoCursosRemessa(target.id);
+      if (!res.success) {
+        showTopAlert(res.error || 'Não foi possível excluir a movimentação.', 'error');
+        return;
+      }
+      setDeleteConfirmRemessa(null);
+      showTopAlert(`Movimentação ${target.protocolo} excluída com sucesso.`, 'success');
+      await onRefresh();
+    } finally {
+      setDeletingRemessa(false);
+    }
   };
 
   // Filtrar caixas e remessas pela aba atual (Formação / Continuado)
@@ -1541,6 +1563,16 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                             <CheckCircle2 className="w-3 h-3" /> Em Aula (Dupla Assinatura Confirmada)
                           </span>
                         )}
+                        {rem.status === 'DEVOLVIDA' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
+                            <CheckCircle2 className="w-3 h-3" /> Devolvida
+                          </span>
+                        )}
+                        {rem.status === 'AULA_ENCERRADA' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[10px] font-bold">
+                            <CheckCircle2 className="w-3 h-3" /> Aula Encerrada
+                          </span>
+                        )}
                         {rem.status === 'CANCELADA' && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[10px] font-bold">
                             <Ban className="w-3 h-3" /> Cancelada
@@ -1575,7 +1607,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCancelRemessa(rem)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-red-500/20 text-red-300 text-xs font-semibold transition"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-amber-300 text-xs font-semibold transition"
                           >
                             <Ban className="w-3.5 h-3.5" />
                             <span>Cancelar</span>
@@ -1589,6 +1621,15 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                       >
                         <FileCheck2 className="w-3.5 h-3.5" />
                         <span>Gerar Recibo</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmRemessa(rem)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-red-500/20 border border-slate-700 hover:border-red-500/40 text-red-400 hover:text-red-300 text-xs font-semibold whitespace-nowrap transition"
+                        title="Excluir movimentação"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Excluir</span>
                       </button>
                     </div>
                   </div>
@@ -2445,6 +2486,79 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL DE CONFIRMAÇÃO: EXCLUIR MOVIMENTAÇÃO                        */}
+      {/* ================================================================= */}
+      {deleteConfirmRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-red-500/50 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-red-400 font-bold">
+                  Exclusão Permanente de Movimentação
+                </span>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  Excluir Movimentação {deleteConfirmRemessa.protocolo}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={deletingRemessa}
+                onClick={() => setDeleteConfirmRemessa(null)}
+                className="p-1 text-slate-400 hover:text-white disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+              <p>
+                <span className="text-slate-400">Curso / Turma:</span>{' '}
+                <strong className="text-slate-100">
+                  {deleteConfirmRemessa.cursoNome || deleteConfirmRemessa.tipoCurso} • Turma {deleteConfirmRemessa.turmaCodigo} (Aula {deleteConfirmRemessa.numeroAula})
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Professor:</span>{' '}
+                <strong className="text-slate-100">{deleteConfirmRemessa.professorNome}</strong>
+              </p>
+              <p>
+                <span className="text-slate-400">Status atual:</span>{' '}
+                <strong className="text-amber-300 font-mono">{deleteConfirmRemessa.status}</strong>
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-[11px] text-red-200 leading-relaxed">
+              {deleteConfirmRemessa.status === 'EM_AULA' || deleteConfirmRemessa.status === 'AULA_INICIADA'
+                ? 'Esta movimentação está ativa "Em Aula". Ao excluir, as caixas, armas e materiais vinculados retornarão automaticamente ao status "No Cofre" e as munições debitadas serão estornadas ao lote de origem.'
+                : deleteConfirmRemessa.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                  ? 'Ao excluir esta movimentação pendente, eventuais caixas reservadas serão liberadas novamente no cofre e o registro será removido.'
+                  : 'Esta ação removerá permanentemente o registro desta movimentação do histórico de Gestão de Cursos.'}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingRemessa}
+                onClick={() => setDeleteConfirmRemessa(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingRemessa}
+                onClick={handleConfirmDeleteRemessa}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>{deletingRemessa ? 'Excluindo...' : 'Confirmar Exclusão'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

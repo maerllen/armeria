@@ -6508,6 +6508,22 @@ class StorageService {
       return { success: false, error: err?.message || 'Erro ao cancelar remessa.' };
     }
   }
+
+  public async deleteGestaoCursosRemessa(remessaId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir movimentação.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao excluir movimentação.' };
+    }
+  }
 }
 
 export const storage = new StorageService();

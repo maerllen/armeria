@@ -35,6 +35,29 @@ import {
   Search
 } from 'lucide-react';
 
+type AllowedMateriaCode = 'MEAF' | 'TAP' | 'DP';
+
+function resolveAllowedMateria(siglaRaw: string, disciplinaRaw?: string): AllowedMateriaCode | null {
+  const clean = (v?: string) =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+  const sig = clean(siglaRaw);
+  const disc = clean(disciplinaRaw);
+  if (sig === 'MEAF' || /\bMEAF\b/.test(sig) || disc === 'MEAF' || /\bMEAF\b/.test(disc)) {
+    return 'MEAF';
+  }
+  if (sig === 'TAP' || /\bTAP\b/.test(sig) || disc === 'TAP' || /\bTAP\b/.test(disc)) {
+    return 'TAP';
+  }
+  if (sig === 'DP' || /\bDP\b/.test(sig) || disc === 'DP') {
+    return 'DP';
+  }
+  return null;
+}
+
 export interface ScheduledDayLesson {
   key: string;
   cursoId: string;
@@ -51,6 +74,7 @@ export interface ScheduledDayLesson {
   turmaLabel: string;
   quantidadeAlunos: number;
   sigla: string;
+  materiaCode: AllowedMateriaCode;
   disciplina: string;
   sala: string;
   aulaNumero: number;
@@ -133,6 +157,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 }) => {
   const selectedDate = getTodayIso();
   const [activeSubTab, setActiveSubTab] = useState<'lote' | 'provisorio' | 'panes'>('lote');
+  const [selectedMaterias, setSelectedMaterias] = useState<Record<AllowedMateriaCode, boolean>>({
+    MEAF: true,
+    TAP: false,
+    DP: false
+  });
 
   // Form states para emissão em lote
   const [selectedWeaponLessonKey, setSelectedWeaponLessonKey] = useState<string>('');
@@ -238,8 +267,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
     });
   }, [vaultSpaces, unitNameById]);
 
-  // Calcular todas as aulas do dia selecionado em todos os cursos CFTP
-  const lessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
+  // Calcular todas as aulas do dia atual das matérias MEAF, TAP e DP em todos os cursos CFTP
+  const allAllowedLessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
     const out: ScheduledDayLesson[] = [];
     const seen = new Set<string>();
 
@@ -274,6 +303,9 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         seqCounter.set(seqKey, aulaNum);
 
         if (item.iso !== selectedDate) continue;
+        const materiaCode = resolveAllowedMateria(item.sigla, String(item.r.disciplina || ''));
+        if (!materiaCode) continue;
+
         const dedupKey = `${course.id}|${item.iso}|${item.slotId}|${item.turmaKey}|${item.sigla}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
@@ -371,6 +403,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           turmaLabel,
           quantidadeAlunos: qtdAlunos,
           sigla: item.sigla,
+          materiaCode,
           disciplina: String(item.r.disciplina || item.sigla).trim(),
           sala: String(item.r.sala || '').trim(),
           aulaNumero: aulaNum,
@@ -393,6 +426,22 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         a.turmaLabel.localeCompare(b.turmaLabel, 'pt-BR', { numeric: true })
     );
   }, [cftpCourses, selectedDate, lessonPlans, turmasCftpList, alunosTurmaCftp, designacoesCftpList, equipesCftpList, allUsers]);
+
+  const materiaCountsToday = useMemo(() => {
+    const counts: Record<AllowedMateriaCode, number> = { MEAF: 0, TAP: 0, DP: 0 };
+    for (const l of allAllowedLessonsOfDay) {
+      counts[l.materiaCode] = (counts[l.materiaCode] || 0) + 1;
+    }
+    return counts;
+  }, [allAllowedLessonsOfDay]);
+
+  const lessonsOfDay = useMemo<ScheduledDayLesson[]>(() => {
+    return allAllowedLessonsOfDay.filter((l) => selectedMaterias[l.materiaCode]);
+  }, [allAllowedLessonsOfDay, selectedMaterias]);
+
+  const toggleMateria = (code: AllowedMateriaCode) => {
+    setSelectedMaterias((prev) => ({ ...prev, [code]: !prev[code] }));
+  };
 
   // Remessas já emitidas para a data selecionada
   const remessasDoDia = useMemo(() => {
@@ -675,14 +724,36 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
       {activeSubTab === 'lote' && (
         <form onSubmit={handleEmitirLoteDia} className="space-y-5">
           {lessonsOfDay.length === 0 ? (
-            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center">
-              <CalendarDays className="w-8 h-8 text-slate-500 mx-auto mb-2" />
-              <p className="text-sm font-bold text-slate-200">
-                Nenhuma aula agendada no Calendário CFTP para o dia atual ({formatIsoToBrDate(selectedDate)}).
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                Esta tela exibe exclusivamente as aulas programadas para hoje no Curso de Formação.
-              </p>
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+              <CalendarDays className="w-8 h-8 text-slate-500 mx-auto" />
+              <div>
+                <p className="text-sm font-bold text-slate-200">
+                  Nenhuma aula encontrada para as matérias selecionadas hoje ({formatIsoToBrDate(selectedDate)}).
+                </p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Por padrão são exibidas as aulas da matéria <strong>MEAF</strong>. Você também pode selecionar <strong>TAP</strong> e <strong>DP</strong> abaixo.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
+                  const active = selectedMaterias[code];
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => toggleMateria(code)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                        active
+                          ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-amber-500/50 hover:text-white'
+                      }`}
+                    >
+                      <span>{active ? '✓' : '+'} {code}</span>
+                      <span className="font-mono text-[10px] opacity-80">({materiaCountsToday[code]})</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <>
@@ -750,15 +821,38 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
               {/* Bloco 2: 1 Recibo de Munições por Aula (+10% sugerido) */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-                  <Disc className="w-4 h-4 text-emerald-400" />
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-100">
-                      2. Recibos Individuais de Munições por Aula ({lessonsOfDay.length} aula(s) no dia)
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Cada aula gera uma folha separada de munições com sugestão automática de <strong>+10%</strong> sobre a previsão da aula.
-                    </p>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Disc className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-100">
+                        2. Recibos Individuais de Munições por Aula ({lessonsOfDay.length} aula(s) no dia)
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Exibindo aulas de <strong>MEAF</strong> por padrão — selecione também <strong>TAP</strong> ou <strong>DP</strong> quando necessário. Sugestão automática de <strong>+10%</strong> sobre a previsão da aula.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <span className="text-[10px] font-mono uppercase text-slate-400 mr-1">Matérias:</span>
+                    {(['MEAF', 'TAP', 'DP'] as AllowedMateriaCode[]).map((code) => {
+                      const active = selectedMaterias[code];
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => toggleMateria(code)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap ${
+                            active
+                              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                              : 'bg-slate-950 border-slate-700 text-slate-400 hover:border-amber-500/50 hover:text-slate-100'
+                          }`}
+                        >
+                          <span>{active ? '✓' : '+'} {code}</span>
+                          <span className="font-mono text-[10px] opacity-80">({materiaCountsToday[code]})</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
