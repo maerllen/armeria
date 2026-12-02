@@ -423,6 +423,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const [showEquipeModal, setShowEquipeModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [printOption, setPrintOption] = useState<'month' | 'all'>('month');
+  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const [printMonthChoice, setPrintMonthChoice] = useState<number>(selectedMonth);
   const [printYearChoice, setPrintYearChoice] = useState<number>(selectedYear);
   const [isPrintingAllMonths, setIsPrintingAllMonths] = useState<boolean>(false);
@@ -1496,6 +1497,20 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     return null;
   };
 
+  const getLessonWeaponModelText = (plan: LessonPlan | undefined, lessonNum: number, rawRow?: any) => {
+    if (!plan || !Array.isArray(plan.lessonsData)) return '';
+    const item = plan.lessonsData.find((l: any) => Number(l.lessonNumber) === lessonNum);
+    if (!item) return '';
+    if (item.weapons && item.weapons.length > 0) {
+      return item.weapons.map(w => w.weaponModel || w.label).filter(Boolean).join(', ');
+    }
+    if (item.weaponModel) return item.weaponModel;
+    if (item.weaponUsed) return item.weaponUsed;
+    if ((rawRow as any)?.weaponModel) return (rawRow as any).weaponModel;
+    if ((rawRow as any)?.armaModelo) return (rawRow as any).armaModelo;
+    return '';
+  };
+
   const getCftpBadgeInfo = (ci: CftpNormalizedScheduleItem) => {
     const rawRow = selectedCftpCourseObj?.moduleSchedule?.find(r => 
       normalizeCftpDateToIso(r.data) === ci.isoDate &&
@@ -1530,13 +1545,14 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           const lessonNum = Number(getCalculatedLessonNumber(rec));
           const bgStyle = getLessonBackgroundStyle(plan, lessonNum, undefined, rec.disciplina_calendario || rec.sigla_calendario, rec.observacao_calendario);
           const cardBgClass = bgStyle ? bgStyle.bgClass : 'bg-white text-slate-900 border-slate-300';
+          const weaponModelText = printOrientation === 'landscape' ? getLessonWeaponModelText(plan, lessonNum, undefined) : '';
 
           return (
             <div
               key={rec.id}
               onClick={() => setDetailRecord(rec)}
               className={`celula-aula cursor-pointer hover:opacity-90 transition py-0.5 px-0.5 border rounded shadow-xs w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0 ${cardBgClass}`}
-              title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome} ${bgStyle ? `(${bgStyle.description})` : ''}`}
+              title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome} ${bgStyle ? `(${bgStyle.description})` : ''}${weaponModelText ? ` | Arma: ${weaponModelText}` : ''}`}
             >
 
               {/* TURMA_CALENDARIO (ex: DL 01) */}
@@ -1552,10 +1568,13 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
               {/* PROFESSOR DISPLAY: Equipes apenas com professores -> NOME (fonte reduzida para não alterar tabela). Com instrutores -> SIGLAS */}
               {!teamInfo.hasInstructors ? (
                 <span
-                  className="font-bold text-slate-950 font-mono text-[8.5px] print:text-[7.5px] truncate max-w-[65px] leading-tight shrink-0"
-                  title={teamInfo.titularNome || teamInfo.displayName}
+                  className="font-bold text-slate-950 font-mono text-[8.5px] print:text-[7.5px] truncate max-w-[75px] leading-tight shrink-0 flex items-center space-x-0.5"
+                  title={`${teamInfo.titularNome || teamInfo.displayName}${weaponModelText ? ` - ${weaponModelText}` : ''}`}
                 >
-                  {teamInfo.displayName || teamInfo.titularNome || teamInfo.titularSigla}
+                  <span>{teamInfo.displayName || teamInfo.titularNome || teamInfo.titularSigla}</span>
+                  {printOrientation === 'landscape' && weaponModelText && (
+                    <span className="font-normal text-[7px] text-slate-800 lowercase">({weaponModelText})</span>
+                  )}
                 </span>
               ) : (
                 <span className="flex items-center space-x-0.5 shrink-0 overflow-hidden text-ellipsis">
@@ -1572,6 +1591,10 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                       {s}
                     </span>
                   ))}
+
+                  {printOrientation === 'landscape' && weaponModelText && (
+                    <span className="font-normal text-[7px] text-slate-800 lowercase ml-0.5">({weaponModelText})</span>
+                  )}
                 </span>
               )}
             </div>
@@ -1590,15 +1613,69 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   };
 
   const handleConfirmPrint = () => {
-    if (printOption === 'month') {
-      setSelectedMonth(printMonthChoice);
-      setSelectedYear(printYearChoice);
-      setIsPrintingAllMonths(false);
-    } else {
-      setSelectedYear(printYearChoice);
-      setIsPrintingAllMonths(true);
+    if (calendarViewMode === 'legacy') {
+      if (printOption === 'month') {
+        setSelectedMonth(printMonthChoice);
+        setSelectedYear(printYearChoice);
+        setIsPrintingAllMonths(false);
+      } else {
+        setSelectedYear(printYearChoice);
+        setIsPrintingAllMonths(true);
+      }
     }
     setShowPrintModal(false);
+
+    let printStyleEl = document.getElementById('dynamic-print-size') as HTMLStyleElement;
+    if (!printStyleEl) {
+      printStyleEl = document.createElement('style');
+      printStyleEl.id = 'dynamic-print-size';
+      document.head.appendChild(printStyleEl);
+    }
+    printStyleEl.textContent = `
+      @media print {
+        @page {
+          size: A4 ${printOrientation};
+          margin: ${printOrientation === 'landscape' ? '6mm 6mm' : '10mm 8mm'};
+        }
+        * {
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+          box-sizing: border-box !important;
+        }
+        html, body, #root, #root > div, main {
+          background-color: #ffffff !important;
+          color: #000000 !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          width: 100% !important;
+          max-width: 100% !important;
+          overflow: visible !important;
+        }
+        .print\\:hidden, header, aside, footer, nav, button, input, select {
+          display: none !important;
+        }
+        .folha-pagina {
+          width: 100% !important;
+          max-width: 100% !important;
+          height: auto !important;
+          page-break-inside: avoid !important;
+          break-inside: avoid !important;
+          margin: 0 auto !important;
+          padding: 0 !important;
+          box-shadow: none !important;
+          border: none !important;
+        }
+        table {
+          width: 100% !important;
+          page-break-inside: avoid !important;
+          break-inside: avoid !important;
+        }
+        tr, td, th {
+          page-break-inside: avoid !important;
+          break-inside: avoid !important;
+        }
+      }
+    `;
 
     setTimeout(() => {
       const titleSubject =
@@ -2958,6 +3035,16 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                                                 const bgStyle = getCftpBadgeInfo(ci);
                                                 const cardBgClass = bgStyle ? bgStyle.bgClass : 'bg-white text-slate-900 border-slate-300';
                                                 const descText = bgStyle ? ` (${bgStyle.description})` : '';
+                                                const rawRow = selectedCftpCourseObj?.moduleSchedule?.find(r => 
+                                                  normalizeCftpDateToIso(r.data) === ci.isoDate &&
+                                                  normalizeCftpHorarioKey(r.horario) === ci.slotId &&
+                                                  normCftpTurmaKey(r.turma) === ci.turmaKey &&
+                                                  normalizeSubjectCode(ci.sigla, ci.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
+                                                );
+                                                const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
+                                                const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
+                                                const lessonNum = Number(ci.aulaNumero || 1);
+                                                const weaponText = printOrientation === 'landscape' ? getLessonWeaponModelText(plan, lessonNum, rawRow) : '';
                                                 return (
                                                   <div
                                                     key={ci.key}
@@ -2976,15 +3063,18 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                                                         professores: ci.professores
                                                       })
                                                     }
-                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
+                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText}${weaponText ? ` | Arma: ${weaponText}` : ''} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
                                                     className={`cursor-pointer hover:opacity-90 transition py-0.5 px-1 border rounded shadow-xs w-full text-center flex flex-col items-center justify-center leading-tight ${cardBgClass}`}
                                                   >
                                                     <div className="flex flex-wrap items-center justify-center gap-1 w-full text-[9px] font-mono">
                                                       <span className="font-black text-black">{ci.turmaLabel}</span>
                                                       <span className="font-bold text-slate-700">{ci.aulaNumero}ª</span>
                                                       {siglasText ? (
-                                                        <span className="font-black text-slate-950 uppercase tracking-tight">
-                                                          {siglasText}
+                                                        <span className="font-black text-slate-950 uppercase tracking-tight flex items-center space-x-0.5">
+                                                          <span>{siglasText}</span>
+                                                          {printOrientation === 'landscape' && weaponText && (
+                                                            <span className="font-normal text-[7px] text-slate-800 lowercase">({weaponText})</span>
+                                                          )}
                                                         </span>
                                                       ) : (
                                                         <span className="text-[8px] text-slate-500 font-normal">S/Eq</span>
@@ -5173,7 +5263,36 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
             </div>
 
             <div className="space-y-4 text-xs">
-              <p className="text-slate-300 font-semibold leading-relaxed">
+              {/* Orientação */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] text-slate-300 font-bold uppercase tracking-wide">Orientação de Página</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintOrientation('portrait')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-2 ${
+                      printOrientation === 'portrait'
+                        ? 'bg-cyan-600 border-cyan-500 text-white shadow'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>Retrato (Vertical)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintOrientation('landscape')}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-2 ${
+                      printOrientation === 'landscape'
+                        ? 'bg-cyan-600 border-cyan-500 text-white shadow'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>Paisagem (Horizontal)</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-slate-300 font-semibold leading-relaxed pt-2 border-t border-slate-800">
                 Qual escopo do calendário você deseja imprimir em formato PDF?
               </p>
 
