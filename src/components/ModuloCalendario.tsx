@@ -1447,11 +1447,14 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const getRecordBadgeInfo = (rec: CalendarRecord) => {
     const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
     const plan = lessonPlans.find(p => p.id === (rec as any).lessonPlanId || normalizeSubjectCode((p as any).subject) === normalizeSubjectCode(rec.sigla_calendario, rec.disciplina_calendario));
+    const lessonNum = Number(getCalculatedLessonNumber(rec));
+    const lessonItem = plan?.lessonsData?.find((item: any) => Number(item.lessonNumber) === lessonNum);
 
-    const classText = String((plan as any)?.classification || '').toUpperCase();
-    const evalType = String((plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const classText = String((lessonItem as any)?.classification || (plan as any)?.classification || '').toUpperCase();
+    const evalType = String((lessonItem as any)?.avaliacaoTipo || (plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const envText = String((lessonItem as any)?.environment || '').toUpperCase();
     const discText = String(rec.disciplina_calendario || rec.sigla_calendario || '').toUpperCase();
-    const obsText = String(rec.observacao_calendario || plan?.name || '').toUpperCase();
+    const obsText = String(rec.observacao_calendario || (lessonItem as any)?.description || (lessonItem as any)?.content || plan?.name || '').toUpperCase();
 
     if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
       return {
@@ -1485,15 +1488,22 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         description: 'Manejo'
       };
     }
-
-    if (rec.sigla_calendario === 'MEAF' || discText.includes('MEAF') || discText.includes('ARMA')) {
+    if (classText === 'TEORICA' || envText === 'SALA_DE_AULA' || discText.includes('TEORIC') || discText.includes('SALA')) {
       return {
-        number: 1,
-        title: '1 - Manejo',
-        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
-        description: 'Manejo'
+        number: 0,
+        title: '0 - Sala de Aula',
+        classes: 'bg-orange-600 text-white border border-orange-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Sala de Aula'
       };
     }
+
+    if (lessonItem) {
+      const itClass = String((lessonItem as any).classification || '').toUpperCase();
+      if (itClass === 'TIRO') return { number: 2, title: '2 - Tiro', classes: 'bg-red-600 text-white border border-red-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Tiro' };
+      if (itClass === 'MANEJO') return { number: 1, title: '1 - Manejo', classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Manejo' };
+      if (itClass === 'TEORICA') return { number: 0, title: '0 - Sala de Aula', classes: 'bg-orange-600 text-white border border-orange-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Sala de Aula' };
+    }
+
     return {
       number: 1,
       title: '1 - Manejo',
@@ -1511,11 +1521,14 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     );
     const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
     const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
+    const lessonNum = Number(ci.aulaNumero || 1);
+    const lessonItem = plan?.lessonsData?.find((item: any) => Number(item.lessonNumber) === lessonNum);
 
-    const classText = String((rawRow as any)?.classification || (plan as any)?.classification || '').toUpperCase();
-    const evalType = String((rawRow as any)?.avaliacaoTipo || (plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const classText = String((lessonItem as any)?.classification || (rawRow as any)?.classification || (plan as any)?.classification || '').toUpperCase();
+    const evalType = String((lessonItem as any)?.avaliacaoTipo || (rawRow as any)?.avaliacaoTipo || (plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const envText = String((lessonItem as any)?.environment || '').toUpperCase();
     const discText = String(ci.disciplina || ci.sigla || '').toUpperCase();
-    const obsText = String((rawRow as any)?.observacao || plan?.name || '').toUpperCase();
+    const obsText = String((rawRow as any)?.observacao || (lessonItem as any)?.description || (lessonItem as any)?.content || plan?.name || '').toUpperCase();
 
     if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
       return {
@@ -1549,15 +1562,22 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         description: 'Manejo'
       };
     }
-
-    if (ci.sigla === 'MEAF') {
+    if (classText === 'TEORICA' || envText === 'SALA_DE_AULA' || discText.includes('TEORIC') || discText.includes('SALA')) {
       return {
-        number: 1,
-        title: '1 - Manejo',
-        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
-        description: 'Manejo'
+        number: 0,
+        title: '0 - Sala de Aula',
+        classes: 'bg-orange-600 text-white border border-orange-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Sala de Aula'
       };
     }
+
+    if (lessonItem) {
+      const itClass = String((lessonItem as any).classification || '').toUpperCase();
+      if (itClass === 'TIRO') return { number: 2, title: '2 - Tiro', classes: 'bg-red-600 text-white border border-red-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Tiro' };
+      if (itClass === 'MANEJO') return { number: 1, title: '1 - Manejo', classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Manejo' };
+      if (itClass === 'TEORICA') return { number: 0, title: '0 - Sala de Aula', classes: 'bg-orange-600 text-white border border-orange-800 print:bg-white print:text-black print:border-black print:border-solid', description: 'Sala de Aula' };
+    }
+
     return {
       number: 1,
       title: '1 - Manejo',
