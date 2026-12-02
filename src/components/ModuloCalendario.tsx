@@ -1463,33 +1463,38 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
 
     if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
       return {
-        bgClass: 'bg-purple-100 text-purple-950 border-purple-500 print:bg-white print:text-black print:border-black',
+        bgClass: 'bg-white text-slate-900 border-slate-300 relative overflow-hidden',
+        colorHex: '#9333ea',
         description: 'Recuperação'
       };
     }
     if (evalType === 'PROVA_TIRO' || discText.includes('PROVA') || discText.includes('AVALIACAO') || obsText.includes('PROVA')) {
       return {
-        bgClass: 'bg-amber-100 text-amber-950 border-amber-500 print:bg-white print:text-black print:border-black',
+        bgClass: 'bg-white text-slate-900 border-slate-300 relative overflow-hidden',
+        colorHex: '#FFD700',
         description: 'Prova'
       };
     }
     if (classText === 'TIRO' || discText.includes('TIRO') || obsText.includes('TIRO')) {
       return {
-        bgClass: 'bg-red-100 text-red-950 border-red-500 print:bg-white print:text-black print:border-black',
+        bgClass: 'bg-white text-slate-900 border-slate-300 relative overflow-hidden',
+        colorHex: '#FF0000',
         description: 'Tiro'
       };
     }
-    // Manejo em sala de aula = Verde
+    // Manejo em sala de aula = Alaranjado (#FF8800)
     if ((classText === 'MANEJO' && (envText === 'SALA_DE_AULA' || obsText.includes('SALA'))) || classText === 'TEORICA' || envText === 'SALA_DE_AULA' || discText.includes('TEORIC') || discText.includes('SALA')) {
       return {
-        bgClass: 'bg-emerald-100 text-emerald-950 border-emerald-500 print:bg-white print:text-black print:border-black',
+        bgClass: 'bg-white text-slate-900 border-slate-300 relative overflow-hidden',
+        colorHex: '#FF8800',
         description: 'Manejo em Sala de Aula'
       };
     }
-    // Manejo fora da sala de aula = Azul
+    // Manejo fora da sala de aula = Azul (#0284c7)
     if (classText === 'MANEJO' || classText === 'ESTANDE' || envText === 'ESTANDE') {
       return {
-        bgClass: 'bg-sky-100 text-sky-950 border-sky-500 print:bg-white print:text-black print:border-black',
+        bgClass: 'bg-white text-slate-900 border-slate-300 relative overflow-hidden',
+        colorHex: '#0284c7',
         description: 'Manejo Fora da Sala de Aula'
       };
     }
@@ -1544,16 +1549,21 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           const plan = lessonPlans.find(p => p.id === (rec as any).lessonPlanId || normalizeSubjectCode((p as any).subject) === normalizeSubjectCode(rec.sigla_calendario, rec.disciplina_calendario));
           const lessonNum = Number(getCalculatedLessonNumber(rec));
           const bgStyle = getLessonBackgroundStyle(plan, lessonNum, undefined, rec.disciplina_calendario || rec.sigla_calendario, rec.observacao_calendario);
-          const cardBgClass = bgStyle ? bgStyle.bgClass : 'bg-white text-slate-900 border-slate-300';
           const weaponModelText = printOrientation === 'landscape' ? getLessonWeaponModelText(plan, lessonNum, undefined) : '';
 
           return (
             <div
               key={rec.id}
               onClick={() => setDetailRecord(rec)}
-              className={`celula-aula cursor-pointer hover:opacity-90 transition py-0.5 px-0.5 border rounded shadow-xs w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0 ${cardBgClass}`}
+              className="celula-aula cursor-pointer hover:opacity-90 transition py-0.5 px-0.5 border border-slate-300 rounded shadow-xs w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0 bg-white text-slate-900 relative overflow-hidden"
               title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome} ${bgStyle ? `(${bgStyle.description})` : ''}${weaponModelText ? ` | Arma: ${weaponModelText}` : ''}`}
             >
+              {bgStyle && (
+                <div
+                  className="absolute bottom-0 left-0 right-0 h-[4px]"
+                  style={{ backgroundColor: bgStyle.colorHex }}
+                />
+              )}
 
               {/* TURMA_CALENDARIO (ex: DL 01) */}
               <span className="font-black text-black font-mono tracking-tight shrink-0">
