@@ -23,7 +23,7 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
-import { getLocalTodayIso } from '../utils/cftpScheduleFormat';
+import { getLocalTodayIso, normalizeSubjectCode, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
   Clock,
@@ -1444,6 +1444,128 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     };
   };
 
+  const getRecordBadgeInfo = (rec: CalendarRecord) => {
+    const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
+    const plan = lessonPlans.find(p => p.id === (rec as any).lessonPlanId || normalizeSubjectCode((p as any).subject) === normalizeSubjectCode(rec.sigla_calendario, rec.disciplina_calendario));
+
+    const classText = String((plan as any)?.classification || '').toUpperCase();
+    const evalType = String((plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const discText = String(rec.disciplina_calendario || rec.sigla_calendario || '').toUpperCase();
+    const obsText = String(rec.observacao_calendario || plan?.name || '').toUpperCase();
+
+    if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
+      return {
+        number: 4,
+        title: '4 - Recuperação',
+        classes: 'bg-red-600 text-white border-2 border-purple-600 print:bg-white print:text-black print:border-black print:border-double',
+        description: 'Recuperação'
+      };
+    }
+    if (evalType === 'PROVA_TIRO' || discText.includes('PROVA') || discText.includes('AVALIACAO') || obsText.includes('PROVA')) {
+      return {
+        number: 3,
+        title: '3 - Prova de Tiro',
+        classes: 'bg-red-600 text-white border-2 border-amber-300 print:bg-white print:text-black print:border-black print:border-dashed',
+        description: 'Prova de Tiro'
+      };
+    }
+    if (classText === 'TIRO' || discText.includes('TIRO') || obsText.includes('TIRO')) {
+      return {
+        number: 2,
+        title: '2 - Tiro',
+        classes: 'bg-red-600 text-white border border-red-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Tiro'
+      };
+    }
+    if (classText === 'MANEJO' || discText.includes('MANEJO') || discText.includes('MANUSEIO') || obsText.includes('MANEJO')) {
+      return {
+        number: 1,
+        title: '1 - Manejo',
+        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Manejo'
+      };
+    }
+
+    if (rec.sigla_calendario === 'MEAF' || discText.includes('MEAF') || discText.includes('ARMA')) {
+      return {
+        number: 1,
+        title: '1 - Manejo',
+        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Manejo'
+      };
+    }
+    return {
+      number: 1,
+      title: '1 - Manejo',
+      classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+      description: 'Manejo'
+    };
+  };
+
+  const getCftpBadgeInfo = (ci: CftpNormalizedScheduleItem) => {
+    const rawRow = selectedCftpCourseObj?.moduleSchedule?.find(r => 
+      normalizeCftpDateToIso(r.data) === ci.isoDate &&
+      normalizeCftpHorarioKey(r.horario) === ci.slotId &&
+      normCftpTurmaKey(r.turma) === ci.turmaKey &&
+      normalizeSubjectCode(r.sigla, r.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
+    );
+    const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
+    const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
+
+    const classText = String((rawRow as any)?.classification || (plan as any)?.classification || '').toUpperCase();
+    const evalType = String((rawRow as any)?.avaliacaoTipo || (plan as any)?.avaliacaoTipo || '').toUpperCase();
+    const discText = String(ci.disciplina || ci.sigla || '').toUpperCase();
+    const obsText = String((rawRow as any)?.observacao || plan?.name || '').toUpperCase();
+
+    if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
+      return {
+        number: 4,
+        title: '4 - Recuperação',
+        classes: 'bg-red-600 text-white border-2 border-purple-600 print:bg-white print:text-black print:border-black print:border-double',
+        description: 'Recuperação'
+      };
+    }
+    if (evalType === 'PROVA_TIRO' || discText.includes('PROVA') || discText.includes('AVALIACAO') || obsText.includes('PROVA')) {
+      return {
+        number: 3,
+        title: '3 - Prova de Tiro',
+        classes: 'bg-red-600 text-white border-2 border-amber-300 print:bg-white print:text-black print:border-black print:border-dashed',
+        description: 'Prova de Tiro'
+      };
+    }
+    if (classText === 'TIRO' || discText.includes('TIRO') || obsText.includes('TIRO')) {
+      return {
+        number: 2,
+        title: '2 - Tiro',
+        classes: 'bg-red-600 text-white border border-red-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Tiro'
+      };
+    }
+    if (classText === 'MANEJO' || discText.includes('MANEJO') || discText.includes('MANUSEIO') || obsText.includes('MANEJO')) {
+      return {
+        number: 1,
+        title: '1 - Manejo',
+        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Manejo'
+      };
+    }
+
+    if (ci.sigla === 'MEAF') {
+      return {
+        number: 1,
+        title: '1 - Manejo',
+        classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+        description: 'Manejo'
+      };
+    }
+    return {
+      number: 1,
+      title: '1 - Manejo',
+      classes: 'bg-emerald-600 text-white border border-emerald-800 print:bg-white print:text-black print:border-black print:border-solid',
+      description: 'Manejo'
+    };
+  };
+
   const renderSlotCellContent = (slotRecords: CalendarRecord[]) => {
     if (slotRecords.length === 0) {
       return (
@@ -1468,6 +1590,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
               className="celula-aula cursor-pointer hover:bg-amber-100 transition py-0.5 px-0.5 border border-slate-300 rounded bg-white shadow-xs text-black w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0"
               title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome}`}
             >
+              {/* Badge 1, 2, 3, 4 */}
+              {(() => {
+                const badge = getRecordBadgeInfo(rec);
+                return (
+                  <span
+                    title={badge.title}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      alert(`Marcador ${badge.number}: ${badge.description}`);
+                    }}
+                    className={`inline-flex items-center justify-center px-1 py-0.2 rounded text-[7.5px] font-black cursor-pointer shadow-xs shrink-0 ${badge.classes}`}
+                  >
+                    {badge.number}
+                  </span>
+                );
+              })()}
+
               {/* TURMA_CALENDARIO (ex: DL 01) */}
               <span className="font-black text-black font-mono tracking-tight shrink-0">
                 {turmaFormatted}
@@ -2906,6 +3045,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                                                     className="cursor-pointer hover:bg-amber-100 transition py-0.5 px-1 border border-slate-400 rounded bg-white text-black w-full text-center flex flex-col items-center justify-center leading-tight"
                                                   >
                                                     <div className="flex flex-wrap items-center justify-center gap-1 w-full text-[9px] font-mono">
+                                                      {/* Badge 1, 2, 3, 4 */}
+                                                      {(() => {
+                                                        const badge = getCftpBadgeInfo(ci);
+                                                        return (
+                                                          <span
+                                                            title={badge.title}
+                                                            onClick={(e) => {
+                                                              e.stopPropagation();
+                                                              alert(`Marcador ${badge.number}: ${badge.description}`);
+                                                            }}
+                                                            className={`inline-flex items-center justify-center px-1 py-0.2 rounded text-[8px] font-black cursor-pointer shadow-xs shrink-0 ${badge.classes}`}
+                                                          >
+                                                            {badge.number}
+                                                          </span>
+                                                        );
+                                                      })()}
+
                                                       <span className="font-black text-black">{ci.turmaLabel}</span>
                                                       <span className="font-bold text-slate-700">{ci.aulaNumero}ª</span>
                                                       {siglasText ? (
