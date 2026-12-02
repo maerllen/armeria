@@ -2129,7 +2129,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                               obsDrafts[aluno.alunoId].trim() !== (aluno.observacao || '').trim();
                             const isObsOpen = Boolean(openObsAlunoIds[aluno.alunoId]);
                             const validShotsCount = Array.isArray(aluno.tirosLancados)
-                              ? aluno.tirosLancados.filter((t) => t.dentroDoTempo).length
+                              ? aluno.tirosLancados.filter((t) => t.tempoValido).length
                               : 0;
                             const totalShotsRecorded = Array.isArray(aluno.tirosLancados)
                               ? aluno.tirosLancados.length

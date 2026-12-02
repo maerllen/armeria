@@ -22,6 +22,7 @@ import { formatMasp, formatPhone } from '../utils/masks';
 import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
+import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
 import { getLocalTodayIso } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
@@ -47,7 +48,8 @@ import {
   BookOpen,
   Award,
   Users,
-  FileText
+  FileText,
+  BarChart3
 } from 'lucide-react';
 
 interface CalendarModuleProps {
@@ -362,8 +364,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const [designacoesCftpList, setDesignacoesCftpList] = useState<DesignacaoEquipeTurmaCftp[]>([]);
   const [turmasCftpList, setTurmasCftpList] = useState<TurmaCftp[]>([]);
 
-  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'aulas-do-dia' (MEAF), or 'legacy'
-  const [calendarViewMode, setCalendarViewMode] = useState<'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'aulas-do-dia' | 'legacy'>('cftp');
+  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
+  const [calendarViewMode, setCalendarViewMode] = useState<'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'desempenho' | 'aulas-do-dia' | 'legacy'>('cftp');
 
   const isCurrentUserMeaf = useMemo(() => {
     if (!currentUser) return false;
@@ -2331,6 +2333,18 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
               <FileText className="w-3.5 h-3.5" />
               <span>Meu Relatório</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setCalendarViewMode('desempenho')}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                calendarViewMode === 'desempenho'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Acompanhar desempenho</span>
+            </button>
             {isCurrentUserMeaf && (
               <button
                 type="button"
@@ -2421,6 +2435,17 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           designacoesCftpList={designacoesCftpList}
           turmasCftpList={turmasCftpList}
           onRefresh={loadData}
+        />
+      )}
+
+      {/* MODO ACOMPANHAR DESEMPENHO: INDICADORES DE PROVAS/RECUPERAÇÃO E RELATÓRIO DE AULAS */}
+      {calendarViewMode === 'desempenho' && currentUser && (
+        <PainelAcompanharDesempenhoCftp
+          currentUser={currentUser}
+          cftpCourses={cftpCourses}
+          equipesCftpList={equipesCftpList}
+          designacoesCftpList={designacoesCftpList}
+          turmasCftpList={turmasCftpList}
         />
       )}
 
