@@ -1444,66 +1444,52 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     };
   };
 
-  const getRecordBadgeInfo = (rec: CalendarRecord) => {
-    const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
-    const plan = lessonPlans.find(p => p.id === (rec as any).lessonPlanId || normalizeSubjectCode((p as any).subject) === normalizeSubjectCode(rec.sigla_calendario, rec.disciplina_calendario));
-    
-    // Se a matéria não tem um mapa cadastrado, deve ficar sem marcadores
+  const getLessonBackgroundStyle = (plan: LessonPlan | undefined, lessonNum: number, rawRow?: any, recDisc?: string, recObs?: string) => {
     if (!plan || !Array.isArray(plan.lessonsData) || plan.lessonsData.length === 0) {
       return null;
     }
 
-    const lessonNum = Number(getCalculatedLessonNumber(rec));
     const lessonItem = plan.lessonsData.find((item: any) => Number(item.lessonNumber) === lessonNum);
     if (!lessonItem) {
       return null;
     }
 
-    const classText = String((lessonItem as any)?.classification || '').toUpperCase();
-    const evalType = String((lessonItem as any)?.avaliacaoTipo || '').toUpperCase();
+    const classText = String((lessonItem as any)?.classification || (rawRow as any)?.classification || '').toUpperCase();
+    const evalType = String((lessonItem as any)?.avaliacaoTipo || (rawRow as any)?.avaliacaoTipo || '').toUpperCase();
     const envText = String((lessonItem as any)?.environment || '').toUpperCase();
-    const discText = String(rec.disciplina_calendario || rec.sigla_calendario || '').toUpperCase();
-    const obsText = String(rec.observacao_calendario || (lessonItem as any)?.description || (lessonItem as any)?.content || '').toUpperCase();
+    const discText = String(recDisc || '').toUpperCase();
+    const obsText = String(recObs || (lessonItem as any)?.description || (lessonItem as any)?.content || '').toUpperCase();
 
     if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
       return {
-        number: 4,
-        title: '4 - Recuperação',
-        classes: 'bg-red-600 text-white border-2 border-purple-700 print:bg-white print:text-black print:border-black print:border-double font-black px-1.5 py-0.5 rounded-sm',
+        bgClass: 'bg-purple-100 text-purple-950 border-purple-500 print:bg-white print:text-black print:border-black',
         description: 'Recuperação'
       };
     }
     if (evalType === 'PROVA_TIRO' || discText.includes('PROVA') || discText.includes('AVALIACAO') || obsText.includes('PROVA')) {
       return {
-        number: 3,
-        title: '3 - Prova de Tiro',
-        classes: 'bg-red-600 text-white border-2 border-amber-300 print:bg-white print:text-black print:border-black print:border-dashed font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Prova de Tiro'
+        bgClass: 'bg-amber-100 text-amber-950 border-amber-500 print:bg-white print:text-black print:border-black',
+        description: 'Prova'
       };
     }
     if (classText === 'TIRO' || discText.includes('TIRO') || obsText.includes('TIRO')) {
       return {
-        number: 2,
-        title: '2 - Tiro',
-        classes: 'bg-red-600 text-white border-2 border-red-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
+        bgClass: 'bg-red-100 text-red-950 border-red-500 print:bg-white print:text-black print:border-black',
         description: 'Tiro'
       };
     }
-    // Caso a aula seja manejo em sala de aula (ou teórica), o marcador deve ser o 0 (Sala de Aula)
+    // Manejo em sala de aula = Verde
     if ((classText === 'MANEJO' && (envText === 'SALA_DE_AULA' || obsText.includes('SALA'))) || classText === 'TEORICA' || envText === 'SALA_DE_AULA' || discText.includes('TEORIC') || discText.includes('SALA')) {
       return {
-        number: 0,
-        title: '0 - Sala de Aula',
-        classes: 'bg-orange-600 text-white border-2 border-orange-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Sala de Aula'
+        bgClass: 'bg-emerald-100 text-emerald-950 border-emerald-500 print:bg-white print:text-black print:border-black',
+        description: 'Manejo em Sala de Aula'
       };
     }
-    if (classText === 'MANEJO') {
+    // Manejo fora da sala de aula = Azul
+    if (classText === 'MANEJO' || classText === 'ESTANDE' || envText === 'ESTANDE') {
       return {
-        number: 1,
-        title: '1 - Manejo',
-        classes: 'bg-emerald-600 text-white border-2 border-emerald-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Manejo'
+        bgClass: 'bg-sky-100 text-sky-950 border-sky-500 print:bg-white print:text-black print:border-black',
+        description: 'Manejo Fora da Sala de Aula'
       };
     }
 
@@ -1515,71 +1501,12 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
       normalizeCftpDateToIso(r.data) === ci.isoDate &&
       normalizeCftpHorarioKey(r.horario) === ci.slotId &&
       normCftpTurmaKey(r.turma) === ci.turmaKey &&
-      normalizeSubjectCode(r.sigla, ci.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
+      normalizeSubjectCode(ci.sigla, ci.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
     );
     const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
     const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
-    
-    // Se a matéria não tem um mapa cadastrado, deve ficar sem marcadores
-    if (!plan || !Array.isArray(plan.lessonsData) || plan.lessonsData.length === 0) {
-      return null;
-    }
-
     const lessonNum = Number(ci.aulaNumero || 1);
-    const lessonItem = plan.lessonsData.find((item: any) => Number(item.lessonNumber) === lessonNum);
-    if (!lessonItem) {
-      return null;
-    }
-
-    const classText = String((lessonItem as any)?.classification || (rawRow as any)?.classification || '').toUpperCase();
-    const evalType = String((lessonItem as any)?.avaliacaoTipo || (rawRow as any)?.avaliacaoTipo || '').toUpperCase();
-    const envText = String((lessonItem as any)?.environment || '').toUpperCase();
-    const discText = String(ci.disciplina || ci.sigla || '').toUpperCase();
-    const obsText = String((rawRow as any)?.observacao || (lessonItem as any)?.description || (lessonItem as any)?.content || '').toUpperCase();
-
-    if (evalType === 'RECUPERACAO' || discText.includes('RECUPERA') || obsText.includes('RECUPERA')) {
-      return {
-        number: 4,
-        title: '4 - Recuperação',
-        classes: 'bg-red-600 text-white border-2 border-purple-700 print:bg-white print:text-black print:border-black print:border-double font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Recuperação'
-      };
-    }
-    if (evalType === 'PROVA_TIRO' || discText.includes('PROVA') || discText.includes('AVALIACAO') || obsText.includes('PROVA')) {
-      return {
-        number: 3,
-        title: '3 - Prova de Tiro',
-        classes: 'bg-red-600 text-white border-2 border-amber-300 print:bg-white print:text-black print:border-black print:border-dashed font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Prova de Tiro'
-      };
-    }
-    if (classText === 'TIRO' || discText.includes('TIRO') || obsText.includes('TIRO')) {
-      return {
-        number: 2,
-        title: '2 - Tiro',
-        classes: 'bg-red-600 text-white border-2 border-red-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Tiro'
-      };
-    }
-    // Caso a aula seja manejo em sala de aula (ou teórica), o marcador deve ser o 0 (Sala de Aula)
-    if ((classText === 'MANEJO' && (envText === 'SALA_DE_AULA' || obsText.includes('SALA'))) || classText === 'TEORICA' || envText === 'SALA_DE_AULA' || discText.includes('TEORIC') || discText.includes('SALA')) {
-      return {
-        number: 0,
-        title: '0 - Sala de Aula',
-        classes: 'bg-orange-600 text-white border-2 border-orange-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Sala de Aula'
-      };
-    }
-    if (classText === 'MANEJO') {
-      return {
-        number: 1,
-        title: '1 - Manejo',
-        classes: 'bg-emerald-600 text-white border-2 border-emerald-900 print:bg-white print:text-black print:border-black print:border-solid font-black px-1.5 py-0.5 rounded-sm',
-        description: 'Manejo'
-      };
-    }
-
-    return null;
+    return getLessonBackgroundStyle(plan, lessonNum, rawRow, ci.disciplina || ci.sigla, (rawRow as any)?.observacao);
   };
 
   const renderSlotCellContent = (slotRecords: CalendarRecord[]) => {
@@ -1598,31 +1525,19 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           const numAulaOnly = String(getCalculatedLessonNumber(rec));
 
           const teamInfo = getTeamProfessorsSiglas(rec);
+          const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
+          const plan = lessonPlans.find(p => p.id === (rec as any).lessonPlanId || normalizeSubjectCode((p as any).subject) === normalizeSubjectCode(rec.sigla_calendario, rec.disciplina_calendario));
+          const lessonNum = Number(getCalculatedLessonNumber(rec));
+          const bgStyle = getLessonBackgroundStyle(plan, lessonNum, undefined, rec.disciplina_calendario || rec.sigla_calendario, rec.observacao_calendario);
+          const cardBgClass = bgStyle ? bgStyle.bgClass : 'bg-white text-slate-900 border-slate-300';
 
           return (
             <div
               key={rec.id}
               onClick={() => setDetailRecord(rec)}
-              className="celula-aula cursor-pointer hover:bg-amber-100 transition py-0.5 px-0.5 border border-slate-300 rounded bg-white shadow-xs text-black w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0"
-              title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome}`}
+              className={`celula-aula cursor-pointer hover:opacity-90 transition py-0.5 px-0.5 border rounded shadow-xs w-full text-center flex items-center justify-center space-x-0.5 overflow-hidden whitespace-nowrap text-[9.5px] print:text-[8.5px] leading-tight h-[20px] print:h-[18px] shrink-0 ${cardBgClass}`}
+              title={`Clique para ver detalhes - ${turmaFormatted} | ${numAulaOnly}° Aula | Equipe ${teamInfo.equipeNome} ${bgStyle ? `(${bgStyle.description})` : ''}`}
             >
-              {/* Badge 0, 1, 2, 3, 4 */}
-              {(() => {
-                const badge = getRecordBadgeInfo(rec);
-                if (!badge) return null;
-                return (
-                  <span
-                    title={badge.title}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      alert(`Marcador ${badge.number}: ${badge.description}`);
-                    }}
-                    className={`inline-flex items-center justify-center cursor-pointer shadow-xs shrink-0 ${badge.classes}`}
-                  >
-                    {badge.number}
-                  </span>
-                );
-              })()}
 
               {/* TURMA_CALENDARIO (ex: DL 01) */}
               <span className="font-black text-black font-mono tracking-tight shrink-0">
@@ -3040,6 +2955,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                                             <div className="flex flex-col space-y-1 justify-start items-center w-full min-h-[34px]">
                                               {cellItems.map((ci) => {
                                                 const siglasText = ci.professores.map(p => p.sigla).filter(Boolean).join(' ');
+                                                const bgStyle = getCftpBadgeInfo(ci);
+                                                const cardBgClass = bgStyle ? bgStyle.bgClass : 'bg-white text-slate-900 border-slate-300';
+                                                const descText = bgStyle ? ` (${bgStyle.description})` : '';
                                                 return (
                                                   <div
                                                     key={ci.key}
@@ -3058,28 +2976,10 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                                                         professores: ci.professores
                                                       })
                                                     }
-                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula) | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
-                                                    className="cursor-pointer hover:bg-amber-100 transition py-0.5 px-1 border border-slate-400 rounded bg-white text-black w-full text-center flex flex-col items-center justify-center leading-tight"
+                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
+                                                    className={`cursor-pointer hover:opacity-90 transition py-0.5 px-1 border rounded shadow-xs w-full text-center flex flex-col items-center justify-center leading-tight ${cardBgClass}`}
                                                   >
                                                     <div className="flex flex-wrap items-center justify-center gap-1 w-full text-[9px] font-mono">
-                                                      {/* Badge 1, 2, 3, 4 */}
-                                                      {(() => {
-                                                        const badge = getCftpBadgeInfo(ci);
-                                                        if (!badge) return null;
-                                                        return (
-                                                          <span
-                                                            title={badge.title}
-                                                            onClick={(e) => {
-                                                              e.stopPropagation();
-                                                              alert(`Marcador ${badge.number}: ${badge.description}`);
-                                                            }}
-                                                            className={`inline-flex items-center justify-center cursor-pointer shadow-xs shrink-0 ${badge.classes}`}
-                                                          >
-                                                            {badge.number}
-                                                          </span>
-                                                        );
-                                                      })()}
-
                                                       <span className="font-black text-black">{ci.turmaLabel}</span>
                                                       <span className="font-bold text-slate-700">{ci.aulaNumero}ª</span>
                                                       {siglasText ? (
