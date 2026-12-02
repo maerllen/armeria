@@ -1041,6 +1041,13 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         if (emittedAmmoByLessonKey.has(lesson.key)) return null;
         const cfg = getAmmoCfgForLesson(lesson);
         if (!cfg.included || !cfg.estoqueMunicaoId || cfg.quantidade <= 0) return null;
+        const liveSuggestion = resolveLessonAmmoSuggestion(lesson, cfg.estoqueMunicaoId || undefined);
+        const qtyEnviada = Math.trunc(Number(cfg.quantidade));
+        const qtyPrevista = lesson.municaoPrevista || qtyEnviada;
+        const margem10Pct = Math.max(0, liveSuggestion.rawWith10Pct - qtyPrevista);
+        const qtdArredondada = Math.max(0, liveSuggestion.suggestedQty - liveSuggestion.rawWith10Pct);
+        const margemExtraMeaf = Math.max(0, qtyEnviada - liveSuggestion.suggestedQty);
+
         return {
           cursoId: lesson.cursoId,
           cursoNome: lesson.cursoNome,
@@ -1060,11 +1067,14 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           municoes: [
             {
               estoqueMunicaoId: cfg.estoqueMunicaoId,
-              quantidadeEnviada: Math.trunc(Number(cfg.quantidade)),
-              quantidadePrevista: lesson.municaoPrevista || Math.trunc(Number(cfg.quantidade))
+              quantidadeEnviada: qtyEnviada,
+              quantidadePrevista: qtyPrevista,
+              margem10Pct,
+              qtdArredondada,
+              margemExtraMeaf
             }
           ],
-          observacoes: `Recibo individual de munições (sugestão +10%: ${lesson.municaoSugerida10Pct} un. para ${lesson.municaoPrevista} previstas).`
+          observacoes: `Recibo individual de munições (previstas: ${qtyPrevista} • +10%: ${margem10Pct} • arred.: ${qtdArredondada}${margemExtraMeaf > 0 ? ` • seg. MEAF: +${margemExtraMeaf}` : ''}).`
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
@@ -1896,6 +1906,11 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                 }
                                 className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-right font-mono font-bold text-slate-100 tabular-nums disabled:opacity-40 focus:border-amber-500 focus:outline-none"
                               />
+                              {effectiveIncluded && cfg.quantidade > liveSuggestion.suggestedQty && (
+                                <span className="block text-[10px] font-bold text-amber-400 mt-1 font-mono">
+                                  +{cfg.quantidade - liveSuggestion.suggestedQty} seg. MEAF
+                                </span>
+                              )}
                             </td>
                           </tr>
                         );

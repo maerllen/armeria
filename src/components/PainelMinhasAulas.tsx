@@ -11,6 +11,7 @@ import {
   DesignacaoEquipeTurmaCftp,
   TurmaCftp,
   GestaoCursosRemessa,
+  GestaoCursosRemessaMunicao,
   GestaoCursosDefeitoTipo,
   GestaoCursosAulaSessao,
   GestaoCursosAulaAlunoRegistro,
@@ -393,10 +394,33 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const [showCloseSessionOnlyModal, setShowCloseSessionOnlyModal] = useState<boolean>(false);
   const [closingSessionOnly, setClosingSessionOnly] = useState<boolean>(false);
 
+  // Sincronização em tempo real com o servidor (SSE -> storage.subscribe)
+  const [syncTick, setSyncTick] = useState<number>(0);
+
+  // Modal de Recibo ao tentar Iniciar Aula (materiais destinados ou assumidos de aula anterior encerrada)
+  const [showStartReceiptModal, setShowStartReceiptModal] = useState<boolean>(false);
+  const [selectedClaimRemIds, setSelectedClaimRemIds] = useState<string[]>([]);
+  const [receiptModalPassword, setReceiptModalPassword] = useState<string>('');
+  const [receiptModalSubmitting, setReceiptModalSubmitting] = useState<boolean>(false);
+
+  // Modal para regularizar Recibo Pendente de aula anterior
+  const [regularizeRemessa, setRegularizeRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [regularizePassword, setRegularizePassword] = useState<string>('');
+  const [regularizeObs, setRegularizeObs] = useState<string>('');
+  const [regularizing, setRegularizing] = useState<boolean>(false);
+
   useEffect(() => {
     const id = window.setInterval(() => setNowTs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const unsub = storage.subscribe(() => {
+      setSyncTick((t) => t + 1);
+    });
+    return unsub;
+  }, []);
+  void syncTick;
 
   const allUsers = storage.getAllUsers();
   const units = storage.getAllUnits();
@@ -725,6 +749,121 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     });
   }, [remessas, filteredLessons, currentUser]);
 
+  // Remessas marcadas como "Recibo Pendente" onde o usuário logado era o professor responsável
+  const myPendingReceiptRegularizations = useMemo(() => {
+    const uid = String(currentUser.id || '').trim();
+    const uMasp = String(currentUser.masp || '').replace(/\D/g, '').trim();
+    const uNameNorm = normPersonName(currentUser.name);
+    return remessas.filter((r) => {
+      if (!r.reciboPendente) return false;
+      if (r.status === 'CANCELADA') return false;
+      const rMasp = String(r.professorMasp || '').replace(/\D/g, '').trim();
+      return (
+        (Boolean(uid) && r.professorUserId === uid) ||
+        (Boolean(uMasp) && rMasp === uMasp) ||
+        (Boolean(uNameNorm) && normPersonName(r.professorNome) === uNameNorm)
+      );
+    });
+  }, [remessas, currentUser]);
+
+  // Identifica caixas/armas/materiais de aulas anteriores encerradas (ou cujo horário já terminou)
+  // que ainda estão disponíveis para recebimento pelo próximo professor mesmo sem emissão de recibo
+  const getClaimablePreviousRemessasForLesson = (lesson: UserLessonRow): GestaoCursosRemessa[] => {
+    const ownRems = getRemessasForLesson(lesson);
+    const ownIds = new Set(ownRems.map((r) => r.id));
+    const alreadyHasSignedBoxes = ownRems.some(
+      (r) =>
+        (r.caixas || []).some((c) => !c.devolvida) &&
+        r.status !== 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+        r.status !== 'CANCELADA'
+    );
+    if (alreadyHasSignedBoxes) return [];
+
+    // Remessas que já possuem um repasse pendente gerado não precisam ser assumidas via claim paralelo
+    const originsWithPendingChild = new Set(
+      remessas
+        .filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' && r.remessaOrigemId)
+        .map((r) => String(r.remessaOrigemId))
+    );
+
+    const closedSessionKeys = new Set(
+      aulasSessoes.filter((s) => s.status === 'ENCERRADA').map((s) => s.aulaChave)
+    );
+
+    return remessas.filter((r) => {
+      if (ownIds.has(r.id)) return false;
+      if (originsWithPendingChild.has(r.id)) return false;
+      if (!['AULA_ENCERRADA', 'EM_AULA', 'AULA_INICIADA'].includes(r.status)) return false;
+      const hasUnreturnedBoxes = (r.caixas || []).some((c) => !c.devolvida);
+      if (!hasUnreturnedBoxes) return false;
+
+      const remDate = r.dataAula ? String(r.dataAula).slice(0, 10) : '';
+      const sameDate = !remDate || remDate === lesson.isoDate;
+      const sameCourse = !r.cursoId || !lesson.cursoId || r.cursoId === lesson.cursoId;
+      const sameSigla =
+        !r.siglaDisciplina ||
+        String(r.siglaDisciplina).trim().toUpperCase() === lesson.sigla;
+      if (!sameDate || (!sameCourse && !sameSigla)) return false;
+
+      if (r.status === 'AULA_ENCERRADA') return true;
+
+      // Se a sessão da aula anterior já foi encerrada ou o horário dela terminou antes desta aula
+      const remSessKey = `${r.cursoId || lesson.cursoId}|${remDate || lesson.isoDate}|${normKey(r.turmaCodigo)}|${String(r.siglaDisciplina || lesson.sigla).toUpperCase()}|${r.numeroAula}`;
+      if (closedSessionKeys.has(remSessKey)) return true;
+      if (r.horarioFim && lesson.horarioInicio && String(r.horarioFim) <= String(lesson.horarioInicio)) {
+        return true;
+      }
+      if (Number(r.numeroAula) < lesson.aulaNumero && normKey(r.turmaCodigo) === lesson.turmaKey) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  // Cálculo inteligente da sugestão de devolução de munição ao término de aula com tiro:
+  // (tirosPorAluno × alunosFaltosos) + margemExtraMeaf + margem10Pct + qtdArredondada
+  const computeSuggestedAmmoReturn = (
+    m: GestaoCursosRemessaMunicao,
+    lesson: UserLessonRow,
+    faltososCount: number
+  ) => {
+    const tirosPorAluno = Math.max(0, Math.trunc(Number(lesson.tirosPorAluno || 0)));
+    const faltas = Math.max(0, Math.trunc(Number(faltososCount || 0)));
+    const faltososTiros = tirosPorAluno * faltas;
+    const enviada = Math.max(0, Math.trunc(Number(m.quantidadeEnviada || 0)));
+    const prevista = Math.max(0, Math.trunc(Number(m.quantidadePrevista || lesson.municaoPrevista || 0)));
+
+    let margem10Pct = Math.max(0, Math.trunc(Number(m.margem10Pct || 0)));
+    let qtdArredondada = Math.max(0, Math.trunc(Number(m.qtdArredondada || 0)));
+    let margemExtraMeaf = Math.max(0, Math.trunc(Number(m.margemExtraMeaf || 0)));
+
+    // Retrocompatibilidade: se a remessa foi emitida antes das colunas explícitas, calcula os componentes
+    if (margem10Pct === 0 && qtdArredondada === 0 && margemExtraMeaf === 0 && prevista > 0 && enviada > prevista) {
+      const calc = roundSuggestedCourseAmmo(prevista, [m.calibreNome || '']);
+      margem10Pct = Math.max(0, calc.rawWith10Pct - prevista);
+      qtdArredondada = Math.max(0, calc.suggestedQty - calc.rawWith10Pct);
+      margemExtraMeaf = Math.max(0, enviada - calc.suggestedQty);
+      if (enviada < calc.suggestedQty) {
+        const diff = Math.max(0, enviada - prevista);
+        margem10Pct = Math.min(margem10Pct, diff);
+        qtdArredondada = Math.max(0, diff - margem10Pct);
+        margemExtraMeaf = 0;
+      }
+    }
+
+    const rawSuggested = faltososTiros + margemExtraMeaf + margem10Pct + qtdArredondada;
+    const suggested = Math.min(enviada, Math.max(0, rawSuggested));
+    return {
+      suggested,
+      tirosPorAluno,
+      faltososCount: faltas,
+      faltososTiros,
+      margem10Pct,
+      qtdArredondada,
+      margemExtraMeaf
+    };
+  };
+
   const activeLesson = useMemo(
     () => myLessons.find((l) => l.key === activeLessonKey) || null,
     [myLessons, activeLessonKey]
@@ -733,6 +872,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const activeLessonRemessas = useMemo(
     () => (activeLesson ? getRemessasForLesson(activeLesson) : []),
     [activeLesson, remessas]
+  );
+
+  const activeClaimablePreviousRemessas = useMemo(
+    () => (activeLesson ? getClaimablePreviousRemessasForLesson(activeLesson) : []),
+    [activeLesson, remessas, aulasSessoes]
   );
 
   const activeSession = useMemo(
@@ -783,7 +927,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     return list;
   }, [activeLessonRemessas]);
 
-  const openLessonWorkspace = (lesson: UserLessonRow, allowViewClosed = false) => {
+  const openLessonWorkspace = (
+    lesson: UserLessonRow,
+    allowViewClosed = false,
+    autoOpenReceiptModal = false
+  ) => {
     const existingSess = getSessionForLesson(lesson);
     if (lesson.isoDate < todayIso && !(allowViewClosed && existingSess)) {
       showTopAlert('Aulas de dias anteriores já constam como encerradas e não podem ser abertas.', 'warning');
@@ -814,6 +962,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       setConfirmedProfNames([currentUser.name]);
     }
     setStartSignPassword('');
+
+    if (autoOpenReceiptModal && !allowViewClosed) {
+      const pendingRems = rems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+      const claimableRems = getClaimablePreviousRemessasForLesson(lesson);
+      if (pendingRems.length > 0 || claimableRems.length > 0) {
+        setSelectedClaimRemIds(claimableRems.map((r) => r.id));
+        setReceiptModalPassword('');
+        setShowStartReceiptModal(true);
+      }
+    }
   };
 
   const handleConfirmStartClass = async () => {
@@ -830,17 +988,19 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     const pendingRems = activeLessonRemessas.filter(
       (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
     );
-    if (pendingRems.length > 0 && !startSignPassword.trim()) {
-      showTopAlert(
-        'Há materiais/munições aguardando assinatura de recebimento (incluindo cofre do estande). Informe sua senha para assinar e receber ao iniciar a aula.',
-        'warning'
-      );
+    const claimableRems = activeClaimablePreviousRemessas;
+
+    // Se houver material/armamento/munição pendente de recebimento ou disponível de aula anterior encerrada,
+    // abre o Recibo para conferência e assinatura obrigatória do professor antes de iniciar a aula!
+    if (pendingRems.length > 0 || (!activeSession && claimableRems.length > 0)) {
+      setSelectedClaimRemIds(claimableRems.map((r) => r.id));
+      setReceiptModalPassword(startSignPassword || '');
+      setShowStartReceiptModal(true);
       return;
     }
 
     setStartingClass(true);
     try {
-      // 1) Sempre cria/atualiza a sessão compartilhada da aula e carrega todos os alunos da turma com Presença padrão
       const sessRes = await storage.abrirAulaSessao({
         aulaChave: buildLessonSessionKey(activeLesson),
         cursoId: activeLesson.cursoId,
@@ -862,11 +1022,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         professoresConfirmados: confirmedProfNames.join(', ')
       });
       if (!sessRes.success) {
-        showTopAlert(sessRes.error || 'Erro ao abrir a aula compartilhada.', 'error');
+        if (sessRes.code === 'MATERIAL_PENDENTE_RECEBIMENTO') {
+          await onRefresh();
+          setReceiptModalPassword('');
+          setShowStartReceiptModal(true);
+        }
+        showTopAlert(sessRes.error || 'Erro ao abrir a aula compartilhada.', 'warning');
         return;
       }
 
-      // 2) Se houver remessas de material/arma/munição, também registra início e assinatura
       const primaryRem = activeLessonRemessas[0];
       if (primaryRem) {
         const res = await storage.iniciarAulaRemessa(primaryRem.id, {
@@ -875,7 +1039,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           professorPassword: startSignPassword || undefined
         });
         if (!res.success) {
-          showTopAlert(res.error || 'Erro ao assinar/iniciar remessa da aula.', 'error');
+          showTopAlert(res.error || 'Erro ao atualizar remessa da aula.', 'error');
           return;
         }
       }
@@ -883,11 +1047,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const qtdAlunos = sessRes.sessao?.alunos?.length || 0;
       const isRecupOpened = activeLesson.avaliacaoTipo === 'RECUPERACAO';
       showTopAlert(
-        pendingRems.length > 0
-          ? `Recebimento assinado e aula aberta! ${qtdAlunos} aluno(s) ${isRecupOpened ? 'em recuperação ' : ''}carregado(s) com presença padrão.`
-          : isRecupOpened
-            ? `Aula de Recuperação aberta! ${qtdAlunos} aluno(s) em recuperação listado(s) para refazer a prova.`
-            : `Aula aberta para todos os professores! ${qtdAlunos} aluno(s) da Turma ${activeLesson.turmaLabel} listado(s) com presença padrão.`,
+        isRecupOpened
+          ? `Aula de Recuperação aberta! ${qtdAlunos} aluno(s) em recuperação listado(s) para refazer a prova.`
+          : `Aula aberta para todos os professores! ${qtdAlunos} aluno(s) da Turma ${activeLesson.turmaLabel} listado(s) com presença padrão.`,
         'success'
       );
       setStartSignPassword('');
@@ -897,20 +1059,153 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     }
   };
 
+  const handleConfirmReceiptModalAndStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeLesson) return;
+
+    const pendingRems = activeLessonRemessas.filter(
+      (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+    );
+    const claimIdsToUse = activeClaimablePreviousRemessas
+      .filter((r) => selectedClaimRemIds.includes(r.id))
+      .map((r) => r.id);
+
+    if (pendingRems.length === 0 && claimIdsToUse.length === 0) {
+      setShowStartReceiptModal(false);
+      await handleConfirmStartClass();
+      return;
+    }
+
+    if (!receiptModalPassword.trim()) {
+      showTopAlert('Informe sua senha para assinar o recibo de recebimento dos materiais.', 'warning');
+      return;
+    }
+
+    setReceiptModalSubmitting(true);
+    try {
+      // 1) Primeiro assina e recebe TODOS os materiais/armas/munições (e assume caixas de aula anterior se selecionado)
+      const signRes = await storage.assumirMaterialEIniciarAula({
+        password: receiptModalPassword,
+        pendingRemessaIds: pendingRems.map((r) => r.id),
+        claimFromRemessaIds: claimIdsToUse,
+        aulaInfo: {
+          tipoCurso: 'Formação',
+          cursoId: activeLesson.cursoId,
+          cursoNome: activeLesson.cursoNome,
+          turmaId: activeLesson.turmaId,
+          turmaCodigo: activeLesson.turmaLabel,
+          siglaDisciplina: activeLesson.sigla,
+          numeroAula: activeLesson.aulaNumero,
+          tituloAula: activeLesson.tituloAula,
+          classificacaoAula: activeLesson.classificacaoAula,
+          dataAula: activeLesson.isoDate,
+          horarioInicio: activeLesson.horarioInicio,
+          horarioFim: activeLesson.horarioFim,
+          salaAula: activeLesson.sala,
+          professoresEquipeNomes: confirmedProfNames.join(', ') || currentUser.name,
+          quantidadeAlunos: activeLesson.quantidadeAlunos,
+          planoAulaId: activeLesson.planoAulaId,
+          planoAulaNome: activeLesson.planoAulaNome
+        }
+      });
+
+      if (!signRes.success) {
+        showTopAlert(signRes.error || 'Erro ao assinar recebimento dos materiais.', 'error');
+        return;
+      }
+
+      // 2) Somente após o material ser recebido pelo professor, abre a sessão da aula!
+      const sessRes = await storage.abrirAulaSessao({
+        aulaChave: buildLessonSessionKey(activeLesson),
+        cursoId: activeLesson.cursoId,
+        cursoNome: activeLesson.cursoNome,
+        turmaId: activeLesson.turmaId,
+        turmaCodigo: activeLesson.turmaLabel,
+        siglaDisciplina: activeLesson.sigla,
+        numeroAula: activeLesson.aulaNumero,
+        dataAula: activeLesson.isoDate,
+        horarioInicio: activeLesson.horarioInicio,
+        horarioFim: activeLesson.horarioFim,
+        salaAula: activeLesson.sala,
+        avaliacaoTipo: activeLesson.avaliacaoTipo,
+        notaMaxima: activeLesson.notaMaximaProva,
+        notaMinima: activeLesson.notaMinimaAprovacao,
+        provaTirosConfig: activeLesson.provaTirosConfig,
+        descricaoMapa: activeLesson.descricaoMapa,
+        tituloMapa: activeLesson.tituloAula,
+        professoresConfirmados: confirmedProfNames.join(', ') || currentUser.name
+      });
+
+      if (!sessRes.success) {
+        showTopAlert(sessRes.error || 'Material recebido, mas houve erro ao abrir a sessão da aula.', 'error');
+        return;
+      }
+
+      setShowStartReceiptModal(false);
+      setReceiptModalPassword('');
+      setStartSignPassword('');
+      const claimedCount = (signRes.createdClaimRemessaIds || []).length;
+      showTopAlert(
+        claimedCount > 0
+          ? `Recibo assinado e aula iniciada! ${claimedCount} carga(s) da aula anterior assumida(s) (constando como Recibo Pendente para o professor anterior).`
+          : 'Recibo de recebimento assinado e aula iniciada com sucesso!',
+        'success'
+      );
+      await onRefresh();
+    } finally {
+      setReceiptModalSubmitting(false);
+    }
+  };
+
+  const handleConfirmRegularizeReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!regularizeRemessa) return;
+    if (!regularizePassword.trim()) {
+      showTopAlert('Informe sua senha para regularizar o recibo pendente.', 'warning');
+      return;
+    }
+    setRegularizing(true);
+    try {
+      const res = await storage.regularizarReciboPendenteRemessa(regularizeRemessa.id, {
+        password: regularizePassword,
+        observacoes: regularizeObs.trim() || undefined
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao regularizar recibo pendente.', 'error');
+        return;
+      }
+      showTopAlert(`Recibo pendente (${regularizeRemessa.protocolo}) regularizado com sucesso!`, 'success');
+      setRegularizeRemessa(null);
+      setRegularizePassword('');
+      setRegularizeObs('');
+      await onRefresh();
+    } finally {
+      setRegularizing(false);
+    }
+  };
+
   const handleToggleAlunoPresenca = async (aluno: GestaoCursosAulaAlunoRegistro) => {
     if (!activeSession || activeSession.status !== 'ABERTA') return;
+    if (aluno.presencaPorUserId && aluno.presencaPorUserId !== currentUser.id) {
+      showTopAlert(
+        `A frequência de ${aluno.alunoNome} já foi lançada por ${aluno.presencaPorNome || 'outro professor'}.`,
+        'warning'
+      );
+      return;
+    }
     const nextPresente = !aluno.presente;
     setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: true }));
     try {
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
           presente: nextPresente,
           justificativaFalta: nextPresente ? null : justDrafts[aluno.alunoId] ?? aluno.justificativaFalta ?? null
         }
       ]);
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao atualizar frequência do aluno.', 'error');
+        showTopAlert(res.error || 'Erro ao atualizar frequência do aluno.', res.conflict ? 'warning' : 'error');
       }
     } finally {
       setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: false }));
@@ -919,6 +1214,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
   const handleSaveAlunoJustificativa = async (aluno: GestaoCursosAulaAlunoRegistro) => {
     if (!activeSession || activeSession.status !== 'ABERTA') return;
+    if (aluno.presencaPorUserId && aluno.presencaPorUserId !== currentUser.id) return;
     const draft = (justDrafts[aluno.alunoId] ?? aluno.justificativaFalta ?? '').trim();
     if (draft === (aluno.justificativaFalta || '').trim()) return;
     setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: true }));
@@ -926,18 +1222,18 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
           justificativaFalta: draft || null
         }
       ]);
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao salvar justificativa da falta.', 'error');
-      } else {
-        setJustDrafts((prev) => {
-          const next = { ...prev };
-          delete next[aluno.alunoId];
-          return next;
-        });
+        showTopAlert(res.error || 'Erro ao salvar justificativa da falta.', res.conflict ? 'warning' : 'error');
       }
+      setJustDrafts((prev) => {
+        const next = { ...prev };
+        delete next[aluno.alunoId];
+        return next;
+      });
     } finally {
       setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: false }));
     }
@@ -945,6 +1241,13 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
   const handleSaveAlunoNota = async (aluno: GestaoCursosAulaAlunoRegistro) => {
     if (!activeSession || activeSession.status !== 'ABERTA') return;
+    if (aluno.notaPorUserId && aluno.notaPorUserId !== currentUser.id) {
+      showTopAlert(
+        `A nota de ${aluno.alunoNome} já foi lançada por ${aluno.notaPorNome || 'outro professor'}.`,
+        'warning'
+      );
+      return;
+    }
     const rawStr = gradeDrafts[aluno.alunoId];
     if (rawStr === undefined) return;
     const trimmed = rawStr.trim();
@@ -977,12 +1280,20 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
           notaProva: parsedNota,
           ...(parsedNota !== null ? { presente: true, justificativaFalta: null } : {})
         }
       ]);
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao lançar nota do aluno.', 'error');
+        showTopAlert(res.error || 'Erro ao lançar nota do aluno.', res.conflict ? 'warning' : 'error');
+        if (res.conflict) {
+          setGradeDrafts((prev) => {
+            const next = { ...prev };
+            delete next[aluno.alunoId];
+            return next;
+          });
+        }
         return;
       }
       setGradeDrafts((prev) => {
@@ -1011,11 +1322,12 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
           observacao: draft || null
         }
       ]);
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao salvar observação do aluno.', 'error');
+        showTopAlert(res.error || 'Erro ao salvar observação do aluno.', res.conflict ? 'warning' : 'error');
       } else {
         setObsDrafts((prev) => {
           const next = { ...prev };
@@ -1129,6 +1441,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
           presente: true,
           justificativaFalta: null,
           tirosLancados: payloadShots,
@@ -1136,7 +1449,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         }
       ]);
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao lançar notas dos tiros.', 'error');
+        showTopAlert(res.error || 'Erro ao lançar notas dos tiros.', res.conflict ? 'warning' : 'error');
         return;
       }
       const savedAluno = res.sessao?.alunos?.find((a) => a.alunoId === aluno.alunoId);
@@ -1231,14 +1544,20 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     setCloseLocalArmas('COFRE_ESTANDE');
     setCloseNextProfArmasId(nextProfId);
 
+    const faltososCount = (activeSession?.alunos || []).filter((a) => !a.presente).length;
     const initSobras: Record<string, number> = {};
+    let totalSuggested = 0;
     for (const r of activeAmmoRemessas) {
       for (const m of r.municoes || []) {
-        initSobras[m.id] = 0;
+        const calc = computeSuggestedAmmoReturn(m, activeLesson, faltososCount);
+        initSobras[m.id] = calc.suggested;
+        totalSuggested += calc.suggested;
       }
     }
     setSobraByRmId(initSobras);
-    setCloseDestinoSobra('SEM_SOBRA');
+    setCloseDestinoSobra(
+      totalSuggested > 0 ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'SEM_SOBRA'
+    );
     setCloseNextProfSobraId(nextProfId);
     setCloseMeafUserId('');
     setCloseOutgoingPassword('');
@@ -1458,6 +1777,59 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" /> Assinar Recebimento
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* RECIBOS PENDENTES (AULA ANTERIOR ENCERRADA SEM EMISSÃO DE RECIBO) */}
+      {myPendingReceiptRegularizations.length > 0 && (
+        <div className="bg-red-500/10 border border-red-500/45 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-red-300">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {myPendingReceiptRegularizations.length} movimentação(ões) com RECIBO PENDENTE aguardando sua regularização
+            </span>
+          </div>
+          <div className="space-y-2">
+            {myPendingReceiptRegularizations.map((rem) => (
+              <div
+                key={rem.id}
+                className="bg-slate-950/80 border border-red-500/30 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-100">
+                    <span className="font-mono text-red-300 mr-2">{rem.protocolo}</span>
+                    Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                    {rem.dataAula ? ` • ${formatBr(String(rem.dataAula).slice(0, 10))}` : ''}
+                    {rem.horarioInicio ? ` (${rem.horarioInicio}${rem.horarioFim ? `–${rem.horarioFim}` : ''})` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {rem.observacoesDevolucao ||
+                      'Aula encerrada sem emissão prévia do recibo de repasse/devolução. O material foi liberado para o próximo professor.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPrintRemessas([rem])}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Recibo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegularizeRemessa(rem);
+                      setRegularizePassword('');
+                      setRegularizeObs('');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> Regularizar Recibo
                   </button>
                 </div>
               </div>
@@ -1731,6 +2103,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                 <MapPin className="w-3 h-3" /> Cofre do Estande
                               </span>
                             )}
+                            {rem.reciboPendente && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-200 text-[10px] font-extrabold uppercase">
+                                <AlertTriangle className="w-3 h-3" /> Recibo Pendente
+                              </span>
+                            )}
                           </div>
                           <span className={`font-semibold text-[11px] ${isPending ? 'text-amber-300' : 'text-emerald-400'}`}>
                             {isPending ? 'Aguardando sua assinatura de recebimento' : 'Recebido e Assinado'}
@@ -1758,6 +2135,27 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </div>
               )}
 
+              {/* Materiais de aula anterior encerrada disponíveis para assumir mesmo sem recibo emitido */}
+              {!isClosed && activeClaimablePreviousRemessas.length > 0 && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5" />
+                      {activeClaimablePreviousRemessas.length} carga(s) de aula anterior encerrada disponível(is) para recebimento
+                    </span>
+                    <span className="text-[10px] font-semibold text-amber-200/90">
+                      Recibo anterior ficará como Recibo Pendente
+                    </span>
+                  </div>
+                  {activeClaimablePreviousRemessas.map((cr) => (
+                    <p key={cr.id} className="text-[11px] text-slate-300">
+                      • <span className="font-mono text-amber-300">{cr.protocolo}</span> — Turma {cr.turmaCodigo}, Aula {cr.numeroAula} (Prof. {cr.professorNome}):{' '}
+                      {(cr.caixas || []).filter((c) => !c.devolvida).map((c) => c.caixaNome).join(', ')}
+                    </p>
+                  ))}
+                </div>
+              )}
+
               {/* Panes já registradas nesta aula */}
               {activePanes.length > 0 && (
                 <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 space-y-1">
@@ -1774,18 +2172,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               {!isClosed && (
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
                   <div className="flex flex-wrap items-center gap-2">
-                    {pendingSignRems.length > 0 && (
-                      <div className="relative">
-                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="password"
-                          placeholder="Sua senha p/ assinar recebimento"
-                          value={startSignPassword}
-                          onChange={(e) => setStartSignPassword(e.target.value)}
-                          className="bg-slate-900 border border-amber-500/40 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[230px]"
-                        />
-                      </div>
-                    )}
                     <button
                       type="button"
                       disabled={startingClass}
@@ -1796,8 +2182,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       <span>
                         {startingClass
                           ? 'Confirmando...'
-                          : pendingSignRems.length > 0
-                            ? 'Confirmar Professores, Assinar Recebimento e Iniciar'
+                          : pendingSignRems.length > 0 || (!isStarted && activeClaimablePreviousRemessas.length > 0)
+                            ? 'Abrir Recibo de Material, Assinar e Iniciar Aula'
                             : isStarted
                               ? 'Atualizar Professores da Aula'
                               : 'Confirmar Professores e Iniciar Aula'}
@@ -2134,6 +2520,18 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                             const totalShotsRecorded = Array.isArray(aluno.tirosLancados)
                               ? aluno.tirosLancados.length
                               : 0;
+                            const presencaLockedByOther = Boolean(
+                              aluno.presencaPorUserId && aluno.presencaPorUserId !== currentUser.id
+                            );
+                            const notaLockedByOther = Boolean(
+                              aluno.notaPorUserId && aluno.notaPorUserId !== currentUser.id
+                            );
+                            const gradeBlockedByOtherAbsence = Boolean(
+                              !aluno.presente && presencaLockedByOther
+                            );
+                            const canEditPresencaRow = canEditSession && !presencaLockedByOther;
+                            const canEditNotaRow =
+                              canEditSession && !notaLockedByOther && !gradeBlockedByOtherAbsence;
 
                             return (
                               <tr
@@ -2155,35 +2553,34 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                 </td>
                                 <td className="px-3 py-2.5 align-top">
                                   <div className="flex flex-col gap-1.5">
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={!canEditSession || isSaving}
+                                        disabled={!canEditPresencaRow || isSaving}
                                         onClick={() => handleToggleAlunoPresenca(aluno)}
-                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition disabled:opacity-60 ${
+                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition disabled:opacity-60 disabled:cursor-not-allowed ${
                                           aluno.presente
                                             ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-red-500/15 hover:border-red-500/40 hover:text-red-300'
                                             : 'bg-red-500/20 border-red-500/50 text-red-200 hover:bg-emerald-500/15 hover:border-emerald-500/40 hover:text-emerald-300'
                                         }`}
                                         title={
-                                          canEditSession
-                                            ? aluno.presente
-                                              ? 'Clique para sinalizar como Faltoso'
-                                              : 'Clique para marcar novamente como Presente'
-                                            : undefined
+                                          presencaLockedByOther
+                                            ? `Frequência já lançada por ${aluno.presencaPorNome || 'outro professor'}`
+                                            : canEditSession
+                                              ? aluno.presente
+                                                ? 'Clique para sinalizar como Faltoso'
+                                                : 'Clique para marcar novamente como Presente'
+                                              : undefined
                                         }
                                       >
-                                        {aluno.presente ? (
-                                          <>
-                                            <UserCheck className="w-3.5 h-3.5" />
-                                            <span>Presente</span>
-                                          </>
+                                        {presencaLockedByOther ? (
+                                          <Lock className="w-3 h-3" />
+                                        ) : aluno.presente ? (
+                                          <UserCheck className="w-3.5 h-3.5" />
                                         ) : (
-                                          <>
-                                            <UserX className="w-3.5 h-3.5" />
-                                            <span>Faltoso</span>
-                                          </>
+                                          <UserX className="w-3.5 h-3.5" />
                                         )}
+                                        <span>{aluno.presente ? 'Presente' : 'Faltoso'}</span>
                                       </button>
 
                                       {/* Botão ícone ao lado de Presente/Faltoso para revelar campo oculto de observação */}
@@ -2216,17 +2613,21 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                         </button>
                                       )}
 
-                                      {canEditSession && aluno.presente && (
+                                      {presencaLockedByOther ? (
+                                        <span className="text-[10px] text-amber-300/90 font-semibold">
+                                          por {aluno.presencaPorNome}
+                                        </span>
+                                      ) : canEditSession && aluno.presente ? (
                                         <span className="text-[10px] text-slate-500 hidden xl:inline">
                                           (clique p/ falta)
                                         </span>
-                                      )}
+                                      ) : null}
                                     </div>
 
                                     {!aluno.presente && (
                                       <input
                                         type="text"
-                                        disabled={!canEditSession || isSaving}
+                                        disabled={!canEditPresencaRow || isSaving}
                                         value={draftJust}
                                         onChange={(e) =>
                                           setJustDrafts((prev) => ({
@@ -2289,7 +2690,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                   <td className="px-3 py-2.5 align-top">
                                     {hasShotByShotExam ? (
                                       <div className="flex flex-wrap items-center gap-2">
-                                        {canEditSession ? (
+                                        {canEditNotaRow ? (
                                           <button
                                             type="button"
                                             disabled={isSaving}
@@ -2312,9 +2713,19 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                             type="button"
                                             onClick={() => openShotGradingModal(aluno, effectiveShotsConfig)}
                                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold"
+                                            title={
+                                              notaLockedByOther
+                                                ? `Nota já lançada por ${aluno.notaPorNome || 'outro professor'}`
+                                                : undefined
+                                            }
                                           >
-                                            <Target className="w-3 h-3" /> Ver Tiros
+                                            {notaLockedByOther ? <Lock className="w-3 h-3 text-amber-400" /> : <Target className="w-3 h-3" />}
+                                            Ver Tiros
                                           </button>
+                                        ) : gradeBlockedByOtherAbsence ? (
+                                          <span className="inline-flex items-center gap-1 text-[10px] text-red-300 font-semibold">
+                                            <Lock className="w-3 h-3" /> Falta por {aluno.presencaPorNome}
+                                          </span>
                                         ) : null}
 
                                         {aluno.notaProva !== null && aluno.notaProva !== undefined ? (
@@ -2341,6 +2752,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                                 ({validShotsCount}/{totalShotsRecorded} no tempo)
                                               </span>
                                             )}
+                                            {notaLockedByOther && (
+                                              <span className="text-[10px] text-amber-300/90 font-semibold">
+                                                (por {aluno.notaPorNome})
+                                              </span>
+                                            )}
                                           </div>
                                         ) : !aluno.presente ? (
                                           <span className="text-[10px] text-red-300 font-semibold">
@@ -2359,7 +2775,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                           step="0.1"
                                           min={0}
                                           max={effectiveNotaMax ?? 1000}
-                                          disabled={!canEditSession || isSaving}
+                                          disabled={!canEditNotaRow || isSaving}
                                           value={draftNota}
                                           onChange={(e) =>
                                             setGradeDrafts((prev) => ({
@@ -2379,9 +2795,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                             }
                                           }}
                                           placeholder="Nota"
-                                          className="w-24 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-amber-200 tabular-nums focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                          title={
+                                            notaLockedByOther
+                                              ? `Nota já lançada por ${aluno.notaPorNome || 'outro professor'}`
+                                              : gradeBlockedByOtherAbsence
+                                                ? `Falta registrada por ${aluno.presencaPorNome || 'outro professor'}`
+                                                : undefined
+                                          }
+                                          className="w-24 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-amber-200 tabular-nums focus:border-amber-400 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                                         />
-                                        {canEditSession && hasUnsavedNota && (
+                                        {canEditNotaRow && hasUnsavedNota && (
                                           <button
                                             type="button"
                                             disabled={isSaving}
@@ -2391,6 +2814,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                           >
                                             <Save className="w-3 h-3" /> Salvar
                                           </button>
+                                        )}
+                                        {notaLockedByOther && (
+                                          <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 font-semibold">
+                                            <Lock className="w-3 h-3" /> {aluno.notaPorNome}
+                                          </span>
                                         )}
                                         {aluno.notaProva !== null && aluno.notaProva !== undefined && (
                                           aluno.aprovado === true ? (
@@ -2522,6 +2950,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   const isStarted =
                     lessonSess?.status === 'ABERTA' ||
                     lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
+                  const claimablePrevCount = !isPastDay && !isStarted
+                    ? getClaimablePreviousRemessasForLesson(lesson).length
+                    : 0;
+                  const hasReciboPendente = lessonRems.some((r) => Boolean(r.reciboPendente));
                   const hasPendingMeafReturn = lessonRems.some((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
                   const isClosed =
                     isPastDay ||
@@ -2533,10 +2965,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           r.status === 'AULA_ENCERRADA' ||
                           r.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
                       ));
-                  // Aulas de dias anteriores constam como encerradas e nunca podem ser abertas.
-                  // Para hoje/futuras, libera "Iniciar Aula" faltando <= 1h para o início (ou se já estiver aberta/com material recebido/pendente).
                   const canStartNow =
-                    !isClosed && !isPastDay && (minutesToStart <= 60 || isStarted || lessonRems.length > 0);
+                    !isClosed &&
+                    !isPastDay &&
+                    (minutesToStart <= 60 || isStarted || lessonRems.length > 0 || claimablePrevCount > 0);
                   const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
                   const rowExamType =
                     lessonSess && lessonSess.avaliacaoTipo !== 'NENHUMA'
@@ -2551,7 +2983,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           ? 'bg-amber-500/10'
                           : lessonSess?.status === 'ABERTA'
                             ? 'bg-emerald-500/[0.05]'
-                            : pendingSignCount > 0
+                            : pendingSignCount > 0 || claimablePrevCount > 0
                               ? 'bg-amber-500/[0.04]'
                               : isPastDay
                                 ? 'opacity-75'
@@ -2592,10 +3024,17 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                               Aula Aberta ({lessonSess.alunos.length} alunos)
                             </span>
                           )}
-                          {pendingSignCount > 0 && (
+                          {hasReciboPendente && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/20 border border-red-500/50 text-red-200 text-[10px] font-extrabold">
+                              <AlertTriangle className="w-3 h-3" /> Recibo Pendente
+                            </span>
+                          )}
+                          {(pendingSignCount > 0 || claimablePrevCount > 0) && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
                               <ShieldCheck className="w-3 h-3" />
-                              Recibo pendente ({pendingSignCount})
+                              {pendingSignCount > 0
+                                ? `Recebimento pendente (${pendingSignCount})`
+                                : `Material disponível (${claimablePrevCount})`}
                               {pendingHasArmas && pendingHasMun
                                 ? ' • Mat. + Mun.'
                                 : pendingHasArmas
@@ -2617,14 +3056,20 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           <div className="inline-flex items-center gap-2">
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                                hasPendingMeafReturn
-                                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                                  : isPastDay && lessonRems.length === 0 && !lessonSess
-                                    ? 'bg-slate-800/80 border-slate-700 text-slate-400'
-                                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                hasReciboPendente
+                                  ? 'bg-red-500/15 border-red-500/45 text-red-200'
+                                  : hasPendingMeafReturn
+                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                                    : isPastDay && lessonRems.length === 0 && !lessonSess
+                                      ? 'bg-slate-800/80 border-slate-700 text-slate-400'
+                                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                               }`}
                             >
-                              {hasPendingMeafReturn ? 'Aguardando MEAF' : 'Encerrada'}
+                              {hasReciboPendente
+                                ? 'Recibo Pendente'
+                                : hasPendingMeafReturn
+                                  ? 'Aguardando MEAF'
+                                  : 'Encerrada'}
                             </span>
                             {lessonSess && (
                               <button
@@ -2649,16 +3094,22 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         ) : canStartNow ? (
                           <button
                             type="button"
-                            onClick={() => openLessonWorkspace(lesson)}
+                            onClick={() =>
+                              openLessonWorkspace(
+                                lesson,
+                                false,
+                                !isStarted && (pendingSignCount > 0 || claimablePrevCount > 0)
+                              )
+                            }
                             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs whitespace-nowrap transition ${
-                              pendingSignCount > 0
+                              pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
                                 ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                                 : isStarted
                                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                                   : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                             }`}
                           >
-                            {pendingSignCount > 0 ? (
+                            {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0) ? (
                               <ShieldCheck className="w-3.5 h-3.5" />
                             ) : isStarted ? (
                               <ClipboardList className="w-3.5 h-3.5" />
@@ -2666,7 +3117,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                               <Play className="w-3.5 h-3.5" />
                             )}
                             <span>
-                              {pendingSignCount > 0
+                              {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
                                 ? isStarted
                                   ? 'Assinar Recibo Pendente'
                                   : 'Receber Materiais / Iniciar'
@@ -2992,38 +3443,63 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
                   <div className="space-y-2">
                     {activeAmmoRemessas.flatMap((r) =>
-                      (r.municoes || []).map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <span className="font-bold text-slate-100">{m.calibreNome}</span>
-                            <span className="text-slate-400 ml-2 font-mono">
-                              Entregue: {m.quantidadeEnviada} un.
-                            </span>
+                      (r.municoes || []).map((m) => {
+                        const faltososCount = (activeSession?.alunos || []).filter((a) => !a.presente).length;
+                        const calc = computeSuggestedAmmoReturn(m, activeLesson, faltososCount);
+                        return (
+                          <div
+                            key={m.id}
+                            className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-bold text-slate-100">{m.calibreNome}</span>
+                                <span className="text-slate-400 ml-2 font-mono">
+                                  Entregue: {m.quantidadeEnviada} un.
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <label className="text-slate-400">Devolução / Sobra:</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={m.quantidadeEnviada}
+                                  value={sobraByRmId[m.id] ?? 0}
+                                  onChange={(e) =>
+                                    setSobraByRmId((prev) => ({
+                                      ...prev,
+                                      [m.id]: Math.max(
+                                        0,
+                                        Math.min(m.quantidadeEnviada, Math.trunc(Number(e.target.value || 0)))
+                                      )
+                                    }))
+                                  }
+                                  className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-right font-mono font-bold text-emerald-300 tabular-nums"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-md px-2.5 py-1.5 font-mono">
+                              <span>
+                                Sugerido:{' '}
+                                <strong className="text-emerald-300">{calc.suggested} un.</strong> = (
+                                {calc.tirosPorAluno} tiros × {calc.faltososCount} falta(s) = {calc.faltososTiros}) + 10% (
+                                {calc.margem10Pct}) + arred. ({calc.qtdArredondada}) + seg. MEAF ({calc.margemExtraMeaf})
+                              </span>
+                              {(sobraByRmId[m.id] ?? 0) !== calc.suggested && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSobraByRmId((prev) => ({ ...prev, [m.id]: calc.suggested }))
+                                  }
+                                  className="text-amber-300 hover:text-amber-200 underline font-sans font-bold"
+                                >
+                                  Usar sugestão
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <label className="text-slate-400">Sobra:</label>
-                            <input
-                              type="number"
-                              min={0}
-                              max={m.quantidadeEnviada}
-                              value={sobraByRmId[m.id] ?? 0}
-                              onChange={(e) =>
-                                setSobraByRmId((prev) => ({
-                                  ...prev,
-                                  [m.id]: Math.max(
-                                    0,
-                                    Math.min(m.quantidadeEnviada, Math.trunc(Number(e.target.value || 0)))
-                                  )
-                                }))
-                              }
-                              className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-right font-mono font-bold text-emerald-300 tabular-nums"
-                            />
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -3321,7 +3797,19 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         if (!gradingAluno || modalShotsConfig.length === 0) return null;
 
         const isPastDayModal = activeLesson.isoDate < todayIso;
-        const canEditModal = activeSession.status === 'ABERTA' && !isPastDayModal;
+        const modalNotaLockedByOther = Boolean(
+          gradingAluno.notaPorUserId && gradingAluno.notaPorUserId !== currentUser.id
+        );
+        const modalFaltaLockedByOther = Boolean(
+          !gradingAluno.presente &&
+            gradingAluno.presencaPorUserId &&
+            gradingAluno.presencaPorUserId !== currentUser.id
+        );
+        const canEditModal =
+          activeSession.status === 'ABERTA' &&
+          !isPastDayModal &&
+          !modalNotaLockedByOther &&
+          !modalFaltaLockedByOther;
         const modalExamType: LessonExamType =
           activeSession.avaliacaoTipo !== 'NENHUMA'
             ? activeSession.avaliacaoTipo
@@ -3395,6 +3883,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
               {/* Corpo rolável com os tiros */}
               <div className="p-5 overflow-y-auto space-y-3.5 flex-1">
+                {(modalNotaLockedByOther || modalFaltaLockedByOther) && (
+                  <div className="rounded-xl bg-red-500/15 border border-red-500/45 px-3.5 py-2.5 text-xs text-red-200 flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-red-400 shrink-0" />
+                    <span>
+                      {modalNotaLockedByOther
+                        ? `As notas deste aluno já foram lançadas por ${gradingAluno.notaPorNome || 'outro professor'}. Visualização somente leitura para evitar duplicidade.`
+                        : `Este aluno foi marcado com falta por ${gradingAluno.presencaPorNome || 'outro professor'}. Não é permitido lançar nota sobre registro de outro usuário.`}
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 text-[11px]">
                   <span className="text-slate-300">
                     Informe a <strong className="text-amber-300">nota</strong> de cada tiro e marque se ficou{' '}
@@ -3649,6 +4147,293 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           </div>
         );
       })()}
+
+      {/* MODAL DE RECIBO DE RECEBIMENTO AO TENTAR INICIAR AULA */}
+      {showStartReceiptModal && activeLesson && (() => {
+        const pendingRems = activeLessonRemessas.filter(
+          (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+        );
+        const claimableRems = activeClaimablePreviousRemessas;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-amber-500/45 rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div>
+                  <div className="flex items-center gap-2 text-amber-400 text-xs font-extrabold uppercase tracking-wider">
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Recibo de Recebimento de Materiais da Aula</span>
+                  </div>
+                  <h3 className="text-base font-extrabold text-slate-100 mt-1">
+                    Turma {activeLesson.turmaLabel} • Aula {activeLesson.aulaNumero} ({activeLesson.sigla})
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {activeLesson.brDate} • {activeLesson.horarioInicio} às {activeLesson.horarioFim}
+                    {activeLesson.sala ? ` • Sala/Local: ${activeLesson.sala}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowStartReceiptModal(false)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmReceiptModalAndStart} className="flex flex-col flex-1 overflow-hidden">
+                <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
+                  <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 text-amber-200/95">
+                    Para iniciar esta aula, confira e assine o recebimento de todos os armamentos, materiais e munições listados abaixo.
+                  </div>
+
+                  {/* 1) Remessas destinadas diretamente a esta aula */}
+                  {pendingRems.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="font-bold text-slate-200 uppercase text-[11px] tracking-wide">
+                        Materiais e Munições Destinados a Esta Aula ({pendingRems.length})
+                      </p>
+                      {pendingRems.map((rem) => (
+                        <div
+                          key={rem.id}
+                          className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                            <span className="font-mono font-bold text-amber-300">{rem.protocolo}</span>
+                            <span className="text-[11px] text-slate-400">
+                              Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong>
+                            </span>
+                          </div>
+                          {(rem.caixas || []).map((cx) => (
+                            <div key={cx.id} className="space-y-1">
+                              <p className="font-bold text-slate-100 flex items-center gap-1.5">
+                                <Crosshair className="w-3.5 h-3.5 text-amber-400" />
+                                {cx.caixaNome} ({cx.tipoCaixa})
+                              </p>
+                              <ul className="pl-5 space-y-0.5 text-[11px] text-slate-300 list-disc">
+                                {(cx.itensSnapshot || [])
+                                  .filter((it: any) => !it.retiradaPane)
+                                  .map((it: any, idx: number) => (
+                                    <li key={idx}>
+                                      {it.tipoItem === 'ARMA'
+                                        ? `${it.weaponType || 'Arma'} ${it.weaponModel || ''} — S/N ${it.weaponSerialNumber || 'N/I'} (${it.weaponCaliber || ''})`
+                                        : `${it.materialNome || 'Material'} — Qtd: ${it.quantidade || 1}`}
+                                    </li>
+                                  ))}
+                              </ul>
+                            </div>
+                          ))}
+                          {(rem.municoes || []).map((m) => (
+                            <div
+                              key={m.id}
+                              className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-lg px-3 py-2"
+                            >
+                              <span className="text-slate-200 flex items-center gap-1.5">
+                                <Disc className="w-3.5 h-3.5 text-emerald-400" />
+                                <strong>{m.calibreNome}</strong>
+                                {m.lote ? <span className="text-slate-400">• Lote {m.lote}</span> : null}
+                              </span>
+                              <span className="font-mono font-extrabold text-emerald-300">
+                                {m.quantidadeEnviada} un.
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 2) Cargas de aulas anteriores encerradas sem recibo emitido */}
+                  {claimableRems.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="font-bold text-amber-300 uppercase text-[11px] tracking-wide">
+                        Armas / Materiais Disponíveis de Aula Anterior Encerrada (Sem Recibo Emitido)
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Ao receber este material abaixo, você poderá abrir sua aula normalmente e a remessa anterior constará como{' '}
+                        <strong className="text-red-300">Recibo Pendente</strong> até a regularização do professor anterior.
+                      </p>
+                      {claimableRems.map((rem) => {
+                        const checked = selectedClaimRemIds.includes(rem.id);
+                        return (
+                          <label
+                            key={rem.id}
+                            className={`block rounded-xl border p-3.5 space-y-2 cursor-pointer transition ${
+                              checked
+                                ? 'bg-amber-500/10 border-amber-500/50'
+                                : 'bg-slate-950/70 border-slate-800 opacity-70'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedClaimRemIds((prev) =>
+                                        prev.includes(rem.id) ? prev : [...prev, rem.id]
+                                      );
+                                    } else {
+                                      setSelectedClaimRemIds((prev) => prev.filter((id) => id !== rem.id));
+                                    }
+                                  }}
+                                  className="rounded border-slate-600 text-amber-500 focus:ring-amber-500"
+                                />
+                                <span className="font-mono font-bold text-amber-300">{rem.protocolo}</span>
+                                <span className="text-slate-200 font-semibold">
+                                  Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-200">
+                                Prof. anterior: {rem.professorNome} (Recibo Pendente)
+                              </span>
+                            </div>
+                            {(rem.caixas || [])
+                              .filter((cx) => !cx.devolvida)
+                              .map((cx) => (
+                                <div key={cx.id} className="pl-6 space-y-1">
+                                  <p className="font-bold text-slate-100">
+                                    {cx.caixaNome} ({cx.tipoCaixa})
+                                  </p>
+                                  <ul className="pl-4 space-y-0.5 text-[11px] text-slate-300 list-disc">
+                                    {(cx.itensSnapshot || [])
+                                      .filter((it: any) => !it.retiradaPane)
+                                      .map((it: any, idx: number) => (
+                                        <li key={idx}>
+                                          {it.tipoItem === 'ARMA'
+                                            ? `${it.weaponType || 'Arma'} ${it.weaponModel || ''} — S/N ${it.weaponSerialNumber || 'N/I'} (${it.weaponCaliber || ''})`
+                                            : `${it.materialNome || 'Material'} — Qtd: ${it.quantidade || 1}`}
+                                        </li>
+                                      ))}
+                                  </ul>
+                                </div>
+                              ))}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-5 py-4 border-t border-slate-800 bg-slate-950/90 space-y-3 shrink-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Assinatura Eletrônica do Professor ({currentUser.name})
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="password"
+                          required
+                          autoFocus
+                          value={receiptModalPassword}
+                          onChange={(e) => setReceiptModalPassword(e.target.value)}
+                          placeholder="Digite sua senha para assinar o recibo e iniciar a aula"
+                          className="w-full bg-slate-900 border border-amber-500/45 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 sm:pt-5">
+                      <button
+                        type="button"
+                        onClick={() => setShowStartReceiptModal(false)}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={receiptModalSubmitting}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold transition"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>
+                          {receiptModalSubmitting ? 'Assinando e Abrindo...' : 'Assinar Recibo e Iniciar Aula'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL DE REGULARIZAÇÃO DE RECIBO PENDENTE */}
+      {regularizeRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-red-500/45 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-red-300 text-xs font-extrabold uppercase">
+                <AlertTriangle className="w-4 h-4" />
+                <span>Regularizar Recibo Pendente</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegularizeRemessa(null)}
+                className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmRegularizeReceipt} className="p-5 space-y-4 text-xs">
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1">
+                <p className="font-mono font-bold text-amber-300">{regularizeRemessa.protocolo}</p>
+                <p className="text-slate-200 font-semibold">
+                  Turma {regularizeRemessa.turmaCodigo} • Aula {regularizeRemessa.numeroAula}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {regularizeRemessa.observacoesDevolucao ||
+                    'Confirme com sua assinatura eletrônica a regularização da entrega/repasse desta remessa.'}
+                </p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Observação (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={regularizeObs}
+                  onChange={(e) => setRegularizeObs(e.target.value.slice(0, 350))}
+                  placeholder="Ex.: Conferido e repassado ao próximo turno"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                  Sua Senha ({currentUser.name})
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={regularizePassword}
+                  onChange={(e) => setRegularizePassword(e.target.value)}
+                  placeholder="Digite sua senha para regularizar"
+                  className="w-full bg-slate-950 border border-red-500/45 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-red-400 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRegularizeRemessa(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={regularizing}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold"
+                >
+                  {regularizing ? 'Regularizando...' : 'Assinar e Regularizar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE RECIBOS */}
       {printRemessas && (

@@ -385,13 +385,30 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       ['PROFESSOR_ANTERIOR_MASP', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `PROFESSOR_ANTERIOR_MASP` VARCHAR(32) DEFAULT NULL AFTER `PROFESSOR_ANTERIOR_NOME`'],
       ['TIROS_ACUMULADOS_LINHA', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `TIROS_ACUMULADOS_LINHA` INT NOT NULL DEFAULT 0 AFTER `PROFESSOR_ANTERIOR_MASP`'],
       ['TIROS_AULA_ATUAL', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `TIROS_AULA_ATUAL` INT NOT NULL DEFAULT 0 AFTER `TIROS_ACUMULADOS_LINHA`'],
-      ['PROFESSORES_CONFIRMADOS', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `PROFESSORES_CONFIRMADOS` VARCHAR(500) DEFAULT NULL AFTER `PROFESSORES_EQUIPE_NOMES`']
+      ['PROFESSORES_CONFIRMADOS', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `PROFESSORES_CONFIRMADOS` VARCHAR(500) DEFAULT NULL AFTER `PROFESSORES_EQUIPE_NOMES`'],
+      ['RECIBO_PENDENTE', 'ALTER TABLE `GESTAO_CURSOS_REMESSAS` ADD COLUMN `RECIBO_PENDENTE` TINYINT(1) NOT NULL DEFAULT 0 AFTER `STATUS_REMESSA`']
     ];
 
     for (const [colName, ddl] of extraRemessaCols) {
       const [cRows]: any = await pool.query(
         `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_REMESSAS' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (Number(cRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(ddl);
+      }
+    }
+
+    const extraMunCols: Array<[string, string]> = [
+      ['MARGEM_10_PCT', 'ALTER TABLE `GESTAO_CURSOS_REMESSA_MUNICOES` ADD COLUMN `MARGEM_10_PCT` INT NOT NULL DEFAULT 0 AFTER `QUANTIDADE_ENVIADA`'],
+      ['QTD_ARREDONDADA', 'ALTER TABLE `GESTAO_CURSOS_REMESSA_MUNICOES` ADD COLUMN `QTD_ARREDONDADA` INT NOT NULL DEFAULT 0 AFTER `MARGEM_10_PCT`'],
+      ['MARGEM_EXTRA_MEAF', 'ALTER TABLE `GESTAO_CURSOS_REMESSA_MUNICOES` ADD COLUMN `MARGEM_EXTRA_MEAF` INT NOT NULL DEFAULT 0 AFTER `QTD_ARREDONDADA`']
+    ];
+    for (const [colName, ddl] of extraMunCols) {
+      const [cRows]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_REMESSA_MUNICOES' AND COLUMN_NAME = ?`,
         [colName]
       );
       if (Number(cRows?.[0]?.cnt || 0) === 0) {
@@ -512,6 +529,24 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       await pool.query(
         'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `TIROS_LANCADOS_JSON` TEXT DEFAULT NULL AFTER `APROVADO`'
       );
+    }
+
+    const extraAlunoCols: Array<[string, string]> = [
+      ['VERSAO', 'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `VERSAO` INT NOT NULL DEFAULT 1 AFTER `OBSERVACAO`'],
+      ['PRESENCA_POR_USER_ID', 'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `PRESENCA_POR_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `VERSAO`'],
+      ['PRESENCA_POR_NOME', 'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `PRESENCA_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `PRESENCA_POR_USER_ID`'],
+      ['NOTA_POR_USER_ID', 'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `NOTA_POR_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `PRESENCA_POR_NOME`'],
+      ['NOTA_POR_NOME', 'ALTER TABLE `GESTAO_CURSOS_AULA_ALUNOS` ADD COLUMN `NOTA_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `NOTA_POR_USER_ID`']
+    ];
+    for (const [colName, ddl] of extraAlunoCols) {
+      const [cRows]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_AULA_ALUNOS' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (Number(cRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(ddl);
+      }
     }
 
     schemaEnsured = true;
@@ -1157,6 +1192,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           PROFESSOR_ANTERIOR_MASP as professorAnteriorMasp,
           COALESCE(TIROS_ACUMULADOS_LINHA, 0) as tirosAcumuladosLinha,
           COALESCE(TIROS_AULA_ATUAL, 0) as tirosAulaAtual,
+          COALESCE(RECIBO_PENDENTE, 0) as reciboPendente,
           UNIDADE_ID as unitId,
           DEPARTAMENTO_ID as departmentId,
           STATUS_REMESSA as status,
@@ -1213,6 +1249,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           TIPO_MUNICAO as tipoMunicao,
           QUANTIDADE_PREVISTA as quantidadePrevista,
           QUANTIDADE_ENVIADA as quantidadeEnviada,
+          COALESCE(MARGEM_10_PCT, 0) as margem10Pct,
+          COALESCE(QTD_ARREDONDADA, 0) as qtdArredondada,
+          COALESCE(MARGEM_EXTRA_MEAF, 0) as margemExtraMeaf,
           QUANTIDADE_UTILIZADA as quantidadeUtilizada,
           QUANTIDADE_SOBRA_DEVOLVIDA as quantidadeSobraDevolvida,
           DEBITADA_COFRE as debitadaCofre,
@@ -1277,6 +1316,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           ...rm,
           quantidadePrevista: Number(rm.quantidadePrevista || 0),
           quantidadeEnviada: Number(rm.quantidadeEnviada || 0),
+          margem10Pct: Number(rm.margem10Pct || 0),
+          qtdArredondada: Number(rm.qtdArredondada || 0),
+          margemExtraMeaf: Number(rm.margemExtraMeaf || 0),
           quantidadeUtilizada: Number(rm.quantidadeUtilizada || 0),
           quantidadeSobraDevolvida: Number(rm.quantidadeSobraDevolvida || 0),
           debitadaCofre: Boolean(rm.debitadaCofre)
@@ -1301,6 +1343,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         numeroAula: Number(r.numeroAula || 1),
         tirosAcumuladosLinha: Number(r.tirosAcumuladosLinha || 0),
         tirosAulaAtual: Number(r.tirosAulaAtual || 0),
+        reciboPendente: Boolean(r.reciboPendente),
         caixas: caixasMap.get(r.id) || [],
         municoes: munMap.get(r.id) || [],
         panes: panesMap.get(r.id) || []
@@ -1390,12 +1433,18 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         estoqueMunicaoId: string;
         quantidadeEnviada: number;
         quantidadePrevista?: number;
+        margem10Pct?: number;
+        qtdArredondada?: number;
+        margemExtraMeaf?: number;
       }> = Array.isArray(municoes)
         ? municoes
             .map((m: any) => ({
               estoqueMunicaoId: String(m?.estoqueMunicaoId || '').trim(),
               quantidadeEnviada: Math.trunc(Number(m?.quantidadeEnviada || 0)),
-              quantidadePrevista: Math.trunc(Number(m?.quantidadePrevista || m?.quantidadeEnviada || 0))
+              quantidadePrevista: Math.trunc(Number(m?.quantidadePrevista || m?.quantidadeEnviada || 0)),
+              margem10Pct: Math.max(0, Math.trunc(Number(m?.margem10Pct || 0))),
+              qtdArredondada: Math.trunc(Number(m?.qtdArredondada || 0)),
+              margemExtraMeaf: Math.max(0, Math.trunc(Number(m?.margemExtraMeaf || 0)))
             }))
             .filter(m => m.estoqueMunicaoId && m.quantidadeEnviada > 0)
         : [];
@@ -1649,7 +1698,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           lote: st.lote || null,
           tipoMunicao: st.tipoMunicao || null,
           quantidadePrevista: mReq.quantidadePrevista || mReq.quantidadeEnviada,
-          quantidadeEnviada: mReq.quantidadeEnviada
+          quantidadeEnviada: mReq.quantidadeEnviada,
+          margem10Pct: mReq.margem10Pct || 0,
+          qtdArredondada: mReq.qtdArredondada || 0,
+          margemExtraMeaf: mReq.margemExtraMeaf || 0
         });
       }
 
@@ -1719,8 +1771,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         await connection.query(
           `INSERT INTO GESTAO_CURSOS_REMESSA_MUNICOES
             (ID, REMESSA_ID, ESTOQUE_MUNICAO_ID, COFRE_ID, COFRE_CODIGO, CALIBRE_ID, CALIBRE_NOME,
-             FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA, DEBITADA_COFRE)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+             FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA,
+             MARGEM_10_PCT, QTD_ARREDONDADA, MARGEM_EXTRA_MEAF, DEBITADA_COFRE)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
           [
             rmId,
             remessaId,
@@ -1733,7 +1786,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             mr.lote,
             mr.tipoMunicao,
             mr.quantidadePrevista,
-            mr.quantidadeEnviada
+            mr.quantidadeEnviada,
+            mr.margem10Pct || 0,
+            mr.qtdArredondada || 0,
+            mr.margemExtraMeaf || 0
           ]
         );
       }
@@ -1964,9 +2020,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         );
       }
 
-      // 2) Debitar munições do Cofre Munições (somente agora que os 2 assinaram!)
+      // 2) Debitar munições do Cofre Munições (somente as que ainda não foram debitadas!)
       const [rmRows]: any = await connection.query(
-        'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ?',
+        'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND DEBITADA_COFRE = 0',
         [id]
       );
 
@@ -2881,7 +2937,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             lote: st.lote || null,
             tipoMunicao: st.tipoMunicao || null,
             quantidadePrevista: Math.trunc(Number(mReq.quantidadePrevista || qty)),
-            quantidadeEnviada: qty
+            quantidadeEnviada: qty,
+            margem10Pct: Math.max(0, Math.trunc(Number(mReq.margem10Pct || 0))),
+            qtdArredondada: Math.trunc(Number(mReq.qtdArredondada || 0)),
+            margemExtraMeaf: Math.max(0, Math.trunc(Number(mReq.margemExtraMeaf || 0)))
           });
         }
 
@@ -2935,8 +2994,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           await connection.query(
             `INSERT INTO GESTAO_CURSOS_REMESSA_MUNICOES
               (ID, REMESSA_ID, ESTOQUE_MUNICAO_ID, COFRE_ID, COFRE_CODIGO, CALIBRE_ID, CALIBRE_NOME,
-               FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA, DEBITADA_COFRE)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+               FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA,
+               MARGEM_10_PCT, QTD_ARREDONDADA, MARGEM_EXTRA_MEAF, DEBITADA_COFRE)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
             [
               rmId,
               remessaId,
@@ -2949,7 +3009,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               mr.lote,
               mr.tipoMunicao,
               mr.quantidadePrevista,
-              mr.quantidadeEnviada
+              mr.quantidadeEnviada,
+              mr.margem10Pct || 0,
+              mr.qtdArredondada || 0,
+              mr.margemExtraMeaf || 0
             ]
           );
         }
@@ -4332,6 +4395,1164 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   });
 
   // =========================================================================
+  // 11C. ASSINAR RECEBIMENTO E/OU ASSUMIR MATERIAIS DE AULA ANTERIOR ENCERRADA
+  //      - Permite que o professor receba remessas pendentes destinadas à aula
+  //        e/ou assuma caixas de aula anterior encerrada sem recibo emitido
+  //        (marcando a remessa anterior como RECIBO_PENDENTE = 1)
+  // =========================================================================
+  apiRouter.post('/gestao-cursos/remessas/assumir-aula-anterior', async (req: Request, res: Response) => {
+    const pool = getPool();
+    await ensureGestaoCursosSchema(pool);
+    const connection = await pool.getConnection();
+
+    try {
+      const {
+        actor,
+        password,
+        pendingRemessaIds,
+        claimFromRemessaIds,
+        aulaInfo
+      } = req.body || {};
+
+      const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+      if (!actorUser) {
+        connection.release();
+        return res.status(401).json({
+          error: 'Sessão do professor não autenticada. Faça login com sua própria conta para assinar o recibo.'
+        });
+      }
+
+      if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+        connection.release();
+        return res.status(401).json({
+          error: 'Senha incorreta. Informe a sua própria senha para assinar o recebimento dos materiais.'
+        });
+      }
+
+      const cleanPendingIds = Array.from(
+        new Set(
+          (Array.isArray(pendingRemessaIds) ? pendingRemessaIds : [])
+            .map((x: any) => String(x || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const cleanClaimIds = Array.from(
+        new Set(
+          (Array.isArray(claimFromRemessaIds) ? claimFromRemessaIds : [])
+            .map((x: any) => String(x || '').trim())
+            .filter((x: string) => x && !cleanPendingIds.includes(x))
+        )
+      );
+
+      if (cleanPendingIds.length === 0 && cleanClaimIds.length === 0) {
+        connection.release();
+        return res.status(400).json({ error: 'Nenhuma remessa pendente ou material de aula anterior informado.' });
+      }
+
+      const normText = (v?: string | null) =>
+        String(v || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .trim();
+
+      const actorNormName = normText(actorUser.name);
+      const actorDigitsMasp = String(actorUser.masp || '').replace(/\D/g, '').trim();
+      const isCoordinator =
+        actorUser.role === 'Super Administrador' ||
+        actorUser.role === 'Administrador' ||
+        actorUser.role === 'Gerente';
+
+      await connection.beginTransaction();
+
+      const signedRemessaIds: string[] = [];
+      const createdClaimRemessaIds: string[] = [];
+      const claimedOriginRemessaIds = new Set<string>();
+
+      // FASE 1: Assinar todas as remessas AGUARDANDO_ASSINATURA_PROFESSOR destinadas à aula
+      for (const remId of cleanPendingIds) {
+        const [remRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+          [remId]
+        );
+        if (!remRows || remRows.length === 0) continue;
+        const rem = remRows[0];
+
+        if (rem.STATUS_REMESSA !== 'AGUARDANDO_ASSINATURA_PROFESSOR') {
+          continue;
+        }
+
+        const remProfDigits = String(rem.PROFESSOR_MASP || '').replace(/\D/g, '').trim();
+        const teamNamesNorm = normText(rem.PROFESSORES_EQUIPE_NOMES);
+        const isAllowedSigner =
+          isCoordinator ||
+          actorUser.id === String(rem.PROFESSOR_USER_ID || '') ||
+          (Boolean(actorDigitsMasp) && actorDigitsMasp === remProfDigits) ||
+          (Boolean(actorNormName) && teamNamesNorm.includes(actorNormName)) ||
+          (Boolean(actorNormName) && normText(aulaInfo?.professoresEquipeNomes).includes(actorNormName));
+
+        if (!isAllowedSigner) {
+          await connection.rollback();
+          connection.release();
+          return res.status(403).json({
+            error: `Apenas um professor vinculado a esta aula pode assinar o recibo ${rem.PROTOCOLO}.`
+          });
+        }
+
+        const profDisplayNames = String(rem.PROFESSORES_EQUIPE_NOMES || aulaInfo?.professoresEquipeNomes || actorUser.name).trim();
+        const turmaLabel = String(rem.TURMA_CODIGO || aulaInfo?.turmaCodigo || '').trim();
+        const isHandoverFromPrevious = Boolean(rem.REMESSA_ORIGEM_ID);
+
+        const [rcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ?',
+          [remId]
+        );
+
+        for (const rc of rcRows || []) {
+          const snapshotItems = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+          for (const it of snapshotItems) {
+            if (it.retiradaPane) continue;
+
+            if (it.tipoItem === 'ARMA' && it.armaId) {
+              const [wRows]: any = await connection.query(
+                'SELECT ID_ARMAS, STATUS_ARMAS, NUMERO_SERIE_ARMAS, COFRE_ID_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
+                [it.armaId]
+              );
+              if (!wRows || wRows.length === 0) {
+                await connection.rollback();
+                connection.release();
+                return res.status(409).json({ error: `Arma ${it.weaponSerialNumber || it.armaId} não encontrada.` });
+              }
+              const allowedStatuses = isHandoverFromPrevious ? ['No Cofre', 'Em Aula'] : ['No Cofre'];
+              if (!allowedStatuses.includes(wRows[0].STATUS_ARMAS)) {
+                await connection.rollback();
+                connection.release();
+                return res.status(409).json({
+                  error: `Arma S/N ${wRows[0].NUMERO_SERIE_ARMAS} não está disponível para recebimento (status: ${wRows[0].STATUS_ARMAS}).`
+                });
+              }
+
+              const locNote = `Em Aula | Turma: ${turmaLabel} | Professores: ${profDisplayNames} | Caixa: ${rc.CAIXA_NOME} | Prot.: ${rem.PROTOCOLO}`;
+              await connection.query(
+                `UPDATE ARMAS
+                 SET STATUS_ARMAS = 'Em Aula',
+                     OBSERVACAO_LOCALIZACAO_ARMAS = ?,
+                     LOCAL_ANTERIOR_COFRE_ID_ARMAS = COALESCE(COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS)
+                 WHERE ID_ARMAS = ?`,
+                [locNote.slice(0, 250), it.armaId]
+              );
+            } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+              const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+              const [mRows]: any = await connection.query(
+                `SELECT ID_MATERIAIS, NOME_MATERIAIS, QUANTIDADE_DISPONIVEL_MATERIAIS, QUANTIDADE_EM_USO_MATERIAIS,
+                        COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) as qtdEmAula, OBSERVACAO_AULA_MATERIAIS
+                 FROM MATERIAIS WHERE ID_MATERIAIS = ? FOR UPDATE`,
+                [it.materialId]
+              );
+              if (!mRows || mRows.length === 0) {
+                await connection.rollback();
+                connection.release();
+                return res.status(409).json({ error: `Material ${it.materialNome || it.materialId} não encontrado.` });
+              }
+              const m = mRows[0];
+              const entryNote = `Turma: ${turmaLabel} | Professores: ${profDisplayNames} | Caixa: ${rc.CAIXA_NOME} (${qty} un.)`;
+
+              if (isHandoverFromPrevious) {
+                await connection.query(
+                  `UPDATE MATERIAIS SET OBSERVACAO_AULA_MATERIAIS = ? WHERE ID_MATERIAIS = ?`,
+                  [entryNote.slice(0, 495), it.materialId]
+                );
+              } else {
+                const disp = Number(m.QUANTIDADE_DISPONIVEL_MATERIAIS || 0);
+                if (disp < qty) {
+                  await connection.rollback();
+                  connection.release();
+                  return res.status(409).json({
+                    error: `Saldo insuficiente de "${m.NOME_MATERIAIS}" no Cofre de Materiais (disponível: ${disp}, necessário: ${qty}).`
+                  });
+                }
+                const existingNote = String(m.OBSERVACAO_AULA_MATERIAIS || '').trim();
+                const mergedNote = existingNote ? `${existingNote} ;; ${entryNote}` : entryNote;
+                await connection.query(
+                  `UPDATE MATERIAIS
+                   SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS - ?,
+                       QUANTIDADE_EM_USO_MATERIAIS = QUANTIDADE_EM_USO_MATERIAIS + ?,
+                       QUANTIDADE_EM_AULA_MATERIAIS = COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) + ?,
+                       OBSERVACAO_AULA_MATERIAIS = ?
+                   WHERE ID_MATERIAIS = ?`,
+                  [qty, qty, qty, mergedNote.slice(0, 495), it.materialId]
+                );
+              }
+            }
+          }
+
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_CAIXAS
+             SET STATUS_CAIXA = 'Em Aula', REMESSA_ATIVA_ID = ?, TURMA_ATUAL = ?, PROFESSORES_ATUAIS = ?
+             WHERE ID_CAIXA = ?`,
+            [remId, turmaLabel, profDisplayNames.slice(0, 490), rc.CAIXA_ID]
+          );
+        }
+
+        if (isHandoverFromPrevious && rem.REMESSA_ORIGEM_ID) {
+          claimedOriginRemessaIds.add(String(rem.REMESSA_ORIGEM_ID));
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE REMESSA_ID = ?`,
+            [rem.REMESSA_ORIGEM_ID]
+          );
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSAS
+             SET STATUS_REMESSA = 'DEVOLVIDA',
+                 RECIBO_PENDENTE = 0,
+                 DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+                 RECEBIDO_DEVOLUCAO_USER_ID = ?,
+                 RECEBIDO_DEVOLUCAO_NOME = ?
+             WHERE ID_REMESSA = ?`,
+            [actorUser.id, actorUser.name, rem.REMESSA_ORIGEM_ID]
+          );
+        }
+
+        const [rmRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND DEBITADA_COFRE = 0',
+          [remId]
+        );
+        for (const rm of rmRows || []) {
+          const qtyToDeduct = Math.max(0, Math.trunc(Number(rm.QUANTIDADE_ENVIADA || 0)));
+          if (qtyToDeduct <= 0) continue;
+
+          const [stRows]: any = await connection.query(
+            `SELECT ID_ESTOQUE_MUNICOES, QUANTIDADE_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES,
+                    COFRE_ID_ESTOQUE_MUNICOES, DEPARTAMENTO_ID_ESTOQUE_MUNICOES, UNIDADE_ID_ESTOQUE_MUNICOES,
+                    FABRICANTE_MUNICAO, TIPO_MUNICAO, LOTE_MUNICAO
+             FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ? FOR UPDATE`,
+            [rm.ESTOQUE_MUNICAO_ID]
+          );
+          if (!stRows || stRows.length === 0) {
+            await connection.rollback();
+            connection.release();
+            return res.status(409).json({
+              error: `Lote de munição ${rm.CALIBRE_NOME} não foi encontrado no Cofre Munições.`
+            });
+          }
+          const st = stRows[0];
+          const currentQty = Number(st.QUANTIDADE_ESTOQUE_MUNICOES || 0);
+          if (currentQty < qtyToDeduct) {
+            await connection.rollback();
+            connection.release();
+            return res.status(409).json({
+              error: `Saldo insuficiente de ${rm.CALIBRE_NOME} no cofre ${rm.COFRE_CODIGO || ''} (disponível: ${currentQty}, necessário: ${qtyToDeduct}).`
+            });
+          }
+
+          await connection.query(
+            'UPDATE ESTOQUE_MUNICOES SET QUANTIDADE_ESTOQUE_MUNICOES = QUANTIDADE_ESTOQUE_MUNICOES - ? WHERE ID_ESTOQUE_MUNICOES = ?',
+            [qtyToDeduct, st.ID_ESTOQUE_MUNICOES]
+          );
+          await connection.query(
+            'UPDATE GESTAO_CURSOS_REMESSA_MUNICOES SET DEBITADA_COFRE = 1, DATA_DEBITO = NOW() WHERE ID = ?',
+            [rm.ID]
+          );
+
+          const ammoMovId = `ammo-gc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const motivo = `(Gestão de Cursos) ${rem.CURSO_NOME || 'Curso'} • Turma ${turmaLabel} • Aula ${rem.NUMERO_AULA} • Prof. ${profDisplayNames}`;
+          const obsDetalhes = [
+            `Protocolo ${rem.PROTOCOLO} • Recebimento na abertura de aula por ${actorUser.name}`,
+            st.FABRICANTE_MUNICAO ? `Fab: ${st.FABRICANTE_MUNICAO}` : '',
+            st.TIPO_MUNICAO ? `Tipo: ${st.TIPO_MUNICAO}` : '',
+            st.LOTE_MUNICAO ? `Lote: ${st.LOTE_MUNICAO}` : ''
+          ]
+            .filter(Boolean)
+            .join(' | ');
+          try {
+            await connection.query(
+              `INSERT INTO MOVIMENTACOES_MUNICOES
+                (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
+                 UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
+                 TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
+                 DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
+                 TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
+                 RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
+                 USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
+                 OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
+               VALUES (?, ?, ?, ?, ?, 'Saída', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
+              [
+                ammoMovId,
+                st.CALIBRE_ID_ESTOQUE_MUNICOES,
+                st.COFRE_ID_ESTOQUE_MUNICOES,
+                st.UNIDADE_ID_ESTOQUE_MUNICOES || rem.UNIDADE_ID,
+                st.DEPARTAMENTO_ID_ESTOQUE_MUNICOES || rem.DEPARTAMENTO_ID,
+                qtyToDeduct,
+                motivo.slice(0, 250),
+                actorUser.id,
+                actorUser.name,
+                actorUser.masp,
+                rem.REMETENTE_USER_ID,
+                rem.REMETENTE_NOME,
+                obsDetalhes.slice(0, 490)
+              ]
+            );
+          } catch {}
+        }
+
+        const signedIso = new Date().toISOString();
+        const profSigHash = makeSignatureHash(rem.PROTOCOLO, actorUser.id, actorUser.masp, 'PROFESSOR', signedIso);
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS
+           SET STATUS_REMESSA = 'AULA_INICIADA',
+               PROFESSOR_USER_ID = ?,
+               PROFESSOR_NOME = ?,
+               PROFESSOR_MASP = ?,
+               ASSINATURA_PROFESSOR_HASH = ?,
+               ASSINATURA_PROFESSOR_EM = NOW(),
+               AULA_INICIADA_EM = COALESCE(AULA_INICIADA_EM, NOW()),
+               AULA_INICIADA_POR_ID = COALESCE(AULA_INICIADA_POR_ID, ?),
+               RECIBO_PENDENTE = 0
+           WHERE ID_REMESSA = ?`,
+          [actorUser.id, actorUser.name, actorUser.masp, profSigHash, actorUser.id, remId]
+        );
+        signedRemessaIds.push(remId);
+      }
+
+      // FASE 2: Assumir armas/materiais de aula anterior encerrada (sem recibo emitido pelo professor anterior)
+      for (const originId of cleanClaimIds) {
+        if (claimedOriginRemessaIds.has(originId)) continue;
+
+        const [origRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+          [originId]
+        );
+        if (!origRows || origRows.length === 0) continue;
+        const orig = origRows[0];
+
+        if (!['EM_AULA', 'AULA_INICIADA', 'AULA_ENCERRADA'].includes(String(orig.STATUS_REMESSA))) {
+          continue;
+        }
+
+        const [origRcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0 FOR UPDATE',
+          [originId]
+        );
+        if (!origRcRows || origRcRows.length === 0) continue;
+
+        // Evita duplicar se já houver remessa de repasse pendente para a mesma origem
+        const [existingChild]: any = await connection.query(
+          `SELECT ID_REMESSA FROM GESTAO_CURSOS_REMESSAS
+           WHERE REMESSA_ORIGEM_ID = ? AND STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR'
+           LIMIT 1 FOR UPDATE`,
+          [originId]
+        );
+        if (existingChild && existingChild.length > 0) {
+          continue;
+        }
+
+        const claimRemId = `gc-rem-ass-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const protocolo = buildProtocolo('GC-AM');
+        const nowIso = new Date().toISOString();
+        const profSigHash = makeSignatureHash(protocolo, actorUser.id, actorUser.masp, 'PROFESSOR', nowIso);
+
+        const nextTurma = String(aulaInfo?.turmaCodigo || orig.TURMA_CODIGO || '').trim().slice(0, 128);
+        const nextNumAula = Math.max(1, Math.trunc(Number(aulaInfo?.numeroAula || Number(orig.NUMERO_AULA || 1) + 1)));
+        const nextProfs = String(aulaInfo?.professoresEquipeNomes || actorUser.name).trim().slice(0, 490);
+        const nextDataAula = normalizeIsoDateOnly(aulaInfo?.dataAula) || normalizeIsoDateOnly(orig.DATA_AULA);
+        const nextHoraIni = String(aulaInfo?.horarioInicio || '').trim().slice(0, 16) || null;
+        const nextHoraFim = String(aulaInfo?.horarioFim || '').trim().slice(0, 16) || null;
+        const nextSala = String(aulaInfo?.salaAula || orig.SALA_AULA || '').trim().slice(0, 120) || null;
+        const nextLocal = ['SETOR_MEAF', 'COFRE_ESTANDE', 'EM_MAOS'].includes(String(aulaInfo?.localEntrega || ''))
+          ? String(aulaInfo.localEntrega)
+          : 'COFRE_ESTANDE';
+
+        const claimObs = `Material assumido diretamente por ${actorUser.name} (MASP ${actorUser.masp}) ao iniciar a Aula ${nextNumAula} (Turma ${nextTurma}) sem emissão prévia de recibo pelo professor anterior (${orig.PROFESSOR_NOME}). Origem ${orig.PROTOCOLO} marcada como RECIBO PENDENTE.`;
+
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_REMESSAS
+            (ID_REMESSA, PROTOCOLO, TIPO_RECIBO, TIPO_CURSO, CURSO_ID, CURSO_NOME, TURMA_ID, TURMA_CODIGO,
+             QUANTIDADE_ALUNOS, PLANO_AULA_ID, PLANO_AULA_NOME, NUMERO_AULA, TITULO_AULA, CLASSIFICACAO_AULA,
+             DATA_AULA, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, SIGLA_DISCIPLINA, LOCAL_ENTREGA,
+             REMESSA_ORIGEM_ID, PROFESSOR_ANTERIOR_NOME, PROFESSOR_ANTERIOR_MASP, TIROS_ACUMULADOS_LINHA,
+             UNIDADE_ID, DEPARTAMENTO_ID, STATUS_REMESSA, RECIBO_PENDENTE,
+             REMETENTE_USER_ID, REMETENTE_NOME, REMETENTE_MASP, ASSINATURA_REMETENTE_HASH, ASSINATURA_REMETENTE_EM,
+             PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
+             ASSINATURA_PROFESSOR_HASH, ASSINATURA_PROFESSOR_EM, AULA_INICIADA_EM, AULA_INICIADA_POR_ID, OBSERVACOES)
+           VALUES (?, ?, 'ARMAS_MATERIAIS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, 'AULA_INICIADA', 0, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, NOW(), NOW(), ?, ?)`,
+          [
+            claimRemId,
+            protocolo,
+            String(aulaInfo?.tipoCurso || orig.TIPO_CURSO || 'Formação').slice(0, 64),
+            aulaInfo?.cursoId ? String(aulaInfo.cursoId).slice(0, 64) : orig.CURSO_ID,
+            aulaInfo?.cursoNome ? String(aulaInfo.cursoNome).slice(0, 255) : orig.CURSO_NOME,
+            aulaInfo?.turmaId ? String(aulaInfo.turmaId).slice(0, 64) : orig.TURMA_ID,
+            nextTurma,
+            Math.max(0, Math.trunc(Number(aulaInfo?.quantidadeAlunos ?? orig.QUANTIDADE_ALUNOS ?? 0))),
+            aulaInfo?.planoAulaId ? String(aulaInfo.planoAulaId).slice(0, 64) : orig.PLANO_AULA_ID,
+            aulaInfo?.planoAulaNome ? String(aulaInfo.planoAulaNome).slice(0, 255) : orig.PLANO_AULA_NOME,
+            nextNumAula,
+            aulaInfo?.tituloAula ? String(aulaInfo.tituloAula).slice(0, 250) : orig.TITULO_AULA,
+            aulaInfo?.classificacaoAula ? String(aulaInfo.classificacaoAula).slice(0, 64) : orig.CLASSIFICACAO_AULA,
+            nextDataAula,
+            nextHoraIni,
+            nextHoraFim,
+            nextSala,
+            aulaInfo?.siglaDisciplina ? String(aulaInfo.siglaDisciplina).slice(0, 64) : orig.SIGLA_DISCIPLINA,
+            nextLocal,
+            originId,
+            orig.PROFESSOR_NOME,
+            orig.PROFESSOR_MASP,
+            Math.max(0, Math.trunc(Number(orig.TIROS_ACUMULADOS_LINHA || 0))),
+            orig.UNIDADE_ID,
+            orig.DEPARTAMENTO_ID,
+            orig.PROFESSOR_USER_ID,
+            orig.PROFESSOR_NOME,
+            orig.PROFESSOR_MASP,
+            actorUser.id,
+            actorUser.name,
+            actorUser.masp,
+            nextProfs,
+            profSigHash,
+            actorUser.id,
+            claimObs.slice(0, 1000)
+          ]
+        );
+
+        for (let i = 0; i < origRcRows.length; i++) {
+          const rc = origRcRows[i];
+          const intactItems = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []).filter((it: any) => !it.retiradaPane);
+          const newRcId = `gc-rc-ass-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+
+          await connection.query(
+            `INSERT INTO GESTAO_CURSOS_REMESSA_CAIXAS
+              (ID, REMESSA_ID, CAIXA_ID, CAIXA_NOME, TIPO_CAIXA, ITENS_SNAPSHOT_JSON)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [newRcId, claimRemId, rc.CAIXA_ID, rc.CAIXA_NOME, rc.TIPO_CAIXA, JSON.stringify(intactItems)]
+          );
+
+          for (const it of intactItems) {
+            if (it.tipoItem === 'ARMA' && it.armaId) {
+              const locNote = `Em Aula | Turma: ${nextTurma} | Professores: ${nextProfs} | Caixa: ${rc.CAIXA_NOME} | Prot.: ${protocolo}`;
+              await connection.query(
+                `UPDATE ARMAS SET STATUS_ARMAS = 'Em Aula', OBSERVACAO_LOCALIZACAO_ARMAS = ? WHERE ID_ARMAS = ?`,
+                [locNote.slice(0, 250), it.armaId]
+              );
+            } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+              const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+              const entryNote = `Turma: ${nextTurma} | Professores: ${nextProfs} | Caixa: ${rc.CAIXA_NOME} (${qty} un.)`;
+              await connection.query(
+                `UPDATE MATERIAIS SET OBSERVACAO_AULA_MATERIAIS = ? WHERE ID_MATERIAIS = ?`,
+                [entryNote.slice(0, 495), it.materialId]
+              );
+            }
+          }
+
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_CAIXAS
+             SET STATUS_CAIXA = 'Em Aula', REMESSA_ATIVA_ID = ?, TURMA_ATUAL = ?, PROFESSORES_ATUAIS = ?
+             WHERE ID_CAIXA = ?`,
+            [claimRemId, nextTurma, nextProfs, rc.CAIXA_ID]
+          );
+
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?`,
+            [rc.ID]
+          );
+        }
+
+        const prevObs = String(orig.OBSERVACOES_DEVOLUCAO || '').trim();
+        const pendingNote = `Recibo pendente: material assumido por ${actorUser.name} (Prot. ${protocolo}) sem emissão prévia do recibo de repasse.`;
+        const mergedOrigObs = prevObs ? `${prevObs} | ${pendingNote}` : pendingNote;
+
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS
+           SET STATUS_REMESSA = 'AULA_ENCERRADA',
+               RECIBO_PENDENTE = 1,
+               AULA_FECHADA_EM = COALESCE(AULA_FECHADA_EM, NOW()),
+               RECEBIDO_DEVOLUCAO_USER_ID = ?,
+               RECEBIDO_DEVOLUCAO_NOME = ?,
+               OBSERVACOES_DEVOLUCAO = ?
+           WHERE ID_REMESSA = ?`,
+          [actorUser.id, actorUser.name, mergedOrigObs.slice(0, 1000), originId]
+        );
+
+        createdClaimRemessaIds.push(claimRemId);
+      }
+
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Recebimento de Material',
+        `Professor ${actorUser.name} assinou recebimento para abrir aula (${signedRemessaIds.length} remessa(s) pendente(s), ${createdClaimRemessaIds.length} carga(s) assumida(s) de aula anterior com recibo pendente).`,
+        actorUser,
+        req.ip
+      );
+
+      return res.json({
+        success: true,
+        signedRemessaIds,
+        createdClaimRemessaIds
+      });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/remessas/assumir-aula-anterior:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao assinar recebimento dos materiais da aula.' });
+    }
+  });
+
+  // =========================================================================
+  // 11D. REGULARIZAR RECIBO PENDENTE (ASSINATURA RETROATIVA DO PROFESSOR OU MEAF)
+  // =========================================================================
+  apiRouter.post('/gestao-cursos/remessas/:id/regularizar-recibo-pendente', async (req: Request, res: Response) => {
+    const pool = getPool();
+    await ensureGestaoCursosSchema(pool);
+    const connection = await pool.getConnection();
+
+    try {
+      const { id } = req.params;
+      const { actor, password, observacoes } = req.body || {};
+
+      const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+      if (!actorUser) {
+        connection.release();
+        return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+      }
+      if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+        connection.release();
+        return res.status(401).json({ error: 'Senha incorreta.' });
+      }
+
+      const meafMember = await verifyMeafMember(pool, actor);
+
+      await connection.beginTransaction();
+      const [remRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+        [id]
+      );
+      if (!remRows || remRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Remessa não encontrada.' });
+      }
+      const rem = remRows[0];
+
+      const actorMaspDigits = String(actorUser.masp || '').replace(/\D/g, '').trim();
+      const remProfMaspDigits = String(rem.PROFESSOR_MASP || '').replace(/\D/g, '').trim();
+      const isOriginalProf =
+        actorUser.id === String(rem.PROFESSOR_USER_ID || '') ||
+        (Boolean(actorMaspDigits) && actorMaspDigits === remProfMaspDigits);
+      const isAdmin = actorUser.role === 'Super Administrador' || actorUser.role === 'Administrador';
+
+      if (!isOriginalProf && !meafMember && !isAdmin) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas o professor responsável pela remessa anterior ou um integrante do setor MEAF pode regularizar este recibo pendente.'
+        });
+      }
+
+      const [unreturnedBoxes]: any = await connection.query(
+        'SELECT COUNT(*) as cnt FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0',
+        [id]
+      );
+      const [pendingMeafAmmo]: any = await connection.query(
+        'SELECT COUNT(*) as cnt FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND COALESCE(QUANTIDADE_SOBRA_DEVOLVIDA, 0) > 0 AND COFRE_DEVOLUCAO_ID IS NULL',
+        [id]
+      );
+
+      const hasPendingBoxes = Number(unreturnedBoxes?.[0]?.cnt || 0) > 0;
+      const hasPendingAmmo = Number(pendingMeafAmmo?.[0]?.cnt || 0) > 0;
+      const nextStatus = !hasPendingBoxes && !hasPendingAmmo ? 'DEVOLVIDA' : rem.STATUS_REMESSA;
+
+      const cleanObs = String(observacoes || '').trim().slice(0, 400);
+      const regNote = `Recibo pendente regularizado por ${actorUser.name} (MASP ${actorUser.masp})${cleanObs ? `: ${cleanObs}` : ''}.`;
+      const prevObs = String(rem.OBSERVACOES_DEVOLUCAO || '').trim();
+      const mergedObs = prevObs ? `${prevObs} | ${regNote}` : regNote;
+
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_REMESSAS
+         SET RECIBO_PENDENTE = 0,
+             STATUS_REMESSA = ?,
+             DEVOLUCAO_ASSINADA_PROFESSOR_EM = COALESCE(DEVOLUCAO_ASSINADA_PROFESSOR_EM, NOW()),
+             DEVOLUCAO_ASSINADA_COFRE_EM = CASE WHEN ? = 'DEVOLVIDA' THEN COALESCE(DEVOLUCAO_ASSINADA_COFRE_EM, NOW()) ELSE DEVOLUCAO_ASSINADA_COFRE_EM END,
+             DEVOLVIDO_POR_USER_ID = COALESCE(DEVOLVIDO_POR_USER_ID, ?),
+             DEVOLVIDO_POR_NOME = COALESCE(DEVOLVIDO_POR_NOME, ?),
+             OBSERVACOES_DEVOLUCAO = ?
+         WHERE ID_REMESSA = ?`,
+        [nextStatus, nextStatus, actorUser.id, actorUser.name, mergedObs.slice(0, 1000), id]
+      );
+
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Regularização de Recibo',
+        `Recibo pendente da remessa ${rem.PROTOCOLO} (Turma ${rem.TURMA_CODIGO}, Aula ${rem.NUMERO_AULA}) regularizado por ${actorUser.name}.`,
+        actorUser,
+        req.ip
+      );
+
+      return res.json({ success: true, status: nextStatus });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/remessas/:id/regularizar-recibo-pendente:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao regularizar recibo pendente.' });
+    }
+  });
+
+  // =========================================================================
+  // 11E. AÇÃO DIRETA DO SETOR MEAF (RECEBER, DEVOLVER OU TRANSFERIR)
+  //      - Permite que o setor MEAF devolva, transfira ou receba materiais,
+  //        armas e munições mesmo sem o professor emitir a movimentação
+  // =========================================================================
+  apiRouter.post('/gestao-cursos/remessas/:id/acao-setor-meaf', async (req: Request, res: Response) => {
+    const pool = getPool();
+    await ensureGestaoCursosSchema(pool);
+    const connection = await pool.getConnection();
+
+    try {
+      const { id } = req.params;
+      const {
+        actor,
+        meafPassword,
+        acao,
+        tirosAulaAtual,
+        sobrasMunicoes,
+        observacoes,
+        destinoProfessorUserId,
+        destinoTurmaCodigo,
+        destinoNumeroAula,
+        destinoDataAula,
+        destinoHorarioInicio,
+        destinoHorarioFim,
+        destinoSalaAula,
+        destinoLocalEntrega,
+        destinoProfessoresEquipeNomes
+      } = req.body || {};
+
+      const cleanAcao = String(acao || '').toUpperCase().trim();
+      if (!['RECEBER', 'DEVOLVER', 'TRANSFERIR'].includes(cleanAcao)) {
+        connection.release();
+        return res.status(400).json({ error: 'Ação inválida. Utilize RECEBER, DEVOLVER ou TRANSFERIR.' });
+      }
+
+      const meafUser = await verifyMeafMember(pool, actor);
+      if (!meafUser) {
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas usuários autenticados vinculados à unidade MEAF podem executar ações diretas do setor.'
+        });
+      }
+
+      if (!checkUserPassword(meafUser, String(meafPassword || ''), hashPassword)) {
+        connection.release();
+        return res.status(401).json({
+          error: `Senha inválida para o usuário MEAF autenticado (${meafUser.name}).`
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const [remRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
+        [id]
+      );
+      if (!remRows || remRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Remessa não encontrada.' });
+      }
+      const rem = remRows[0];
+
+      if (rem.STATUS_REMESSA === 'DEVOLVIDA' || rem.STATUS_REMESSA === 'CANCELADA') {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({
+          error: `Esta remessa já está finalizada (status atual: ${rem.STATUS_REMESSA}).`
+        });
+      }
+
+      const cleanObs = String(observacoes || '').trim().slice(0, 450);
+      const sobrasInput: Array<{ remessaMunicaoId: string; quantidadeSobra: number }> = Array.isArray(sobrasMunicoes)
+        ? sobrasMunicoes.map((s: any) => ({
+            remessaMunicaoId: String(s?.remessaMunicaoId || '').trim(),
+            quantidadeSobra: Math.max(0, Math.trunc(Number(s?.quantidadeSobra || 0)))
+          }))
+        : [];
+      const cleanTiros = Math.max(0, Math.trunc(Number(tirosAulaAtual || 0)));
+      const originIsOut = rem.STATUS_REMESSA !== 'AGUARDANDO_ASSINATURA_PROFESSOR' || Boolean(rem.REMESSA_ORIGEM_ID);
+
+      let provisorioVaultCode: string | undefined;
+      let newRemessaId: string | undefined;
+
+      if (cleanAcao === 'RECEBER' || cleanAcao === 'DEVOLVER') {
+        const accumulatedShots = Math.max(0, Math.trunc(Number(rem.TIROS_ACUMULADOS_LINHA || 0))) + cleanTiros;
+
+        const [rcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0 FOR UPDATE',
+          [id]
+        );
+
+        for (const rc of rcRows || []) {
+          const snapshot = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+          if (originIsOut) {
+            for (const it of snapshot) {
+              if (it.retiradaPane) continue;
+              if (it.tipoItem === 'ARMA' && it.armaId) {
+                if (accumulatedShots > 0) {
+                  await addShotsToWeapon(
+                    connection,
+                    it.armaId,
+                    accumulatedShots,
+                    `CFTP Turma ${rem.TURMA_CODIGO} (Aula ${rem.NUMERO_AULA}) - ${cleanAcao === 'RECEBER' ? 'Recebido' : 'Devolvido'} diretamente pelo setor MEAF (${meafUser.name})`,
+                    String(rem.PROFESSOR_NOME || meafUser.name),
+                    String(rem.PROFESSOR_MASP || meafUser.masp)
+                  );
+                }
+                await connection.query(
+                  `UPDATE ARMAS
+                   SET STATUS_ARMAS = 'No Cofre',
+                       COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
+                       OBSERVACAO_LOCALIZACAO_ARMAS = NULL
+                   WHERE ID_ARMAS = ? AND STATUS_ARMAS = 'Em Aula'`,
+                  [it.armaId]
+                );
+              } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+                const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+                await connection.query(
+                  `UPDATE MATERIAIS
+                   SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS + ?,
+                       QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?),
+                       QUANTIDADE_EM_AULA_MATERIAIS = GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?),
+                       OBSERVACAO_AULA_MATERIAIS = CASE WHEN GREATEST(0, COALESCE(QUANTIDADE_EM_AULA_MATERIAIS, 0) - ?) = 0 THEN NULL ELSE OBSERVACAO_AULA_MATERIAIS END
+                   WHERE ID_MATERIAIS = ?`,
+                  [qty, qty, qty, qty, it.materialId]
+                );
+              }
+            }
+          }
+
+          await connection.query(
+            'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?',
+            [rc.ID]
+          );
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_CAIXAS
+             SET STATUS_CAIXA = 'No Cofre', REMESSA_ATIVA_ID = NULL, TURMA_ATUAL = NULL, PROFESSORES_ATUAIS = NULL
+             WHERE ID_CAIXA = ?`,
+            [rc.CAIXA_ID]
+          );
+        }
+
+        const [rmRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND COFRE_DEVOLUCAO_ID IS NULL FOR UPDATE',
+          [id]
+        );
+
+        let provVaultCache: { id: string; code: string } | null = null;
+        for (const rm of rmRows || []) {
+          const enviada = Math.max(0, Math.trunc(Number(rm.QUANTIDADE_ENVIADA || 0)));
+          const matchedSobra = sobrasInput.find((s) => s.remessaMunicaoId === rm.ID);
+          const sobraQty = matchedSobra
+            ? Math.min(enviada, matchedSobra.quantidadeSobra)
+            : Math.min(enviada, Math.max(0, Math.trunc(Number(rm.QUANTIDADE_SOBRA_DEVOLVIDA || 0))));
+          const debitada = Number(rm.DEBITADA_COFRE) === 1;
+
+          if (debitada && sobraQty > 0) {
+            if (!provVaultCache) {
+              provVaultCache = await ensureProvisorioCftpVault(connection, meafUser.unitId, meafUser.departmentId || null);
+              provisorioVaultCode = provVaultCache.code;
+            }
+            const [origStRows]: any = await connection.query(
+              `SELECT CALIBRE_ID_ESTOQUE_MUNICOES as calibreId, FABRICANTE_MUNICAO as fabricante,
+                      TIPO_MUNICAO as tipoMunicao, PESO_MUNICAO as pesoMunicao,
+                      LOTE_MUNICAO as loteMunicao, ANO_FABRICACAO_MUNICAO as anoFabricacao,
+                      DESTINACAO_MUNICAO as destinacao
+               FROM ESTOQUE_MUNICOES WHERE ID_ESTOQUE_MUNICOES = ?`,
+              [rm.ESTOQUE_MUNICAO_ID]
+            );
+            const origSt = origStRows?.[0] || {};
+            const calId = origSt.calibreId || rm.CALIBRE_ID;
+
+            const [existProv]: any = await connection.query(
+              `SELECT ID_ESTOQUE_MUNICOES FROM ESTOQUE_MUNICOES
+               WHERE COFRE_ID_ESTOQUE_MUNICOES = ? AND CALIBRE_ID_ESTOQUE_MUNICOES = ?
+                 AND COALESCE(LOTE_MUNICAO, '') = ? AND COALESCE(FABRICANTE_MUNICAO, '') = ?
+               LIMIT 1 FOR UPDATE`,
+              [provVaultCache.id, calId, String(origSt.loteMunicao || rm.LOTE || ''), String(origSt.fabricante || rm.FABRICANTE || '')]
+            );
+            if (existProv && existProv.length > 0) {
+              await connection.query(
+                'UPDATE ESTOQUE_MUNICOES SET QUANTIDADE_ESTOQUE_MUNICOES = QUANTIDADE_ESTOQUE_MUNICOES + ? WHERE ID_ESTOQUE_MUNICOES = ?',
+                [sobraQty, existProv[0].ID_ESTOQUE_MUNICOES]
+              );
+            } else {
+              const newStockId = `est-provcftp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              await connection.query(
+                `INSERT INTO ESTOQUE_MUNICOES
+                  (ID_ESTOQUE_MUNICOES, CALIBRE_ID_ESTOQUE_MUNICOES, COFRE_ID_ESTOQUE_MUNICOES,
+                   DEPARTAMENTO_ID_ESTOQUE_MUNICOES, UNIDADE_ID_ESTOQUE_MUNICOES, QUANTIDADE_ESTOQUE_MUNICOES,
+                   FABRICANTE_MUNICAO, TIPO_MUNICAO, PESO_MUNICAO, LOTE_MUNICAO, ANO_FABRICACAO_MUNICAO, DESTINACAO_MUNICAO)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                  newStockId,
+                  calId,
+                  provVaultCache.id,
+                  meafUser.departmentId || null,
+                  meafUser.unitId,
+                  sobraQty,
+                  origSt.fabricante || rm.FABRICANTE || null,
+                  origSt.tipoMunicao || rm.TIPO_MUNICAO || 'Treinamento',
+                  origSt.pesoMunicao || null,
+                  origSt.loteMunicao || rm.LOTE || null,
+                  origSt.anoFabricacao || null,
+                  origSt.destinacao || 'Treinamento'
+                ]
+              );
+            }
+
+            const movId = `ammo-dev-meaf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const motivoEnt = `(Sobra CFTP -> Provisório CFTP) Ação direta MEAF • Turma ${rem.TURMA_CODIGO} • Aula ${rem.NUMERO_AULA}`;
+            try {
+              await connection.query(
+                `INSERT INTO MOVIMENTACOES_MUNICOES
+                  (ID_MOVIMENTACOES_MUNICOES, CALIBRE_ID_MOVIMENTACOES_MUNICOES, COFRE_ID_MOVIMENTACOES_MUNICOES,
+                   UNIDADE_ID_MOVIMENTACOES_MUNICOES, DEPARTAMENTO_ID_MOVIMENTACOES_MUNICOES,
+                   TIPO_MOVIMENTACOES_MUNICOES, QUANTIDADE_MOVIMENTACOES_MUNICOES,
+                   DESTINATARIO_OU_MOTIVO_MOVIMENTACOES_MUNICOES,
+                   TIPO_RESPONSAVEL_MOVIMENTACOES_MUNICOES, RESPONSAVEL_USUARIO_ID_MOVIMENTACOES_MUNICOES,
+                   RESPONSAVEL_NOME_MOVIMENTACOES_MUNICOES, RESPONSAVEL_MASP_MOVIMENTACOES_MUNICOES,
+                   USUARIO_ID_MOVIMENTACOES_MUNICOES, NOME_USUARIO_MOVIMENTACOES_MUNICOES,
+                   OBSERVACAO_MOVIMENTACOES_MUNICOES, DATA_CRIACAO_MOVIMENTACOES_MUNICOES)
+                 VALUES (?, ?, ?, ?, ?, 'Entrada', ?, ?, 'SISTEMA', ?, ?, ?, ?, ?, ?, NOW())`,
+                [
+                  movId,
+                  calId,
+                  provVaultCache.id,
+                  meafUser.unitId,
+                  meafUser.departmentId || null,
+                  sobraQty,
+                  motivoEnt.slice(0, 250),
+                  rem.PROFESSOR_USER_ID || meafUser.id,
+                  rem.PROFESSOR_NOME || meafUser.name,
+                  rem.PROFESSOR_MASP || meafUser.masp,
+                  meafUser.id,
+                  meafUser.name,
+                  `Protocolo ${rem.PROTOCOLO} • ${cleanAcao} direto pelo setor MEAF (${meafUser.name})`
+                ]
+              );
+            } catch {}
+
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, COFRE_DEVOLUCAO_ID = ?, DATA_DEVOLUCAO = NOW()
+               WHERE ID = ?`,
+              [Math.max(0, enviada - sobraQty), sobraQty, provVaultCache.id, rm.ID]
+            );
+          } else {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = 0, DATA_DEVOLUCAO = NOW()
+               WHERE ID = ?`,
+              [debitada ? enviada : 0, rm.ID]
+            );
+          }
+        }
+
+        if (rem.REMESSA_ORIGEM_ID) {
+          await connection.query(
+            'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE REMESSA_ID = ?',
+            [rem.REMESSA_ORIGEM_ID]
+          );
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSAS
+             SET STATUS_REMESSA = 'DEVOLVIDA', RECIBO_PENDENTE = 0, DEVOLUCAO_ASSINADA_COFRE_EM = COALESCE(DEVOLUCAO_ASSINADA_COFRE_EM, NOW())
+             WHERE ID_REMESSA = ? AND STATUS_REMESSA <> 'DEVOLVIDA'`,
+            [rem.REMESSA_ORIGEM_ID]
+          );
+        }
+
+        const actionLabel = cleanAcao === 'RECEBER' ? 'Recebido diretamente pelo setor MEAF' : 'Devolvido diretamente pelo setor MEAF';
+        const fullObs = [actionLabel, `por ${meafUser.name} (MASP ${meafUser.masp})`, cleanObs].filter(Boolean).join(' — ');
+        const prevObs = String(rem.OBSERVACOES_DEVOLUCAO || '').trim();
+        const mergedObs = prevObs ? `${prevObs} | ${fullObs}` : fullObs;
+
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS
+           SET STATUS_REMESSA = 'DEVOLVIDA',
+               RECIBO_PENDENTE = 0,
+               TIROS_AULA_ATUAL = COALESCE(TIROS_AULA_ATUAL, 0) + ?,
+               TIROS_ACUMULADOS_LINHA = ?,
+               AULA_FECHADA_EM = COALESCE(AULA_FECHADA_EM, NOW()),
+               AULA_FECHADA_POR_ID = COALESCE(AULA_FECHADA_POR_ID, ?),
+               DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+               RECEBIDO_DEVOLUCAO_USER_ID = ?,
+               RECEBIDO_DEVOLUCAO_NOME = ?,
+               OBSERVACOES_DEVOLUCAO = ?
+           WHERE ID_REMESSA = ?`,
+          [cleanTiros, accumulatedShots, meafUser.id, meafUser.id, meafUser.name, mergedObs.slice(0, 1000), id]
+        );
+      } else {
+        // TRANSFERIR diretamente pelo setor MEAF
+        const targetProf = await fetchDbUser(pool, { id: String(destinoProfessorUserId || '').trim() });
+        if (!targetProf) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({ error: 'Selecione o professor destinatário para a transferência.' });
+        }
+
+        const [rcRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0 FOR UPDATE',
+          [id]
+        );
+        const [rmRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_REMESSA_MUNICOES WHERE REMESSA_ID = ? AND COFRE_DEVOLUCAO_ID IS NULL FOR UPDATE',
+          [id]
+        );
+
+        const transferAmmos: Array<{ rm: any; qty: number; alreadyDebited: boolean }> = [];
+        for (const rm of rmRows || []) {
+          const enviada = Math.max(0, Math.trunc(Number(rm.QUANTIDADE_ENVIADA || 0)));
+          const matchedSobra = sobrasInput.find((s) => s.remessaMunicaoId === rm.ID);
+          const alreadyDebited = Number(rm.DEBITADA_COFRE) === 1;
+          const qty = alreadyDebited
+            ? matchedSobra
+              ? Math.min(enviada, matchedSobra.quantidadeSobra)
+              : Math.min(enviada, Math.max(0, Math.trunc(Number(rm.QUANTIDADE_SOBRA_DEVOLVIDA || enviada))))
+            : enviada;
+          if (qty > 0) {
+            transferAmmos.push({ rm, qty, alreadyDebited });
+          }
+        }
+
+        if ((!rcRows || rcRows.length === 0) && transferAmmos.length === 0) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: 'Não há caixas ou munições ativas nesta remessa disponíveis para transferência.'
+          });
+        }
+
+        const hasBoxes = Boolean(rcRows && rcRows.length > 0);
+        const hasAmmos = transferAmmos.length > 0;
+        const newTipoRecibo =
+          hasBoxes && hasAmmos
+            ? 'COMPLETO'
+            : hasBoxes
+              ? 'ARMAS_MATERIAIS'
+              : originIsOut
+                ? 'SOBRA_MUNICOES'
+                : 'MUNICOES';
+
+        const prefix = newTipoRecibo === 'ARMAS_MATERIAIS' ? 'GC-AM' : newTipoRecibo === 'SOBRA_MUNICOES' ? 'GC-SOB' : 'GC-TR';
+        newRemessaId = `gc-rem-tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const protocolo = buildProtocolo(prefix);
+        const nowIso = new Date().toISOString();
+        const sigOut = makeSignatureHash(protocolo, meafUser.id, meafUser.masp, 'REMETENTE', nowIso);
+
+        const nextTurma = String(destinoTurmaCodigo || rem.TURMA_CODIGO || '').trim().slice(0, 128);
+        const nextNumAula = Math.max(1, Math.trunc(Number(destinoNumeroAula || rem.NUMERO_AULA || 1)));
+        const nextDataAula = normalizeIsoDateOnly(destinoDataAula) || normalizeIsoDateOnly(rem.DATA_AULA);
+        const nextHoraIni = String(destinoHorarioInicio ?? rem.HORARIO_INICIO ?? '').trim().slice(0, 16) || null;
+        const nextHoraFim = String(destinoHorarioFim ?? rem.HORARIO_FIM ?? '').trim().slice(0, 16) || null;
+        const nextSala = String(destinoSalaAula ?? rem.SALA_AULA ?? '').trim().slice(0, 120) || null;
+        const nextLocal = ['SETOR_MEAF', 'COFRE_ESTANDE', 'EM_MAOS'].includes(String(destinoLocalEntrega || ''))
+          ? String(destinoLocalEntrega)
+          : String(rem.LOCAL_ENTREGA || 'SETOR_MEAF');
+        const nextProfs = String(destinoProfessoresEquipeNomes || targetProf.name).trim().slice(0, 490);
+        const accumulatedShots = Math.max(0, Math.trunc(Number(rem.TIROS_ACUMULADOS_LINHA || 0))) + cleanTiros;
+
+        const transferObs = [
+          `Transferência direta emitida pelo setor MEAF (${meafUser.name}, MASP ${meafUser.masp}) a partir do protocolo ${rem.PROTOCOLO}`,
+          cleanObs
+        ]
+          .filter(Boolean)
+          .join(' — ');
+
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_REMESSAS
+            (ID_REMESSA, PROTOCOLO, TIPO_RECIBO, TIPO_CURSO, CURSO_ID, CURSO_NOME, TURMA_ID, TURMA_CODIGO,
+             QUANTIDADE_ALUNOS, PLANO_AULA_ID, PLANO_AULA_NOME, NUMERO_AULA, TITULO_AULA, CLASSIFICACAO_AULA,
+             DATA_AULA, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, SIGLA_DISCIPLINA, LOCAL_ENTREGA,
+             REMESSA_ORIGEM_ID, PROFESSOR_ANTERIOR_NOME, PROFESSOR_ANTERIOR_MASP, TIROS_ACUMULADOS_LINHA,
+             UNIDADE_ID, DEPARTAMENTO_ID, STATUS_REMESSA, RECIBO_PENDENTE,
+             REMETENTE_USER_ID, REMETENTE_NOME, REMETENTE_MASP, ASSINATURA_REMETENTE_HASH, ASSINATURA_REMETENTE_EM,
+             PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
+             ASSINATURA_PROFESSOR_HASH, ASSINATURA_PROFESSOR_EM, OBSERVACOES)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, 'AGUARDANDO_ASSINATURA_PROFESSOR', 0, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, NULL, NULL, ?)`,
+          [
+            newRemessaId,
+            protocolo,
+            newTipoRecibo,
+            rem.TIPO_CURSO || 'Formação',
+            rem.CURSO_ID,
+            rem.CURSO_NOME,
+            rem.TURMA_ID,
+            nextTurma,
+            Number(rem.QUANTIDADE_ALUNOS || 0),
+            rem.PLANO_AULA_ID,
+            rem.PLANO_AULA_NOME,
+            nextNumAula,
+            rem.TITULO_AULA,
+            rem.CLASSIFICACAO_AULA,
+            nextDataAula,
+            nextHoraIni,
+            nextHoraFim,
+            nextSala,
+            rem.SIGLA_DISCIPLINA,
+            nextLocal,
+            originIsOut ? id : null,
+            rem.PROFESSOR_NOME,
+            rem.PROFESSOR_MASP,
+            accumulatedShots,
+            rem.UNIDADE_ID,
+            rem.DEPARTAMENTO_ID,
+            meafUser.id,
+            meafUser.name,
+            meafUser.masp,
+            sigOut,
+            targetProf.id,
+            targetProf.name,
+            targetProf.masp,
+            nextProfs,
+            transferObs.slice(0, 1000)
+          ]
+        );
+
+        for (let i = 0; i < (rcRows || []).length; i++) {
+          const rc = rcRows[i];
+          const intactItems = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []).filter((it: any) => !it.retiradaPane);
+          const newRcId = `gc-rc-tr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+          await connection.query(
+            `INSERT INTO GESTAO_CURSOS_REMESSA_CAIXAS
+              (ID, REMESSA_ID, CAIXA_ID, CAIXA_NOME, TIPO_CAIXA, ITENS_SNAPSHOT_JSON)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [newRcId, newRemessaId, rc.CAIXA_ID, rc.CAIXA_NOME, rc.TIPO_CAIXA, JSON.stringify(intactItems)]
+          );
+          if (!originIsOut) {
+            await connection.query(
+              'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE ID = ?',
+              [rc.ID]
+            );
+          }
+        }
+
+        for (let i = 0; i < transferAmmos.length; i++) {
+          const { rm, qty, alreadyDebited } = transferAmmos[i];
+          const newRmId = `gc-rm-tr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+          await connection.query(
+            `INSERT INTO GESTAO_CURSOS_REMESSA_MUNICOES
+              (ID, REMESSA_ID, ESTOQUE_MUNICAO_ID, COFRE_ID, COFRE_CODIGO, CALIBRE_ID, CALIBRE_NOME,
+               FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA,
+               MARGEM_10_PCT, QTD_ARREDONDADA, MARGEM_EXTRA_MEAF, DEBITADA_COFRE, DATA_DEBITO)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              newRmId,
+              newRemessaId,
+              rm.ESTOQUE_MUNICAO_ID,
+              rm.COFRE_ID,
+              rm.COFRE_CODIGO,
+              rm.CALIBRE_ID,
+              rm.CALIBRE_NOME,
+              rm.FABRICANTE,
+              rm.LOTE,
+              rm.TIPO_MUNICAO,
+              alreadyDebited ? qty : Number(rm.QUANTIDADE_PREVISTA || qty),
+              qty,
+              alreadyDebited ? 0 : Number(rm.MARGEM_10_PCT || 0),
+              alreadyDebited ? 0 : Number(rm.QTD_ARREDONDADA || 0),
+              alreadyDebited ? 0 : Number(rm.MARGEM_EXTRA_MEAF || 0),
+              alreadyDebited ? 1 : 0,
+              alreadyDebited ? new Date() : null
+            ]
+          );
+
+          if (alreadyDebited) {
+            const enviada = Math.max(0, Math.trunc(Number(rm.QUANTIDADE_ENVIADA || 0)));
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+               SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?
+               WHERE ID = ?`,
+              [Math.max(0, enviada - qty), qty, rm.ID]
+            );
+          } else {
+            await connection.query(
+              `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
+               SET QUANTIDADE_UTILIZADA = 0, QUANTIDADE_SOBRA_DEVOLVIDA = 0, DATA_DEVOLUCAO = NOW()
+               WHERE ID = ?`,
+              [rm.ID]
+            );
+          }
+        }
+
+        const prevObs = String(rem.OBSERVACOES_DEVOLUCAO || '').trim();
+        const origNote = originIsOut
+          ? `Transferido diretamente pelo setor MEAF (${meafUser.name}) para ${targetProf.name} (Prot. ${protocolo}) sem emissão prévia do professor — recibo pendente.`
+          : `Transferido pelo setor MEAF (${meafUser.name}) para ${targetProf.name} (Prot. ${protocolo}) antes da assinatura.`;
+        const mergedOrigObs = prevObs ? `${prevObs} | ${origNote}` : origNote;
+
+        if (originIsOut) {
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSAS
+             SET STATUS_REMESSA = 'AULA_ENCERRADA',
+                 RECIBO_PENDENTE = 1,
+                 TIROS_AULA_ATUAL = COALESCE(TIROS_AULA_ATUAL, 0) + ?,
+                 TIROS_ACUMULADOS_LINHA = ?,
+                 AULA_FECHADA_EM = COALESCE(AULA_FECHADA_EM, NOW()),
+                 AULA_FECHADA_POR_ID = COALESCE(AULA_FECHADA_POR_ID, ?),
+                 OBSERVACOES_DEVOLUCAO = ?
+             WHERE ID_REMESSA = ?`,
+            [cleanTiros, accumulatedShots, meafUser.id, mergedOrigObs.slice(0, 1000), id]
+          );
+        } else {
+          await connection.query(
+            `UPDATE GESTAO_CURSOS_REMESSAS
+             SET STATUS_REMESSA = 'DEVOLVIDA',
+                 RECIBO_PENDENTE = 0,
+                 DEVOLUCAO_ASSINADA_COFRE_EM = NOW(),
+                 RECEBIDO_DEVOLUCAO_USER_ID = ?,
+                 RECEBIDO_DEVOLUCAO_NOME = ?,
+                 OBSERVACOES_DEVOLUCAO = ?
+             WHERE ID_REMESSA = ?`,
+            [meafUser.id, meafUser.name, mergedOrigObs.slice(0, 1000), id]
+          );
+        }
+      }
+
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        `Ação Setor MEAF (${cleanAcao})`,
+        `Setor MEAF (${meafUser.name}) executou ${cleanAcao} na remessa ${rem.PROTOCOLO} (Turma ${rem.TURMA_CODIGO}, Aula ${rem.NUMERO_AULA}).`,
+        meafUser,
+        req.ip
+      );
+
+      return res.json({
+        success: true,
+        acao: cleanAcao,
+        newRemessaId,
+        provisorioVaultCode
+      });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/remessas/:id/acao-setor-meaf:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao executar ação direta do setor MEAF.' });
+    }
+  });
+
+  // =========================================================================
   // 12. REALOCAR MUNIÇÃO DO COFRE "PROVISÓRIO CFTP" PARA COFRE DEFINITIVO MEAF
   // =========================================================================
   apiRouter.post('/gestao-cursos/provisorio-cftp/realocar', async (req: Request, res: Response) => {
@@ -4744,6 +5965,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       aprovado: r.APROVADO !== null && r.APROVADO !== undefined ? Number(r.APROVADO) === 1 : null,
       tirosLancados: Array.isArray(parsedTiros) && parsedTiros.length > 0 ? parsedTiros : null,
       observacao: r.OBSERVACAO ? String(r.OBSERVACAO) : undefined,
+      versao: Math.max(1, Number(r.VERSAO || 1)),
+      presencaPorUserId: r.PRESENCA_POR_USER_ID ? String(r.PRESENCA_POR_USER_ID) : null,
+      presencaPorNome: r.PRESENCA_POR_NOME ? String(r.PRESENCA_POR_NOME) : null,
+      notaPorUserId: r.NOTA_POR_USER_ID ? String(r.NOTA_POR_USER_ID) : null,
+      notaPorNome: r.NOTA_POR_NOME ? String(r.NOTA_POR_NOME) : null,
       atualizadoPorUserId: r.ATUALIZADO_POR_USER_ID ? String(r.ATUALIZADO_POR_USER_ID) : undefined,
       atualizadoPorNome: r.ATUALIZADO_POR_NOME ? String(r.ATUALIZADO_POR_NOME) : undefined,
       atualizadoEm: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
@@ -5121,6 +6347,35 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         [cleanChave]
       );
 
+      // Bloqueio obrigatório: se houver armamento, material ou munição destinado a esta aula
+      // aguardando assinatura de recebimento pelo professor, a aula NÃO pode ser iniciada antes do recebimento!
+      if (!existingRows || existingRows.length === 0) {
+        const pendingParams: any[] = [cleanDataAula, cleanTurmaCodigo, cleanNumAula];
+        let pendingWhere = `STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
+        if (cleanCursoId) {
+          pendingWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
+          pendingParams.push(cleanCursoId);
+        }
+        if (cleanSigla) {
+          pendingWhere += ` AND (SIGLA_DISCIPLINA IS NULL OR SIGLA_DISCIPLINA = '' OR UPPER(SIGLA_DISCIPLINA) = UPPER(?))`;
+          pendingParams.push(cleanSigla);
+        }
+        const [pendingRemRows]: any = await connection.query(
+          `SELECT ID_REMESSA, PROTOCOLO FROM GESTAO_CURSOS_REMESSAS WHERE ${pendingWhere} FOR UPDATE`,
+          pendingParams
+        );
+        if (pendingRemRows && pendingRemRows.length > 0) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error:
+              'Esta aula possui armamentos, materiais ou munições destinados aguardando recebimento. O professor precisa assinar o recibo de recebimento antes de iniciar a aula.',
+            code: 'MATERIAL_PENDENTE_RECEBIMENTO',
+            pendingRemessaIds: pendingRemRows.map((r: any) => String(r.ID_REMESSA))
+          });
+        }
+      }
+
       let sessaoId: string;
       let createdNew = false;
 
@@ -5405,6 +6660,77 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const cleanAlunoId = String(item?.alunoId || '').trim();
         if (!cleanAlunoId) continue;
 
+        // Bloqueia o registro do aluno na transação para impedir lançamentos simultâneos/duplicados por usuários diferentes
+        const [alunoRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_AULA_ALUNOS WHERE SESSAO_ID = ? AND ALUNO_ID = ? FOR UPDATE',
+          [sessaoId, cleanAlunoId]
+        );
+        if (!alunoRows || alunoRows.length === 0) continue;
+        const existingRow = alunoRows[0];
+
+        const isEditingGrade = Array.isArray(item.tirosLancados) || item.notaProva !== undefined;
+        const isClearingGrade = !Array.isArray(item.tirosLancados) && item.notaProva !== undefined && (item.notaProva === null || item.notaProva === '');
+        const isEditingAttendance = typeof item.presente === 'boolean' || item.justificativaFalta !== undefined;
+
+        const currentVersao = Math.max(1, Number(existingRow.VERSAO || 1));
+        if (item.expectedVersao !== undefined && Number(item.expectedVersao) !== currentVersao) {
+          const freshSessao = await loadHydratedSessao(connection, sessaoId);
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `Os dados de ${existingRow.ALUNO_NOME || 'aluno'} foram atualizados por ${existingRow.ATUALIZADO_POR_NOME || 'outro professor'} em tempo real. A lista foi sincronizada automaticamente.`,
+            conflict: true,
+            sessao: freshSessao
+          });
+        }
+
+        if (
+          isEditingAttendance &&
+          existingRow.PRESENCA_POR_USER_ID &&
+          String(existingRow.PRESENCA_POR_USER_ID) !== String(actorUser.id)
+        ) {
+          const freshSessao = await loadHydratedSessao(connection, sessaoId);
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `A presença/falta de ${existingRow.ALUNO_NOME} já foi lançada por ${existingRow.PRESENCA_POR_NOME || 'outro professor'}. Não é permitido que dois usuários diferentes lancem ou alterem o mesmo registro.`,
+            conflict: true,
+            sessao: freshSessao
+          });
+        }
+
+        if (
+          isEditingGrade &&
+          existingRow.NOTA_POR_USER_ID &&
+          String(existingRow.NOTA_POR_USER_ID) !== String(actorUser.id)
+        ) {
+          const freshSessao = await loadHydratedSessao(connection, sessaoId);
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `A nota de ${existingRow.ALUNO_NOME} já foi lançada por ${existingRow.NOTA_POR_NOME || 'outro professor'}. Não é permitido que dois usuários diferentes lancem notas para o mesmo aluno.`,
+            conflict: true,
+            sessao: freshSessao
+          });
+        }
+
+        if (
+          isEditingGrade &&
+          !isClearingGrade &&
+          Number(existingRow.PRESENTE) === 0 &&
+          existingRow.PRESENCA_POR_USER_ID &&
+          String(existingRow.PRESENCA_POR_USER_ID) !== String(actorUser.id)
+        ) {
+          const freshSessao = await loadHydratedSessao(connection, sessaoId);
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `${existingRow.ALUNO_NOME} já foi marcado com FALTA por ${existingRow.PRESENCA_POR_NOME || 'outro professor'}. Não é permitido lançar nota sobre falta registrada por outro usuário.`,
+            conflict: true,
+            sessao: freshSessao
+          });
+        }
+
         const setClauses: string[] = [];
         const params: any[] = [];
         let forcePresentBecauseGraded = false;
@@ -5482,7 +6808,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
             const roundedShotNota = Math.round(parsedShotNota * 100) / 100;
             const tempoValido = rawTempoStatus === spec.tempoRegra;
-            // Se o tempo estiver fora do determinado, a pontuação não é computada!
             const pontuacaoComputada = tempoValido ? roundedShotNota : 0;
             totalComputado += pontuacaoComputada;
 
@@ -5496,8 +6821,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           }
 
           const finalScore = Math.round(totalComputado * 100) / 100;
-          setClauses.push('TIROS_LANCADOS_JSON = ?', 'NOTA_PROVA = ?');
-          params.push(JSON.stringify(evaluatedShots), finalScore);
+          setClauses.push('TIROS_LANCADOS_JSON = ?', 'NOTA_PROVA = ?', 'NOTA_POR_USER_ID = ?', 'NOTA_POR_NOME = ?');
+          params.push(JSON.stringify(evaluatedShots), finalScore, actorUser.id, actorUser.name);
 
           if (minNota !== null) {
             setClauses.push('APROVADO = ?');
@@ -5506,11 +6831,16 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             setClauses.push('APROVADO = NULL');
           }
 
-          // Ao lançar nota, a presença do aluno é confirmada automaticamente
           forcePresentBecauseGraded = true;
         } else if (item.notaProva !== undefined) {
           if (item.notaProva === null || item.notaProva === '') {
-            setClauses.push('NOTA_PROVA = NULL', 'APROVADO = NULL', 'TIROS_LANCADOS_JSON = NULL');
+            setClauses.push(
+              'NOTA_PROVA = NULL',
+              'APROVADO = NULL',
+              'TIROS_LANCADOS_JSON = NULL',
+              'NOTA_POR_USER_ID = NULL',
+              'NOTA_POR_NOME = NULL'
+            );
           } else {
             if (isRecoverySessao && recoveryApprovedIds && recoveryApprovedIds.has(cleanAlunoId)) {
               await connection.rollback();
@@ -5528,8 +6858,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               });
             }
             const rounded = Math.round(parsed * 100) / 100;
-            setClauses.push('NOTA_PROVA = ?');
-            params.push(rounded);
+            setClauses.push('NOTA_PROVA = ?', 'NOTA_POR_USER_ID = ?', 'NOTA_POR_NOME = ?');
+            params.push(rounded, actorUser.id, actorUser.name);
             if (minNota !== null) {
               setClauses.push('APROVADO = ?');
               params.push(rounded >= minNota ? 1 : 0);
@@ -5542,9 +6872,13 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         if (forcePresentBecauseGraded) {
           setClauses.push('PRESENTE = 1', 'JUSTIFICATIVA_FALTA = NULL');
+          if (!existingRow.PRESENCA_POR_USER_ID) {
+            setClauses.push('PRESENCA_POR_USER_ID = ?', 'PRESENCA_POR_NOME = ?');
+            params.push(actorUser.id, actorUser.name);
+          }
         } else if (typeof item.presente === 'boolean') {
-          setClauses.push('PRESENTE = ?');
-          params.push(item.presente ? 1 : 0);
+          setClauses.push('PRESENTE = ?', 'PRESENCA_POR_USER_ID = ?', 'PRESENCA_POR_NOME = ?');
+          params.push(item.presente ? 1 : 0, actorUser.id, actorUser.name);
           if (item.presente && item.justificativaFalta === undefined) {
             setClauses.push('JUSTIFICATIVA_FALTA = NULL');
           }
@@ -5554,6 +6888,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           const cleanJust = String(item.justificativaFalta || '').trim().slice(0, 300);
           setClauses.push('JUSTIFICATIVA_FALTA = ?');
           params.push(cleanJust || null);
+          if (!existingRow.PRESENCA_POR_USER_ID && typeof item.presente !== 'boolean') {
+            setClauses.push('PRESENCA_POR_USER_ID = ?', 'PRESENCA_POR_NOME = ?');
+            params.push(actorUser.id, actorUser.name);
+          }
         }
 
         if (item.observacao !== undefined) {
@@ -5564,7 +6902,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
         if (setClauses.length === 0) continue;
 
-        setClauses.push('ATUALIZADO_POR_USER_ID = ?', 'ATUALIZADO_POR_NOME = ?');
+        setClauses.push('VERSAO = COALESCE(VERSAO, 1) + 1', 'ATUALIZADO_POR_USER_ID = ?', 'ATUALIZADO_POR_NOME = ?');
         params.push(actorUser.id, actorUser.name, sessaoId, cleanAlunoId);
 
         await connection.query(
@@ -5705,6 +7043,28 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           [actorUser.id, actorUser.name, sessaoId]
         );
       }
+
+      // Ao encerrar a aula, libera armas/materiais ainda vinculados para recebimento pelo próximo professor
+      // (marcando a remessa desta aula como AULA_ENCERRADA com RECIBO_PENDENTE = 1 caso o recibo não tenha sido emitido)
+      const sessaoDataIso = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
+      if (sessaoDataIso && sessaoRow.TURMA_CODIGO) {
+        const releaseParams: any[] = [actorUser.id, sessaoDataIso, String(sessaoRow.TURMA_CODIGO), Number(sessaoRow.NUMERO_AULA || 1)];
+        let releaseWhere = `STATUS_REMESSA IN ('EM_AULA', 'AULA_INICIADA') AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
+        if (sessaoRow.CURSO_ID) {
+          releaseWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
+          releaseParams.push(String(sessaoRow.CURSO_ID));
+        }
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS
+           SET STATUS_REMESSA = 'AULA_ENCERRADA',
+               RECIBO_PENDENTE = 1,
+               AULA_FECHADA_EM = COALESCE(AULA_FECHADA_EM, NOW()),
+               AULA_FECHADA_POR_ID = COALESCE(AULA_FECHADA_POR_ID, ?)
+           WHERE ${releaseWhere}`,
+          releaseParams
+        );
+      }
+
       const sessao = await loadHydratedSessao(connection, sessaoId);
       await connection.commit();
       connection.release();

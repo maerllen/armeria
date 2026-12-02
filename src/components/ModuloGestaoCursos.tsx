@@ -23,7 +23,8 @@ import {
   CFTP_SLOT_DEFINITIONS,
   lookupCourseLessonSchedule,
   getLocalTodayIso,
-  formatIsoToBrDate
+  formatIsoToBrDate,
+  roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
   PrevisaoGastosCursoPanel,
@@ -56,7 +57,10 @@ import {
   Clock,
   Send,
   Ban,
-  Info
+  Info,
+  Calendar,
+  Undo2,
+  Repeat
 } from 'lucide-react';
 
 interface ModuloGestaoCursosProps {
@@ -513,6 +517,22 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const [deleteConfirmRemessa, setDeleteConfirmRemessa] = useState<GestaoCursosRemessa | null>(null);
   const [deletingRemessa, setDeletingRemessa] = useState(false);
 
+  // Modal de Ação Direta do Setor MEAF (Receber, Devolver ou Transferir sem depender da emissão do professor)
+  const [meafDirectRemessa, setMeafDirectRemessa] = useState<GestaoCursosRemessa | null>(null);
+  const [meafDirectAction, setMeafDirectAction] = useState<'RECEBER' | 'DEVOLVER' | 'TRANSFERIR'>('RECEBER');
+  const [meafDirectPassword, setMeafDirectPassword] = useState('');
+  const [meafDirectTiros, setMeafDirectTiros] = useState<number>(0);
+  const [meafDirectObs, setMeafDirectObs] = useState('');
+  const [meafDirectSobras, setMeafDirectSobras] = useState<Record<string, number>>({});
+  const [meafDirectTargetProfId, setMeafDirectTargetProfId] = useState('');
+  const [meafDirectTargetTurma, setMeafDirectTargetTurma] = useState('');
+  const [meafDirectTargetAula, setMeafDirectTargetAula] = useState<number>(1);
+  const [meafDirectTargetData, setMeafDirectTargetData] = useState('');
+  const [meafDirectTargetSlotId, setMeafDirectTargetSlotId] = useState<'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5'>('slot1');
+  const [meafDirectTargetSala, setMeafDirectTargetSala] = useState('');
+  const [meafDirectTargetLocal, setMeafDirectTargetLocal] = useState<'SETOR_MEAF' | 'COFRE_ESTANDE' | 'EM_MAOS'>('SETOR_MEAF');
+  const [meafDirectSubmitting, setMeafDirectSubmitting] = useState(false);
+
   const openPrepareRemessaFromLesson = (
     course: AcademyCourse,
     turmaCodigo: string,
@@ -793,11 +813,24 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
         caixaIds: remSelectedCaixaIds,
         municoes: remAmmoSelections
           .filter((m) => m.estoqueMunicaoId && Number(m.quantidadeEnviada) > 0)
-          .map((m) => ({
-            estoqueMunicaoId: m.estoqueMunicaoId,
-            quantidadeEnviada: Math.trunc(Number(m.quantidadeEnviada)),
-            quantidadePrevista: remExpectedShots > 0 ? remExpectedShots : Math.trunc(Number(m.quantidadeEnviada))
-          })),
+          .map((m) => {
+            const enviada = Math.trunc(Number(m.quantidadeEnviada));
+            const prevista = remExpectedShots > 0 ? remExpectedShots : enviada;
+            const stItem = ammoStocks.find((s) => s.id === m.estoqueMunicaoId);
+            const calName = calibers.find((c) => c.id === stItem?.caliberId)?.name || '';
+            const calc = roundSuggestedCourseAmmo(prevista, calName ? [calName] : []);
+            const margem10Pct = Math.max(0, calc.rawWith10Pct - prevista);
+            const qtdArredondada = Math.max(0, calc.suggestedQty - calc.rawWith10Pct);
+            const margemExtraMeaf = Math.max(0, enviada - calc.suggestedQty);
+            return {
+              estoqueMunicaoId: m.estoqueMunicaoId,
+              quantidadeEnviada: enviada,
+              quantidadePrevista: prevista,
+              margem10Pct,
+              qtdArredondada,
+              margemExtraMeaf
+            };
+          }),
         observacoes: remObservacoes.trim() || undefined,
         remetentePassword: remSenderPassword
       });
@@ -914,6 +947,108 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     }
   };
 
+  const openMeafDirectAction = (
+    rem: GestaoCursosRemessa,
+    acao: 'RECEBER' | 'DEVOLVER' | 'TRANSFERIR'
+  ) => {
+    setMeafDirectRemessa(rem);
+    setMeafDirectAction(acao);
+    setMeafDirectPassword('');
+    setMeafDirectTiros(0);
+    setMeafDirectObs('');
+    const initSobras: Record<string, number> = {};
+    for (const m of rem.municoes || []) {
+      if (acao === 'TRANSFERIR') {
+        initSobras[m.id] =
+          Number(m.quantidadeSobraDevolvida || 0) > 0
+            ? Number(m.quantidadeSobraDevolvida)
+            : Number(m.quantidadeEnviada || 0);
+      } else {
+        initSobras[m.id] = Number(m.quantidadeSobraDevolvida || 0);
+      }
+    }
+    setMeafDirectSobras(initSobras);
+    setMeafDirectTargetProfId(rem.professorUserId || '');
+    setMeafDirectTargetTurma(rem.turmaCodigo || '');
+    setMeafDirectTargetAula(Math.max(1, Number(rem.numeroAula || 1)));
+    setMeafDirectTargetData(
+      rem.dataAula ? String(rem.dataAula).slice(0, 10) : getLocalTodayIso()
+    );
+    const matchedSlot = CFTP_SLOT_DEFINITIONS.find(
+      (s) => rem.horarioInicio && s.start.slice(0, 5) === String(rem.horarioInicio).slice(0, 5)
+    );
+    setMeafDirectTargetSlotId(matchedSlot?.id || 'slot1');
+    setMeafDirectTargetSala(rem.salaAula || '');
+    setMeafDirectTargetLocal(
+      rem.localEntrega === 'COFRE_ESTANDE' || rem.localEntrega === 'EM_MAOS'
+        ? rem.localEntrega
+        : 'SETOR_MEAF'
+    );
+  };
+
+  const handleSubmitMeafDirectAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meafDirectRemessa || meafDirectSubmitting) return;
+    if (!meafDirectPassword.trim()) {
+      showTopAlert('Informe sua senha de usuário MEAF para confirmar a ação do setor.', 'warning');
+      return;
+    }
+    if (meafDirectAction === 'TRANSFERIR' && !meafDirectTargetProfId) {
+      showTopAlert('Selecione o professor destinatário para transferir os materiais.', 'warning');
+      return;
+    }
+
+    const chosenSlot =
+      CFTP_SLOT_DEFINITIONS.find((s) => s.id === meafDirectTargetSlotId) || CFTP_SLOT_DEFINITIONS[0];
+
+    const sobrasPayload = (meafDirectRemessa.municoes || []).map((m) => ({
+      remessaMunicaoId: m.id,
+      quantidadeSobra: Math.min(
+        Number(m.quantidadeEnviada || 0),
+        Math.max(0, Math.trunc(Number(meafDirectSobras[m.id] || 0)))
+      )
+    }));
+
+    setMeafDirectSubmitting(true);
+    try {
+      const res = await storage.acaoSetorMeafRemessa(meafDirectRemessa.id, {
+        meafPassword: meafDirectPassword,
+        acao: meafDirectAction,
+        tirosAulaAtual: Math.max(0, Math.trunc(Number(meafDirectTiros || 0))),
+        sobrasMunicoes: sobrasPayload,
+        observacoes: meafDirectObs.trim() || undefined,
+        ...(meafDirectAction === 'TRANSFERIR'
+          ? {
+              destinoProfessorUserId: meafDirectTargetProfId,
+              destinoTurmaCodigo: meafDirectTargetTurma.trim() || meafDirectRemessa.turmaCodigo,
+              destinoNumeroAula: Math.max(1, Math.trunc(Number(meafDirectTargetAula || 1))),
+              destinoDataAula: meafDirectTargetData || undefined,
+              destinoHorarioInicio: chosenSlot.start,
+              destinoHorarioFim: chosenSlot.end,
+              destinoSalaAula: meafDirectTargetSala.trim() || undefined,
+              destinoLocalEntrega: meafDirectTargetLocal
+            }
+          : {})
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao executar ação direta do setor MEAF.', 'error');
+        return;
+      }
+      const msg =
+        meafDirectAction === 'TRANSFERIR'
+          ? `Transferência executada pelo setor MEAF! Nova remessa gerada aguardando assinatura do professor destinatário.`
+          : `${meafDirectAction === 'RECEBER' ? 'Recebimento' : 'Devolução'} concluído(a) diretamente pelo setor MEAF!${
+              res.provisorioVaultCode ? ` Sobra alocada em ${res.provisorioVaultCode}.` : ''
+            }`;
+      showTopAlert(msg, 'success');
+      setMeafDirectRemessa(null);
+      setMeafDirectPassword('');
+      await onRefresh();
+    } finally {
+      setMeafDirectSubmitting(false);
+    }
+  };
+
   // Filtrar caixas e remessas pela aba atual (Formação / Continuado)
   const currentCourseType: 'Formação' | 'Ensino Continuado' =
     topTab === 'FORMACAO' ? 'Formação' : 'Ensino Continuado';
@@ -921,7 +1056,12 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const visibleRemessas = useMemo(() => {
     return remessas.filter((r) => {
       if (r.tipoCurso !== currentCourseType) return false;
-      if (remessaStatusFilter !== 'ALL' && r.status !== remessaStatusFilter) return false;
+      if (remessaStatusFilter === 'ALL') return true;
+      if (remessaStatusFilter === 'RECIBO_PENDENTE') return Boolean(r.reciboPendente);
+      if (remessaStatusFilter === 'EM_AULA') {
+        return r.status === 'EM_AULA' || r.status === 'AULA_INICIADA';
+      }
+      if (r.status !== remessaStatusFilter) return false;
       return true;
     });
   }, [remessas, currentCourseType, remessaStatusFilter]);
@@ -1154,8 +1294,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:border-amber-500 outline-none"
             >
               <option value="ALL">Todos os Status</option>
+              <option value="RECIBO_PENDENTE">Recibo Pendente</option>
               <option value="AGUARDANDO_ASSINATURA_PROFESSOR">Aguardando Assinatura</option>
               <option value="EM_AULA">Em Aula</option>
+              <option value="AULA_ENCERRADA">Aula Encerrada</option>
               <option value="AGUARDANDO_RECEBIMENTO_MEAF">Aguardando Recebimento MEAF</option>
               <option value="DEVOLVIDA">Devolvidas</option>
               <option value="CANCELADA">Canceladas</option>
@@ -1640,25 +1782,55 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                 0
               );
 
+              const fallbackSched =
+                !rem.dataAula || !rem.horarioInicio
+                  ? lookupCourseLessonSchedule(
+                      academyCourses,
+                      rem.cursoId,
+                      rem.turmaCodigo,
+                      rem.numeroAula,
+                      rem.siglaDisciplina || undefined
+                    )
+                  : null;
+              const resolvedDataIso = rem.dataAula
+                ? String(rem.dataAula).slice(0, 10)
+                : fallbackSched?.dataAula || '';
+              const resolvedHoraIni =
+                rem.horarioInicio || fallbackSched?.horarioInicio || '';
+              const resolvedHoraFim =
+                rem.horarioFim || fallbackSched?.horarioFim || '';
+              const resolvedHorarioLabel = resolvedHoraIni
+                ? `${String(resolvedHoraIni).slice(0, 5)}${resolvedHoraFim ? ` às ${String(resolvedHoraFim).slice(0, 5)}` : ''}`
+                : 'Não informado';
+              const canSectorAct =
+                rem.status !== 'DEVOLVIDA' && rem.status !== 'CANCELADA';
+
               return (
                 <div
                   key={rem.id}
                   className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
-                    isPending
-                      ? 'border-amber-500/45'
-                      : isPendingMeaf
-                        ? 'border-emerald-500/50'
-                        : isEmAula
-                          ? 'border-sky-500/45'
-                          : 'border-slate-800'
+                    rem.reciboPendente
+                      ? 'border-red-500/55'
+                      : isPending
+                        ? 'border-amber-500/45'
+                        : isPendingMeaf
+                          ? 'border-emerald-500/50'
+                          : isEmAula
+                            ? 'border-sky-500/45'
+                            : 'border-slate-800'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
+                    <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs font-black text-amber-400">
                           {rem.protocolo}
                         </span>
+                        {rem.reciboPendente && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/55 text-red-200 text-[10px] font-extrabold uppercase">
+                            <AlertTriangle className="w-3 h-3" /> Recibo Pendente
+                          </span>
+                        )}
                         {isPending && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
                             <Clock className="w-3 h-3" /> Aguardando Assinatura do Professor
@@ -1690,9 +1862,36 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {/* Faixa de identificação explícita: DATA, HORÁRIO, AULA e TURMA */}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                          <Calendar className="w-3 h-3 text-amber-400" />
+                          <span className="text-slate-400">DATA:</span>
+                          <strong className="text-slate-100">
+                            {resolvedDataIso ? formatIsoToBrDate(resolvedDataIso) : 'Não informada'}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                          <Clock className="w-3 h-3 text-cyan-400" />
+                          <span className="text-slate-400">HORÁRIO:</span>
+                          <strong className="text-cyan-300">{resolvedHorarioLabel}</strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                          <span className="text-slate-400">AULA:</span>
+                          <strong className="text-amber-300">
+                            Aula {rem.numeroAula}
+                            {rem.siglaDisciplina ? ` (${rem.siglaDisciplina})` : ''}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                          <span className="text-slate-400">TURMA:</span>
+                          <strong className="text-emerald-300">{rem.turmaCodigo}</strong>
+                        </span>
+                      </div>
+
                       <p className="text-sm font-bold text-slate-100">
-                        {rem.cursoNome || rem.tipoCurso} • Turma {rem.turmaCodigo} ({rem.quantidadeAlunos} alunos) • Aula{' '}
-                        {rem.numeroAula}
+                        {rem.cursoNome || rem.tipoCurso} ({rem.quantidadeAlunos} alunos)
                         {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
                       </p>
                       <p className="text-xs text-slate-400">
@@ -1744,6 +1943,37 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                           <KeyRound className="w-3.5 h-3.5" />
                           <span>Confirmar Recebimento (MEAF)</span>
                         </button>
+                      )}
+                      {canSectorAct && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openMeafDirectAction(rem, 'RECEBER')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/45 text-emerald-200 font-bold text-xs whitespace-nowrap transition"
+                            title="Receber materiais/armas/munições diretamente no setor MEAF sem depender da emissão do professor"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Receber</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMeafDirectAction(rem, 'DEVOLVER')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/45 text-cyan-200 font-bold text-xs whitespace-nowrap transition"
+                            title="Devolver materiais/armas/munições ao cofre MEAF diretamente pelo setor"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" />
+                            <span>Devolver</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMeafDirectAction(rem, 'TRANSFERIR')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/45 text-indigo-200 font-bold text-xs whitespace-nowrap transition"
+                            title="Transferir materiais/armas/munições diretamente para outro professor/aula"
+                          >
+                            <Repeat className="w-3.5 h-3.5" />
+                            <span>Transferir</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -2738,6 +2968,287 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               >
                 <KeyRound className="w-4 h-4" />
                 <span>{confirmMeafReturnSubmitting ? 'Confirmando...' : 'Assinar e Confirmar Recebimento'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL: AÇÃO DIRETA DO SETOR MEAF (RECEBER / DEVOLVER / TRANSFERIR) */}
+      {/* ================================================================= */}
+      {meafDirectRemessa && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitMeafDirectAction}
+            className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">
+                  Ação Direta do Setor MEAF (Sem Necessidade de Emissão pelo Professor)
+                </span>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  {meafDirectAction === 'RECEBER'
+                    ? 'Receber Materiais / Armas / Munições'
+                    : meafDirectAction === 'DEVOLVER'
+                      ? 'Devolver ao Cofre MEAF'
+                      : 'Transferir para Outro Professor / Aula'}{' '}
+                  — {meafDirectRemessa.protocolo}
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Turma {meafDirectRemessa.turmaCodigo} • Aula {meafDirectRemessa.numeroAula} • Prof. atual:{' '}
+                  <strong className="text-slate-200">{meafDirectRemessa.professorNome}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={meafDirectSubmitting}
+                onClick={() => setMeafDirectRemessa(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Alternar tipo de ação */}
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              {(
+                [
+                  ['RECEBER', 'Receber', 'bg-emerald-600/20 border-emerald-500 text-emerald-200'],
+                  ['DEVOLVER', 'Devolver', 'bg-cyan-600/20 border-cyan-500 text-cyan-200'],
+                  ['TRANSFERIR', 'Transferir', 'bg-indigo-600/20 border-indigo-500 text-indigo-200']
+                ] as const
+              ).map(([val, label, activeCls]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => openMeafDirectAction(meafDirectRemessa, val)}
+                  className={`py-2 px-3 rounded-xl border font-bold transition ${
+                    meafDirectAction === val
+                      ? activeCls
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Campos de destino para TRANSFERIR */}
+            {meafDirectAction === 'TRANSFERIR' && (
+              <div className="bg-slate-950/80 border border-indigo-500/35 rounded-xl p-3.5 space-y-3 text-xs">
+                <p className="text-[11px] font-bold text-indigo-300 uppercase">
+                  Destino da Transferência
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Professor Destinatário *
+                    </label>
+                    <select
+                      required
+                      value={meafDirectTargetProfId}
+                      onChange={(e) => setMeafDirectTargetProfId(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Selecione o professor...</option>
+                      {sortedUsersForProfessor.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} {u.masp ? `(MASP ${formatMasp(u.masp)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Data da Aula
+                    </label>
+                    <input
+                      type="date"
+                      value={meafDirectTargetData}
+                      onChange={(e) => setMeafDirectTargetData(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Horário
+                    </label>
+                    <select
+                      value={meafDirectTargetSlotId}
+                      onChange={(e) => setMeafDirectTargetSlotId(e.target.value as any)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    >
+                      {CFTP_SLOT_DEFINITIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title} ({s.start}–{s.end})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Turma
+                    </label>
+                    <input
+                      type="text"
+                      value={meafDirectTargetTurma}
+                      onChange={(e) => setMeafDirectTargetTurma(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Número da Aula
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={meafDirectTargetAula}
+                      onChange={(e) => setMeafDirectTargetAula(Math.max(1, Math.trunc(Number(e.target.value || 1))))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Sala / Local
+                    </label>
+                    <input
+                      type="text"
+                      value={meafDirectTargetSala}
+                      onChange={(e) => setMeafDirectTargetSala(e.target.value)}
+                      placeholder="Ex.: Estande 1 / Sala 04"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                      Local de Entrega
+                    </label>
+                    <select
+                      value={meafDirectTargetLocal}
+                      onChange={(e) => setMeafDirectTargetLocal(e.target.value as any)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                    >
+                      <option value="SETOR_MEAF">Setor MEAF</option>
+                      <option value="COFRE_ESTANDE">Cofre do Estande</option>
+                      <option value="EM_MAOS">Em Mãos</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Tiros acumulados nas armas (opcional) */}
+            {(meafDirectRemessa.caixas || []).some((c) => !c.devolvida) && (
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-300 font-semibold">
+                    Tiros realizados por arma nesta aula (opcional):
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={meafDirectTiros}
+                    onChange={(e) => setMeafDirectTiros(Math.max(0, Math.trunc(Number(e.target.value || 0))))}
+                    className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-right font-mono font-bold text-amber-300"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Sobras / Quantidades de munições */}
+            {(meafDirectRemessa.municoes || []).length > 0 && (
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-xs space-y-2">
+                <p className="font-bold text-emerald-400">
+                  {meafDirectAction === 'TRANSFERIR'
+                    ? 'Munições a Transferir'
+                    : 'Sobra de Munições a Receber (entra em Provisório CFTP)'}
+                </p>
+                {(meafDirectRemessa.municoes || []).map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-100">{m.calibreNome}</span>
+                      <span className="text-slate-400 ml-2 font-mono">
+                        Enviada: {m.quantidadeEnviada} un.
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={m.quantidadeEnviada}
+                      value={meafDirectSobras[m.id] ?? 0}
+                      onChange={(e) =>
+                        setMeafDirectSobras((prev) => ({
+                          ...prev,
+                          [m.id]: Math.max(
+                            0,
+                            Math.min(m.quantidadeEnviada, Math.trunc(Number(e.target.value || 0)))
+                          )
+                        }))
+                      }
+                      className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-right font-mono font-bold text-emerald-300"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                Observação (opcional)
+              </label>
+              <input
+                type="text"
+                value={meafDirectObs}
+                onChange={(e) => setMeafDirectObs(e.target.value.slice(0, 400))}
+                placeholder="Motivo ou observação da ação direta do setor MEAF..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase text-amber-400 font-bold mb-1">
+                Sua Senha ({currentUser.name} — MEAF) *
+              </label>
+              <input
+                type="password"
+                required
+                value={meafDirectPassword}
+                onChange={(e) => setMeafDirectPassword(e.target.value)}
+                placeholder="Digite sua senha MEAF para assinar a movimentação"
+                className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={meafDirectSubmitting}
+                onClick={() => setMeafDirectRemessa(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={meafDirectSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>
+                  {meafDirectSubmitting
+                    ? 'Processando...'
+                    : meafDirectAction === 'RECEBER'
+                      ? 'Confirmar Recebimento (MEAF)'
+                      : meafDirectAction === 'DEVOLVER'
+                        ? 'Confirmar Devolução ao Cofre'
+                        : 'Confirmar Transferência'}
+                </span>
               </button>
             </div>
           </form>

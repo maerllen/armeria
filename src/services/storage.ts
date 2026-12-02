@@ -378,7 +378,7 @@ class StorageService {
     this.realtimeFlushTimer = setTimeout(() => {
       this.realtimeFlushTimer = null;
       void this.flushRealtimeQueue();
-    }, 350);
+    }, 150);
   }
 
   private async flushRealtimeQueue() {
@@ -6522,6 +6522,9 @@ class StorageService {
       estoqueMunicaoId: string;
       quantidadeEnviada: number;
       quantidadePrevista?: number;
+      margem10Pct?: number;
+      qtdArredondada?: number;
+      margemExtraMeaf?: number;
     }>;
     observacoes?: string;
     remetentePassword: string;
@@ -6637,6 +6640,9 @@ class StorageService {
         estoqueMunicaoId: string;
         quantidadeEnviada: number;
         quantidadePrevista?: number;
+        margem10Pct?: number;
+        qtdArredondada?: number;
+        margemExtraMeaf?: number;
       }>;
       observacoes?: string;
     }>;
@@ -6813,6 +6819,134 @@ class StorageService {
     }
   }
 
+  public async assumirMaterialEIniciarAula(payload: {
+    password: string;
+    pendingRemessaIds?: string[];
+    claimFromRemessaIds?: string[];
+    aulaInfo?: {
+      tipoCurso?: string;
+      cursoId?: string;
+      cursoNome?: string;
+      turmaId?: string;
+      turmaCodigo: string;
+      siglaDisciplina?: string;
+      numeroAula: number;
+      tituloAula?: string;
+      classificacaoAula?: string;
+      dataAula: string;
+      horarioInicio?: string;
+      horarioFim?: string;
+      salaAula?: string;
+      professoresEquipeNomes?: string;
+      localEntrega?: 'SETOR_MEAF' | 'COFRE_ESTANDE' | 'EM_MAOS';
+      quantidadeAlunos?: number;
+      planoAulaId?: string;
+      planoAulaNome?: string;
+    };
+  }): Promise<{
+    success: boolean;
+    signedRemessaIds?: string[];
+    createdClaimRemessaIds?: string[];
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/remessas/assumir-aula-anterior', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao assinar recebimento dos materiais.' };
+      await this.refreshDomains(['gestao-cursos', 'weapons', 'materials', 'ammo']);
+      return {
+        success: true,
+        signedRemessaIds: data.signedRemessaIds || [],
+        createdClaimRemessaIds: data.createdClaimRemessaIds || []
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao assinar recebimento dos materiais.' };
+    }
+  }
+
+  public async regularizarReciboPendenteRemessa(
+    remessaId: string,
+    payload: { password: string; observacoes?: string }
+  ): Promise<{ success: boolean; status?: string; error?: string }> {
+    try {
+      const res = await fetch(
+        `/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/regularizar-recibo-pendente`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            actor: this.state.currentUser
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao regularizar recibo pendente.' };
+      await this.refreshDomains(['gestao-cursos']);
+      return { success: true, status: data.status };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao regularizar recibo pendente.' };
+    }
+  }
+
+  public async acaoSetorMeafRemessa(
+    remessaId: string,
+    payload: {
+      meafPassword: string;
+      acao: 'RECEBER' | 'DEVOLVER' | 'TRANSFERIR';
+      tirosAulaAtual?: number;
+      sobrasMunicoes?: Array<{ remessaMunicaoId: string; quantidadeSobra: number }>;
+      observacoes?: string;
+      destinoProfessorUserId?: string;
+      destinoTurmaCodigo?: string;
+      destinoNumeroAula?: number;
+      destinoDataAula?: string;
+      destinoHorarioInicio?: string;
+      destinoHorarioFim?: string;
+      destinoSalaAula?: string;
+      destinoLocalEntrega?: 'SETOR_MEAF' | 'COFRE_ESTANDE' | 'EM_MAOS';
+      destinoProfessoresEquipeNomes?: string;
+    }
+  ): Promise<{
+    success: boolean;
+    acao?: string;
+    newRemessaId?: string;
+    provisorioVaultCode?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(
+        `/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/acao-setor-meaf`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            actor: this.state.currentUser
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao executar ação direta do setor MEAF.' };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        acao: data.acao,
+        newRemessaId: data.newRemessaId,
+        provisorioVaultCode: data.provisorioVaultCode
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao executar ação direta do setor MEAF.' };
+    }
+  }
+
   public async realocarMunicaoProvisorioCftp(payload: {
     estoqueOrigemId: string;
     cofreDestinoId: string;
@@ -6943,7 +7077,14 @@ class StorageService {
     descricaoMapa?: string;
     tituloMapa?: string;
     professoresConfirmados?: string;
-  }): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; createdNew?: boolean; error?: string }> {
+  }): Promise<{
+    success: boolean;
+    sessao?: GestaoCursosAulaSessao;
+    createdNew?: boolean;
+    code?: string;
+    pendingRemessaIds?: string[];
+    error?: string;
+  }> {
     try {
       const res = await fetch('/api/gestao-cursos/aulas-sessoes/abrir', {
         method: 'POST',
@@ -6954,7 +7095,14 @@ class StorageService {
         })
       });
       const data = await res.json();
-      if (!res.ok) return { success: false, error: data.error || 'Erro ao abrir aula.' };
+      if (!res.ok) {
+        return {
+          success: false,
+          code: data.code,
+          pendingRemessaIds: data.pendingRemessaIds,
+          error: data.error || 'Erro ao abrir aula.'
+        };
+      }
       if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
       return { success: true, sessao: data.sessao, createdNew: Boolean(data.createdNew) };
     } catch (err: any) {
@@ -6966,6 +7114,7 @@ class StorageService {
     sessaoId: string,
     updates: Array<{
       alunoId: string;
+      expectedVersao?: number;
       presente?: boolean;
       justificativaFalta?: string | null;
       notaProva?: number | null;
@@ -6976,7 +7125,7 @@ class StorageService {
       }>;
       observacao?: string | null;
     }>
-  ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
+  ): Promise<{ success: boolean; conflict?: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
     try {
       const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/alunos`, {
         method: 'PATCH',
@@ -6990,7 +7139,15 @@ class StorageService {
         })
       });
       const data = await res.json();
-      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar alunos da aula.' };
+      if (!res.ok) {
+        if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+        return {
+          success: false,
+          conflict: Boolean(data.conflict),
+          sessao: data.sessao,
+          error: data.error || 'Erro ao atualizar alunos da aula.'
+        };
+      }
       if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
       return { success: true, sessao: data.sessao };
     } catch (err: any) {

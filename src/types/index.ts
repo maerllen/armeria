@@ -2778,6 +2778,9 @@ export interface GestaoCursosRemessaMunicao {
   tipoMunicao?: string | null;
   quantidadePrevista: number;
   quantidadeEnviada: number;
+  margem10Pct?: number;
+  qtdArredondada?: number;
+  margemExtraMeaf?: number;
   quantidadeUtilizada: number;
   quantidadeSobraDevolvida: number;
   debitadaCofre: boolean;
@@ -2862,6 +2865,7 @@ export interface GestaoCursosRemessa {
   professorAnteriorMasp?: string | null;
   tirosAcumuladosLinha?: number;
   tirosAulaAtual?: number;
+  reciboPendente?: boolean;
   unitId: string;
   departmentId?: string | null;
   status: GestaoCursosStatusRemessa;
@@ -2915,6 +2919,11 @@ export interface GestaoCursosAulaAlunoRegistro {
   aprovado?: boolean | null;
   tirosLancados?: GestaoCursosAlunoTiroResultado[] | null;
   observacao?: string | null;
+  versao?: number;
+  presencaPorUserId?: string | null;
+  presencaPorNome?: string | null;
+  notaPorUserId?: string | null;
+  notaPorNome?: string | null;
   atualizadoPorUserId?: string | null;
   atualizadoPorNome?: string | null;
   atualizadoEm?: string | null;
