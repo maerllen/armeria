@@ -1619,6 +1619,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     setPrintMonthChoice(selectedMonth);
     setPrintYearChoice(selectedYear);
     setPrintOption('month');
+    if (calendarViewMode === 'cftp') {
+      setPrintOrientation('landscape');
+    }
     setShowPrintModal(true);
   };
 
@@ -2522,19 +2525,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           {((calendarViewMode === 'cftp' && selectedCftpCourseObj && cftpSelectedSubject) ||
             (calendarViewMode === 'legacy' && selectedDiscipline)) && (
             <button
-              onClick={() => {
-                if (calendarViewMode === 'cftp') {
-                  printWithWindowTitle(
-                    buildStandardDocumentTitle(
-                      'Calendário Curso de Formação',
-                      `${selectedCftpCourseObj?.module || selectedCftpCourseObj?.name || 'CFTP'} - ${cftpSelectedSubject}`,
-                      currentUser?.name || 'ACADEPOL'
-                    )
-                  );
-                } else {
-                  handlePrintPDF();
-                }
-              }}
+              onClick={handlePrintPDF}
               className="px-4 py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition"
             >
               <Printer className="w-4 h-4" />
