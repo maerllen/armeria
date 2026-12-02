@@ -7,6 +7,8 @@ import {
   Department,
   LessonEnvironment,
   LessonExamType,
+  LessonExamShotSpec,
+  LessonExamTimeRule,
   LessonPlan,
   LessonPlanItem,
   LessonPlanWeaponSpec,
@@ -76,6 +78,13 @@ interface SelectableWeaponOption {
   source: 'MEAF' | 'CATALOGO';
 }
 
+interface DraftExamShotSpec {
+  notaMinima: string;
+  notaMaxima: string;
+  tempoSegundos: string;
+  tempoRegra: LessonExamTimeRule;
+}
+
 interface DraftCftpLesson {
   lessonNumber: number;
   name: string;
@@ -88,7 +97,18 @@ interface DraftCftpLesson {
   avaliacaoTipo: LessonExamType;
   notaMaximaProva: string;
   notaMinimaAprovacao: string;
+  provaQtdTiros: string;
+  provaTirosConfig: DraftExamShotSpec[];
   description: string;
+}
+
+function createEmptyExamShot(): DraftExamShotSpec {
+  return {
+    notaMinima: '0',
+    notaMaxima: '',
+    tempoSegundos: '',
+    tempoRegra: 'ABAIXO'
+  };
 }
 
 function getCurrentYearStr(): string {
@@ -169,6 +189,8 @@ function createEmptyLesson(lessonNumber: number): DraftCftpLesson {
     avaliacaoTipo: 'NENHUMA',
     notaMaximaProva: '',
     notaMinimaAprovacao: '',
+    provaQtdTiros: '',
+    provaTirosConfig: [],
     description: ''
   };
 }
@@ -417,6 +439,67 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
     );
   };
 
+  const handleExamShotCountChange = (lessonIdx: number, rawVal: string) => {
+    const clean = rawVal.replace(/\D/g, '').slice(0, 3);
+    const parsed = clean ? Math.min(100, Math.max(0, Math.trunc(Number(clean)))) : 0;
+    setLessons(prev =>
+      prev.map((item, idx) => {
+        if (idx !== lessonIdx) return item;
+        const current = item.provaTirosConfig || [];
+        let nextList: DraftExamShotSpec[] = current;
+        if (parsed === 0) {
+          nextList = [];
+        } else if (parsed > current.length) {
+          const template = current[current.length - 1] || createEmptyExamShot();
+          const additions: DraftExamShotSpec[] = [];
+          for (let i = current.length; i < parsed; i++) {
+            additions.push({ ...template });
+          }
+          nextList = [...current, ...additions];
+        } else if (parsed < current.length) {
+          nextList = current.slice(0, parsed);
+        }
+        return {
+          ...item,
+          provaQtdTiros: clean ? String(parsed) : '',
+          provaTirosConfig: nextList
+        };
+      })
+    );
+  };
+
+  const updateExamShotField = <K extends keyof DraftExamShotSpec>(
+    lessonIdx: number,
+    shotIdx: number,
+    field: K,
+    value: DraftExamShotSpec[K]
+  ) => {
+    setLessons(prev =>
+      prev.map((item, idx) => {
+        if (idx !== lessonIdx) return item;
+        const nextShots = (item.provaTirosConfig || []).map((s, sIdx) =>
+          sIdx === shotIdx ? { ...s, [field]: value } : s
+        );
+        return { ...item, provaTirosConfig: nextShots };
+      })
+    );
+  };
+
+  const handleCopyFirstShotToAll = (lessonIdx: number) => {
+    setLessons(prev =>
+      prev.map((item, idx) => {
+        if (idx !== lessonIdx || !item.provaTirosConfig || item.provaTirosConfig.length < 2) {
+          return item;
+        }
+        const first = item.provaTirosConfig[0];
+        return {
+          ...item,
+          provaTirosConfig: item.provaTirosConfig.map(() => ({ ...first }))
+        };
+      })
+    );
+  };
+
   const toggleCareerSelection = (careerName: string) => {
     setSelectedCareers(prev =>
       prev.includes(careerName) ? prev.filter(c => c !== careerName) : [...prev, careerName]
@@ -583,8 +666,65 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
       };
       const evalTipo: LessonExamType =
         l.avaliacaoTipo === 'PROVA_TIRO' || l.avaliacaoTipo === 'RECUPERACAO' ? l.avaliacaoTipo : 'NENHUMA';
-      const notaMax = evalTipo !== 'NENHUMA' ? parseScoreInput(l.notaMaximaProva) : null;
+      let notaMax = evalTipo !== 'NENHUMA' ? parseScoreInput(l.notaMaximaProva) : null;
       const notaMin = evalTipo !== 'NENHUMA' ? parseScoreInput(l.notaMinimaAprovacao) : null;
+      let provaQtdTirosPayload: number | null = null;
+      let provaTirosConfigPayload: LessonExamShotSpec[] | null = null;
+
+      if (evalTipo !== 'NENHUMA') {
+        const qtdTiros = Math.trunc(Number(l.provaQtdTiros || 0));
+        if (!Number.isFinite(qtdTiros) || qtdTiros < 1 || qtdTiros > 100) {
+          onError(
+            `Na Aula ${num} (${evalTipo === 'RECUPERACAO' ? 'Recuperação' : 'Prova de Tiro'}), informe a quantidade de tiros da prova (mínimo 1).`
+          );
+          return;
+        }
+        if (!Array.isArray(l.provaTirosConfig) || l.provaTirosConfig.length !== qtdTiros) {
+          onError(`Preencha a configuração de todos os ${qtdTiros} tiro(s) da prova na Aula ${num}.`);
+          return;
+        }
+        const parsedShots: LessonExamShotSpec[] = [];
+        let sumMax = 0;
+        for (let sIdx = 0; sIdx < l.provaTirosConfig.length; sIdx++) {
+          const sh = l.provaTirosConfig[sIdx];
+          const sMin = parseScoreInput(sh.notaMinima);
+          const sMax = parseScoreInput(sh.notaMaxima);
+          const sTempoRaw = sh.tempoSegundos.replace(',', '.').trim();
+          const sTempo = sTempoRaw ? Number(sTempoRaw) : NaN;
+          if (sMin === null) {
+            onError(`Aula ${num} — ${sIdx + 1}º tiro: informe a pontuação mínima.`);
+            return;
+          }
+          if (sMax === null || sMax <= 0 || sMax < sMin) {
+            onError(
+              `Aula ${num} — ${sIdx + 1}º tiro: informe uma pontuação máxima maior que zero e >= pontuação mínima.`
+            );
+            return;
+          }
+          if (!Number.isFinite(sTempo) || sTempo <= 0 || sTempo > 3600) {
+            onError(`Aula ${num} — ${sIdx + 1}º tiro: informe o tempo em segundos (> 0).`);
+            return;
+          }
+          sumMax += sMax;
+          parsedShots.push({
+            numeroTiro: sIdx + 1,
+            notaMinima: sMin,
+            notaMaxima: sMax,
+            tempoSegundos: Math.round(sTempo * 100) / 100,
+            tempoRegra: sh.tempoRegra === 'ACIMA' ? 'ACIMA' : 'ABAIXO'
+          });
+        }
+        const totalMax = Math.round(sumMax * 100) / 100;
+        if (notaMin === null || notaMin < 0 || notaMin > totalMax) {
+          onError(
+            `Aula ${num}: informe a Nota Mínima para Aprovação (entre 0 e ${totalMax} pts).`
+          );
+          return;
+        }
+        provaQtdTirosPayload = parsedShots.length;
+        provaTirosConfigPayload = parsedShots;
+        notaMax = totalMax;
+      }
 
       if (l.environment === 'SALA_DE_AULA') {
         payloadLessons.push({
@@ -604,6 +744,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           avaliacaoTipo: evalTipo,
           notaMaximaProva: notaMax,
           notaMinimaAprovacao: notaMin,
+          provaQtdTiros: provaQtdTirosPayload,
+          provaTirosConfig: provaTirosConfigPayload,
           description: desc
         });
       } else {
@@ -659,6 +801,8 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
           avaliacaoTipo: evalTipo,
           notaMaximaProva: notaMax,
           notaMinimaAprovacao: notaMin,
+          provaQtdTiros: provaQtdTirosPayload,
+          provaTirosConfig: provaTirosConfigPayload,
           description: desc
         });
       }
@@ -817,6 +961,21 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
             item.notaMinimaAprovacao !== undefined && item.notaMinimaAprovacao !== null
               ? String(item.notaMinimaAprovacao)
               : '',
+          provaQtdTiros:
+            Array.isArray(item.provaTirosConfig) && item.provaTirosConfig.length > 0
+              ? String(item.provaTirosConfig.length)
+              : item.provaQtdTiros
+                ? String(item.provaQtdTiros)
+                : '',
+          provaTirosConfig: Array.isArray(item.provaTirosConfig)
+            ? item.provaTirosConfig.map(s => ({
+                notaMinima: s.notaMinima !== undefined && s.notaMinima !== null ? String(s.notaMinima) : '0',
+                notaMaxima: s.notaMaxima !== undefined && s.notaMaxima !== null ? String(s.notaMaxima) : '',
+                tempoSegundos:
+                  s.tempoSegundos !== undefined && s.tempoSegundos !== null ? String(s.tempoSegundos) : '',
+                tempoRegra: s.tempoRegra === 'ACIMA' ? 'ACIMA' : 'ABAIXO'
+              }))
+            : [],
           description: item.description || item.content || ''
         };
       })
@@ -1430,7 +1589,7 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                       <div>
                         <span className="font-bold text-slate-200 block">Tipo de Avaliação da Aula</span>
                         <span className="text-[11px] text-slate-400">
-                          Marque como <strong>Prova de Tiro</strong> ou <strong>Recuperação</strong> para exigir o lançamento da nota pelos professores durante a aula.
+                          Marque como <strong>Prova de Tiro</strong> ou <strong>Recuperação</strong> e configure a quantidade de tiros, pontuação mínima/máxima, tempo em segundos e nota mínima de aprovação.
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1461,40 +1620,201 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                       </div>
                     </div>
 
-                    {lesson.avaliacaoTipo !== 'NENHUMA' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
-                        <div>
-                          <label className="block font-bold text-amber-200 mb-1">
-                            Nota Máxima da Prova (opcional)
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={lesson.notaMaximaProva}
-                            onChange={e =>
-                              updateLessonField(idx, 'notaMaximaProva', e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7))
-                            }
-                            placeholder="Ex: 10 ou 100 (conforme o mapa)"
-                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono font-bold focus:outline-none focus:border-amber-500"
-                          />
+                    {lesson.avaliacaoTipo !== 'NENHUMA' && (() => {
+                      const totalMaxShots = (lesson.provaTirosConfig || []).reduce((acc, sh) => {
+                        const n = Number(sh.notaMaxima.replace(',', '.'));
+                        return acc + (Number.isFinite(n) && n > 0 ? n : 0);
+                      }, 0);
+                      const roundedMaxShots = Math.round(totalMaxShots * 100) / 100;
+
+                      return (
+                        <div className="space-y-3 pt-3 border-t border-slate-800">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block font-bold text-amber-200 mb-1">
+                                Quantidade de Tiros da Prova *
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={lesson.provaQtdTiros}
+                                onChange={e => handleExamShotCountChange(idx, e.target.value)}
+                                placeholder="Ex: 6"
+                                className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-amber-300 font-mono font-extrabold focus:outline-none focus:border-amber-400"
+                              />
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Abre automaticamente os campos para cada tiro.
+                              </p>
+                            </div>
+
+                            <div>
+                              <label className="block font-bold text-emerald-200 mb-1">
+                                Nota Mínima para Aprovação *
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={lesson.notaMinimaAprovacao}
+                                onChange={e =>
+                                  updateLessonField(
+                                    idx,
+                                    'notaMinimaAprovacao',
+                                    e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7)
+                                  )
+                                }
+                                placeholder="Ex: 42 ou 60"
+                                className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-emerald-300 font-mono font-extrabold focus:outline-none focus:border-emerald-400"
+                              />
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Abaixo deste valor o aluno fica de recuperação.
+                              </p>
+                            </div>
+
+                            <div>
+                              <label className="block font-bold text-slate-300 mb-1">
+                                Pontuação Máxima Total
+                              </label>
+                              <div className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 font-mono font-extrabold flex items-center justify-between">
+                                <span>{roundedMaxShots} pts</span>
+                                <span className="text-[10px] text-slate-400 font-normal">
+                                  ({lesson.provaTirosConfig.length} tiro(s))
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Soma das notas máximas de todos os tiros.
+                              </p>
+                            </div>
+                          </div>
+
+                          {lesson.provaTirosConfig.length > 0 && (
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-slate-200 uppercase tracking-wide">
+                                  Configuração Individual por Tiro ({lesson.provaTirosConfig.length} tiro(s))
+                                </span>
+                                {lesson.provaTirosConfig.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyFirstShotToAll(idx)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-[11px] font-bold transition cursor-pointer"
+                                  >
+                                    Repetir regras do 1º tiro em todos
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-2 max-h-[340px] overflow-y-auto pr-1">
+                                {lesson.provaTirosConfig.map((shot, sIdx) => (
+                                  <div
+                                    key={sIdx}
+                                    className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                                  >
+                                    <div className="sm:col-span-2 flex items-center gap-1.5">
+                                      <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono font-extrabold text-[11px]">
+                                        {sIdx + 1}º Tiro
+                                      </span>
+                                    </div>
+
+                                    <div className="sm:col-span-2">
+                                      <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                        Nota Mín. *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={shot.notaMinima}
+                                        onChange={e =>
+                                          updateExamShotField(
+                                            idx,
+                                            sIdx,
+                                            'notaMinima',
+                                            e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7)
+                                          )
+                                        }
+                                        placeholder="0"
+                                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-slate-100 focus:outline-none focus:border-amber-400"
+                                      />
+                                    </div>
+
+                                    <div className="sm:col-span-2">
+                                      <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                        Nota Máx. *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={shot.notaMaxima}
+                                        onChange={e =>
+                                          updateExamShotField(
+                                            idx,
+                                            sIdx,
+                                            'notaMaxima',
+                                            e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7)
+                                          )
+                                        }
+                                        placeholder="10"
+                                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-amber-300 focus:outline-none focus:border-amber-400"
+                                      />
+                                    </div>
+
+                                    <div className="sm:col-span-2">
+                                      <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                        Tempo (seg) *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={shot.tempoSegundos}
+                                        onChange={e =>
+                                          updateExamShotField(
+                                            idx,
+                                            sIdx,
+                                            'tempoSegundos',
+                                            e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7)
+                                          )
+                                        }
+                                        placeholder="Ex: 5"
+                                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-cyan-300 focus:outline-none focus:border-cyan-400"
+                                      />
+                                    </div>
+
+                                    <div className="sm:col-span-4">
+                                      <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                        Aprova quem ficar:
+                                      </label>
+                                      <div className="grid grid-cols-2 gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => updateExamShotField(idx, sIdx, 'tempoRegra', 'ABAIXO')}
+                                          className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                                            shot.tempoRegra === 'ABAIXO'
+                                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          Abaixo do tempo
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => updateExamShotField(idx, sIdx, 'tempoRegra', 'ACIMA')}
+                                          className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                                            shot.tempoRegra === 'ACIMA'
+                                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          Acima do tempo
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div>
-                          <label className="block font-bold text-emerald-200 mb-1">
-                            Nota Mínima para Aprovação (opcional)
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={lesson.notaMinimaAprovacao}
-                            onChange={e =>
-                              updateLessonField(idx, 'notaMinimaAprovacao', e.target.value.replace(/[^0-9.,]/g, '').slice(0, 7))
-                            }
-                            placeholder="Ex: 6 ou 60"
-                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-500"
-                          />
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
 
                   {/* Descrição da Aula */}
@@ -1730,6 +2050,22 @@ export const PlanoAulaCftpPanel: React.FC<PlanoAulaCftpPanelProps> = ({
                                     }`}
                                   >
                                     {isTr ? 'Tiro' : 'Manejo'}
+                                  </span>
+                                )}
+                                {l.avaliacaoTipo === 'PROVA_TIRO' && (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-amber-500/20 text-amber-200 border border-amber-500/45">
+                                    Prova de Tiro
+                                    {Array.isArray(l.provaTirosConfig) && l.provaTirosConfig.length > 0
+                                      ? ` (${l.provaTirosConfig.length} tiros • mín. ${l.notaMinimaAprovacao ?? 0} pts)`
+                                      : ''}
+                                  </span>
+                                )}
+                                {l.avaliacaoTipo === 'RECUPERACAO' && (
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-purple-500/20 text-purple-200 border border-purple-500/45">
+                                    Recuperação
+                                    {Array.isArray(l.provaTirosConfig) && l.provaTirosConfig.length > 0
+                                      ? ` (${l.provaTirosConfig.length} tiros • mín. ${l.notaMinimaAprovacao ?? 0} pts)`
+                                      : ''}
                                   </span>
                                 )}
                               </div>

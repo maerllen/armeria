@@ -5,6 +5,8 @@ import {
   LessonPlan,
   LessonPlanItem,
   LessonExamType,
+  LessonExamShotSpec,
+  LessonExamTimeRule,
   EquipeProfessoresCursoFormacao,
   DesignacaoEquipeTurmaCftp,
   TurmaCftp,
@@ -12,6 +14,7 @@ import {
   GestaoCursosDefeitoTipo,
   GestaoCursosAulaSessao,
   GestaoCursosAulaAlunoRegistro,
+  GestaoCursosAlunoTiroResultado,
   DEFAULT_SYSTEM_LOGO
 } from '../types';
 import { storage } from '../services/storage';
@@ -48,7 +51,12 @@ import {
   Award,
   Search,
   Save,
-  FileText
+  FileText,
+  MessageSquare,
+  MessageSquareText,
+  RefreshCw,
+  Timer,
+  Target
 } from 'lucide-react';
 
 interface PainelMinhasAulasProps {
@@ -85,6 +93,7 @@ interface UserLessonRow {
   avaliacaoTipo: LessonExamType;
   notaMaximaProva: number | null;
   notaMinimaAprovacao: number | null;
+  provaTirosConfig: LessonExamShotSpec[] | null;
   descricaoMapa: string;
   tirosPorAluno: number;
   municaoPrevista: number;
@@ -112,10 +121,14 @@ function buildLessonSessionKey(lesson: {
   return `${lesson.cursoId}|${lesson.isoDate}|${lesson.slotId}|${lesson.turmaKey}|${lesson.sigla}|${lesson.aulaNumero}`;
 }
 
-function resolveLessonExamMeta(planLesson?: LessonPlanItem): {
+function resolveLessonExamMeta(
+  planLesson?: LessonPlanItem,
+  allPlanLessons?: LessonPlanItem[]
+): {
   avaliacaoTipo: LessonExamType;
   notaMaximaProva: number | null;
   notaMinimaAprovacao: number | null;
+  provaTirosConfig: LessonExamShotSpec[] | null;
   descricaoMapa: string;
 } {
   const rawParts = [
@@ -166,26 +179,71 @@ function resolveLessonExamMeta(planLesson?: LessonPlanItem): {
     }
   }
 
-  const notaMaximaProva =
-    planLesson?.notaMaximaProva !== null &&
-    planLesson?.notaMaximaProva !== undefined &&
-    Number.isFinite(Number(planLesson.notaMaximaProva)) &&
-    Number(planLesson.notaMaximaProva) > 0
-      ? Number(planLesson.notaMaximaProva)
+  const extractShotsConfig = (item?: LessonPlanItem): LessonExamShotSpec[] | null => {
+    if (!item || !Array.isArray(item.provaTirosConfig) || item.provaTirosConfig.length === 0) {
+      return null;
+    }
+    const clean = item.provaTirosConfig
+      .map((s, idx) => ({
+        numeroTiro: Number(s?.numeroTiro) > 0 ? Math.trunc(Number(s.numeroTiro)) : idx + 1,
+        notaMinima: Number.isFinite(Number(s?.notaMinima)) ? Math.max(0, Number(s.notaMinima)) : 0,
+        notaMaxima: Number.isFinite(Number(s?.notaMaxima)) ? Math.max(0, Number(s.notaMaxima)) : 10,
+        tempoSegundos: Number.isFinite(Number(s?.tempoSegundos)) ? Math.max(0, Number(s.tempoSegundos)) : 0,
+        tempoRegra: (String(s?.tempoRegra || '').toUpperCase() === 'ACIMA' ? 'ACIMA' : 'ABAIXO') as LessonExamTimeRule
+      }))
+      .sort((a, b) => a.numeroTiro - b.numeroTiro);
+    return clean.length > 0 ? clean : null;
+  };
+
+  let provaTirosConfig = extractShotsConfig(planLesson);
+
+  // Para aula de Recuperação sem configuração própria, herda automaticamente a configuração da Prova de Tiro do mesmo plano
+  const fallbackProvaLesson =
+    avaliacaoTipo === 'RECUPERACAO' && Array.isArray(allPlanLessons)
+      ? allPlanLessons.find(
+          (l) =>
+            l.avaliacaoTipo === 'PROVA_TIRO' &&
+            Array.isArray(l.provaTirosConfig) &&
+            l.provaTirosConfig.length > 0
+        ) || allPlanLessons.find((l) => l.avaliacaoTipo === 'PROVA_TIRO')
+      : undefined;
+
+  if (!provaTirosConfig && fallbackProvaLesson) {
+    provaTirosConfig = extractShotsConfig(fallbackProvaLesson);
+  }
+
+  const rawNotaMax =
+    planLesson?.notaMaximaProva ?? fallbackProvaLesson?.notaMaximaProva ?? null;
+  const computedMaxFromShots =
+    provaTirosConfig && provaTirosConfig.length > 0
+      ? Math.round(provaTirosConfig.reduce((acc, s) => acc + s.notaMaxima, 0) * 100) / 100
       : null;
 
+  const notaMaximaProva =
+    computedMaxFromShots !== null && computedMaxFromShots > 0
+      ? computedMaxFromShots
+      : rawNotaMax !== null &&
+          rawNotaMax !== undefined &&
+          Number.isFinite(Number(rawNotaMax)) &&
+          Number(rawNotaMax) > 0
+        ? Number(rawNotaMax)
+        : null;
+
+  const rawNotaMin =
+    planLesson?.notaMinimaAprovacao ?? fallbackProvaLesson?.notaMinimaAprovacao ?? null;
   const notaMinimaAprovacao =
-    planLesson?.notaMinimaAprovacao !== null &&
-    planLesson?.notaMinimaAprovacao !== undefined &&
-    Number.isFinite(Number(planLesson.notaMinimaAprovacao)) &&
-    Number(planLesson.notaMinimaAprovacao) >= 0
-      ? Number(planLesson.notaMinimaAprovacao)
+    rawNotaMin !== null &&
+    rawNotaMin !== undefined &&
+    Number.isFinite(Number(rawNotaMin)) &&
+    Number(rawNotaMin) >= 0
+      ? Number(rawNotaMin)
       : null;
 
   return {
     avaliacaoTipo,
     notaMaximaProva,
     notaMinimaAprovacao,
+    provaTirosConfig,
     descricaoMapa
   };
 }
@@ -319,6 +377,19 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const [savingAlunoIds, setSavingAlunoIds] = useState<Record<string, boolean>>({});
   const [gradeDrafts, setGradeDrafts] = useState<Record<string, string>>({});
   const [justDrafts, setJustDrafts] = useState<Record<string, string>>({});
+  const [openObsAlunoIds, setOpenObsAlunoIds] = useState<Record<string, boolean>>({});
+  const [obsDrafts, setObsDrafts] = useState<Record<string, string>>({});
+  const [syncingRecovery, setSyncingRecovery] = useState<boolean>(false);
+
+  // Modal de lançamento tiro a tiro (Prova de Tiro / Recuperação)
+  const [gradingAlunoId, setGradingAlunoId] = useState<string | null>(null);
+  const [gradingShotsDraft, setGradingShotsDraft] = useState<
+    Array<{ numeroTiro: number; notaInformada: string; tempoStatus: LessonExamTimeRule | '' }>
+  >([]);
+  const [gradingObsOpen, setGradingObsOpen] = useState<boolean>(false);
+  const [gradingObsDraft, setGradingObsDraft] = useState<string>('');
+  const [savingGradingModal, setSavingGradingModal] = useState<boolean>(false);
+
   const [showCloseSessionOnlyModal, setShowCloseSessionOnlyModal] = useState<boolean>(false);
   const [closingSessionOnly, setClosingSessionOnly] = useState<boolean>(false);
 
@@ -489,7 +560,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           String(item.r.disciplina || '')
         );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
-        const examMeta = resolveLessonExamMeta(planLesson);
+        const examMeta = resolveLessonExamMeta(planLesson, plan?.lessonsData);
         const shotsStudent = Number(planLesson?.shotsPerStudent || 0);
         const shotsProf =
           planLesson?.instructorShots != null
@@ -530,6 +601,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           avaliacaoTipo: examMeta.avaliacaoTipo,
           notaMaximaProva: examMeta.notaMaximaProva,
           notaMinimaAprovacao: examMeta.notaMinimaAprovacao,
+          provaTirosConfig: examMeta.provaTirosConfig,
           descricaoMapa: examMeta.descricaoMapa,
           tirosPorAluno: shotsStudent,
           municaoPrevista: munPrev,
@@ -722,6 +794,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     setStudentFilter('todos');
     setGradeDrafts({});
     setJustDrafts({});
+    setOpenObsAlunoIds({});
+    setObsDrafts({});
+    setGradingAlunoId(null);
     const rems = getRemessasForLesson(lesson);
     const existingConfirmed =
       existingSess?.professoresConfirmados ||
@@ -781,6 +856,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         avaliacaoTipo: activeLesson.avaliacaoTipo,
         notaMaxima: activeLesson.notaMaximaProva,
         notaMinima: activeLesson.notaMinimaAprovacao,
+        provaTirosConfig: activeLesson.provaTirosConfig,
         descricaoMapa: activeLesson.descricaoMapa,
         tituloMapa: activeLesson.tituloAula,
         professoresConfirmados: confirmedProfNames.join(', ')
@@ -805,10 +881,13 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       }
 
       const qtdAlunos = sessRes.sessao?.alunos?.length || 0;
+      const isRecupOpened = activeLesson.avaliacaoTipo === 'RECUPERACAO';
       showTopAlert(
         pendingRems.length > 0
-          ? `Recebimento assinado e aula aberta! ${qtdAlunos} aluno(s) carregado(s) com presença padrão para todos os professores.`
-          : `Aula aberta para todos os professores! ${qtdAlunos} aluno(s) da Turma ${activeLesson.turmaLabel} listado(s) com presença padrão.`,
+          ? `Recebimento assinado e aula aberta! ${qtdAlunos} aluno(s) ${isRecupOpened ? 'em recuperação ' : ''}carregado(s) com presença padrão.`
+          : isRecupOpened
+            ? `Aula de Recuperação aberta! ${qtdAlunos} aluno(s) em recuperação listado(s) para refazer a prova.`
+            : `Aula aberta para todos os professores! ${qtdAlunos} aluno(s) da Turma ${activeLesson.turmaLabel} listado(s) com presença padrão.`,
         'success'
       );
       setStartSignPassword('');
@@ -898,7 +977,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
         {
           alunoId: aluno.alunoId,
-          notaProva: parsedNota
+          notaProva: parsedNota,
+          ...(parsedNota !== null ? { presente: true, justificativaFalta: null } : {})
         }
       ]);
       if (!res.success) {
@@ -912,6 +992,178 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       });
     } finally {
       setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: false }));
+    }
+  };
+
+  const handleSaveAlunoObservacao = async (aluno: GestaoCursosAulaAlunoRegistro) => {
+    if (!activeSession || activeSession.status !== 'ABERTA') return;
+    const draft = (obsDrafts[aluno.alunoId] ?? aluno.observacao ?? '').trim();
+    if (draft === (aluno.observacao || '').trim()) {
+      setObsDrafts((prev) => {
+        const next = { ...prev };
+        delete next[aluno.alunoId];
+        return next;
+      });
+      return;
+    }
+    setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: true }));
+    try {
+      const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
+        {
+          alunoId: aluno.alunoId,
+          observacao: draft || null
+        }
+      ]);
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao salvar observação do aluno.', 'error');
+      } else {
+        setObsDrafts((prev) => {
+          const next = { ...prev };
+          delete next[aluno.alunoId];
+          return next;
+        });
+      }
+    } finally {
+      setSavingAlunoIds((prev) => ({ ...prev, [aluno.alunoId]: false }));
+    }
+  };
+
+  const handleSyncRecoveryStudents = async () => {
+    if (!activeSession || activeSession.status !== 'ABERTA') return;
+    setSyncingRecovery(true);
+    try {
+      const res = await storage.sincronizarRecuperacaoAulaSessao(activeSession.id);
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao sincronizar alunos em recuperação.', 'error');
+        return;
+      }
+      const total = res.sessao?.alunos?.length || 0;
+      showTopAlert(
+        total > 0
+          ? `Lista de recuperação sincronizada: ${total} aluno(s) apto(s) a refazer a prova.`
+          : 'Nenhum aluno em recuperação encontrado na Prova de Tiro desta turma.',
+        total > 0 ? 'success' : 'info'
+      );
+      await onRefresh();
+    } finally {
+      setSyncingRecovery(false);
+    }
+  };
+
+  const openShotGradingModal = (
+    aluno: GestaoCursosAulaAlunoRegistro,
+    shotsConfig: LessonExamShotSpec[]
+  ) => {
+    const existingByShot = new Map<number, GestaoCursosAlunoTiroResultado>();
+    for (const t of aluno.tirosLancados || []) {
+      existingByShot.set(Number(t.numeroTiro), t);
+    }
+    setGradingShotsDraft(
+      shotsConfig.map((spec) => {
+        const saved = existingByShot.get(spec.numeroTiro);
+        return {
+          numeroTiro: spec.numeroTiro,
+          notaInformada:
+            saved && Number.isFinite(Number(saved.notaInformada))
+              ? String(saved.notaInformada)
+              : '',
+          tempoStatus:
+            saved && (saved.tempoStatus === 'ABAIXO' || saved.tempoStatus === 'ACIMA')
+              ? saved.tempoStatus
+              : ''
+        };
+      })
+    );
+    const initialObs = (obsDrafts[aluno.alunoId] ?? aluno.observacao ?? '').trim();
+    setGradingObsDraft(initialObs);
+    setGradingObsOpen(Boolean(initialObs));
+    setGradingAlunoId(aluno.alunoId);
+  };
+
+  const handleSaveShotGrading = async (
+    aluno: GestaoCursosAulaAlunoRegistro,
+    shotsConfig: LessonExamShotSpec[],
+    notaMinima: number | null
+  ) => {
+    if (!activeSession || activeSession.status !== 'ABERTA') return;
+    const payloadShots: Array<{
+      numeroTiro: number;
+      notaInformada: number;
+      tempoStatus: LessonExamTimeRule;
+    }> = [];
+
+    for (let i = 0; i < shotsConfig.length; i++) {
+      const spec = shotsConfig[i];
+      const draft = gradingShotsDraft[i];
+      if (!draft || draft.notaInformada.trim() === '') {
+        showTopAlert(
+          `Informe a nota do ${spec.numeroTiro}º tiro para ${aluno.alunoNome}.`,
+          'warning'
+        );
+        return;
+      }
+      const parsed = Number(draft.notaInformada.replace(',', '.'));
+      if (!Number.isFinite(parsed) || parsed < spec.notaMinima || parsed > spec.notaMaxima) {
+        showTopAlert(
+          `A nota do ${spec.numeroTiro}º tiro deve estar entre ${spec.notaMinima} e ${spec.notaMaxima}.`,
+          'warning'
+        );
+        return;
+      }
+      if (draft.tempoStatus !== 'ABAIXO' && draft.tempoStatus !== 'ACIMA') {
+        showTopAlert(
+          `Indique se o ${spec.numeroTiro}º tiro ficou ABAIXO ou ACIMA do tempo (${spec.tempoSegundos}s).`,
+          'warning'
+        );
+        return;
+      }
+      payloadShots.push({
+        numeroTiro: spec.numeroTiro,
+        notaInformada: Math.round(parsed * 100) / 100,
+        tempoStatus: draft.tempoStatus
+      });
+    }
+
+    setSavingGradingModal(true);
+    try {
+      const res = await storage.atualizarAlunosAulaSessao(activeSession.id, [
+        {
+          alunoId: aluno.alunoId,
+          presente: true,
+          justificativaFalta: null,
+          tirosLancados: payloadShots,
+          observacao: gradingObsDraft.trim() || null
+        }
+      ]);
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao lançar notas dos tiros.', 'error');
+        return;
+      }
+      const savedAluno = res.sessao?.alunos?.find((a) => a.alunoId === aluno.alunoId);
+      const totalPts =
+        savedAluno?.notaProva ??
+        payloadShots.reduce((acc, s, idx) => {
+          const sp = shotsConfig[idx];
+          return acc + (s.tempoStatus === sp.tempoRegra ? s.notaInformada : 0);
+        }, 0);
+      const statusTxt =
+        notaMinima !== null
+          ? totalPts >= notaMinima
+            ? 'APROVADO'
+            : 'EM RECUPERAÇÃO'
+          : 'NOTA LANÇADA';
+      showTopAlert(
+        `${aluno.alunoNome}: ${totalPts} pts (${statusTxt}) — presença confirmada automaticamente.`,
+        totalPts >= (notaMinima ?? 0) ? 'success' : 'warning'
+      );
+      setGradingAlunoId(null);
+      setObsDrafts((prev) => {
+        const next = { ...prev };
+        delete next[aluno.alunoId];
+        return next;
+      });
+    } finally {
+      setSavingGradingModal(false);
     }
   };
 
@@ -1239,7 +1491,17 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             : activeLesson.avaliacaoTipo;
         const isExamLesson =
           effectiveExamType === 'PROVA_TIRO' || effectiveExamType === 'RECUPERACAO';
-        const effectiveNotaMax = activeSession?.notaMaxima ?? activeLesson.notaMaximaProva;
+        const effectiveShotsConfig: LessonExamShotSpec[] =
+          activeSession?.provaTirosConfig && activeSession.provaTirosConfig.length > 0
+            ? activeSession.provaTirosConfig
+            : activeLesson.provaTirosConfig || [];
+        const hasShotByShotExam = isExamLesson && effectiveShotsConfig.length > 0;
+        const effectiveNotaMax =
+          activeSession?.notaMaxima ??
+          activeLesson.notaMaximaProva ??
+          (effectiveShotsConfig.length > 0
+            ? Math.round(effectiveShotsConfig.reduce((acc, s) => acc + s.notaMaxima, 0) * 100) / 100
+            : null);
         const effectiveNotaMin = activeSession?.notaMinima ?? activeLesson.notaMinimaAprovacao;
         const effectiveDescMapa = activeSession?.descricaoMapa || activeLesson.descricaoMapa;
         const pendingSignRems = activeLessonRemessas.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
@@ -1635,7 +1897,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               {/* Critérios do Mapa de Aula (para Prova de Tiro e Recuperação) */}
               {isExamLesson && (
                 <div
-                  className={`rounded-xl border p-3.5 space-y-2 ${
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
                     effectiveExamType === 'RECUPERACAO'
                       ? 'bg-purple-500/10 border-purple-500/35'
                       : 'bg-amber-500/10 border-amber-500/35'
@@ -1655,6 +1917,11 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      {hasShotByShotExam && (
+                        <span className="px-2 py-0.5 rounded bg-slate-950/70 border border-slate-700 text-amber-300">
+                          Tiros: <strong>{effectiveShotsConfig.length}</strong>
+                        </span>
+                      )}
                       {effectiveNotaMax !== null && (
                         <span className="px-2 py-0.5 rounded bg-slate-950/70 border border-slate-700 text-slate-200">
                           Nota Máxima: <strong>{effectiveNotaMax}</strong>
@@ -1665,13 +1932,60 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           Mínimo p/ Aprovação: <strong>{effectiveNotaMin}</strong>
                         </span>
                       )}
+                      {effectiveExamType === 'RECUPERACAO' &&
+                        activeSession &&
+                        activeSession.status === 'ABERTA' &&
+                        !isPastDay && (
+                          <button
+                            type="button"
+                            disabled={syncingRecovery}
+                            onClick={handleSyncRecoveryStudents}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/45 border border-purple-400/50 text-purple-100 font-sans text-[11px] font-bold transition disabled:opacity-50"
+                            title="Buscar alunos que ficaram em recuperação na Prova de Tiro"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${syncingRecovery ? 'animate-spin' : ''}`} />
+                            {syncingRecovery ? 'Sincronizando...' : 'Sincronizar Recuperação'}
+                          </button>
+                        )}
                     </div>
                   </div>
+
+                  {hasShotByShotExam && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 pt-0.5">
+                      {effectiveShotsConfig.map((shot) => (
+                        <div
+                          key={shot.numeroTiro}
+                          className="rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 text-[10px] space-y-0.5"
+                        >
+                          <div className="font-bold text-slate-100 flex items-center justify-between">
+                            <span>{shot.numeroTiro}º Tiro</span>
+                            <span className="font-mono text-amber-300">
+                              {shot.notaMinima}–{shot.notaMaxima}
+                            </span>
+                          </div>
+                          <div className="text-slate-400 font-mono flex items-center gap-1">
+                            <Timer className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+                            <span>
+                              {shot.tempoRegra === 'ABAIXO' ? 'Abaixo' : 'Acima'} de {shot.tempoSegundos}s
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <p className="text-xs text-slate-200 whitespace-pre-line leading-relaxed">
                     {effectiveDescMapa
                       ? effectiveDescMapa
-                      : 'Lance a nota de cada aluno conforme os critérios previstos no Mapa de Aula desta disciplina.'}
+                      : hasShotByShotExam
+                        ? 'Selecione cada aluno para lançar a nota e o tempo (abaixo ou acima) de cada tiro. Tiros fora do tempo não têm pontuação computada. Ao lançar a nota, a presença é confirmada automaticamente.'
+                        : 'Lance a nota de cada aluno conforme os critérios previstos no Mapa de Aula desta disciplina. Ao lançar a nota, a presença é confirmada automaticamente.'}
                   </p>
+                  {effectiveExamType === 'RECUPERACAO' && (
+                    <p className="text-[11px] text-purple-200/90 font-semibold">
+                      Regra da Recuperação: somente alunos que ficaram abaixo da nota mínima ou faltaram/não tiveram nota na Prova de Tiro podem refazer a avaliação.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1682,14 +1996,48 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       Turma {activeLesson.turmaLabel} — {activeTurmaStudentsCount} aluno(s) matriculado(s)
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      Ao clicar em <strong className="text-emerald-300">&quot;Confirmar Professores e Iniciar Aula&quot;</strong>, todos os professores desta aula passarão a ver a lista completa de alunos em tempo real, já marcados como <strong className="text-emerald-300">Presente por padrão</strong>, bastando sinalizar apenas os faltosos
-                      {isExamLesson ? ' e lançar as notas da prova conforme o mapa de aula.' : '.'}
+                      {effectiveExamType === 'RECUPERACAO' ? (
+                        <>
+                          Ao clicar em <strong className="text-emerald-300">&quot;Confirmar Professores e Iniciar Aula&quot;</strong>, serão carregados <strong className="text-purple-300">somente os alunos em recuperação</strong> (reprovados ou faltosos na Prova de Tiro desta turma/disciplina) para refazerem a prova.
+                        </>
+                      ) : (
+                        <>
+                          Ao clicar em <strong className="text-emerald-300">&quot;Confirmar Professores e Iniciar Aula&quot;</strong>, todos os professores desta aula passarão a ver a lista completa de alunos em tempo real, já marcados como <strong className="text-emerald-300">Presente por padrão</strong>, bastando sinalizar apenas os faltosos
+                          {isExamLesson ? ' e lançar as notas da prova conforme o mapa de aula.' : '.'}
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
               ) : sessionAlunos.length === 0 ? (
-                <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-4 text-xs text-slate-400">
-                  Nenhum aluno cadastrado na Turma {activeLesson.turmaLabel} no módulo de Gestão de Cursos de Formação. Cadastre os alunos da turma para que apareçam automaticamente na chamada.
+                <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-400">
+                  <div>
+                    {effectiveExamType === 'RECUPERACAO' ? (
+                      <>
+                        <p className="font-semibold text-purple-200">
+                          Nenhum aluno em recuperação encontrado para a Turma {activeLesson.turmaLabel} ({activeLesson.sigla}).
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          Somente alunos com nota inferior à mínima de aprovação ou faltosos/sem nota na Prova de Tiro aparecem nesta lista. Se a Prova de Tiro foi concluída agora, clique em sincronizar.
+                        </p>
+                      </>
+                    ) : (
+                      <span>
+                        Nenhum aluno cadastrado na Turma {activeLesson.turmaLabel} no módulo de Gestão de Cursos de Formação. Cadastre os alunos da turma para que apareçam automaticamente na chamada.
+                      </span>
+                    )}
+                  </div>
+                  {effectiveExamType === 'RECUPERACAO' && activeSession.status === 'ABERTA' && !isPastDay && (
+                    <button
+                      type="button"
+                      disabled={syncingRecovery}
+                      onClick={handleSyncRecoveryStudents}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingRecovery ? 'animate-spin' : ''}`} />
+                      {syncingRecovery ? 'Sincronizando...' : 'Sincronizar Recuperação'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1734,16 +2082,18 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
                   {/* Tabela compartilhada de alunos */}
                   <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-900/60">
-                    <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                    <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-950/95 text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800 sticky top-0 z-10">
                           <tr>
                             <th className="px-3 py-2.5 w-10">#</th>
                             <th className="px-3 py-2.5">Aluno / MASP</th>
-                            <th className="px-3 py-2.5">Frequência (Padrão: Presente)</th>
+                            <th className="px-3 py-2.5">Frequência &amp; Obs.</th>
                             {isExamLesson && (
                               <th className="px-3 py-2.5">
-                                Nota da Prova{effectiveNotaMax !== null ? ` (0–${effectiveNotaMax})` : ''}
+                                {hasShotByShotExam
+                                  ? `Avaliação (${effectiveShotsConfig.length} tiros${effectiveNotaMax !== null ? ` • máx. ${effectiveNotaMax}` : ''})`
+                                  : `Nota da Prova${effectiveNotaMax !== null ? ` (0–${effectiveNotaMax})` : ''}`}
                               </th>
                             )}
                             <th className="px-3 py-2.5 text-right">Registro</th>
@@ -1769,6 +2119,21 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                               justDrafts[aluno.alunoId] !== undefined
                                 ? justDrafts[aluno.alunoId]
                                 : aluno.justificativaFalta || '';
+                            const draftObs =
+                              obsDrafts[aluno.alunoId] !== undefined
+                                ? obsDrafts[aluno.alunoId]
+                                : aluno.observacao || '';
+                            const hasSavedObs = Boolean((aluno.observacao || '').trim());
+                            const hasUnsavedObs =
+                              obsDrafts[aluno.alunoId] !== undefined &&
+                              obsDrafts[aluno.alunoId].trim() !== (aluno.observacao || '').trim();
+                            const isObsOpen = Boolean(openObsAlunoIds[aluno.alunoId]);
+                            const validShotsCount = Array.isArray(aluno.tirosLancados)
+                              ? aluno.tirosLancados.filter((t) => t.dentroDoTempo).length
+                              : 0;
+                            const totalShotsRecorded = Array.isArray(aluno.tirosLancados)
+                              ? aluno.tirosLancados.length
+                              : 0;
 
                             return (
                               <tr
@@ -1777,10 +2142,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                   !aluno.presente ? 'bg-red-500/[0.06]' : 'hover:bg-slate-950/40'
                                 }`}
                               >
-                                <td className="px-3 py-2.5 font-mono text-slate-500 tabular-nums">
+                                <td className="px-3 py-2.5 font-mono text-slate-500 tabular-nums align-top">
                                   {idx + 1}
                                 </td>
-                                <td className="px-3 py-2.5">
+                                <td className="px-3 py-2.5 align-top">
                                   <p className="font-semibold text-slate-100">{aluno.alunoNome}</p>
                                   {aluno.alunoMasp && (
                                     <p className="text-[11px] font-mono text-slate-400">
@@ -1788,9 +2153,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                     </p>
                                   )}
                                 </td>
-                                <td className="px-3 py-2.5">
+                                <td className="px-3 py-2.5 align-top">
                                   <div className="flex flex-col gap-1.5">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
                                         disabled={!canEditSession || isSaving}
@@ -1820,12 +2185,44 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                           </>
                                         )}
                                       </button>
+
+                                      {/* Botão ícone ao lado de Presente/Faltoso para revelar campo oculto de observação */}
+                                      {(canEditSession || hasSavedObs) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setOpenObsAlunoIds((prev) => ({
+                                              ...prev,
+                                              [aluno.alunoId]: !prev[aluno.alunoId]
+                                            }))
+                                          }
+                                          className={`inline-flex items-center justify-center p-1.5 rounded-lg border transition ${
+                                            isObsOpen || hasSavedObs
+                                              ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300 hover:bg-cyan-500/25'
+                                              : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40'
+                                          }`}
+                                          title={
+                                            hasSavedObs
+                                              ? 'Ver / editar observação da aula para este aluno'
+                                              : 'Adicionar observação da aula para este aluno'
+                                          }
+                                          aria-label={`Observação da aula para ${aluno.alunoNome}`}
+                                        >
+                                          {hasSavedObs ? (
+                                            <MessageSquareText className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <MessageSquare className="w-3.5 h-3.5" />
+                                          )}
+                                        </button>
+                                      )}
+
                                       {canEditSession && aluno.presente && (
-                                        <span className="text-[10px] text-slate-500 hidden md:inline">
-                                          (clique p/ marcar falta)
+                                        <span className="text-[10px] text-slate-500 hidden xl:inline">
+                                          (clique p/ falta)
                                         </span>
                                       )}
                                     </div>
+
                                     {!aluno.presente && (
                                       <input
                                         type="text"
@@ -1848,70 +2245,174 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                         className="w-full max-w-xs bg-slate-950 border border-red-500/35 rounded-lg px-2.5 py-1 text-[11px] text-slate-100 focus:border-red-400 focus:outline-none disabled:opacity-60"
                                       />
                                     )}
+
+                                    {/* Campo oculto de observação da aula por aluno (exibido ao clicar no ícone) */}
+                                    {isObsOpen && (
+                                      <div className="flex items-center gap-1.5 max-w-xs">
+                                        <input
+                                          type="text"
+                                          disabled={!canEditSession || isSaving}
+                                          value={draftObs}
+                                          onChange={(e) =>
+                                            setObsDrafts((prev) => ({
+                                              ...prev,
+                                              [aluno.alunoId]: e.target.value.slice(0, 500)
+                                            }))
+                                          }
+                                          onBlur={() => handleSaveAlunoObservacao(aluno)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              void handleSaveAlunoObservacao(aluno);
+                                            }
+                                          }}
+                                          placeholder="Observação da aula sobre o aluno..."
+                                          className="flex-1 bg-slate-950 border border-cyan-500/40 rounded-lg px-2.5 py-1 text-[11px] text-slate-100 focus:border-cyan-400 focus:outline-none disabled:opacity-60"
+                                        />
+                                        {canEditSession && hasUnsavedObs && (
+                                          <button
+                                            type="button"
+                                            disabled={isSaving}
+                                            onClick={() => handleSaveAlunoObservacao(aluno)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-bold shrink-0"
+                                            title="Salvar observação"
+                                          >
+                                            <Save className="w-3 h-3" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </td>
 
                                 {isExamLesson && (
-                                  <td className="px-3 py-2.5">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <input
-                                        type="number"
-                                        step="0.1"
-                                        min={0}
-                                        max={effectiveNotaMax ?? 1000}
-                                        disabled={!canEditSession || isSaving}
-                                        value={draftNota}
-                                        onChange={(e) =>
-                                          setGradeDrafts((prev) => ({
-                                            ...prev,
-                                            [aluno.alunoId]: e.target.value
-                                          }))
-                                        }
-                                        onBlur={() => {
-                                          if (gradeDrafts[aluno.alunoId] !== undefined) {
-                                            void handleSaveAlunoNota(aluno);
-                                          }
-                                        }}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter') {
-                                            e.preventDefault();
-                                            void handleSaveAlunoNota(aluno);
-                                          }
-                                        }}
-                                        placeholder="Nota"
-                                        className="w-24 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-amber-200 tabular-nums focus:border-amber-400 focus:outline-none disabled:opacity-60"
-                                      />
-                                      {canEditSession && hasUnsavedNota && (
-                                        <button
-                                          type="button"
-                                          disabled={isSaving}
-                                          onClick={() => handleSaveAlunoNota(aluno)}
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold transition"
-                                          title="Salvar nota"
-                                        >
-                                          <Save className="w-3 h-3" /> Salvar
-                                        </button>
-                                      )}
-                                      {aluno.notaProva !== null && aluno.notaProva !== undefined && (
-                                        aluno.aprovado === true ? (
-                                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                                            Aprovado
-                                          </span>
-                                        ) : aluno.aprovado === false ? (
-                                          <span className="px-2 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-300 text-[10px] font-bold">
-                                            Reprovado
+                                  <td className="px-3 py-2.5 align-top">
+                                    {hasShotByShotExam ? (
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {canEditSession ? (
+                                          <button
+                                            type="button"
+                                            disabled={isSaving}
+                                            onClick={() => openShotGradingModal(aluno, effectiveShotsConfig)}
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition disabled:opacity-50 ${
+                                              aluno.notaProva !== null && aluno.notaProva !== undefined
+                                                ? 'bg-slate-800 hover:bg-slate-700 border-amber-500/40 text-amber-200'
+                                                : 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950'
+                                            }`}
+                                          >
+                                            <Target className="w-3.5 h-3.5" />
+                                            <span>
+                                              {aluno.notaProva !== null && aluno.notaProva !== undefined
+                                                ? 'Editar Tiros'
+                                                : 'Lançar Tiros'}
+                                            </span>
+                                          </button>
+                                        ) : totalShotsRecorded > 0 ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => openShotGradingModal(aluno, effectiveShotsConfig)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold"
+                                          >
+                                            <Target className="w-3 h-3" /> Ver Tiros
+                                          </button>
+                                        ) : null}
+
+                                        {aluno.notaProva !== null && aluno.notaProva !== undefined ? (
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-mono font-extrabold text-amber-200 tabular-nums">
+                                              {aluno.notaProva}
+                                              {effectiveNotaMax !== null ? `/${effectiveNotaMax}` : ' pts'}
+                                            </span>
+                                            {aluno.aprovado === true ? (
+                                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                                Aprovado
+                                              </span>
+                                            ) : aluno.aprovado === false ? (
+                                              <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/45 text-purple-200 text-[10px] font-bold">
+                                                Em Recuperação
+                                              </span>
+                                            ) : (
+                                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
+                                                Lançada
+                                              </span>
+                                            )}
+                                            {totalShotsRecorded > 0 && (
+                                              <span className="text-[10px] font-mono text-slate-400">
+                                                ({validShotsCount}/{totalShotsRecorded} no tempo)
+                                              </span>
+                                            )}
+                                          </div>
+                                        ) : !aluno.presente ? (
+                                          <span className="text-[10px] text-red-300 font-semibold">
+                                            Falta registrada
                                           </span>
                                         ) : (
-                                          <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
-                                            Lançada
+                                          <span className="text-[10px] text-slate-500">
+                                            Aguardando lançamento
                                           </span>
-                                        )
-                                      )}
-                                    </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <input
+                                          type="number"
+                                          step="0.1"
+                                          min={0}
+                                          max={effectiveNotaMax ?? 1000}
+                                          disabled={!canEditSession || isSaving}
+                                          value={draftNota}
+                                          onChange={(e) =>
+                                            setGradeDrafts((prev) => ({
+                                              ...prev,
+                                              [aluno.alunoId]: e.target.value
+                                            }))
+                                          }
+                                          onBlur={() => {
+                                            if (gradeDrafts[aluno.alunoId] !== undefined) {
+                                              void handleSaveAlunoNota(aluno);
+                                            }
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              void handleSaveAlunoNota(aluno);
+                                            }
+                                          }}
+                                          placeholder="Nota"
+                                          className="w-24 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-amber-200 tabular-nums focus:border-amber-400 focus:outline-none disabled:opacity-60"
+                                        />
+                                        {canEditSession && hasUnsavedNota && (
+                                          <button
+                                            type="button"
+                                            disabled={isSaving}
+                                            onClick={() => handleSaveAlunoNota(aluno)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold transition"
+                                            title="Salvar nota (confirma presença automaticamente)"
+                                          >
+                                            <Save className="w-3 h-3" /> Salvar
+                                          </button>
+                                        )}
+                                        {aluno.notaProva !== null && aluno.notaProva !== undefined && (
+                                          aluno.aprovado === true ? (
+                                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                              Aprovado
+                                            </span>
+                                          ) : aluno.aprovado === false ? (
+                                            <span className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/45 text-purple-200 text-[10px] font-bold">
+                                              Em Recuperação
+                                            </span>
+                                          ) : (
+                                            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
+                                              Lançada
+                                            </span>
+                                          )
+                                        )}
+                                      </div>
+                                    )}
                                   </td>
                                 )}
 
-                                <td className="px-3 py-2.5 text-right text-[10px] text-slate-400 whitespace-nowrap">
+                                <td className="px-3 py-2.5 text-right text-[10px] text-slate-400 whitespace-nowrap align-top">
                                   {isSaving ? (
                                     <span className="text-amber-300 font-semibold">Salvando...</span>
                                   ) : aluno.atualizadoPorNome ? (
@@ -2809,6 +3310,345 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL DE LANÇAMENTO DE NOTAS TIRO A TIRO (PROVA DE TIRO / RECUPERAÇÃO) */}
+      {gradingAlunoId && activeSession && activeLesson && (() => {
+        const gradingAluno = activeSession.alunos.find((a) => a.alunoId === gradingAlunoId);
+        const modalShotsConfig =
+          activeSession.provaTirosConfig && activeSession.provaTirosConfig.length > 0
+            ? activeSession.provaTirosConfig
+            : activeLesson.provaTirosConfig || [];
+        if (!gradingAluno || modalShotsConfig.length === 0) return null;
+
+        const isPastDayModal = activeLesson.isoDate < todayIso;
+        const canEditModal = activeSession.status === 'ABERTA' && !isPastDayModal;
+        const modalExamType: LessonExamType =
+          activeSession.avaliacaoTipo !== 'NENHUMA'
+            ? activeSession.avaliacaoTipo
+            : activeLesson.avaliacaoTipo;
+        const modalNotaMin = activeSession.notaMinima ?? activeLesson.notaMinimaAprovacao;
+        const modalNotaMax =
+          Math.round(modalShotsConfig.reduce((acc, s) => acc + s.notaMaxima, 0) * 100) / 100;
+
+        let liveTotal = 0;
+        let allFilled = true;
+        const perShotPreview = modalShotsConfig.map((spec, idx) => {
+          const d = gradingShotsDraft[idx] || {
+            numeroTiro: spec.numeroTiro,
+            notaInformada: '',
+            tempoStatus: '' as const
+          };
+          const rawStr = d.notaInformada.trim();
+          const parsed = rawStr !== '' ? Number(rawStr.replace(',', '.')) : NaN;
+          const validScore =
+            Number.isFinite(parsed) && parsed >= spec.notaMinima && parsed <= spec.notaMaxima;
+          const hasTime = d.tempoStatus === 'ABAIXO' || d.tempoStatus === 'ACIMA';
+          if (!validScore || !hasTime) allFilled = false;
+          const inTime = hasTime && d.tempoStatus === spec.tempoRegra;
+          const computed = validScore && inTime ? Math.round(parsed * 100) / 100 : 0;
+          liveTotal = Math.round((liveTotal + computed) * 100) / 100;
+          return { spec, d, validScore, hasTime, inTime, computed, rawStr };
+        });
+
+        const predictedApproved =
+          modalNotaMin !== null ? liveTotal >= modalNotaMin : null;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-amber-500/45 rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+              {/* Cabeçalho */}
+              <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                        modalExamType === 'RECUPERACAO'
+                          ? 'bg-purple-500/20 border border-purple-500/50 text-purple-200'
+                          : 'bg-amber-500/20 border border-amber-500/50 text-amber-300'
+                      }`}
+                    >
+                      {modalExamType === 'RECUPERACAO' ? 'Recuperação' : 'Prova de Tiro'} •{' '}
+                      {modalShotsConfig.length} Tiros
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      Turma {activeLesson.turmaLabel} • Aula {activeLesson.aulaNumero}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-extrabold text-slate-100 mt-1">
+                    {gradingAluno.alunoNome}
+                  </h3>
+                  {gradingAluno.alunoMasp && (
+                    <p className="text-[11px] font-mono text-slate-400">
+                      MASP: {formatMasp(gradingAluno.alunoMasp)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGradingAlunoId(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  aria-label="Fechar lançamento de tiros"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Corpo rolável com os tiros */}
+              <div className="p-5 overflow-y-auto space-y-3.5 flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 text-[11px]">
+                  <span className="text-slate-300">
+                    Informe a <strong className="text-amber-300">nota</strong> de cada tiro e marque se ficou{' '}
+                    <strong className="text-cyan-300">Abaixo</strong> ou{' '}
+                    <strong className="text-cyan-300">Acima</strong> do tempo. Tiros fora do tempo recebem{' '}
+                    <strong className="text-red-300">0 pts</strong>.
+                  </span>
+                  {canEditModal && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setGradingShotsDraft((prev) =>
+                          modalShotsConfig.map((spec, idx) => ({
+                            numeroTiro: spec.numeroTiro,
+                            notaInformada: prev[idx]?.notaInformada ?? '',
+                            tempoStatus: spec.tempoRegra
+                          }))
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[10px] font-bold shrink-0"
+                    >
+                      Marcar todos dentro do tempo
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2.5">
+                  {perShotPreview.map(({ spec, d, validScore, hasTime, inTime, computed, rawStr }, idx) => (
+                    <div
+                      key={spec.numeroTiro}
+                      className={`rounded-xl border p-3 transition ${
+                        hasTime && !inTime
+                          ? 'bg-red-500/[0.07] border-red-500/35'
+                          : hasTime && inTime && validScore
+                            ? 'bg-emerald-500/[0.06] border-emerald-500/30'
+                            : 'bg-slate-950/70 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        {/* Identificação e Regra do Tiro */}
+                        <div className="space-y-0.5 min-w-[165px]">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-extrabold text-slate-100">
+                              {spec.numeroTiro}º Tiro
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                              Nota: {spec.notaMinima} a {spec.notaMaxima}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                            <Timer className="w-3 h-3 text-cyan-400 shrink-0" />
+                            <span>
+                              Regra:{' '}
+                              <strong className="text-cyan-300">
+                                {spec.tempoRegra === 'ABAIXO' ? 'Abaixo' : 'Acima'} de {spec.tempoSegundos}s
+                              </strong>
+                            </span>
+                          </p>
+                        </div>
+
+                        {/* Controles: Nota + Abaixo/Acima */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-col">
+                            <input
+                              type="number"
+                              step="0.1"
+                              min={spec.notaMinima}
+                              max={spec.notaMaxima}
+                              disabled={!canEditModal || savingGradingModal}
+                              value={d.notaInformada}
+                              onChange={(e) =>
+                                setGradingShotsDraft((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, notaInformada: e.target.value } : row
+                                  )
+                                )
+                              }
+                              placeholder={`${spec.notaMinima}–${spec.notaMaxima}`}
+                              className={`w-24 bg-slate-900 border rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-amber-200 tabular-nums focus:outline-none disabled:opacity-60 ${
+                                rawStr !== '' && !validScore
+                                  ? 'border-red-500 text-red-200'
+                                  : 'border-amber-500/40 focus:border-amber-400'
+                              }`}
+                            />
+                          </div>
+
+                          <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                            {(
+                              [
+                                ['ABAIXO', `Abaixo (${spec.tempoSegundos}s)`],
+                                ['ACIMA', `Acima (${spec.tempoSegundos}s)`]
+                              ] as const
+                            ).map(([ruleVal, ruleLabel]) => {
+                              const selected = d.tempoStatus === ruleVal;
+                              const isPassingChoice = ruleVal === spec.tempoRegra;
+                              return (
+                                <button
+                                  key={ruleVal}
+                                  type="button"
+                                  disabled={!canEditModal || savingGradingModal}
+                                  onClick={() =>
+                                    setGradingShotsDraft((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, tempoStatus: ruleVal } : row
+                                      )
+                                    )
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition disabled:opacity-60 ${
+                                    selected
+                                      ? isPassingChoice
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-red-600 text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {ruleLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Resultado computado deste tiro */}
+                          <div className="min-w-[110px] text-right">
+                            {!hasTime ? (
+                              <span className="text-[10px] text-slate-500 font-semibold">
+                                Selecione o tempo
+                              </span>
+                            ) : !inTime ? (
+                              <span className="text-[10px] font-bold text-red-300">
+                                Fora do tempo • 0 pts
+                              </span>
+                            ) : validScore ? (
+                              <span className="text-[11px] font-mono font-extrabold text-emerald-300">
+                                +{computed} pts
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-amber-300 font-semibold">
+                                Informe a nota
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Campo oculto de observação também acessível dentro do modal */}
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setGradingObsOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                      gradingObsOpen || gradingObsDraft.trim()
+                        ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-cyan-300'
+                    }`}
+                  >
+                    {gradingObsDraft.trim() ? (
+                      <MessageSquareText className="w-3.5 h-3.5" />
+                    ) : (
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {gradingObsOpen
+                        ? 'Ocultar observação da aula'
+                        : gradingObsDraft.trim()
+                          ? 'Ver / editar observação da aula'
+                          : 'Adicionar observação da aula (opcional)'}
+                    </span>
+                  </button>
+
+                  {gradingObsOpen && (
+                    <textarea
+                      rows={2}
+                      disabled={!canEditModal || savingGradingModal}
+                      value={gradingObsDraft}
+                      onChange={(e) => setGradingObsDraft(e.target.value.slice(0, 500))}
+                      placeholder="Observação do professor sobre o desempenho do aluno na prova..."
+                      className="mt-2 w-full bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none disabled:opacity-60"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Rodapé com soma ao vivo + resultado + salvar */}
+              <div className="px-5 py-4 border-t border-slate-800 bg-slate-950/90 space-y-3 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 font-mono">
+                    <span className="text-slate-300">
+                      Total Computado:{' '}
+                      <strong className="text-base text-amber-300 tabular-nums">
+                        {liveTotal}
+                      </strong>
+                      <span className="text-slate-500"> / {modalNotaMax}</span>
+                    </span>
+                    {modalNotaMin !== null && (
+                      <span className="text-slate-400">
+                        Mínimo: <strong className="text-slate-200">{modalNotaMin}</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  {predictedApproved !== null && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase border ${
+                        predictedApproved
+                          ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                          : 'bg-purple-500/20 border-purple-500/50 text-purple-200'
+                      }`}
+                    >
+                      {predictedApproved ? 'Aprovado' : 'Em Recuperação'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-[11px] text-emerald-300/90">
+                    {canEditModal
+                      ? 'Ao salvar, a presença deste aluno na aula será confirmada automaticamente.'
+                      : 'Aula encerrada — visualização somente leitura.'}
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGradingAlunoId(null)}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+                    >
+                      {canEditModal ? 'Cancelar' : 'Fechar'}
+                    </button>
+                    {canEditModal && (
+                      <button
+                        type="button"
+                        disabled={savingGradingModal || !allFilled}
+                        onClick={() =>
+                          handleSaveShotGrading(gradingAluno, modalShotsConfig, modalNotaMin)
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold transition"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>
+                          {savingGradingModal
+                            ? 'Salvando...'
+                            : 'Salvar Notas e Confirmar Presença'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL DE RECIBOS */}
       {printRemessas && (

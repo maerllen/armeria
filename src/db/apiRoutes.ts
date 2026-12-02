@@ -5173,8 +5173,87 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
       if (!Number.isFinite(n) || n < 0 || n > 1000) return null;
       return Math.round(n * 100) / 100;
     };
-    const notaMaximaProva = avaliacaoTipo !== 'NENHUMA' ? parseOptScore(raw.notaMaximaProva) : null;
     const notaMinimaAprovacao = avaliacaoTipo !== 'NENHUMA' ? parseOptScore(raw.notaMinimaAprovacao) : null;
+    let notaMaximaProva = avaliacaoTipo !== 'NENHUMA' ? parseOptScore(raw.notaMaximaProva) : null;
+    let provaQtdTiros: number | null = null;
+    let provaTirosConfig: Array<{
+      numeroTiro: number;
+      notaMinima: number;
+      notaMaxima: number;
+      tempoSegundos: number;
+      tempoRegra: 'ABAIXO' | 'ACIMA';
+    }> | null = null;
+
+    if (avaliacaoTipo !== 'NENHUMA' && Array.isArray(raw.provaTirosConfig) && raw.provaTirosConfig.length > 0) {
+      if (raw.provaTirosConfig.length > 100) {
+        return {
+          valid: false,
+          error: `A Aula ${lessonNumber} excede o limite de 100 tiros configurados para a prova.`,
+          items: []
+        };
+      }
+      const parsedShots: Array<{
+        numeroTiro: number;
+        notaMinima: number;
+        notaMaxima: number;
+        tempoSegundos: number;
+        tempoRegra: 'ABAIXO' | 'ACIMA';
+      }> = [];
+      let sumMax = 0;
+      for (let si = 0; si < raw.provaTirosConfig.length; si++) {
+        const s = raw.provaTirosConfig[si];
+        const nMin = Number(String(s?.notaMinima ?? '').replace(',', '.'));
+        const nMax = Number(String(s?.notaMaxima ?? '').replace(',', '.'));
+        const tSeg = Number(String(s?.tempoSegundos ?? '').replace(',', '.'));
+        const tRegra = String(s?.tempoRegra || 'ABAIXO').toUpperCase().trim() === 'ACIMA' ? 'ACIMA' : 'ABAIXO';
+
+        if (!Number.isFinite(nMin) || nMin < 0 || nMin > 1000) {
+          return {
+            valid: false,
+            error: `Aula ${lessonNumber} — ${si + 1}º tiro: informe uma pontuação mínima válida (0 a 1000).`,
+            items: []
+          };
+        }
+        if (!Number.isFinite(nMax) || nMax <= 0 || nMax > 1000 || nMax < nMin) {
+          return {
+            valid: false,
+            error: `Aula ${lessonNumber} — ${si + 1}º tiro: a pontuação máxima deve ser maior que zero e >= pontuação mínima.`,
+            items: []
+          };
+        }
+        if (!Number.isFinite(tSeg) || tSeg <= 0 || tSeg > 3600) {
+          return {
+            valid: false,
+            error: `Aula ${lessonNumber} — ${si + 1}º tiro: informe um tempo válido em segundos (> 0).`,
+            items: []
+          };
+        }
+        const roundedMin = Math.round(nMin * 100) / 100;
+        const roundedMax = Math.round(nMax * 100) / 100;
+        const roundedTempo = Math.round(tSeg * 100) / 100;
+        sumMax += roundedMax;
+        parsedShots.push({
+          numeroTiro: si + 1,
+          notaMinima: roundedMin,
+          notaMaxima: roundedMax,
+          tempoSegundos: roundedTempo,
+          tempoRegra: tRegra
+        });
+      }
+
+      const roundedSumMax = Math.round(sumMax * 100) / 100;
+      if (notaMinimaAprovacao === null || notaMinimaAprovacao < 0 || notaMinimaAprovacao > roundedSumMax) {
+        return {
+          valid: false,
+          error: `Aula ${lessonNumber}: informe a nota mínima de aprovação da prova (entre 0 e ${roundedSumMax}).`,
+          items: []
+        };
+      }
+
+      provaQtdTiros = parsedShots.length;
+      provaTirosConfig = parsedShots;
+      notaMaximaProva = roundedSumMax;
+    }
 
     if (envRaw === 'SALA_DE_AULA' || envRaw === 'ESTANDE') {
       if (envRaw === 'SALA_DE_AULA') {
@@ -5213,6 +5292,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           avaliacaoTipo,
           notaMaximaProva,
           notaMinimaAprovacao,
+          provaQtdTiros,
+          provaTirosConfig,
           description: desc
         });
       } else {
@@ -5373,6 +5454,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
           avaliacaoTipo,
           notaMaximaProva,
           notaMinimaAprovacao,
+          provaQtdTiros,
+          provaTirosConfig,
           description: desc
         });
       }
@@ -5387,6 +5470,8 @@ function validateAndSanitizeLessonItems(rawLessons: any): { valid: boolean; erro
         avaliacaoTipo,
         notaMaximaProva,
         notaMinimaAprovacao,
+        provaQtdTiros,
+        provaTirosConfig,
         shotsPerStudent: Math.max(0, Math.trunc(Number(raw.shotsPerStudent) || 0)),
         instructorShots: Math.max(0, Math.trunc(Number(raw.instructorShots) || 0)),
         caliberName: String(raw.caliberName || '').trim().slice(0, 80)

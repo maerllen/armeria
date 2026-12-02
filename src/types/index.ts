@@ -461,6 +461,15 @@ export type AcademyCareer = 'Delegado' | 'Médico Legista' | 'Perito' | 'Investi
 export type LessonEnvironment = 'SALA_DE_AULA' | 'ESTANDE';
 export type LessonRangeActivityType = 'MANEJO' | 'TIRO';
 export type LessonExamType = 'NENHUMA' | 'PROVA_TIRO' | 'RECUPERACAO';
+export type LessonExamTimeRule = 'ABAIXO' | 'ACIMA';
+
+export interface LessonExamShotSpec {
+  numeroTiro: number;
+  notaMinima: number;
+  notaMaxima: number;
+  tempoSegundos: number;
+  tempoRegra: LessonExamTimeRule;
+}
 
 export interface CftpLessonWeapon {
   id: string;
@@ -509,6 +518,8 @@ export interface LessonPlanItem {
   avaliacaoTipo?: LessonExamType | null;
   notaMaximaProva?: number | null;
   notaMinimaAprovacao?: number | null;
+  provaQtdTiros?: number | null;
+  provaTirosConfig?: LessonExamShotSpec[] | null;
 }
 
 export interface MeafWeaponCatalogItem {
@@ -2883,10 +2894,18 @@ export interface GestaoCursosRemessa {
 
 export type GestaoCursosNivelEstoque = 'VERMELHO' | 'AMARELO' | 'VERDE';
 
+export interface GestaoCursosAlunoTiroResultado {
+  numeroTiro: number;
+  notaInformada: number | null;
+  tempoStatus: LessonExamTimeRule;
+  tempoValido: boolean;
+  pontuacaoComputada: number;
+}
+
 export interface GestaoCursosAulaAlunoRegistro {
   id: string;
   sessaoId: string;
-  aulaChave: string;
+  aulaChave?: string;
   alunoId: string;
   alunoNome: string;
   alunoMasp?: string | null;
@@ -2894,36 +2913,44 @@ export interface GestaoCursosAulaAlunoRegistro {
   justificativaFalta?: string | null;
   notaProva?: number | null;
   aprovado?: boolean | null;
+  tirosLancados?: GestaoCursosAlunoTiroResultado[] | null;
   observacao?: string | null;
   atualizadoPorUserId?: string | null;
   atualizadoPorNome?: string | null;
+  atualizadoEm?: string | null;
   updatedAt?: string | null;
 }
 
 export interface GestaoCursosAulaSessao {
   id: string;
   aulaChave: string;
-  cursoId: string;
+  cursoId?: string;
   cursoNome?: string | null;
   dataAula: string; // YYYY-MM-DD
-  slotId: string;
+  slotId?: string;
   horarioInicio?: string | null;
   horarioFim?: string | null;
+  salaAula?: string | null;
   turmaId?: string | null;
   turmaCodigo: string;
-  siglaDisciplina: string;
+  siglaDisciplina?: string;
   numeroAula: number;
   tituloAula?: string | null;
+  tituloMapa?: string | null;
   avaliacaoTipo: LessonExamType;
   notaMaxima?: number | null;
   notaMinima?: number | null;
+  provaTirosConfig?: LessonExamShotSpec[] | null;
   descricaoMapa?: string | null;
   status: 'ABERTA' | 'ENCERRADA';
   professoresConfirmados?: string | null;
   abertaPorUserId: string;
   abertaPorNome: string;
+  abertaPorMasp?: string | null;
   abertaEm: string;
   encerradaEm?: string | null;
+  encerradaPorUserId?: string | null;
+  encerradaPorNome?: string | null;
   updatedAt?: string | null;
   alunos: GestaoCursosAulaAlunoRegistro[];
 }

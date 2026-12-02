@@ -73,7 +73,9 @@ import {
   GestaoCursosPaneArma,
   GestaoCursosDefeitoTipo,
   GestaoCursosAulaSessao,
-  LessonExamType
+  LessonExamType,
+  LessonExamShotSpec,
+  LessonExamTimeRule
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
 
@@ -6937,6 +6939,7 @@ class StorageService {
     avaliacaoTipo?: LessonExamType;
     notaMaxima?: number | null;
     notaMinima?: number | null;
+    provaTirosConfig?: LessonExamShotSpec[] | null;
     descricaoMapa?: string;
     tituloMapa?: string;
     professoresConfirmados?: string;
@@ -6966,6 +6969,11 @@ class StorageService {
       presente?: boolean;
       justificativaFalta?: string | null;
       notaProva?: number | null;
+      tirosLancados?: Array<{
+        numeroTiro: number;
+        notaInformada: number | null;
+        tempoStatus: LessonExamTimeRule;
+      }>;
       observacao?: string | null;
     }>
   ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
@@ -6987,6 +6995,31 @@ class StorageService {
       return { success: true, sessao: data.sessao };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao atualizar alunos da aula.' };
+    }
+  }
+
+  public async sincronizarRecuperacaoAulaSessao(
+    sessaoId: string
+  ): Promise<{ success: boolean; hasPriorExam?: boolean; eligibleCount?: number; sessao?: GestaoCursosAulaSessao; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/sincronizar-recuperacao`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao sincronizar alunos em recuperação.' };
+      if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      return {
+        success: true,
+        hasPriorExam: Boolean(data.hasPriorExam),
+        eligibleCount: Number(data.eligibleCount || 0),
+        sessao: data.sessao
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao sincronizar alunos em recuperação.' };
     }
   }
 
