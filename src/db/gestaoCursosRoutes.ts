@@ -622,6 +622,70 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       [
         'POSTO_SUBSTITUTO',
         "ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `POSTO_SUBSTITUTO` VARCHAR(4) DEFAULT '03' AFTER `SUBSTITUTO_MASP`"
+      ],
+      [
+        'TIPO_CURSO',
+        "ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `TIPO_CURSO` VARCHAR(24) NOT NULL DEFAULT 'FORMACAO' AFTER `TIPO_PERMUTA`"
+      ],
+      [
+        'DEPARTAMENTO_ID',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEPARTAMENTO_ID` VARCHAR(64) DEFAULT NULL AFTER `CURSO_ANO`'
+      ],
+      [
+        'DEPARTAMENTO_NOME',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEPARTAMENTO_NOME` VARCHAR(255) DEFAULT NULL AFTER `DEPARTAMENTO_ID`'
+      ],
+      [
+        'PERIODO_AULA',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `PERIODO_AULA` VARCHAR(32) DEFAULT NULL AFTER `HORARIO_FIM`'
+      ],
+      [
+        'TIPO_DEFERIMENTO',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `TIPO_DEFERIMENTO` VARCHAR(40) DEFAULT NULL AFTER `ASSINATURA_MEAF_EM`'
+      ],
+      [
+        'DEFERIDA_INTEMPESTIVIDADE',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEFERIDA_INTEMPESTIVIDADE` TINYINT(1) NOT NULL DEFAULT 0 AFTER `TIPO_DEFERIMENTO`'
+      ],
+      [
+        'DEVOLVIDA_POR_USER_ID',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEVOLVIDA_POR_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `DEFERIDA_INTEMPESTIVIDADE`'
+      ],
+      [
+        'DEVOLVIDA_POR_NOME',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEVOLVIDA_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `DEVOLVIDA_POR_USER_ID`'
+      ],
+      [
+        'DEVOLVIDA_MOTIVO',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEVOLVIDA_MOTIVO` VARCHAR(250) DEFAULT NULL AFTER `DEVOLVIDA_POR_NOME`'
+      ],
+      [
+        'DEVOLVIDA_EM',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `DEVOLVIDA_EM` DATETIME DEFAULT NULL AFTER `DEVOLVIDA_MOTIVO`'
+      ],
+      [
+        'CORRIGIDA_POR_USER_ID',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `CORRIGIDA_POR_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `DEVOLVIDA_EM`'
+      ],
+      [
+        'CORRIGIDA_POR_NOME',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `CORRIGIDA_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `CORRIGIDA_POR_USER_ID`'
+      ],
+      [
+        'CORRIGIDA_EM',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `CORRIGIDA_EM` DATETIME DEFAULT NULL AFTER `CORRIGIDA_POR_NOME`'
+      ],
+      [
+        'EXCLUIDA_POR_USER_ID',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `EXCLUIDA_POR_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `CORRIGIDA_EM`'
+      ],
+      [
+        'EXCLUIDA_POR_NOME',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `EXCLUIDA_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `EXCLUIDA_POR_USER_ID`'
+      ],
+      [
+        'EXCLUIDA_EM',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `EXCLUIDA_EM` DATETIME DEFAULT NULL AFTER `EXCLUIDA_POR_NOME`'
       ]
     ];
     for (const [colName, ddl] of permutaExtraCols) {
@@ -633,6 +697,24 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       if (Number(colRows?.[0]?.cnt || 0) === 0) {
         await pool.query(ddl);
       }
+    }
+
+    const permutaExtraIndexes: Array<[string, string]> = [
+      ['idx_gc_perm_tipo_curso', 'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD KEY `idx_gc_perm_tipo_curso` (`TIPO_CURSO`)'],
+      ['idx_gc_perm_dept', 'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD KEY `idx_gc_perm_dept` (`DEPARTAMENTO_ID`)'],
+      ['idx_gc_perm_intemp', 'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD KEY `idx_gc_perm_intemp` (`DEFERIDA_INTEMPESTIVIDADE`)']
+    ];
+    for (const [idxName, ddl] of permutaExtraIndexes) {
+      try {
+        const [idxRows]: any = await pool.query(
+          `SELECT COUNT(*) as cnt FROM INFORMATION_SCHEMA.STATISTICS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_PERMUTAS' AND INDEX_NAME = ?`,
+          [idxName]
+        );
+        if (Number(idxRows?.[0]?.cnt || 0) === 0) {
+          await pool.query(ddl);
+        }
+      } catch {}
     }
 
     // Garantir coluna NIVEL_PROFESSOR_USUARIOS na tabela USUARIOS com padrão 03
@@ -705,16 +787,126 @@ function normalizeSubjectCodeServer(v?: string | null): string {
   return s;
 }
 
+function derivePeriodoAulaServer(horarioInicio?: string | null, explicit?: string | null): 'Manhã' | 'Tarde' | 'Noite' {
+  const cleanExp = String(explicit || '').trim().toLowerCase();
+  if (cleanExp.includes('manh') || cleanExp.includes('matut')) return 'Manhã';
+  if (cleanExp.includes('tard') || cleanExp.includes('vesp')) return 'Tarde';
+  if (cleanExp.includes('noit') || cleanExp.includes('notur')) return 'Noite';
+  const hMatch = String(horarioInicio || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (hMatch) {
+    const hh = Number(hMatch[1]);
+    if (hh >= 18) return 'Noite';
+    if (hh >= 12) return 'Tarde';
+    return 'Manhã';
+  }
+  return 'Manhã';
+}
+
+function getBrazilNowDateTimeKey(): string {
+  try {
+    const formatted = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(new Date());
+    // sv-SE returns "YYYY-MM-DD HH:mm"
+    return formatted.replace('T', ' ').slice(0, 16);
+  } catch {
+    const now = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    return now.toISOString().replace('T', ' ').slice(0, 16);
+  }
+}
+
+function isPermutaManagerRole(user?: VerifiedDbUser | null): boolean {
+  if (!user) return false;
+  const tokens = String(user.role || '')
+    .split(/[,;|/]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return tokens.some(
+    (r) => r === 'Armeiro' || r === 'Administrador' || r === 'Administrativo' || r === 'Geral'
+  );
+}
+
+async function processIntempestivePermutas(pool: any): Promise<number> {
+  try {
+    const nowBr = getBrazilNowDateTimeKey(); // YYYY-MM-DD HH:mm
+    const [pendingRows]: any = await pool.query(
+      `SELECT ID_PERMUTA, DATA_AULA, HORARIO_INICIO
+       FROM GESTAO_CURSOS_PERMUTAS
+       WHERE STATUS_PERMUTA = 'PENDENTE'`
+    );
+    if (!Array.isArray(pendingRows) || pendingRows.length === 0) return 0;
+
+    const expiredIds: string[] = [];
+    for (const row of pendingRows) {
+      const isoDate = normalizeIsoDateOnly(row.DATA_AULA);
+      if (!isoDate) continue;
+      const hRaw = String(row.HORARIO_INICIO || '08:00').trim();
+      const hMatch = hRaw.match(/^(\d{1,2}):(\d{2})/);
+      const hhmm = hMatch ? `${hMatch[1].padStart(2, '0')}:${hMatch[2]}` : '08:00';
+      const lessonStartKey = `${isoDate} ${hhmm}`;
+      if (lessonStartKey <= nowBr) {
+        expiredIds.push(String(row.ID_PERMUTA));
+      }
+    }
+
+    if (expiredIds.length === 0) return 0;
+
+    const placeholders = expiredIds.map(() => '?').join(', ');
+    await pool.query(
+      `UPDATE GESTAO_CURSOS_PERMUTAS
+       SET STATUS_PERMUTA = 'DEFERIDA',
+           DEFERIDA_INTEMPESTIVIDADE = 1,
+           TIPO_DEFERIMENTO = 'INTEMPESTIVIDADE_RECUSA'
+       WHERE STATUS_PERMUTA = 'PENDENTE' AND ID_PERMUTA IN (${placeholders})`,
+      expiredIds
+    );
+    return expiredIds.length;
+  } catch (err) {
+    console.warn('[Permutas] Erro ao processar deferimento por intempestividade:', err);
+    return 0;
+  }
+}
+
 function hydratePermutaRow(r: any) {
+  const tipoCursoRaw = String(r.TIPO_CURSO || 'FORMACAO').trim().toUpperCase();
+  const tipoCurso: 'FORMACAO' | 'ITINERANTE' = tipoCursoRaw === 'ITINERANTE' ? 'ITINERANTE' : 'FORMACAO';
+  const rawStatus = String(r.STATUS_PERMUTA || 'PENDENTE').trim().toUpperCase();
+  const status = (
+    rawStatus === 'DEFERIDA' || rawStatus === 'INDEFERIDA' || rawStatus === 'DEVOLVIDA_CORRECAO'
+      ? rawStatus
+      : 'PENDENTE'
+  ) as 'PENDENTE' | 'DEFERIDA' | 'INDEFERIDA' | 'DEVOLVIDA_CORRECAO';
+  const deferidaIntempestividade = Number(r.DEFERIDA_INTEMPESTIVIDADE || 0) === 1;
+  const tipoDefRaw = r.TIPO_DEFERIMENTO ? String(r.TIPO_DEFERIMENTO).trim().toUpperCase() : null;
+  const tipoDeferimento =
+    tipoDefRaw === 'CIENTE_CHEFIA' || tipoDefRaw === 'INTEMPESTIVIDADE_RECUSA' || tipoDefRaw === 'TROCA_AULA'
+      ? (tipoDefRaw as 'CIENTE_CHEFIA' | 'INTEMPESTIVIDADE_RECUSA' | 'TROCA_AULA')
+      : status === 'DEFERIDA'
+      ? deferidaIntempestividade
+        ? 'INTEMPESTIVIDADE_RECUSA'
+        : String(r.TIPO_PERMUTA || '') === 'TROCA_AULA'
+        ? 'TROCA_AULA'
+        : 'CIENTE_CHEFIA'
+      : null;
+
   return {
     id: String(r.ID_PERMUTA),
     protocolo: String(r.PROTOCOLO || ''),
     tipo: String(r.TIPO_PERMUTA || 'PERMUTA') as 'PERMUTA' | 'TROCA_AULA',
-    status: String(r.STATUS_PERMUTA || 'PENDENTE') as 'PENDENTE' | 'DEFERIDA' | 'INDEFERIDA',
+    tipoCurso,
+    status,
     cursoId: r.CURSO_ID ? String(r.CURSO_ID) : null,
     cursoNome: r.CURSO_NOME ? String(r.CURSO_NOME) : null,
     cursoModulo: r.CURSO_MODULO ? String(r.CURSO_MODULO) : null,
     cursoAno: r.CURSO_ANO !== null && r.CURSO_ANO !== undefined ? Number(r.CURSO_ANO) : null,
+    departamentoId: r.DEPARTAMENTO_ID ? String(r.DEPARTAMENTO_ID) : null,
+    departamentoNome: r.DEPARTAMENTO_NOME ? String(r.DEPARTAMENTO_NOME) : null,
     turmaId: r.TURMA_ID ? String(r.TURMA_ID) : null,
     turmaCodigo: String(r.TURMA_CODIGO || ''),
     siglaDisciplina: r.SIGLA_DISCIPLINA ? String(r.SIGLA_DISCIPLINA) : null,
@@ -724,6 +916,7 @@ function hydratePermutaRow(r: any) {
     slotId: r.SLOT_ID ? String(r.SLOT_ID) : null,
     horarioInicio: r.HORARIO_INICIO ? String(r.HORARIO_INICIO) : null,
     horarioFim: r.HORARIO_FIM ? String(r.HORARIO_FIM) : null,
+    periodoAula: derivePeriodoAulaServer(r.HORARIO_INICIO ? String(r.HORARIO_INICIO) : null, r.PERIODO_AULA ? String(r.PERIODO_AULA) : null),
     salaAula: r.SALA_AULA ? String(r.SALA_AULA) : null,
     aulaChave: String(r.AULA_CHAVE || ''),
     solicitanteUserId: r.SOLICITANTE_USER_ID ? String(r.SOLICITANTE_USER_ID) : null,
@@ -750,6 +943,18 @@ function hydratePermutaRow(r: any) {
     assinaturaMeafMasp: r.ASSINATURA_MEAF_MASP ? String(r.ASSINATURA_MEAF_MASP) : null,
     assinaturaMeafHash: r.ASSINATURA_MEAF_HASH ? String(r.ASSINATURA_MEAF_HASH) : null,
     assinaturaMeafEm: r.ASSINATURA_MEAF_EM ? new Date(r.ASSINATURA_MEAF_EM).toISOString() : null,
+    tipoDeferimento,
+    deferidaIntempestividade,
+    devolvidaPorUserId: r.DEVOLVIDA_POR_USER_ID ? String(r.DEVOLVIDA_POR_USER_ID) : null,
+    devolvidaPorNome: r.DEVOLVIDA_POR_NOME ? String(r.DEVOLVIDA_POR_NOME) : null,
+    devolvidaMotivo: r.DEVOLVIDA_MOTIVO ? String(r.DEVOLVIDA_MOTIVO) : null,
+    devolvidaEm: r.DEVOLVIDA_EM ? new Date(r.DEVOLVIDA_EM).toISOString() : null,
+    corrigidaPorUserId: r.CORRIGIDA_POR_USER_ID ? String(r.CORRIGIDA_POR_USER_ID) : null,
+    corrigidaPorNome: r.CORRIGIDA_POR_NOME ? String(r.CORRIGIDA_POR_NOME) : null,
+    corrigidaEm: r.CORRIGIDA_EM ? new Date(r.CORRIGIDA_EM).toISOString() : null,
+    excluidaPorUserId: r.EXCLUIDA_POR_USER_ID ? String(r.EXCLUIDA_POR_USER_ID) : null,
+    excluidaPorNome: r.EXCLUIDA_POR_NOME ? String(r.EXCLUIDA_POR_NOME) : null,
+    excluidaEm: r.EXCLUIDA_EM ? new Date(r.EXCLUIDA_EM).toISOString() : null,
     indeferidaPorUserId: r.INDEFERIDA_POR_USER_ID ? String(r.INDEFERIDA_POR_USER_ID) : null,
     indeferidaPorNome: r.INDEFERIDA_POR_NOME ? String(r.INDEFERIDA_POR_NOME) : null,
     indeferidaMotivo: r.INDEFERIDA_MOTIVO ? String(r.INDEFERIDA_MOTIVO) : null,
@@ -7793,6 +7998,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     await ensureGestaoCursosSchema(pool);
 
     try {
+      await processIntempestivePermutas(pool);
       const [rows]: any = await pool.query(
         'SELECT * FROM GESTAO_CURSOS_PERMUTAS ORDER BY CRIADO_EM DESC, DATA_AULA DESC'
       );
@@ -7812,6 +8018,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       actor,
       password,
       substitutoUserId,
+      tipoCurso,
+      departamentoId,
+      departamentoNome,
+      periodoAula,
       postoSolicitante,
       modoSubstituicao01,
       professor02PromovidoUserId,
@@ -7900,20 +8110,37 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       });
     }
 
+    const cleanTipoCurso: 'FORMACAO' | 'ITINERANTE' =
+      String(tipoCurso || '').trim().toUpperCase() === 'ITINERANTE' ? 'ITINERANTE' : 'FORMACAO';
     const cleanDataAula = normalizeIsoDateOnly(dataAula);
     const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
     const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
     const cleanSigla = String(siglaDisciplina || requesterSubj || '').trim().slice(0, 64);
     const cleanAulaChave = String(aulaChave || '').trim().slice(0, 255);
+    const cleanHorarioInicio = horarioInicio ? String(horarioInicio).trim().slice(0, 16) : null;
+    const cleanHorarioFim = horarioFim ? String(horarioFim).trim().slice(0, 16) : null;
+    const cleanPeriodo = derivePeriodoAulaServer(cleanHorarioInicio, periodoAula);
+
     if (!cleanDataAula || !cleanTurmaCodigo || !cleanAulaChave) {
       return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes para solicitação de permuta.' });
     }
 
-    // Impedir permuta em aulas já encerradas ou que já ocorreram
-    const todayIso = new Date().toLocaleDateString('en-CA');
-    if (cleanDataAula < todayIso) {
+    // Impedir permuta em aulas que já começaram ou foram encerradas (horário de Brasília)
+    const nowBr = getBrazilNowDateTimeKey();
+    const todayBr = nowBr.slice(0, 10);
+    if (cleanDataAula < todayBr) {
       return res.status(400).json({ error: 'Não é possível solicitar permuta para uma aula cuja data já passou.' });
     }
+    if (cleanHorarioInicio) {
+      const hMatch = cleanHorarioInicio.match(/^(\d{1,2}):(\d{2})/);
+      if (hMatch) {
+        const lessonStartKey = `${cleanDataAula} ${hMatch[1].padStart(2, '0')}:${hMatch[2]}`;
+        if (lessonStartKey <= nowBr) {
+          return res.status(400).json({ error: 'Esta aula já iniciou e não aceita novas solicitações de permuta.' });
+        }
+      }
+    }
+
     const [closedSess]: any = await pool.query(
       `SELECT STATUS_SESSAO FROM GESTAO_CURSOS_AULAS_SESSOES WHERE AULA_CHAVE = ? AND STATUS_SESSAO = 'ENCERRADA' LIMIT 1`,
       [cleanAulaChave]
@@ -7926,10 +8153,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     try {
       await connection.beginTransaction();
 
-      // Impede permuta duplicada pendente do mesmo solicitante na mesma aula
+      // Impede permuta duplicada pendente ou devolvida do mesmo solicitante na mesma aula
       const [dupRows]: any = await connection.query(
         `SELECT ID_PERMUTA, PROTOCOLO FROM GESTAO_CURSOS_PERMUTAS
-         WHERE AULA_CHAVE = ? AND SOLICITANTE_USER_ID = ? AND STATUS_PERMUTA = 'PENDENTE'
+         WHERE AULA_CHAVE = ? AND SOLICITANTE_USER_ID = ? AND STATUS_PERMUTA IN ('PENDENTE', 'DEVOLVIDA_CORRECAO')
          FOR UPDATE`,
         [cleanAulaChave, actorUser.id]
       );
@@ -7937,7 +8164,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         await connection.rollback();
         connection.release();
         return res.status(409).json({
-          error: `Já existe uma solicitação de permuta pendente (${dupRows[0].PROTOCOLO}) para você nesta aula.`
+          error: `Já existe uma solicitação de permuta em aberto (${dupRows[0].PROTOCOLO}) para você nesta aula.`
         });
       }
 
@@ -7963,22 +8190,26 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       await connection.query(
         `INSERT INTO GESTAO_CURSOS_PERMUTAS (
-          ID_PERMUTA, PROTOCOLO, TIPO_PERMUTA, STATUS_PERMUTA,
+          ID_PERMUTA, PROTOCOLO, TIPO_PERMUTA, TIPO_CURSO, STATUS_PERMUTA,
           CURSO_ID, CURSO_NOME, CURSO_MODULO, CURSO_ANO,
+          DEPARTAMENTO_ID, DEPARTAMENTO_NOME,
           TURMA_ID, TURMA_CODIGO, SIGLA_DISCIPLINA, DISCIPLINA_NOME,
-          NUMERO_AULA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, AULA_CHAVE,
+          NUMERO_AULA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM, PERIODO_AULA, SALA_AULA, AULA_CHAVE,
           SOLICITANTE_USER_ID, SOLICITANTE_NOME, SOLICITANTE_MASP,
           POSTO_SOLICITANTE, MODO_SUBSTITUICAO_01, PROFESSOR_02_PROMOVIDO_USER_ID, PROFESSOR_02_PROMOVIDO_NOME,
           SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, SUBSTITUTO_MASP, POSTO_SUBSTITUTO,
           MOTIVO, ASSINATURA_SOLICITANTE_HASH, ASSINATURA_SOLICITANTE_EM
-        ) VALUES (?, ?, 'PERMUTA', 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, 'PERMUTA', ?, 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [
           idPermuta,
           protocolo,
+          cleanTipoCurso,
           cursoId ? String(cursoId).trim().slice(0, 64) : null,
-          cursoNomeResolved ? cursoNomeResolved.slice(0, 255) : null,
+          cursoNomeResolved ? cursoNomeResolved.slice(0, 255) : cursoNome ? String(cursoNome).trim().slice(0, 255) : null,
           modulo ? modulo.slice(0, 128) : null,
           ano || null,
+          departamentoId ? String(departamentoId).trim().slice(0, 64) : null,
+          departamentoNome ? String(departamentoNome).trim().slice(0, 255) : null,
           turmaId ? String(turmaId).trim().slice(0, 64) : null,
           cleanTurmaCodigo,
           cleanSigla || null,
@@ -7986,8 +8217,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           cleanNumAula,
           cleanDataAula,
           slotId ? String(slotId).trim().slice(0, 32) : null,
-          horarioInicio ? String(horarioInicio).trim().slice(0, 16) : null,
-          horarioFim ? String(horarioFim).trim().slice(0, 16) : null,
+          cleanHorarioInicio,
+          cleanHorarioFim,
+          cleanPeriodo,
           salaAula ? String(salaAula).trim().slice(0, 128) : null,
           cleanAulaChave,
           actorUser.id,
@@ -8021,7 +8253,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await insertAuditLog(
         'Cursos',
         'Solicitação de Permuta',
-        `Professor ${actorUser.name} [Posto ${cleanPostoSolicitante}] solicitou permuta (${protocolo}) da Aula ${cleanNumAula} (${cleanSigla}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}) com ${subUser.name}${extraDesc}. Aguardando assinatura do substituto e do setor MEAF.`,
+        `Professor ${actorUser.name} [Posto ${cleanPostoSolicitante}] solicitou permuta (${protocolo} — ${cleanTipoCurso === 'ITINERANTE' ? 'Curso Itinerante' : 'CFTP'}) da Aula ${cleanNumAula} (${cleanSigla}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}, ${cleanPeriodo}) com ${subUser.name}${extraDesc}.`,
         actorUser,
         req.ip
       );
@@ -8037,10 +8269,529 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     }
   });
 
+  // Ciência de Permuta em 1 clique (Joinha — Armeiro / Administrador / Geral — sem exigência de senha)
+  apiRouter.post('/gestao-cursos/permutas/:id/ciente', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+    await processIntempestivePermutas(pool);
+
+    const { id } = req.params;
+    const { actor } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    if (!isPermutaManagerRole(actorUser)) {
+      return res.status(403).json({
+        error: 'Apenas usuários com perfil Armeiro ou Administrador podem registrar ciência de permuta.'
+      });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ? FOR UPDATE',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Permuta não encontrada.' });
+      }
+      const perm = rows[0];
+      if (String(perm.STATUS_PERMUTA) !== 'PENDENTE') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error:
+            Number(perm.DEFERIDA_INTEMPESTIVIDADE || 0) === 1
+              ? 'A aula já começou e esta permuta foi deferida automaticamente por intempestividade da recusa.'
+              : `Esta permuta já está com status ${perm.STATUS_PERMUTA}.`
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const cienteHash = makeSignatureHash(
+        String(perm.PROTOCOLO),
+        actorUser.id,
+        actorUser.masp || '',
+        'PERMUTA_CIENTE_CHEFIA',
+        nowIso
+      );
+
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_PERMUTAS
+         SET STATUS_PERMUTA = 'DEFERIDA',
+             TIPO_DEFERIMENTO = 'CIENTE_CHEFIA',
+             DEFERIDA_INTEMPESTIVIDADE = 0,
+             ASSINATURA_MEAF_USER_ID = ?,
+             ASSINATURA_MEAF_NOME = ?,
+             ASSINATURA_MEAF_MASP = ?,
+             ASSINATURA_MEAF_HASH = ?,
+             ASSINATURA_MEAF_EM = CURRENT_TIMESTAMP
+         WHERE ID_PERMUTA = ?`,
+        [actorUser.id, actorUser.name.slice(0, 255), actorUser.masp || null, cienteHash, id]
+      );
+
+      const [updatedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [id]
+      );
+      await connection.commit();
+      connection.release();
+
+      const updatedPerm = hydratePermutaRow(updatedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        'Ciência de Permuta (Deferida)',
+        `${actorUser.name} registrou ciência e deferiu a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}).`,
+        actorUser,
+        req.ip
+      );
+      return res.json({ success: true, permuta: updatedPerm });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas/:id/ciente:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao registrar ciência na permuta.' });
+    }
+  });
+
+  // Recusar Permuta (X Vermelho) -> Devolver para correção (até 250 chars) OU Indeferir definitivamente
+  apiRouter.post('/gestao-cursos/permutas/:id/recusar', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+    await processIntempestivePermutas(pool);
+
+    const { id } = req.params;
+    const { actor, modo, motivo } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    if (!isPermutaManagerRole(actorUser)) {
+      return res.status(403).json({
+        error: 'Apenas usuários com perfil Armeiro ou Administrador podem recusar ou devolver permutas.'
+      });
+    }
+
+    const cleanModo: 'DEVOLVER' | 'INDEFERIR' =
+      String(modo || 'DEVOLVER').trim().toUpperCase() === 'INDEFERIR' ? 'INDEFERIR' : 'DEVOLVER';
+    const rawMotivo = String(motivo || '').trim();
+    if (!rawMotivo) {
+      return res.status(400).json({
+        error:
+          cleanModo === 'DEVOLVER'
+            ? 'Descreva em até 250 caracteres o que deseja que seja alterado na solicitação.'
+            : 'Informe o motivo da recusa/indeferimento da permuta.'
+      });
+    }
+    if (rawMotivo.length > 250) {
+      return res.status(400).json({ error: 'O texto de justificativa/correção deve ter no máximo 250 caracteres.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ? FOR UPDATE',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Permuta não encontrada.' });
+      }
+      const perm = rows[0];
+      if (String(perm.STATUS_PERMUTA) !== 'PENDENTE') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error:
+            Number(perm.DEFERIDA_INTEMPESTIVIDADE || 0) === 1
+              ? 'A aula já começou e esta permuta foi deferida automaticamente por intempestividade da recusa.'
+              : `Esta permuta já está com status ${perm.STATUS_PERMUTA}.`
+        });
+      }
+
+      if (cleanModo === 'DEVOLVER') {
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_PERMUTAS
+           SET STATUS_PERMUTA = 'DEVOLVIDA_CORRECAO',
+               DEVOLVIDA_POR_USER_ID = ?,
+               DEVOLVIDA_POR_NOME = ?,
+               DEVOLVIDA_MOTIVO = ?,
+               DEVOLVIDA_EM = CURRENT_TIMESTAMP
+           WHERE ID_PERMUTA = ?`,
+          [actorUser.id, actorUser.name.slice(0, 255), rawMotivo, id]
+        );
+      } else {
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_PERMUTAS
+           SET STATUS_PERMUTA = 'INDEFERIDA',
+               INDEFERIDA_POR_USER_ID = ?,
+               INDEFERIDA_POR_NOME = ?,
+               INDEFERIDA_MOTIVO = ?,
+               INDEFERIDA_EM = CURRENT_TIMESTAMP
+           WHERE ID_PERMUTA = ?`,
+          [actorUser.id, actorUser.name.slice(0, 255), rawMotivo, id]
+        );
+      }
+
+      const [updatedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [id]
+      );
+      await connection.commit();
+      connection.release();
+
+      const updatedPerm = hydratePermutaRow(updatedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        cleanModo === 'DEVOLVER' ? 'Permuta Devolvida para Correção' : 'Permuta Indeferida',
+        `${actorUser.name} ${cleanModo === 'DEVOLVER' ? 'devolveu para correção' : 'indeferiu'} a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Observação: ${rawMotivo}`,
+        actorUser,
+        req.ip
+      );
+      return res.json({ success: true, permuta: updatedPerm });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas/:id/recusar:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao processar recusa da permuta.' });
+    }
+  });
+
+  // Aplicar correção em permuta devolvida e assinar novamente (por solicitante ou substituto)
+  apiRouter.post('/gestao-cursos/permutas/:id/corrigir', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { id } = req.params;
+    const {
+      actor,
+      password,
+      substitutoUserId,
+      postoSolicitante,
+      modoSubstituicao01,
+      professor02PromovidoUserId,
+      professor02PromovidoNome,
+      postoSubstituto,
+      motivo
+    } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+      return res.status(401).json({ error: 'Senha eletrônica incorreta. Confirme sua senha para assinar a correção.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ? FOR UPDATE',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Permuta não encontrada.' });
+      }
+      const perm = rows[0];
+      if (String(perm.STATUS_PERMUTA) !== 'DEVOLVIDA_CORRECAO') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: 'Apenas permutas devolvidas para correção podem ser editadas e reenviadas.'
+        });
+      }
+
+      const isSolicitante = String(perm.SOLICITANTE_USER_ID || '') === actorUser.id;
+      const isSubstitutoAtual = String(perm.SUBSTITUTO_USER_ID || '') === actorUser.id;
+      if (!isSolicitante && !isSubstitutoAtual) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas um dos professores envolvidos na permuta pode aplicar a correção.'
+        });
+      }
+
+      const targetSubId = String(substitutoUserId || perm.SUBSTITUTO_USER_ID || '').trim();
+      if (!targetSubId) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({ error: 'Selecione o professor substituto.' });
+      }
+      if (targetSubId === String(perm.SOLICITANTE_USER_ID || '')) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({ error: 'O professor substituto não pode ser o mesmo que o solicitante.' });
+      }
+
+      const subUser = await fetchDbUser(pool, { id: targetSubId });
+      if (!subUser || !subUser.isTeacher) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({ error: 'Professor substituto inválido ou não cadastrado como professor.' });
+      }
+
+      const reqSubj = normalizeSubjectCodeServer(perm.SIGLA_DISCIPLINA || actorUser.teacherSubject);
+      const subSubj = normalizeSubjectCodeServer(subUser.teacherSubject);
+      if (reqSubj && subSubj !== reqSubj) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: `${subUser.name} não está vinculado à matéria ${reqSubj}.`
+        });
+      }
+
+      const cleanPostoSol = normalizeTeacherLevelGc(postoSolicitante || perm.POSTO_SOLICITANTE || '03');
+      let cleanModo01: 'SUBSTITUIR_01' | 'PROMOVER_02' | null = null;
+      let cleanProf02Id: string | null = null;
+      let cleanProf02Nome: string | null = null;
+      let requiredPostSub: '01' | '02' | '03' | '04' = cleanPostoSol;
+
+      if (cleanPostoSol === '01') {
+        cleanModo01 =
+          modoSubstituicao01 === 'PROMOVER_02'
+            ? 'PROMOVER_02'
+            : modoSubstituicao01 === 'SUBSTITUIR_01'
+            ? 'SUBSTITUIR_01'
+            : perm.MODO_SUBSTITUICAO_01 === 'PROMOVER_02'
+            ? 'PROMOVER_02'
+            : 'SUBSTITUIR_01';
+        if (cleanModo01 === 'PROMOVER_02') {
+          cleanProf02Nome =
+            String(professor02PromovidoNome || perm.PROFESSOR_02_PROMOVIDO_NOME || '').trim().slice(0, 255) || null;
+          cleanProf02Id =
+            String(professor02PromovidoUserId || perm.PROFESSOR_02_PROMOVIDO_USER_ID || '').trim().slice(0, 64) || null;
+          if (!cleanProf02Nome) {
+            await connection.rollback();
+            connection.release();
+            return res.status(400).json({ error: 'Informe qual professor 02 assumirá a aula como 01.' });
+          }
+          requiredPostSub = '02';
+        } else {
+          requiredPostSub = '01';
+        }
+      } else if (postoSubstituto) {
+        requiredPostSub = normalizeTeacherLevelGc(postoSubstituto);
+      }
+
+      if (!canLevelAssumePostGc(subUser.teacherLevel, requiredPostSub)) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: `O professor ${subUser.name} possui numérica ${subUser.teacherLevel} e não pode assumir o posto ${requiredPostSub}.`
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const newHash = makeSignatureHash(
+        String(perm.PROTOCOLO),
+        actorUser.id,
+        actorUser.masp || '',
+        'PERMUTA_CORRECAO',
+        nowIso
+      );
+      const subChanged = String(perm.SUBSTITUTO_USER_ID || '') !== subUser.id;
+      const cleanMotivo = motivo !== undefined ? String(motivo || '').trim().slice(0, 1000) || null : perm.MOTIVO;
+
+      const setClauses = [
+        "STATUS_PERMUTA = 'PENDENTE'",
+        'POSTO_SOLICITANTE = ?',
+        'MODO_SUBSTITUICAO_01 = ?',
+        'PROFESSOR_02_PROMOVIDO_USER_ID = ?',
+        'PROFESSOR_02_PROMOVIDO_NOME = ?',
+        'SUBSTITUTO_USER_ID = ?',
+        'SUBSTITUTO_NOME = ?',
+        'SUBSTITUTO_MASP = ?',
+        'POSTO_SUBSTITUTO = ?',
+        'MOTIVO = ?',
+        'CORRIGIDA_POR_USER_ID = ?',
+        'CORRIGIDA_POR_NOME = ?',
+        'CORRIGIDA_EM = CURRENT_TIMESTAMP'
+      ];
+      const setParams: any[] = [
+        cleanPostoSol,
+        cleanModo01,
+        cleanProf02Id,
+        cleanProf02Nome,
+        subUser.id,
+        subUser.name.slice(0, 255),
+        subUser.masp || null,
+        requiredPostSub,
+        cleanMotivo,
+        actorUser.id,
+        actorUser.name.slice(0, 255)
+      ];
+
+      if (isSolicitante) {
+        setClauses.push('ASSINATURA_SOLICITANTE_HASH = ?', 'ASSINATURA_SOLICITANTE_EM = CURRENT_TIMESTAMP');
+        setParams.push(newHash);
+        if (subChanged) {
+          setClauses.push('ASSINATURA_SUBSTITUTO_HASH = NULL', 'ASSINATURA_SUBSTITUTO_EM = NULL');
+        }
+      } else {
+        setClauses.push('ASSINATURA_SUBSTITUTO_HASH = ?', 'ASSINATURA_SUBSTITUTO_EM = CURRENT_TIMESTAMP');
+        setParams.push(newHash);
+      }
+
+      setParams.push(id);
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_PERMUTAS SET ${setClauses.join(', ')} WHERE ID_PERMUTA = ?`,
+        setParams
+      );
+
+      const [updatedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [id]
+      );
+      await connection.commit();
+      connection.release();
+
+      const updatedPerm = hydratePermutaRow(updatedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        'Permuta Corrigida e Reenviada',
+        `${actorUser.name} aplicou a correção e assinou novamente a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}).`,
+        actorUser,
+        req.ip
+      );
+      return res.json({ success: true, permuta: updatedPerm });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas/:id/corrigir:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao aplicar correção na permuta.' });
+    }
+  });
+
+  // Excluir solicitação de permuta (mantida no histórico como INDEFERIDA com o motivo)
+  apiRouter.post('/gestao-cursos/permutas/:id/excluir', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { id } = req.params;
+    const { actor, password, motivo } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+      return res.status(401).json({ error: 'Senha eletrônica incorreta.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ? FOR UPDATE',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Permuta não encontrada.' });
+      }
+      const perm = rows[0];
+      const isInvolved =
+        String(perm.SOLICITANTE_USER_ID || '') === actorUser.id ||
+        String(perm.SUBSTITUTO_USER_ID || '') === actorUser.id;
+      if (!isInvolved) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas um dos professores envolvidos pode excluir esta solicitação de permuta.'
+        });
+      }
+      if (String(perm.STATUS_PERMUTA) !== 'DEVOLVIDA_CORRECAO' && String(perm.STATUS_PERMUTA) !== 'PENDENTE') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: `Esta permuta já está com status ${perm.STATUS_PERMUTA} e não pode ser excluída.`
+        });
+      }
+
+      const userReason = String(motivo || '').trim().slice(0, 250);
+      const returnReason = perm.DEVOLVIDA_MOTIVO ? String(perm.DEVOLVIDA_MOTIVO).trim() : '';
+      const combinedReason = userReason
+        ? returnReason
+          ? `Excluída por ${actorUser.name}: ${userReason} (Devolução anterior: ${returnReason})`
+          : `Excluída por ${actorUser.name}: ${userReason}`
+        : returnReason
+        ? `Solicitação excluída por ${actorUser.name} após devolução (${returnReason})`
+        : `Solicitação excluída por ${actorUser.name}`;
+
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_PERMUTAS
+         SET STATUS_PERMUTA = 'INDEFERIDA',
+             EXCLUIDA_POR_USER_ID = ?,
+             EXCLUIDA_POR_NOME = ?,
+             EXCLUIDA_EM = CURRENT_TIMESTAMP,
+             INDEFERIDA_POR_USER_ID = ?,
+             INDEFERIDA_POR_NOME = ?,
+             INDEFERIDA_MOTIVO = ?,
+             INDEFERIDA_EM = CURRENT_TIMESTAMP
+         WHERE ID_PERMUTA = ?`,
+        [
+          actorUser.id,
+          actorUser.name.slice(0, 255),
+          actorUser.id,
+          actorUser.name.slice(0, 255),
+          combinedReason.slice(0, 1000),
+          id
+        ]
+      );
+
+      const [updatedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [id]
+      );
+      await connection.commit();
+      connection.release();
+
+      const updatedPerm = hydratePermutaRow(updatedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        'Permuta Excluída (Arquivada como Indeferida)',
+        `${actorUser.name} excluiu a solicitação de permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}). Registrada no histórico como INDEFERIDA. Motivo: ${combinedReason}`,
+        actorUser,
+        req.ip
+      );
+      return res.json({ success: true, permuta: updatedPerm });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas/:id/excluir:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao excluir solicitação de permuta.' });
+    }
+  });
+
   apiRouter.post('/gestao-cursos/permutas/:id/assinar', async (req: Request, res: Response) => {
     const pool = getPool();
     if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
     await ensureGestaoCursosSchema(pool);
+    await processIntempestivePermutas(pool);
 
     const { id } = req.params;
     const { actor, password, acao, motivoIndeferimento } = req.body || {};
@@ -8078,12 +8829,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
 
       const isSubstituto = String(perm.SUBSTITUTO_USER_ID || '') === actorUser.id;
-      const isMeaf = isMeafUnitNameOrId(actorUser.unitId, actorUser.unitName);
-      if (!isSubstituto && !isMeaf) {
+      const isManager = isPermutaManagerRole(actorUser);
+      if (!isSubstituto && !isManager) {
         await connection.rollback();
         connection.release();
         return res.status(403).json({
-          error: 'Apenas o professor substituto indicado ou um usuário do setor MEAF pode assinar ou indeferir esta permuta.'
+          error: 'Apenas o professor substituto indicado ou um Armeiro/Administrador pode responder esta permuta.'
         });
       }
 
@@ -8118,71 +8869,36 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         await insertAuditLog(
           'Cursos',
           'Permuta Indeferida',
-          `${actorUser.name} indeferiu a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Motivo: ${cleanMotivo}`,
+          `${actorUser.name} recusou/indeferiu a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Motivo: ${cleanMotivo}`,
           actorUser,
           req.ip
         );
         return res.json({ success: true, permuta: updatedPerm });
       }
 
-      // Ação ASSINAR: pode preencher assinatura do Substituto, do MEAF, ou ambos se o substituto também for MEAF (registra cada uma que estiver pendente para o papel aplicável)
-      let subHash = perm.ASSINATURA_SUBSTITUTO_HASH ? String(perm.ASSINATURA_SUBSTITUTO_HASH) : null;
-      let meafHash = perm.ASSINATURA_MEAF_HASH ? String(perm.ASSINATURA_MEAF_HASH) : null;
-      let signedSomething = false;
-      const setClauses: string[] = [];
-      const setParams: any[] = [];
-
-      if (isSubstituto && !subHash) {
-        subHash = makeSignatureHash(
-          String(perm.PROTOCOLO),
-          actorUser.id,
-          actorUser.masp || '',
-          'PERMUTA_SUBSTITUTO',
-          nowIso
-        );
-        setClauses.push('ASSINATURA_SUBSTITUTO_HASH = ?', 'ASSINATURA_SUBSTITUTO_EM = CURRENT_TIMESTAMP');
-        setParams.push(subHash);
-        signedSomething = true;
-      }
-
-      // Um usuário do setor MEAF (que não seja o próprio solicitante) pode assinar a autorização do setor MEAF
-      if (isMeaf && !meafHash && (!isSubstituto || String(perm.SOLICITANTE_USER_ID || '') !== actorUser.id)) {
-        // Se o substituto também é MEAF, na primeira assinatura ele assina como substituto; outro MEAF (ou ele novamente se já assinou substituto) assina pelo MEAF
-        if (!isSubstituto || Boolean(perm.ASSINATURA_SUBSTITUTO_HASH)) {
-          meafHash = makeSignatureHash(
-            String(perm.PROTOCOLO),
-            actorUser.id,
-            actorUser.masp || '',
-            'PERMUTA_MEAF',
-            nowIso
-          );
-          setClauses.push(
-            'ASSINATURA_MEAF_USER_ID = ?',
-            'ASSINATURA_MEAF_NOME = ?',
-            'ASSINATURA_MEAF_MASP = ?',
-            'ASSINATURA_MEAF_HASH = ?',
-            'ASSINATURA_MEAF_EM = CURRENT_TIMESTAMP'
-          );
-          setParams.push(actorUser.id, actorUser.name.slice(0, 255), actorUser.masp || null, meafHash);
-          signedSomething = true;
-        }
-      }
-
-      if (!signedSomething) {
+      // Ação ASSINAR (substituto confirma ciência/aceite da substituição; validação final ocorre via Ciência de Permuta)
+      const subHash = perm.ASSINATURA_SUBSTITUTO_HASH ? String(perm.ASSINATURA_SUBSTITUTO_HASH) : null;
+      if (!isSubstituto || subHash) {
         await connection.rollback();
         connection.release();
         return res.status(400).json({
-          error: 'Sua assinatura já foi registrada nesta permuta. Aguardando a outra assinatura obrigatória.'
+          error: 'Sua assinatura de substituto já foi registrada ou esta permuta aguarda ciência do setor.'
         });
       }
 
-      const nextStatus = subHash && meafHash ? 'DEFERIDA' : 'PENDENTE';
-      setClauses.push('STATUS_PERMUTA = ?');
-      setParams.push(nextStatus, id);
+      const newSubHash = makeSignatureHash(
+        String(perm.PROTOCOLO),
+        actorUser.id,
+        actorUser.masp || '',
+        'PERMUTA_SUBSTITUTO',
+        nowIso
+      );
 
       await connection.query(
-        `UPDATE GESTAO_CURSOS_PERMUTAS SET ${setClauses.join(', ')} WHERE ID_PERMUTA = ?`,
-        setParams
+        `UPDATE GESTAO_CURSOS_PERMUTAS
+         SET ASSINATURA_SUBSTITUTO_HASH = ?, ASSINATURA_SUBSTITUTO_EM = CURRENT_TIMESTAMP
+         WHERE ID_PERMUTA = ?`,
+        [newSubHash, id]
       );
 
       const [updatedRows]: any = await connection.query(
@@ -8195,8 +8911,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const updatedPerm = hydratePermutaRow(updatedRows[0]);
       await insertAuditLog(
         'Cursos',
-        nextStatus === 'DEFERIDA' ? 'Permuta Deferida' : 'Assinatura de Permuta',
-        `${actorUser.name} assinou eletronicamente a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Status: ${nextStatus}.`,
+        'Assinatura de Permuta (Substituto)',
+        `${actorUser.name} assinou eletronicamente como substituto na permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Aguardando ciência do setor.`,
         actorUser,
         req.ip
       );

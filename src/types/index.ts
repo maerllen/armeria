@@ -24,7 +24,8 @@ export type ModuleType =
   | 'certificados'
   | 'veterinario'
   | 'whatsapp'
-  | 'qr-code';
+  | 'qr-code'
+  | 'permutas-aulas';
 
 export type UserCargo = 
   | 'DELEGADO' 
@@ -2285,8 +2286,16 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
         merged.push('gestao-cursos');
       }
     }
-    if (user.isTeacher && !merged.includes('calendario')) {
-      merged.push('calendario');
+    if (user.isTeacher) {
+      if (!merged.includes('calendario')) {
+        merged.push('calendario');
+      }
+      if (!merged.includes('permutas-aulas')) {
+        merged.push('permutas-aulas');
+      }
+    }
+    if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
+      merged.push('permutas-aulas');
     }
     return merged;
   };
@@ -2308,6 +2317,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'materiais',
       'cursos',
       'calendario',
+      'permutas-aulas',
       'certificados',
       'veterinario',
       'relatorio',
@@ -2332,6 +2342,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'cofre',
       'movimentacoes',
       'materiais',
+      'permutas-aulas',
       'relatorio',
       'qr-code',
       'manual'
@@ -2352,6 +2363,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'usuarios',
       'cofre',
       'materiais',
+      'permutas-aulas',
       'relatorio',
       'whatsapp',
       'qr-code',
@@ -2996,18 +3008,30 @@ export interface GestaoCursosAulaSessao {
   alunos: GestaoCursosAulaAlunoRegistro[];
 }
 
-export type GestaoCursosPermutaStatus = 'PENDENTE' | 'DEFERIDA' | 'INDEFERIDA';
+export type GestaoCursosPermutaStatus =
+  | 'PENDENTE'
+  | 'DEFERIDA'
+  | 'INDEFERIDA'
+  | 'DEVOLVIDA_CORRECAO';
 export type GestaoCursosPermutaTipo = 'PERMUTA' | 'TROCA_AULA';
+export type GestaoCursosPermutaTipoCurso = 'FORMACAO' | 'ITINERANTE';
+export type GestaoCursosPermutaTipoDeferimento =
+  | 'CIENTE_CHEFIA'
+  | 'INTEMPESTIVIDADE_RECUSA'
+  | 'TROCA_AULA';
 
 export interface GestaoCursosPermuta {
   id: string;
   protocolo: string;
   tipo: GestaoCursosPermutaTipo;
+  tipoCurso: GestaoCursosPermutaTipoCurso;
   status: GestaoCursosPermutaStatus;
   cursoId?: string | null;
   cursoNome?: string | null;
   cursoModulo?: string | null;
   cursoAno?: number | null;
+  departamentoId?: string | null;
+  departamentoNome?: string | null;
   turmaId?: string | null;
   turmaCodigo: string;
   siglaDisciplina?: string | null;
@@ -3017,6 +3041,7 @@ export interface GestaoCursosPermuta {
   slotId?: string | null;
   horarioInicio?: string | null;
   horarioFim?: string | null;
+  periodoAula?: string | null;
   salaAula?: string | null;
   aulaChave: string;
   solicitanteUserId?: string | null;
@@ -3040,6 +3065,18 @@ export interface GestaoCursosPermuta {
   assinaturaMeafMasp?: string | null;
   assinaturaMeafHash?: string | null;
   assinaturaMeafEm?: string | null;
+  tipoDeferimento?: GestaoCursosPermutaTipoDeferimento | null;
+  deferidaIntempestividade?: boolean;
+  devolvidaPorUserId?: string | null;
+  devolvidaPorNome?: string | null;
+  devolvidaMotivo?: string | null;
+  devolvidaEm?: string | null;
+  corrigidaPorUserId?: string | null;
+  corrigidaPorNome?: string | null;
+  corrigidaEm?: string | null;
+  excluidaPorUserId?: string | null;
+  excluidaPorNome?: string | null;
+  excluidaEm?: string | null;
   indeferidaPorUserId?: string | null;
   indeferidaPorNome?: string | null;
   indeferidaMotivo?: string | null;

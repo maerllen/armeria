@@ -7655,9 +7655,31 @@ class StorageService {
     this.notifyListeners();
   }
 
+  public async refreshGestaoCursosPermutas(): Promise<GestaoCursosPermuta[]> {
+    try {
+      const res = await fetch('/api/gestao-cursos/permutas', {
+        headers: { 'x-skip-preloader': 'true' }
+      });
+      if (!res.ok) return this.state.gestaoCursosPermutas || [];
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        this.state.gestaoCursosPermutas = data;
+        this.notifyListeners();
+        return data;
+      }
+      return this.state.gestaoCursosPermutas || [];
+    } catch {
+      return this.state.gestaoCursosPermutas || [];
+    }
+  }
+
   public async criarPermutaAula(payload: {
     password: string;
     substitutoUserId: string;
+    tipoCurso?: 'FORMACAO' | 'ITINERANTE';
+    departamentoId?: string;
+    departamentoNome?: string;
+    periodoAula?: string;
     postoSolicitante?: '01' | '02' | '03' | '04';
     modoSubstituicao01?: 'SUBSTITUIR_01' | 'PROMOVER_02';
     professor02PromovidoUserId?: string;
@@ -7695,6 +7717,107 @@ class StorageService {
       return { success: true, permuta: data.permuta };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao solicitar permuta.' };
+    }
+  }
+
+  public async darCientePermuta(
+    permutaId: string
+  ): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/permutas/${encodeURIComponent(permutaId)}/ciente`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar ciência da permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao registrar ciência da permuta.' };
+    }
+  }
+
+  public async recusarOuDevolverPermuta(
+    permutaId: string,
+    payload: {
+      modo: 'DEVOLVER' | 'INDEFERIR';
+      motivo: string;
+    }
+  ): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/permutas/${encodeURIComponent(permutaId)}/recusar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao processar recusa da permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao processar recusa da permuta.' };
+    }
+  }
+
+  public async corrigirPermuta(
+    permutaId: string,
+    payload: {
+      password: string;
+      substitutoUserId: string;
+      postoSolicitante?: '01' | '02' | '03' | '04';
+      modoSubstituicao01?: 'SUBSTITUIR_01' | 'PROMOVER_02';
+      professor02PromovidoUserId?: string;
+      professor02PromovidoNome?: string;
+      postoSubstituto?: '01' | '02' | '03' | '04';
+      motivo?: string;
+    }
+  ): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/permutas/${encodeURIComponent(permutaId)}/corrigir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao corrigir permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao corrigir permuta.' };
+    }
+  }
+
+  public async excluirPermuta(
+    permutaId: string,
+    payload: {
+      password: string;
+      motivo?: string;
+    }
+  ): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/permutas/${encodeURIComponent(permutaId)}/excluir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao excluir permuta.' };
     }
   }
 

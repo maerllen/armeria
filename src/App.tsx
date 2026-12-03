@@ -33,6 +33,7 @@ import { ManualModule } from './components/ModuloManual';
 import { ModuloGestaoCursos } from './components/ModuloGestaoCursos';
 import { ModuloQrCodeAulas } from './components/ModuloQrCodeAulas';
 import { PortalAulaMobileQr } from './components/PortalAulaMobileQr';
+import { ModuloPermutasAulas, canUserManagePermutas } from './components/ModuloPermutasAulas';
 import { Shield, Users, Crosshair, Disc, Vault, ArrowRightLeft, FileText, AlertTriangle, Key, Activity, Clock, Bomb, Dog } from 'lucide-react';
 import { formatTimestamp } from './utils/masks';
 import { usePreloader } from './context/PreloaderContext';
@@ -62,6 +63,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'relatorio': 'Relatórios e Consultas',
   'whatsapp': 'WhatsApp',
   'qr-code': 'QR Code',
+  'permutas-aulas': 'Permutas Aulas',
   'manual': 'Manual do Policial'
 };
 
@@ -764,6 +766,20 @@ export default function App() {
           pendingWeaponCautelasCount={pendingWeaponCautelasCount}
           pendingAmmoCautelasCount={pendingAmmoCautelasCount}
           pendingMaterialCautelasCount={pendingMaterialCautelasCount}
+          pendingPermutasCount={(() => {
+            const list = storage.getGestaoCursosPermutas() || [];
+            if (!effectiveUser) return 0;
+            if (canUserManagePermutas(effectiveUser)) {
+              return list.filter((p) => p.status === 'PENDENTE').length;
+            }
+            const uid = String(effectiveUser.id || '');
+            return list.filter(
+              (p) =>
+                (p.status === 'DEVOLVIDA_CORRECAO' &&
+                  (p.solicitanteUserId === uid || p.substitutoUserId === uid)) ||
+                (p.status === 'PENDENTE' && p.substitutoUserId === uid && !p.assinaturaSubstitutoHash)
+            ).length;
+          })()}
           readyReceiptsCount={readyReceiptsCount}
           isOpenMobile={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}
@@ -773,7 +789,7 @@ export default function App() {
         <main className="flex-1 p-3 sm:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 overflow-y-auto max-w-[1700px] mx-auto w-full min-w-0 min-h-0 space-y-4 sm:space-y-6">
           
           {/* Dashboard Summary Cards (Oculto nos módulos especificados a pedido) */}
-          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'calendario', 'veterinario', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
+          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'calendario', 'permutas-aulas', 'veterinario', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 print:hidden">
               <div className="glass-card hover:border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex items-center space-x-3.5 transition-all">
                 <div className="p-2 sm:p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20 shrink-0">
@@ -1053,6 +1069,14 @@ export default function App() {
           {activeModule === 'calendario' && getAllowedModulesForUser(currentUser).includes('calendario') && (
             <CalendarModule
               currentUser={currentUser}
+              onOpenPermutasModule={() => handleSelectModule('permutas-aulas')}
+            />
+          )}
+
+          {activeModule === 'permutas-aulas' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess).includes('permutas-aulas') && (
+            <ModuloPermutasAulas
+              currentUser={effectiveUser}
+              onRefresh={refreshData}
             />
           )}
 

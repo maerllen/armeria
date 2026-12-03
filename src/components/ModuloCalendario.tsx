@@ -23,7 +23,6 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
-import { PainelPermutasAulas, canUserViewHistoricoPermutas } from './PainelPermutasAulas';
 import { getLocalTodayIso, normalizeSubjectCode, normPersonName, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
@@ -59,6 +58,7 @@ import {
 
 interface CalendarModuleProps {
   currentUser: User | null;
+  onOpenPermutasModule?: () => void;
 }
 
 // Fixed Time Slots (No 20min interval breaks, only Lunch break)
@@ -355,7 +355,7 @@ const TEAM_NAMES_LIST = [
   'Victor', 'Whiskey', 'X-Ray', 'Yankee', 'Zulu'
 ];
 
-export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) => {
+export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onOpenPermutasModule }) => {
   const [records, setRecords] = useState<CalendarRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -369,9 +369,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const [designacoesCftpList, setDesignacoesCftpList] = useState<DesignacaoEquipeTurmaCftp[]>([]);
   const [turmasCftpList, setTurmasCftpList] = useState<TurmaCftp[]>([]);
 
-  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'permutas', 'historico-permutas', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
+  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
   const [calendarViewMode, setCalendarViewMode] = useState<
-    'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'permutas' | 'historico-permutas' | 'desempenho' | 'aulas-do-dia' | 'legacy'
+    'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'desempenho' | 'aulas-do-dia' | 'legacy'
   >('cftp');
   const [storageSyncTick, setStorageSyncTick] = useState<number>(0);
   const [myReportPermutasGroupBy, setMyReportPermutasGroupBy] = useState<'MES' | 'TURMA' | 'OUTRO_USUARIO'>('MES');
@@ -383,7 +383,6 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   }, []);
   void storageSyncTick;
 
-  const canViewHistoricoPermutas = canUserViewHistoricoPermutas(currentUser);
   const allPermutasList = storage.getGestaoCursosPermutas();
   const allAulasSessoesList = storage.getGestaoCursosAulasSessoes();
 
@@ -398,21 +397,6 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
       .toUpperCase();
     return uName.includes('MEAF');
   }, [currentUser, loading, storageSyncTick]);
-
-  const pendingPermutasToSignCount = useMemo(() => {
-    if (!currentUser) return 0;
-    const uid = String(currentUser.id || '').trim();
-    return allPermutasList.filter((p) => {
-      if (p.status !== 'PENDENTE') return false;
-      const needsSub = p.substitutoUserId === uid && !p.assinaturaSubstitutoHash;
-      const needsMeaf =
-        isCurrentUserMeaf &&
-        !p.assinaturaMeafHash &&
-        p.solicitanteUserId !== uid &&
-        (p.substitutoUserId !== uid || Boolean(p.assinaturaSubstitutoHash));
-      return needsSub || needsMeaf;
-    }).length;
-  }, [allPermutasList, currentUser, isCurrentUserMeaf]);
 
   const [selectedCftpCourseId, setSelectedCftpCourseId] = useState<string>('');
   const [cftpSelectedSubject, setCftpSelectedSubject] = useState<string>('');
@@ -2679,43 +2663,6 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
             </button>
             <button
               type="button"
-              onClick={() => setCalendarViewMode('permutas')}
-              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                calendarViewMode === 'permutas'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Permutas</span>
-              {pendingPermutasToSignCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-black font-mono ${
-                    calendarViewMode === 'permutas'
-                      ? 'bg-slate-950 text-amber-400'
-                      : 'bg-amber-500 text-slate-950'
-                  }`}
-                >
-                  {pendingPermutasToSignCount}
-                </span>
-              )}
-            </button>
-            {canViewHistoricoPermutas && (
-              <button
-                type="button"
-                onClick={() => setCalendarViewMode('historico-permutas')}
-                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                  calendarViewMode === 'historico-permutas'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Histórico de Permutas</span>
-              </button>
-            )}
-            <button
-              type="button"
               onClick={() => setCalendarViewMode('desempenho')}
               className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
                 calendarViewMode === 'desempenho'
@@ -2803,32 +2750,6 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           equipesCftpList={equipesCftpList}
           designacoesCftpList={designacoesCftpList}
           turmasCftpList={turmasCftpList}
-          onRefresh={loadData}
-        />
-      )}
-
-      {/* MODO PERMUTAS E ASSINATURAS PENDENTES */}
-      {calendarViewMode === 'permutas' && currentUser && (
-        <PainelPermutasAulas
-          currentUser={currentUser}
-          cftpCourses={cftpCourses}
-          equipesCftpList={equipesCftpList}
-          designacoesCftpList={designacoesCftpList}
-          turmasCftpList={turmasCftpList}
-          initialTab={pendingPermutasToSignCount > 0 ? 'assinaturas' : 'solicitar'}
-          onRefresh={loadData}
-        />
-      )}
-
-      {/* MODO HISTÓRICO DE PERMUTAS (SOMENTE ARMEIRO E ADMINISTRADOR) */}
-      {calendarViewMode === 'historico-permutas' && currentUser && canViewHistoricoPermutas && (
-        <PainelPermutasAulas
-          currentUser={currentUser}
-          cftpCourses={cftpCourses}
-          equipesCftpList={equipesCftpList}
-          designacoesCftpList={designacoesCftpList}
-          turmasCftpList={turmasCftpList}
-          initialTab="historico"
           onRefresh={loadData}
         />
       )}
@@ -3827,13 +3748,15 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                   <option value="PENDENTE">Pendentes</option>
                 </select>
 
-                <button
-                  type="button"
-                  onClick={() => setCalendarViewMode('permutas')}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold transition"
-                >
-                  Solicitar Permuta
-                </button>
+                {onOpenPermutasModule && (
+                  <button
+                    type="button"
+                    onClick={onOpenPermutasModule}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold transition"
+                  >
+                    Abrir Permutas Aulas
+                  </button>
+                )}
               </div>
             </div>
 

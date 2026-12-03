@@ -22,7 +22,8 @@ import {
   Dog,
   MessageCircle,
   ClipboardList,
-  QrCode
+  QrCode,
+  ArrowLeftRight
 } from 'lucide-react';
 import { formatMasp } from '../utils/masks';
 import { ThemeToggle } from './AlternadorTema';
@@ -37,6 +38,7 @@ interface SidebarProps {
   pendingWeaponCautelasCount?: number;
   pendingAmmoCautelasCount?: number;
   pendingMaterialCautelasCount?: number;
+  pendingPermutasCount?: number;
   readyReceiptsCount?: number;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
@@ -52,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingWeaponCautelasCount = 0,
   pendingAmmoCautelasCount = 0,
   pendingMaterialCautelasCount = 0,
+  pendingPermutasCount = 0,
   readyReceiptsCount = 0,
   isOpenMobile = false,
   onCloseMobile
@@ -184,6 +187,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Calendário Curso de Formação',
       icon: Calendar,
       visible: allowedModules.includes('calendario')
+    },
+    {
+      id: 'permutas-aulas',
+      label: 'Permutas Aulas',
+      icon: ArrowLeftRight,
+      visible: allowedModules.includes('permutas-aulas'),
+      badge: pendingPermutasCount > 0 ? pendingPermutasCount : undefined,
+      hasNotification: pendingPermutasCount > 0
     },
     {
       id: 'certificados',
