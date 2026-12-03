@@ -618,8 +618,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         if (!turmaKey || !sigla) return;
 
         const counterKey = `${turmaKey}::${sigla}`;
-        const numeroAula = (aulaCounterByTurmaSigla.get(counterKey) || 0) + 1;
-        aulaCounterByTurmaSigla.set(counterKey, numeroAula);
+        const seqAula = (aulaCounterByTurmaSigla.get(counterKey) || 0) + 1;
+        aulaCounterByTurmaSigla.set(counterKey, seqAula);
+        const numeroAula = Number(row.aulaEfetivaNum || 0) > 0 ? Number(row.aulaEfetivaNum) : seqAula;
 
         const aulaChave = `${course.id}::${turmaKey}::${sigla}::${iso}::${slotId}::${numeroAula}`;
         const slotMeta = SLOT_DEF[slotId];

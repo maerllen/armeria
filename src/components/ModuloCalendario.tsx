@@ -14,7 +14,8 @@ import {
   CourseClass,
   EquipeProfessoresCursoFormacao,
   DesignacaoEquipeTurmaCftp,
-  TurmaCftp
+  TurmaCftp,
+  CftpAdequacaoStatus
 } from '../types';
 import { storage } from '../services/storage';
 import { buildStandardDocumentTitle, printWithWindowTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -23,6 +24,7 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
+import { ModalAdequacaoEstandeCftp, ADEQUACAO_STATUS_META } from './ModalAdequacaoEstandeCftp';
 import { getLocalTodayIso, normalizeSubjectCode, normPersonName, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
@@ -53,7 +55,9 @@ import {
   ArrowLeftRight,
   History,
   CheckCircle2,
-  XCircle
+  XCircle,
+  Crosshair,
+  ShieldCheck
 } from 'lucide-react';
 
 interface CalendarModuleProps {
@@ -398,11 +402,32 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     return uName.includes('MEAF');
   }, [currentUser, loading, storageSyncTick]);
 
+  const isMeafAdminForAdequacao = useMemo(() => {
+    if (!currentUser) return false;
+    const rolesList = [currentUser.activeRole, currentUser.role, ...(currentUser.roles || [])]
+      .filter(Boolean)
+      .map(r => String(r).trim().toLowerCase());
+    if (rolesList.includes('geral')) return true;
+    const isAdmin = rolesList.includes('administrador') || rolesList.includes('administrativo');
+    if (!isAdmin) return false;
+    const deptObj = storage.getDepartments().find(d => d.id === currentUser.departmentId);
+    const deptNorm = `${deptObj?.name || ''} ${deptObj?.code || ''} ${currentUser.departmentId || ''}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    const isAcadepol = deptNorm.includes('ACADEMIA') || deptNorm.includes('ACADEPOL') || deptNorm.includes('DEPT-ACAD');
+    const subjCoord = String(currentUser.coordinatorSubject || '').trim().toUpperCase();
+    const subjTeacher = String(currentUser.teacherSubject || '').trim().toUpperCase();
+    return isAcadepol && (isCurrentUserMeaf || subjCoord === 'MEAF' || subjTeacher === 'MEAF');
+  }, [currentUser, isCurrentUserMeaf, storageSyncTick]);
+
   const [selectedCftpCourseId, setSelectedCftpCourseId] = useState<string>('');
   const [cftpSelectedSubject, setCftpSelectedSubject] = useState<string>('');
   const [cftpFilterTurma, setCftpFilterTurma] = useState<string>('TODAS');
   const [cftpFilterSala, setCftpFilterSala] = useState<string>('TODAS');
   const [cftpShowAllMonths, setCftpShowAllMonths] = useState<boolean>(false);
+  const [cftpAuditShowOriginal, setCftpAuditShowOriginal] = useState<boolean>(false);
+  const [showCftpAdequacaoModal, setShowCftpAdequacaoModal] = useState<boolean>(false);
   const [reportCourseId, setReportCourseId] = useState<string>('');
   const [reportSubjectFilter, setReportSubjectFilter] = useState<string>('TODAS');
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear() > 2020 ? new Date().getFullYear() : 2026);
@@ -419,6 +444,19 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     sala: string;
     equipeApelido?: string;
     professores: Array<{ nome: string; sigla: string }>;
+    aulaOriginalNum?: number | null;
+    aulaEfetivaNum?: number | null;
+    atividadeOriginal?: string | null;
+    atividadeEfetiva?: string | null;
+    modalidadeOriginal?: string | null;
+    modalidadeEfetiva?: string | null;
+    armamentoEfetivo?: string | null;
+    statusAdequacao?: CftpAdequacaoStatus;
+    motivoAdequacao?: string | null;
+    compensacaoRefData?: string | null;
+    compensacaoRefHorario?: string | null;
+    adequacaoManual?: boolean;
+    aprovadoAdmin?: number;
   } | null>(null);
 
   // Selected Subject/Discipline Filter - REQUIRED TO START CALENDAR (Legacy mode)
@@ -1849,17 +1887,31 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     disciplina: string;
     sala: string;
     aulaNumero: number;
+    aulaOriginalNum?: number | null;
+    aulaEfetivaNum?: number | null;
+    atividadeOriginal?: string | null;
+    atividadeEfetiva?: string | null;
+    modalidadeOriginal?: string | null;
+    modalidadeEfetiva?: string | null;
+    armamentoEfetivo?: string | null;
+    statusAdequacao: CftpAdequacaoStatus;
+    motivoAdequacao?: string | null;
+    compensacaoRefData?: string | null;
+    compensacaoRefHorario?: string | null;
+    adequacaoManual?: boolean;
+    aprovadoAdmin?: number;
     equipeApelido?: string;
     professores: Array<{ nome: string; sigla: string }>;
   }
 
-  // Registros normalizados do curso selecionado + matéria selecionada (com numeração sequencial por turma)
+  // Registros normalizados do curso selecionado + matéria selecionada (refletindo a grade operacional ajustada; auditoria original disponível para Admin MEAF)
   const cftpSubjectAllItems = useMemo<CftpNormalizedScheduleItem[]>(() => {
     if (!selectedCftpCourseObj || !cftpSelectedSubject) return [];
     const targetSubj = cftpSelectedSubject.trim().toUpperCase();
     const rawRows = Array.isArray(selectedCftpCourseObj.moduleSchedule)
       ? selectedCftpCourseObj.moduleSchedule
       : [];
+    const showOriginalAudit = Boolean(cftpAuditShowOriginal && isMeafAdminForAdequacao);
 
     const preSorted = rawRows
       .filter(r => String(r.sigla || '').trim().toUpperCase() === targetSubj)
@@ -1871,6 +1923,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
         const turmaLabel = cftpTurmaDisplayMap.get(turmaKey) || formatCftpTurmaLabel(r.turma || '') || r.turma || '—';
         return {
           idx,
+          raw: r,
           isoDate,
           brDate: formatIsoToBr(isoDate),
           slotId,
@@ -1892,8 +1945,14 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
 
     const turmaCounters = new Map<string, number>();
     return preSorted.map(item => {
-      const nextAula = (turmaCounters.get(item.turmaKey) || 0) + 1;
-      turmaCounters.set(item.turmaKey, nextAula);
+      const nextAulaSeq = (turmaCounters.get(item.turmaKey) || 0) + 1;
+      turmaCounters.set(item.turmaKey, nextAulaSeq);
+      const origNum = Number(item.raw.aulaOriginalNum || 0) > 0 ? Number(item.raw.aulaOriginalNum) : nextAulaSeq;
+      const effNum = Number(item.raw.aulaEfetivaNum || 0) > 0 ? Number(item.raw.aulaEfetivaNum) : nextAulaSeq;
+      const resolvedAulaNum = showOriginalAudit ? origNum : effNum;
+      const statusAdeq: CftpAdequacaoStatus = showOriginalAudit
+        ? 'MANTIDA'
+        : ((item.raw.statusAdequacao || 'MANTIDA') as CftpAdequacaoStatus);
       const profInfo = resolveCftpCellProfessors(
         selectedCftpCourseObj.id,
         item.turmaLabel,
@@ -1911,12 +1970,34 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
         sigla: item.sigla,
         disciplina: item.disciplina,
         sala: item.sala,
-        aulaNumero: nextAula,
+        aulaNumero: resolvedAulaNum,
+        aulaOriginalNum: origNum,
+        aulaEfetivaNum: effNum,
+        atividadeOriginal: item.raw.atividadeOriginal || null,
+        atividadeEfetiva: item.raw.atividadeEfetiva || null,
+        modalidadeOriginal: item.raw.modalidadeOriginal || null,
+        modalidadeEfetiva: item.raw.modalidadeEfetiva || null,
+        armamentoEfetivo: item.raw.armamentoEfetivo || null,
+        statusAdequacao: statusAdeq,
+        motivoAdequacao: item.raw.motivoAdequacao || null,
+        compensacaoRefData: item.raw.compensacaoRefData || null,
+        compensacaoRefHorario: item.raw.compensacaoRefHorario || null,
+        adequacaoManual: Boolean(item.raw.adequacaoManual),
+        aprovadoAdmin: Number(item.raw.aprovadoAdmin || 0),
         equipeApelido: profInfo.equipeApelido,
         professores: profInfo.professores
       };
     });
-  }, [selectedCftpCourseObj, cftpSelectedSubject, cftpTurmaDisplayMap, designacoesCftpList, equipesCftpList, systemUsers]);
+  }, [
+    selectedCftpCourseObj,
+    cftpSelectedSubject,
+    cftpTurmaDisplayMap,
+    designacoesCftpList,
+    equipesCftpList,
+    systemUsers,
+    cftpAuditShowOriginal,
+    isMeafAdminForAdequacao
+  ]);
 
   const cftpAvailableTurmas = useMemo(() => {
     const set = new Set<string>(cftpSubjectAllItems.map(i => i.turmaLabel));
@@ -2979,8 +3060,90 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                         </button>
                       </div>
                     )}
+                    {/* Adequação do Estande de Tiro (MEAF) */}
+                    {(normalizeSubjectCode(cftpSelectedSubject) === 'MEAF' || selectedCftpCourseObj.adequacaoResumo) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowCftpAdequacaoModal(true)}
+                          className="px-3 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/15 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 text-xs font-bold transition flex items-center space-x-1.5"
+                          title="Abrir Histórico de Adequação e Controle do Estande de Tiro"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                          <span>Adequação Estande / Histórico</span>
+                        </button>
+
+                        {isMeafAdminForAdequacao && (
+                          <button
+                            type="button"
+                            onClick={() => setCftpAuditShowOriginal(prev => !prev)}
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition flex items-center space-x-1.5 ${
+                              cftpAuditShowOriginal
+                                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-amber-500/50'
+                            }`}
+                            title="Alternar entre Programação Operacional (Ajustada) e Programação Original (Auditoria)"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>
+                              {cftpAuditShowOriginal
+                                ? 'Modo Auditoria: Programação Original'
+                                : 'Ver Programação Original (Auditoria)'}
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {/* Banner de Auditoria Original + Legenda Visual de Adequação do Estande (MEAF) */}
+                {normalizeSubjectCode(cftpSelectedSubject) === 'MEAF' && (
+                  <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                    {cftpAuditShowOriginal && isMeafAdminForAdequacao && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-semibold flex items-center justify-between gap-2">
+                        <span>
+                          Exibindo a <strong>Programação Original (Auditoria)</strong> — o calendário operacional efetivo segue a grade adequada sem conflitos no estande.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCftpAuditShowOriginal(false)}
+                          className="px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 font-extrabold text-[10px] shrink-0"
+                        >
+                          Voltar à Operacional
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="font-bold text-slate-400 uppercase mr-1">Adequação Estande:</span>
+                      {(
+                        [
+                          'MANTIDA',
+                          'ANTECIPADA',
+                          'ADIADA',
+                          'REPROGRAMADA',
+                          'ALTERADA_MANUALMENTE',
+                          'CONFLITO_PENDENTE'
+                        ] as CftpAdequacaoStatus[]
+                      ).map(st => {
+                        const meta = ADEQUACAO_STATUS_META[st];
+                        return (
+                          <span
+                            key={st}
+                            className={`px-2 py-0.5 rounded border font-semibold inline-flex items-center gap-1 ${meta.badgeClass}`}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: meta.dotColor }} />
+                            <span>
+                              {st !== 'MANTIDA' ? `[${meta.shortTag}] ` : ''}
+                              {meta.label}
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Atalhos rápidos de meses com aulas da matéria */}
                 {cftpAvailableMonths.length > 0 && (
@@ -3213,6 +3376,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                                                 const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
                                                 const lessonNum = Number(ci.aulaNumero || 1);
                                                 const weaponText = printOrientation === 'landscape' ? getLessonWeaponModelText(plan, lessonNum, rawRow) : '';
+                                                const adeqMeta = ADEQUACAO_STATUS_META[ci.statusAdequacao || 'MANTIDA'];
+                                                const showAdeqTag = ci.statusAdequacao && ci.statusAdequacao !== 'MANTIDA';
                                                 return (
                                                   <div
                                                     key={ci.key}
@@ -3228,15 +3393,36 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                                                         disciplina: ci.disciplina,
                                                         sala: ci.sala,
                                                         equipeApelido: ci.equipeApelido,
-                                                        professores: ci.professores
+                                                        professores: ci.professores,
+                                                        aulaOriginalNum: ci.aulaOriginalNum,
+                                                        aulaEfetivaNum: ci.aulaEfetivaNum,
+                                                        atividadeOriginal: ci.atividadeOriginal,
+                                                        atividadeEfetiva: ci.atividadeEfetiva,
+                                                        modalidadeOriginal: ci.modalidadeOriginal,
+                                                        modalidadeEfetiva: ci.modalidadeEfetiva,
+                                                        armamentoEfetivo: ci.armamentoEfetivo,
+                                                        statusAdequacao: ci.statusAdequacao,
+                                                        motivoAdequacao: ci.motivoAdequacao,
+                                                        compensacaoRefData: ci.compensacaoRefData,
+                                                        compensacaoRefHorario: ci.compensacaoRefHorario,
+                                                        adequacaoManual: ci.adequacaoManual,
+                                                        aprovadoAdmin: ci.aprovadoAdmin
                                                       })
                                                     }
-                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText}${weaponText ? ` | Arma: ${weaponText}` : ''} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
+                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText}${showAdeqTag ? ` | ${adeqMeta.label}` : ''}${weaponText ? ` | Arma: ${weaponText}` : ''} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
                                                     className={`cursor-pointer hover:opacity-90 transition py-0.5 px-1 border rounded shadow-xs w-full text-center flex flex-col items-center justify-center leading-tight ${cardBgClass}`}
                                                   >
                                                     <div className="flex flex-wrap items-center justify-center gap-1 w-full text-[9px] font-mono">
                                                       <span className="font-black text-black">{ci.turmaLabel}</span>
                                                       <span className="font-bold text-slate-700">{ci.aulaNumero}ª</span>
+                                                      {showAdeqTag && (
+                                                        <span
+                                                          className={`px-1 py-0 rounded text-[7px] font-black uppercase border leading-tight ${adeqMeta.calendarTagClass}`}
+                                                          title={adeqMeta.label}
+                                                        >
+                                                          {adeqMeta.shortTag}
+                                                        </span>
+                                                      )}
                                                       {siglasText ? (
                                                         <span className="font-black text-slate-950 uppercase tracking-tight flex items-center space-x-0.5">
                                                           <span>{siglasText}</span>
@@ -3355,9 +3541,77 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                   </div>
                 )}
               </div>
+              {/* Informações de Adequação do Estande de Tiro */}
+              {cftpDetailCell.statusAdequacao && (
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-cyan-400 uppercase font-mono font-bold tracking-wider">
+                      Status no Estande de Tiro
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                        ADEQUACAO_STATUS_META[cftpDetailCell.statusAdequacao]?.badgeClass ||
+                        ADEQUACAO_STATUS_META.MANTIDA.badgeClass
+                      }`}
+                    >
+                      {ADEQUACAO_STATUS_META[cftpDetailCell.statusAdequacao]?.label || 'Mantida'}
+                    </span>
+                  </div>
+                  {(cftpDetailCell.atividadeEfetiva || cftpDetailCell.atividadeOriginal) && (
+                    <div className="text-[11px] space-y-1">
+                      <div className="text-slate-200">
+                        <span className="text-slate-400">Atividade programada: </span>
+                        <strong>{cftpDetailCell.atividadeEfetiva || cftpDetailCell.atividadeOriginal}</strong>
+                        {cftpDetailCell.modalidadeEfetiva && (
+                          <span className="ml-1.5 font-mono text-[10px] text-amber-300">
+                            [{cftpDetailCell.modalidadeEfetiva}]
+                          </span>
+                        )}
+                      </div>
+                      {cftpDetailCell.armamentoEfetivo && (
+                        <div className="text-slate-300">
+                          <span className="text-slate-400">Armamento: </span>
+                          {cftpDetailCell.armamentoEfetivo}
+                        </div>
+                      )}
+                      {cftpDetailCell.statusAdequacao !== 'MANTIDA' && cftpDetailCell.atividadeOriginal && (
+                        <div className="text-slate-400">
+                          Original neste horário:{' '}
+                          <span className="text-slate-200">
+                            Aula {cftpDetailCell.aulaOriginalNum} — {cftpDetailCell.atividadeOriginal}
+                          </span>
+                        </div>
+                      )}
+                      {cftpDetailCell.compensacaoRefData && cftpDetailCell.statusAdequacao !== 'MANTIDA' && (
+                        <div className="text-indigo-300">
+                          Compensação vinculada: {cftpDetailCell.compensacaoRefData} ({cftpDetailCell.compensacaoRefHorario || ''})
+                        </div>
+                      )}
+                      {cftpDetailCell.motivoAdequacao && (
+                        <div className="text-slate-400 italic">{cftpDetailCell.motivoAdequacao}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+              {selectedCftpCourseObj && normalizeSubjectCode(cftpDetailCell.sigla) === 'MEAF' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCftpDetailCell(null);
+                    setShowCftpAdequacaoModal(true);
+                  }}
+                  className="px-3 py-2 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 rounded-xl text-xs font-bold flex items-center space-x-1.5"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>Abrir Histórico / Adequação</span>
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
                 onClick={() => setCftpDetailCell(null)}
@@ -3368,6 +3622,18 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL ADEQUAÇÃO INTELIGENTE DO ESTANDE DE TIRO / HISTÓRICO */}
+      {showCftpAdequacaoModal && selectedCftpCourseObj && (
+        <ModalAdequacaoEstandeCftp
+          courseId={selectedCftpCourseObj.id}
+          courseLabel={selectedCftpCourseObj.module || selectedCftpCourseObj.name}
+          initialTab="historico"
+          initialResumo={selectedCftpCourseObj.adequacaoResumo || null}
+          onClose={() => setShowCftpAdequacaoModal(false)}
+          onUpdated={() => loadData()}
+        />
       )}
 
       {/* MODO MEU RELATÓRIO: QUANTIDADE DE AULAS E HORAS-AULA DO USUÁRIO LOGADO + IMPRESSÃO MENSAL */}

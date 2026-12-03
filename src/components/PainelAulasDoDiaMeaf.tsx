@@ -583,8 +583,9 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
 
       for (const item of orderedCourseRows) {
         const seqKey = `${item.turmaKey}|${item.sigla}`;
-        const aulaNum = (seqCounter.get(seqKey) || 0) + 1;
-        seqCounter.set(seqKey, aulaNum);
+        const seqNum = (seqCounter.get(seqKey) || 0) + 1;
+        seqCounter.set(seqKey, seqNum);
+        const aulaNum = Number(item.r.aulaEfetivaNum || 0) > 0 ? Number(item.r.aulaEfetivaNum) : seqNum;
 
         if (item.iso !== selectedDate) continue;
         const materiaCode = resolveAllowedMateria(item.sigla, String(item.r.disciplina || ''));

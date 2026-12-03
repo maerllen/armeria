@@ -6,6 +6,11 @@ import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
 import { registerGestaoCursosRoutes } from './gestaoCursosRoutes';
 import { registerWebAuthnRoutes, issueBiometricEnrollToken } from './webauthnRoutes';
 import {
+  ensureCftpAdequacaoSchema,
+  registerCftpAdequacaoRoutes,
+  runTransactionalCftpRangeAdaptation
+} from './cftpAdequacaoRoutes';
+import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
 } from '../server/lessonSchedulePdfAiExtractor';
@@ -4695,33 +4700,108 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
       rows = resRows || [];
     }
 
-    let scheduleByCourse: Record<string, Array<{ data: string; horario: string; turma: string; sigla: string; disciplina: string; sala: string }>> = {};
+    await ensureCftpAdequacaoSchema(pool);
+    let scheduleByCourse: Record<string, any[]> = {};
+    let resumoByCourse: Record<string, any> = {};
     try {
       const [schedRows]: any = await pool.query(`
         SELECT
+          ID_HORARIO_MODULO_CFTP as id,
           CURSO_ID_HORARIO_MODULO_CFTP as course_id,
           DATA_HORARIO_MODULO_CFTP as data,
           HORARIO_HORARIO_MODULO_CFTP as horario,
           TURMA_HORARIO_MODULO_CFTP as turma,
           SIGLA_HORARIO_MODULO_CFTP as sigla,
           DISCIPLINA_HORARIO_MODULO_CFTP as disciplina,
-          SALA_HORARIO_MODULO_CFTP as sala
+          SALA_HORARIO_MODULO_CFTP as sala,
+          AULA_ORIGINAL_NUM as aulaOriginalNum,
+          AULA_EFETIVA_NUM as aulaEfetivaNum,
+          ATIVIDADE_ORIGINAL as atividadeOriginal,
+          MODALIDADE_ORIGINAL as modalidadeOriginal,
+          ARMAMENTO_ORIGINAL as armamentoOriginal,
+          ATIVIDADE_EFETIVA as atividadeEfetiva,
+          MODALIDADE_EFETIVA as modalidadeEfetiva,
+          ARMAMENTO_EFETIVO as armamentoEfetivo,
+          STATUS_ADEQUACAO as statusAdequacao,
+          ADEQUACAO_MANUAL as adequacaoManual,
+          APROVADO_ADMIN as aprovadoAdmin,
+          MOTIVO_ADEQUACAO as motivoAdequacao,
+          COMPENSACAO_REF_DATA as compensacaoRefData,
+          COMPENSACAO_REF_HORARIO as compensacaoRefHorario,
+          COMPENSACAO_REF_AULA_NUM as compensacaoRefAulaNum
         FROM HORARIO_MODULO_CFTP
         ORDER BY ORDEM_LINHA_HORARIO_MODULO_CFTP ASC, DATA_CRIACAO_HORARIO_MODULO_CFTP ASC
       `);
       for (const s of schedRows || []) {
         if (!scheduleByCourse[s.course_id]) scheduleByCourse[s.course_id] = [];
         scheduleByCourse[s.course_id].push({
+          id: s.id || undefined,
           data: s.data || '',
           horario: s.horario || '',
           turma: s.turma || '',
           sigla: s.sigla || '',
           disciplina: s.disciplina || '',
-          sala: s.sala || ''
+          sala: s.sala || '',
+          aulaOriginalNum: s.aulaOriginalNum !== null && s.aulaOriginalNum !== undefined ? Number(s.aulaOriginalNum) : null,
+          aulaEfetivaNum: s.aulaEfetivaNum !== null && s.aulaEfetivaNum !== undefined ? Number(s.aulaEfetivaNum) : null,
+          atividadeOriginal: s.atividadeOriginal || null,
+          modalidadeOriginal: s.modalidadeOriginal || null,
+          armamentoOriginal: s.armamentoOriginal || null,
+          atividadeEfetiva: s.atividadeEfetiva || null,
+          modalidadeEfetiva: s.modalidadeEfetiva || null,
+          armamentoEfetivo: s.armamentoEfetivo || null,
+          statusAdequacao: s.statusAdequacao || 'MANTIDA',
+          adequacaoManual: Boolean(s.adequacaoManual),
+          aprovadoAdmin: Number(s.aprovadoAdmin || 0),
+          motivoAdequacao: s.motivoAdequacao || null,
+          compensacaoRefData: s.compensacaoRefData || null,
+          compensacaoRefHorario: s.compensacaoRefHorario || null,
+          compensacaoRefAulaNum: s.compensacaoRefAulaNum !== null && s.compensacaoRefAulaNum !== undefined ? Number(s.compensacaoRefAulaNum) : null
         });
       }
     } catch {
-      scheduleByCourse = {};
+      try {
+        const [schedRows]: any = await pool.query(`
+          SELECT
+            CURSO_ID_HORARIO_MODULO_CFTP as course_id,
+            DATA_HORARIO_MODULO_CFTP as data,
+            HORARIO_HORARIO_MODULO_CFTP as horario,
+            TURMA_HORARIO_MODULO_CFTP as turma,
+            SIGLA_HORARIO_MODULO_CFTP as sigla,
+            DISCIPLINA_HORARIO_MODULO_CFTP as disciplina,
+            SALA_HORARIO_MODULO_CFTP as sala
+          FROM HORARIO_MODULO_CFTP
+          ORDER BY ORDEM_LINHA_HORARIO_MODULO_CFTP ASC, DATA_CRIACAO_HORARIO_MODULO_CFTP ASC
+        `);
+        for (const s of schedRows || []) {
+          if (!scheduleByCourse[s.course_id]) scheduleByCourse[s.course_id] = [];
+          scheduleByCourse[s.course_id].push({
+            data: s.data || '',
+            horario: s.horario || '',
+            turma: s.turma || '',
+            sigla: s.sigla || '',
+            disciplina: s.disciplina || '',
+            sala: s.sala || ''
+          });
+        }
+      } catch {
+        scheduleByCourse = {};
+      }
+    }
+
+    try {
+      const [cfgRows]: any = await pool.query(
+        `SELECT CURSO_ID as courseId, RESUMO_ULTIMA_EXECUCAO_JSON as resumoJson FROM CFTP_ADEQUACAO_CONFIG`
+      );
+      for (const cRow of cfgRows || []) {
+        if (!cRow.resumoJson) continue;
+        try {
+          resumoByCourse[cRow.courseId] =
+            typeof cRow.resumoJson === 'string' ? JSON.parse(cRow.resumoJson) : cRow.resumoJson;
+        } catch {}
+      }
+    } catch {
+      resumoByCourse = {};
     }
 
     const mapped = (rows || []).map((r: any) => {
@@ -4772,6 +4852,7 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
         scheduleFileName: r.schedule_file_name || undefined,
         lessonPlanId: r.lesson_plan_id || undefined,
         lessonPlanName: r.lesson_plan_live_name || r.lesson_plan_name || undefined,
+        adequacaoResumo: resumoByCourse[r.id] || null,
         lessonCount: r.lesson_count || 1,
         lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
         departmentId: r.department_id || undefined,
@@ -4905,11 +4986,31 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       );
     }
 
+    let finalModuleSchedule: any[] = sanitizedSchedule;
+    let adequacaoResumo: any = null;
     if (sanitizedSchedule.length > 0) {
-      await syncHorarioModuloCftpTable(pool, id, sanitizedSchedule);
+      if (resolvedType === 'Formação') {
+        const adaptResult = await runTransactionalCftpRangeAdaptation(pool, {
+          courseId: id,
+          scheduleRows: sanitizedSchedule,
+          lessonPlanId: resolvedLessonPlanId,
+          preserveManualOverrides: false,
+          actor: auth.user
+        });
+        finalModuleSchedule = adaptResult.adaptedRows;
+        adequacaoResumo = adaptResult.summary;
+      } else {
+        await syncHorarioModuloCftpTable(pool, id, sanitizedSchedule);
+      }
     }
 
-    await insertAuditLog('Cursos', 'Criar', `Cadastrado curso da academia: ${name} (${resolvedType} - Cód: ${code})`, actor, req.ip);
+    await insertAuditLog(
+      'Cursos',
+      'Criar',
+      `Cadastrado curso da academia: ${name} (${resolvedType} - Cód: ${code})${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
+      actor,
+      req.ip
+    );
     return res.json({
       id,
       name,
@@ -4929,10 +5030,11 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       locationDepartmentId,
       durationDays,
       subject,
-      moduleSchedule: sanitizedSchedule,
+      moduleSchedule: finalModuleSchedule,
       scheduleFileName,
       lessonPlanId: resolvedLessonPlanId || undefined,
       lessonPlanName: resolvedLessonPlanName || undefined,
+      adequacaoResumo,
       lessonCount,
       lessonsData,
       departmentId,
@@ -5106,12 +5208,30 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
       );
     }
 
+    let adequacaoResumo: any = null;
     if (moduleSchedule !== undefined) {
-      await syncHorarioModuloCftpTable(pool, id, sanitizedSchedule);
+      if (resolvedType === 'Formação' && sanitizedSchedule.length > 0) {
+        const adaptResult = await runTransactionalCftpRangeAdaptation(pool, {
+          courseId: id,
+          scheduleRows: sanitizedSchedule,
+          lessonPlanId: resolvedLessonPlanId,
+          preserveManualOverrides: true,
+          actor: auth.user
+        });
+        adequacaoResumo = adaptResult.summary;
+      } else {
+        await syncHorarioModuloCftpTable(pool, id, sanitizedSchedule);
+      }
     }
 
-    await insertAuditLog('Cursos', 'Editar', `Atualizado curso da academia: ${name} (Cód: ${code})`, actor, req.ip);
-    return res.json({ success: true });
+    await insertAuditLog(
+      'Cursos',
+      'Editar',
+      `Atualizado curso da academia: ${name} (Cód: ${code})${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
+      actor,
+      req.ip
+    );
+    return res.json({ success: true, adequacaoResumo });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -5127,6 +5247,12 @@ apiRouter.delete('/academy-courses/:id', async (req: Request, res: Response) => 
       return res.status(auth.error === 'Usuário não autenticado.' ? 401 : 403).json({ error: auth.error });
     }
 
+    try {
+      await pool.query('DELETE FROM CFTP_ADEQUACAO_HISTORICO WHERE CURSO_ID = ?', [id]);
+    } catch (_) {}
+    try {
+      await pool.query('DELETE FROM CFTP_ADEQUACAO_CONFIG WHERE CURSO_ID = ?', [id]);
+    } catch (_) {}
     try {
       await pool.query('DELETE FROM HORARIO_MODULO_CFTP WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?', [id]);
     } catch (_) {}
@@ -26129,6 +26255,11 @@ registerWebAuthnRoutes(apiRouter, {
   insertAuditLog,
   hashPassword,
   loadFormattedUserById: loadFormattedUserByIdForBiometrics
+});
+
+registerCftpAdequacaoRoutes(apiRouter, {
+  getPool,
+  insertAuditLog
 });
 
 

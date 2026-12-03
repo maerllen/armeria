@@ -381,8 +381,10 @@ export function lookupCourseLessonSchedule(
 
   if (targetSubjCode && filtered.length === 0) return null;
   const pool = filtered;
-  const targetIdx = Math.max(0, Number(numeroAula) - 1);
-  const chosen = pool[targetIdx] || pool[0];
+  const targetNum = Number(numeroAula);
+  const byEffective = pool.find((x) => Number(x.raw.aulaEfetivaNum || 0) === targetNum);
+  const targetIdx = Math.max(0, targetNum - 1);
+  const chosen = byEffective || pool[targetIdx] || pool[0];
   if (!chosen) return null;
 
   return {

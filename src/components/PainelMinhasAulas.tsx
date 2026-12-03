@@ -474,8 +474,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
       for (const item of sortedRows) {
         const seqKey = `${item.turmaKey}|${item.sigla}`;
-        const aulaNum = (seqCounter.get(seqKey) || 0) + 1;
-        seqCounter.set(seqKey, aulaNum);
+        const seqNum = (seqCounter.get(seqKey) || 0) + 1;
+        seqCounter.set(seqKey, seqNum);
+        const aulaNum = Number(item.r.aulaEfetivaNum || 0) > 0 ? Number(item.r.aulaEfetivaNum) : seqNum;
 
         const dedupKey = `${course.id}|${item.iso}|${item.slotId}|${item.turmaKey}|${item.sigla}`;
         if (seen.has(dedupKey)) continue;

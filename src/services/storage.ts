@@ -11,6 +11,8 @@ import {
   Course,
   AuditLog,
   AcademyCourse,
+  CftpAdequacaoDetalhesResponse,
+  CftpAdequacaoResumo,
   WeaponBox,
   WeaponBoxReplacement,
   CourseClass,
@@ -2985,7 +2987,9 @@ class StorageService {
     return this.state.academyCourses;
   }
 
-  public async saveAcademyCourse(courseData: Partial<AcademyCourse>): Promise<{ success: boolean; error?: string }> {
+  public async saveAcademyCourse(
+    courseData: Partial<AcademyCourse>
+  ): Promise<{ success: boolean; error?: string; id?: string; adequacaoResumo?: CftpAdequacaoResumo | null }> {
     try {
       const method = courseData.id ? 'PUT' : 'POST';
       const url = courseData.id ? `/api/academy-courses/${courseData.id}` : '/api/academy-courses';
@@ -2994,10 +2998,180 @@ class StorageService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...courseData, actor: this.state.currentUser })
       });
-      const data = await res.json();
-      if (!res.ok) return { success: false, error: data.error };
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
       await this.refreshFromServer();
-      return { success: true };
+      return {
+        success: true,
+        id: data.id || courseData.id,
+        adequacaoResumo: data.adequacaoResumo || null
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async getCftpAdequacaoDetalhes(
+    courseId: string
+  ): Promise<{ success: boolean; data?: CftpAdequacaoDetalhesResponse; error?: string }> {
+    try {
+      const actorId = this.state.currentUser?.id || '';
+      const res = await fetch(
+        `/api/cftp-adequacao/${encodeURIComponent(courseId)}?actorId=${encodeURIComponent(actorId)}`,
+        { headers: { 'x-actor-id': actorId } }
+      );
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async reprocessarCftpAdequacao(
+    courseId: string,
+    payload: { turmaPriorityOrder?: string[]; preserveManualOverrides?: boolean; justificativa?: string } = {}
+  ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; prioridadeTurmas?: string[]; error?: string }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/reprocessar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      await this.refreshFromServer();
+      return { success: true, summary: data.summary, prioridadeTurmas: data.prioridadeTurmas };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async salvarPrioridadesCftpAdequacao(
+    courseId: string,
+    payload: {
+      prioridadeTurmas: string[];
+      reprocessar?: boolean;
+      preserveManualOverrides?: boolean;
+      justificativa?: string;
+    }
+  ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; prioridadeTurmas?: string[]; error?: string }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/prioridades`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      await this.refreshFromServer();
+      return { success: true, summary: data.summary, prioridadeTurmas: data.prioridadeTurmas };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async aplicarAlteracaoManualCftpAdequacao(
+    courseId: string,
+    payload: { slotRowId: string; novaAulaNum: number; justificativa: string; forceConflict?: boolean }
+  ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; code?: string; conflitos?: any[]; error?: string }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/alteracao-manual`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || `Erro HTTP ${res.status}`,
+          code: data.code,
+          conflitos: data.conflitos
+        };
+      }
+      await this.refreshFromServer();
+      return { success: true, summary: data.summary };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async reverterCftpAdequacao(
+    courseId: string,
+    payload: { slotRowId?: string; turma?: string; reverterCursoTodo?: boolean; justificativa: string }
+  ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; error?: string }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/reverter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      await this.refreshFromServer();
+      return { success: true, summary: data.summary };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async decidirCftpAdequacao(
+    courseId: string,
+    payload: { slotRowId: string; decisao: 'APROVAR' | 'REJEITAR'; justificativa?: string }
+  ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; error?: string }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/decisao`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      await this.refreshFromServer();
+      return { success: true, summary: data.summary };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

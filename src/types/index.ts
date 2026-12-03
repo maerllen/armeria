@@ -642,13 +642,131 @@ export const CFTP_CAREERS_LIST = [
 
 export type CftpCareer = typeof CFTP_CAREERS_LIST[number];
 
+export type CftpAdequacaoStatus =
+  | 'MANTIDA'
+  | 'ANTECIPADA'
+  | 'ADIADA'
+  | 'REPROGRAMADA'
+  | 'ALTERADA_MANUALMENTE'
+  | 'CONFLITO_PENDENTE';
+
+export type CftpAdequacaoModalidade = 'TIRO' | 'MANEJO';
+
 export interface CftpModuleScheduleRow {
+  id?: string;
   data: string;
   horario: string;
   turma: string;
   sigla: string;
   disciplina: string;
   sala: string;
+  // Campos de adequação automática / manual do estande de tiro (MEAF)
+  aulaOriginalNum?: number | null;
+  aulaEfetivaNum?: number | null;
+  atividadeOriginal?: string | null;
+  modalidadeOriginal?: CftpAdequacaoModalidade | null;
+  armamentoOriginal?: string | null;
+  atividadeEfetiva?: string | null;
+  modalidadeEfetiva?: CftpAdequacaoModalidade | null;
+  armamentoEfetivo?: string | null;
+  statusAdequacao?: CftpAdequacaoStatus;
+  adequacaoManual?: boolean;
+  aprovadoAdmin?: number; // 0 = pendente/automática, 1 = aprovada, -1 = rejeitada
+  motivoAdequacao?: string | null;
+  compensacaoRefData?: string | null;
+  compensacaoRefHorario?: string | null;
+  compensacaoRefAulaNum?: number | null;
+}
+
+export interface CftpAdequacaoMovimentoResumo {
+  turma: string;
+  dataOriginal: string;
+  horarioOriginal: string;
+  aulaOriginalNum: number;
+  atividadeOriginal: string;
+  aulaSubstitutaNum: number;
+  atividadeSubstituta: string;
+  dataCompensacao: string;
+  horarioCompensacao: string;
+  status: CftpAdequacaoStatus;
+}
+
+export interface CftpAdequacaoConflitoPendente {
+  turma: string;
+  data: string;
+  horario: string;
+  aulaNum: number;
+  atividade: string;
+  motivo: string;
+}
+
+export interface CftpAdequacaoResumo {
+  cursoId: string;
+  qtdTurmas: number;
+  qtdAulasMeaf: number;
+  qtdAulasTiro: number;
+  qtdConflitosIdentificados: number;
+  qtdAdequacoesRealizadas: number;
+  turmasModificadas: string[];
+  aulasAntecipadasECompensadas: CftpAdequacaoMovimentoResumo[];
+  conflitosNaoResolvidos: CftpAdequacaoConflitoPendente[];
+  semConflitosEstande: boolean;
+  integridadeValidada: boolean;
+  executadoEm: string;
+}
+
+export interface CftpAdequacaoHistoricoItem {
+  id: string;
+  numeroRegistro: number;
+  cursoId: string;
+  turma: string;
+  tipoOperacao:
+    | 'AUTOMATICA'
+    | 'MANUAL'
+    | 'REVERSAO'
+    | 'APROVACAO'
+    | 'REJEICAO'
+    | 'PRIORIDADE'
+    | 'REPROCESSAMENTO'
+    | 'ALERTA_CONFLITO';
+  statusRegistro: 'APLICADA' | 'APROVADA' | 'REJEITADA' | 'REVERTIDA' | 'PENDENTE_ANALISE';
+  aulaOriginalNum?: number | null;
+  atividadeOriginal?: string | null;
+  modalidadeOriginal?: string | null;
+  armamentoOriginal?: string | null;
+  dataOriginal?: string | null;
+  horarioOriginal?: string | null;
+  novaAulaNum?: number | null;
+  novaAtividade?: string | null;
+  novaModalidade?: string | null;
+  novoArmamento?: string | null;
+  dataAjustada?: string | null;
+  horarioAjustado?: string | null;
+  motivo: string;
+  aulaCompensadaInfo?: string | null;
+  dataCompensacao?: string | null;
+  horarioCompensacao?: string | null;
+  situacaoTexto?: string | null;
+  responsavelId?: string | null;
+  responsavelNome?: string | null;
+  justificativaManual?: string | null;
+  dataHoraAdequacao: string;
+}
+
+export interface CftpAdequacaoDetalhesResponse {
+  cursoId: string;
+  cursoNome: string;
+  cursoModulo?: string;
+  cursoCodigo?: string;
+  lessonPlanId?: string;
+  lessonPlanName?: string;
+  canManageMeafAdmin: boolean;
+  prioridadeTurmas: string[];
+  turmasDisponiveis: string[];
+  resumo: CftpAdequacaoResumo | null;
+  programacaoAjustada: CftpModuleScheduleRow[];
+  programacaoOriginal: CftpModuleScheduleRow[];
+  historico: CftpAdequacaoHistoricoItem[];
 }
 
 export interface AcademyCourse {
@@ -669,6 +787,7 @@ export interface AcademyCourse {
   scheduleFileName?: string;
   lessonPlanId?: string;
   lessonPlanName?: string;
+  adequacaoResumo?: CftpAdequacaoResumo | null;
   // Ensino Continuado specific:
   teachingDepartmentName?: string;
   teachingDepartmentId?: string;

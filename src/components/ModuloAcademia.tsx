@@ -19,6 +19,7 @@ import {
   AlunoTurma,
   AlunoAula,
   CFTP_CAREERS_LIST,
+  CftpAdequacaoResumo,
   CftpModuleScheduleRow,
   EquipeProfessoresCursoFormacao,
   TurmaCftp,
@@ -32,6 +33,7 @@ import {
 import { storage } from '../services/storage';
 import { formatTimestamp, formatMasp } from '../utils/masks';
 import { TopLayerAlert, showTopAlert } from './TopLayerAlert';
+import { ModalAdequacaoEstandeCftp } from './ModalAdequacaoEstandeCftp';
 import {
   GraduationCap,
   Plus,
@@ -61,7 +63,8 @@ import {
   X,
   UserCheck,
   Lock,
-  Filter
+  Filter,
+  Crosshair
 } from 'lucide-react';
 import { printDocumentInPage, buildStandardDocumentTitle, escapeHtmlText } from '../utils/printHelper';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
@@ -217,6 +220,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   const [designarEditingId, setDesignarEditingId] = useState<string | null>(null);
   const [designarConsultOpen, setDesignarConsultOpen] = useState<boolean>(false);
   const [designarSaving, setDesignarSaving] = useState<boolean>(false);
+
+  // --- MODAL ADEQUAÇÃO INTELIGENTE DO ESTANDE DE TIRO (CFTP) ---
+  const [adequacaoModalState, setAdequacaoModalState] = useState<{
+    courseId: string;
+    courseLabel: string;
+    initialTab: 'resumo' | 'grade' | 'historico' | 'prioridades';
+    initialResumo?: CftpAdequacaoResumo | null;
+    highlightCreationBanner?: boolean;
+  } | null>(null);
 
   const userDept = departments.find(d => d.id === currentUser.departmentId);
   const isAcademiaDept = (userDept?.name || '').toUpperCase().includes('ACADEMIA');
@@ -957,10 +969,22 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       });
       if (!res.success) throw new Error(res.error || 'Erro ao salvar CFTP.');
 
+      const createdOrUpdatedId = res.id || cftpEditingId || '';
+      const hadSchedule = cftpScheduleRows.length > 0;
       setSuccessMsg(cftpEditingId ? `CFTP (${moduleLabel}) atualizado com sucesso!` : `CFTP (${moduleLabel}) criado com sucesso!`);
       resetCftpForm();
       setFormacaoTab('cftp');
       onRefresh();
+
+      if (createdOrUpdatedId && (res.adequacaoResumo || hadSchedule)) {
+        setAdequacaoModalState({
+          courseId: createdOrUpdatedId,
+          courseLabel: `CFTP - ${moduleLabel}`,
+          initialTab: 'resumo',
+          initialResumo: res.adequacaoResumo || null,
+          highlightCreationBanner: true
+        });
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao salvar CFTP.');
     } finally {
@@ -4358,6 +4382,18 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                             {crs.scheduleFileName && (
                               <span className="text-slate-400">Arquivo: {crs.scheduleFileName}</span>
                             )}
+                            {crs.adequacaoResumo && (
+                              <span
+                                className={`font-mono font-bold ${
+                                  crs.adequacaoResumo.semConflitosEstande ? 'text-emerald-400' : 'text-red-400'
+                                }`}
+                              >
+                                • Estande:{' '}
+                                {crs.adequacaoResumo.semConflitosEstande
+                                  ? `Sem conflitos (${crs.adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões))`
+                                  : `${crs.adequacaoResumo.conflitosNaoResolvidos.length} conflito(s) pendente(s)`}
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -4401,19 +4437,43 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           </button>
 
                           {scheduleRows.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedCftpScheduleIds(prev => ({
-                                  ...prev,
-                                  [crs.id]: !prev[crs.id]
-                                }))
-                              }
-                              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-amber-300 transition flex items-center space-x-1.5 whitespace-nowrap"
-                            >
-                              <FileSpreadsheet className="w-3.5 h-3.5" />
-                              <span>{isScheduleOpen ? 'Ocultar Horário' : 'Ver Horário'}</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdequacaoModalState({
+                                    courseId: crs.id,
+                                    courseLabel: crs.module || crs.name,
+                                    initialTab: 'resumo',
+                                    initialResumo: crs.adequacaoResumo || null,
+                                    highlightCreationBanner: false
+                                  })
+                                }
+                                className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap ${
+                                  crs.adequacaoResumo && !crs.adequacaoResumo.semConflitosEstande
+                                    ? 'bg-red-500/15 border-red-500/50 text-red-300 hover:bg-red-500/25'
+                                    : 'bg-slate-950 border-cyan-500/50 text-cyan-300 hover:bg-cyan-500 hover:text-slate-950'
+                                }`}
+                                title="Abrir adequação do estande de tiro, histórico e controle administrativo MEAF"
+                              >
+                                <Crosshair className="w-3.5 h-3.5" />
+                                <span>Adequação Estande</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCftpScheduleIds(prev => ({
+                                    ...prev,
+                                    [crs.id]: !prev[crs.id]
+                                  }))
+                                }
+                                className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-amber-300 transition flex items-center space-x-1.5 whitespace-nowrap"
+                              >
+                                <FileSpreadsheet className="w-3.5 h-3.5" />
+                                <span>{isScheduleOpen ? 'Ocultar Horário' : 'Ver Horário'}</span>
+                              </button>
+                            </>
                           )}
 
                           <button
@@ -10027,6 +10087,19 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         <AcademyReceiptModal
           movement={selectedReceiptMovement}
           onClose={() => setSelectedReceiptMovement(null)}
+        />
+      )}
+
+      {/* Modal Adequação Inteligente do Estande de Tiro (CFTP) */}
+      {adequacaoModalState && (
+        <ModalAdequacaoEstandeCftp
+          courseId={adequacaoModalState.courseId}
+          courseLabel={adequacaoModalState.courseLabel}
+          initialTab={adequacaoModalState.initialTab}
+          initialResumo={adequacaoModalState.initialResumo}
+          highlightCreationBanner={adequacaoModalState.highlightCreationBanner}
+          onClose={() => setAdequacaoModalState(null)}
+          onUpdated={() => onRefresh()}
         />
       )}
 
