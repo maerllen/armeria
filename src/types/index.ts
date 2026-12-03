@@ -23,7 +23,8 @@ export type ModuleType =
   | 'calendario'
   | 'certificados'
   | 'veterinario'
-  | 'whatsapp';
+  | 'whatsapp'
+  | 'qr-code';
 
 export type UserCargo = 
   | 'DELEGADO' 
@@ -2283,6 +2284,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'veterinario',
       'relatorio',
       'whatsapp',
+      'qr-code',
       'manual'
     ]);
   }
@@ -2303,6 +2305,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'movimentacoes',
       'materiais',
       'relatorio',
+      'qr-code',
       'manual'
     ]);
   }
@@ -2323,6 +2326,7 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'materiais',
       'relatorio',
       'whatsapp',
+      'qr-code',
       'manual'
     ]);
   }

@@ -1,0 +1,2478 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  User,
+  AcademyCourse,
+  LessonPlan,
+  LessonPlanItem,
+  LessonExamType,
+  LessonExamShotSpec,
+  LessonExamTimeRule,
+  GestaoCursosRemessa,
+  GestaoCursosRemessaMunicao,
+  GestaoCursosAulaSessao,
+  GestaoCursosAulaAlunoRegistro,
+  GestaoCursosAlunoTiroResultado,
+  DEFAULT_SYSTEM_LOGO
+} from '../types';
+import { storage } from '../services/storage';
+import { formatMasp } from '../utils/masks';
+import { showTopAlert } from './TopLayerAlert';
+import { ModalRecibosMovimentacaoAula } from './ModalRecibosMovimentacaoAula';
+import {
+  normCftpTurmaKey,
+  normPersonName,
+  resolveLessonPlanForCourseSubject,
+  roundSuggestedCourseAmmo
+} from '../utils/cftpScheduleFormat';
+import {
+  Fingerprint,
+  LogOut,
+  RefreshCw,
+  ChevronLeft,
+  Check,
+  X,
+  MessageSquare,
+  Award,
+  FileCheck2,
+  Package,
+  Play,
+  Square,
+  Search,
+  Lock,
+  Clock,
+  ShieldCheck,
+  Loader2,
+  KeyRound
+} from 'lucide-react';
+
+interface PortalAulaMobileQrProps {
+  onExitToMainApp?: () => void;
+}
+
+interface MobileLessonItem {
+  key: string;
+  cursoId: string;
+  cursoNome: string;
+  isoDate: string;
+  brDate: string;
+  slotId: 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5';
+  slotOrder: number;
+  horarioInicio: string;
+  horarioFim: string;
+  startMs: number;
+  endMs: number;
+  turmaId?: string;
+  turmaKey: string;
+  turmaLabel: string;
+  sigla: string;
+  disciplina: string;
+  sala: string;
+  aulaNumero: number;
+  tituloAula: string;
+  classificacaoAula: string;
+  avaliacaoTipo: LessonExamType;
+  notaMaximaProva: number | null;
+  notaMinimaAprovacao: number | null;
+  provaTirosConfig: LessonExamShotSpec[] | null;
+  descricaoMapa: string;
+  tirosPorAluno: number;
+  municaoPrevista: number;
+  quantidadeAlunos: number;
+  planoAulaId?: string;
+  planoAulaNome?: string;
+  professores: Array<{ id?: string; nome: string; masp?: string }>;
+  nextLesson?: {
+    turmaLabel: string;
+    aulaNumero: number;
+    tituloAula: string;
+    horarioInicio: string;
+    horarioFim: string;
+    sala: string;
+    professores: Array<{ id?: string; nome: string; masp?: string }>;
+  } | null;
+}
+
+const SLOT_DEF: Record<
+  'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5',
+  { order: number; start: string; end: string }
+> = {
+  slot1: { order: 1, start: '08:00', end: '09:40' },
+  slot2: { order: 2, start: '10:00', end: '11:40' },
+  slot3: { order: 3, start: '14:00', end: '15:40' },
+  slot4: { order: 4, start: '16:00', end: '17:40' },
+  slot5: { order: 5, start: '18:00', end: '19:40' }
+};
+
+function normalizeSlot(rawHora: unknown): 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5' {
+  const h = String(rawHora || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (h.includes('5o') || h.includes('5º') || h.includes('5ª') || h.includes('18:') || h.includes('18h')) return 'slot5';
+  if (h.includes('4o') || h.includes('4º') || h.includes('4ª') || h.includes('16:') || h.includes('16h')) return 'slot4';
+  if (h.includes('3o') || h.includes('3º') || h.includes('3ª') || h.includes('14:') || h.includes('14h')) return 'slot3';
+  if (h.includes('2o') || h.includes('2º') || h.includes('2ª') || h.includes('10:') || h.includes('10h')) return 'slot2';
+  return 'slot1';
+}
+
+function normalizeIso(raw: string): string {
+  const t = String(raw || '').trim();
+  const iso = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const br = t.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  return '';
+}
+
+function formatBr(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+}
+
+function buildLocalMs(isoDate: string, hhmm: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const [hh, mm] = hhmm.split(':').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0).getTime();
+}
+
+function buildLessonSessionKey(lesson: {
+  cursoId: string;
+  isoDate: string;
+  slotId: string;
+  turmaKey: string;
+  sigla: string;
+  aulaNumero: number;
+}): string {
+  return `${lesson.cursoId}|${lesson.isoDate}|${lesson.slotId}|${lesson.turmaKey}|${lesson.sigla}|${lesson.aulaNumero}`;
+}
+
+function resolveExamMeta(
+  planLesson?: LessonPlanItem,
+  allPlanLessons?: LessonPlanItem[]
+): {
+  avaliacaoTipo: LessonExamType;
+  notaMaximaProva: number | null;
+  notaMinimaAprovacao: number | null;
+  provaTirosConfig: LessonExamShotSpec[] | null;
+  descricaoMapa: string;
+} {
+  const rawParts = [
+    String(planLesson?.description || '').trim(),
+    String(planLesson?.content || '').trim()
+  ].filter(Boolean);
+  const descricaoMapa = rawParts.filter((p, i, arr) => arr.findIndex((x) => x.toLowerCase() === p.toLowerCase()) === i).join('\n');
+
+  let avaliacaoTipo: LessonExamType = 'NENHUMA';
+  if (planLesson?.avaliacaoTipo === 'PROVA_TIRO' || planLesson?.avaliacaoTipo === 'RECUPERACAO') {
+    avaliacaoTipo = planLesson.avaliacaoTipo;
+  } else {
+    const searchable = [planLesson?.name, planLesson?.title, planLesson?.description, planLesson?.classification]
+      .filter(Boolean)
+      .join(' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    if (/\bRECUPERACAO\b|\bREAVALIACAO\b|\bSEGUNDA\s+CHAMADA\b/.test(searchable)) {
+      avaliacaoTipo = 'RECUPERACAO';
+    } else if (/\bPROVA\b|\bAVALIACAO\s+DE\s+TIRO\b|\bEXAME\s+DE\s+TIRO\b/.test(searchable)) {
+      avaliacaoTipo = 'PROVA_TIRO';
+    }
+  }
+
+  const extractShots = (item?: LessonPlanItem): LessonExamShotSpec[] | null => {
+    if (!item || !Array.isArray(item.provaTirosConfig) || item.provaTirosConfig.length === 0) return null;
+    const clean = item.provaTirosConfig
+      .map((s, idx) => ({
+        numeroTiro: Number(s?.numeroTiro) > 0 ? Math.trunc(Number(s.numeroTiro)) : idx + 1,
+        notaMinima: Number.isFinite(Number(s?.notaMinima)) ? Math.max(0, Number(s.notaMinima)) : 0,
+        notaMaxima: Number.isFinite(Number(s?.notaMaxima)) ? Math.max(0, Number(s.notaMaxima)) : 10,
+        tempoSegundos: Number.isFinite(Number(s?.tempoSegundos)) ? Math.max(0, Number(s.tempoSegundos)) : 0,
+        tempoRegra: (String(s?.tempoRegra || '').toUpperCase() === 'ACIMA' ? 'ACIMA' : 'ABAIXO') as LessonExamTimeRule
+      }))
+      .sort((a, b) => a.numeroTiro - b.numeroTiro);
+    return clean.length > 0 ? clean : null;
+  };
+
+  let provaTirosConfig = extractShots(planLesson);
+  const fallbackProva =
+    avaliacaoTipo === 'RECUPERACAO' && Array.isArray(allPlanLessons)
+      ? allPlanLessons.find((l) => l.avaliacaoTipo === 'PROVA_TIRO' && Array.isArray(l.provaTirosConfig) && l.provaTirosConfig.length > 0) ||
+        allPlanLessons.find((l) => l.avaliacaoTipo === 'PROVA_TIRO')
+      : undefined;
+  if (!provaTirosConfig && fallbackProva) {
+    provaTirosConfig = extractShots(fallbackProva);
+  }
+
+  const computedMax =
+    provaTirosConfig && provaTirosConfig.length > 0
+      ? Math.round(provaTirosConfig.reduce((acc, s) => acc + s.notaMaxima, 0) * 100) / 100
+      : null;
+  const rawNotaMax = planLesson?.notaMaximaProva ?? fallbackProva?.notaMaximaProva ?? null;
+  const notaMaximaProva =
+    computedMax && computedMax > 0
+      ? computedMax
+      : rawNotaMax != null && Number.isFinite(Number(rawNotaMax)) && Number(rawNotaMax) > 0
+        ? Number(rawNotaMax)
+        : null;
+
+  const rawNotaMin = planLesson?.notaMinimaAprovacao ?? fallbackProva?.notaMinimaAprovacao ?? null;
+  const notaMinimaAprovacao =
+    rawNotaMin != null && Number.isFinite(Number(rawNotaMin)) && Number(rawNotaMin) >= 0
+      ? Number(rawNotaMin)
+      : null;
+
+  return { avaliacaoTipo, notaMaximaProva, notaMinimaAprovacao, provaTirosConfig, descricaoMapa };
+}
+
+function computeSuggestedAmmoReturn(
+  m: GestaoCursosRemessaMunicao,
+  lesson: MobileLessonItem,
+  faltososCount: number
+): number {
+  const tirosPorAluno = Math.max(0, Math.trunc(Number(lesson.tirosPorAluno || 0)));
+  const faltas = Math.max(0, Math.trunc(Number(faltososCount || 0)));
+  const faltososTiros = tirosPorAluno * faltas;
+  const enviada = Math.max(0, Math.trunc(Number(m.quantidadeEnviada || 0)));
+  const prevista = Math.max(0, Math.trunc(Number(m.quantidadePrevista || lesson.municaoPrevista || 0)));
+
+  let margem10Pct = Math.max(0, Math.trunc(Number(m.margem10Pct || 0)));
+  let qtdArredondada = Math.max(0, Math.trunc(Number(m.qtdArredondada || 0)));
+  let margemExtraMeaf = Math.max(0, Math.trunc(Number(m.margemExtraMeaf || 0)));
+
+  if (margem10Pct === 0 && qtdArredondada === 0 && margemExtraMeaf === 0 && prevista > 0 && enviada > prevista) {
+    const calc = roundSuggestedCourseAmmo(prevista, [m.calibreNome || '']);
+    margem10Pct = Math.max(0, calc.rawWith10Pct - prevista);
+    qtdArredondada = Math.max(0, calc.suggestedQty - calc.rawWith10Pct);
+    margemExtraMeaf = Math.max(0, enviada - calc.suggestedQty);
+    if (enviada < calc.suggestedQty) {
+      const diff = Math.max(0, enviada - prevista);
+      margem10Pct = Math.min(margem10Pct, diff);
+      qtdArredondada = Math.max(0, diff - margem10Pct);
+      margemExtraMeaf = 0;
+    }
+  }
+
+  return Math.min(enviada, Math.max(0, faltososTiros + margemExtraMeaf + margem10Pct + qtdArredondada));
+}
+
+function shortName(fullName?: string): string {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 2) return parts.join(' ');
+  return `${parts[0]} ${parts[parts.length - 1]}`;
+}
+
+export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitToMainApp }) => {
+  const [user, setUser] = useState<User | null>(() => storage.getCurrentUser());
+  const [syncTick, setSyncTick] = useState(0);
+  const [loadingInitial, setLoadingInitial] = useState<boolean>(() => Boolean(storage.getCurrentUser()));
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Login + Biometria
+  const [maspInput, setMaspInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioHint, setBioHint] = useState(() => storage.getSavedBiometricHint());
+  const [bioBusy, setBioBusy] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(() => !storage.getSavedBiometricHint());
+  const [bioBannerDismissed, setBioBannerDismissed] = useState(false);
+  const [bioEnrollBusy, setBioEnrollBusy] = useState(false);
+  const autoBioAttemptedRef = useRef(false);
+
+  // Relógio (atualiza a cada 30s para manter aula atual/próxima precisa)
+  const [nowTs, setNowTs] = useState(() => Date.now());
+
+  // Navegação: lista limpa (atual + próxima) vs sala de aula aberta
+  const [openedLessonKey, setOpenedLessonKey] = useState<string | null>(null);
+
+  // Chamada, comentários e notas (tempo real)
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentFilter, setStudentFilter] = useState<'todos' | 'presentes' | 'faltas' | 'sem_nota'>('todos');
+  const [savingAlunoIds, setSavingAlunoIds] = useState<Record<string, boolean>>({});
+  const [expandedCommentId, setExpandedCommentId] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+
+  // Bottom sheet de Pontuação / Nota
+  const [gradingAlunoId, setGradingAlunoId] = useState<string | null>(null);
+  const [shotDrafts, setShotDrafts] = useState<
+    Array<{ numeroTiro: number; notaInformada: string; tempoStatus: LessonExamTimeRule }>
+  >([]);
+  const [simpleScoreDraft, setSimpleScoreDraft] = useState('');
+  const [gradingObsDraft, setGradingObsDraft] = useState('');
+  const [savingGrade, setSavingGrade] = useState(false);
+
+  // Bottom sheet de Recibo Eletrônico ao Abrir Aula
+  const [receiptLessonKey, setReceiptLessonKey] = useState<string | null>(null);
+  const [selectedClaimIds, setSelectedClaimIds] = useState<string[]>([]);
+  const [receiptPassword, setReceiptPassword] = useState('');
+  const [openingLessonBusy, setOpeningLessonBusy] = useState(false);
+
+  // Bottom sheet de Devolver Material / Encerrar Aula
+  const [showReturnSheet, setShowReturnSheet] = useState(false);
+  const [returnDestinoArmas, setReturnDestinoArmas] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'NENHUM'>('SETOR_MEAF');
+  const [returnLocalArmas, setReturnLocalArmas] = useState<'COFRE_ESTANDE' | 'EM_MAOS'>('COFRE_ESTANDE');
+  const [returnNextProfId, setReturnNextProfId] = useState('');
+  const [returnDestinoSobra, setReturnDestinoSobra] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA'>('SEM_SOBRA');
+  const [returnNextProfSobraId, setReturnNextProfSobraId] = useState('');
+  const [returnSobraByRmId, setReturnSobraByRmId] = useState<Record<string, number>>({});
+  const [returnPassword, setReturnPassword] = useState('');
+  const [returnObs, setReturnObs] = useState('');
+  const [closingBusy, setClosingBusy] = useState(false);
+
+  // Visualização do Recibo Eletrônico (recebimento ou devolução)
+  const [receiptViewRemessas, setReceiptViewRemessas] = useState<GestaoCursosRemessa[] | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    storage.isBiometricSupported().then((ok) => {
+      if (active) setBioSupported(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subscrição em tempo real (SSE -> storage.subscribe)
+  useEffect(() => {
+    const unsub = storage.subscribe(() => {
+      setSyncTick((t) => t + 1);
+      const latestUser = storage.getCurrentUser();
+      setUser(latestUser);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      storage.stopRealtimeSync();
+      return;
+    }
+    let mounted = true;
+    storage.startRealtimeSync(user.id);
+    setLoadingInitial(true);
+    storage
+      .refreshLessonPortalFast()
+      .finally(() => {
+        if (mounted) setLoadingInitial(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [user?.id]);
+
+  // Se o celular já possui biometria vinculada e o usuário não está logado, oferece/aciona uma vez de forma limpa
+  useEffect(() => {
+    if (user || !bioSupported || !bioHint || autoBioAttemptedRef.current) return;
+    autoBioAttemptedRef.current = true;
+    void handleBiometricLogin(true);
+  }, [user, bioSupported, bioHint]);
+
+  const handleBiometricLogin = async (isAuto = false) => {
+    if (bioBusy) return;
+    setLoginError('');
+    setBioBusy(true);
+    try {
+      const res = await storage.loginWithDeviceBiometrics(undefined, true);
+      if (res.success && res.user) {
+        setUser(res.user);
+        setBioHint(storage.getSavedBiometricHint());
+        showTopAlert(`Bem-vindo(a), ${shortName(res.user.name)}.`, 'success');
+      } else {
+        setBioHint(storage.getSavedBiometricHint());
+        if (!isAuto && res.error) {
+          setLoginError(res.error);
+        }
+        setShowPasswordForm(true);
+      }
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    const digits = maspInput.replace(/\D/g, '');
+    if (!digits || !passwordInput.trim()) {
+      setLoginError('Informe seu MASP e sua senha.');
+      return;
+    }
+    setLoginBusy(true);
+    try {
+      const res = await storage.login(digits, passwordInput, undefined, { fastLessonMode: true });
+      if (!res.success || !res.user) {
+        setLoginError(res.error || 'MASP ou senha incorretos.');
+        return;
+      }
+      setUser(res.user);
+      setPasswordInput('');
+      setBioBannerDismissed(false);
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleEnrollBiometrics = async () => {
+    if (bioEnrollBusy) return;
+    setBioEnrollBusy(true);
+    try {
+      const res = await storage.registerDeviceBiometrics();
+      if (!res.success) {
+        showTopAlert(res.error || 'Não foi possível ativar a biometria.', 'warning');
+        return;
+      }
+      setBioHint(storage.getSavedBiometricHint());
+      setBioBannerDismissed(true);
+      showTopAlert('Biometria ativada! Nos próximos acessos basta usar a digital ou rosto.', 'success');
+    } finally {
+      setBioEnrollBusy(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await storage.refreshLessonPortalFast();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleLogout = () => {
+    storage.stopRealtimeSync();
+    storage.logout();
+    setUser(null);
+    setOpenedLessonKey(null);
+    setShowPasswordForm(!storage.getSavedBiometricHint());
+    autoBioAttemptedRef.current = true;
+  };
+
+  // --- Dados leves em memória (atualizados em tempo real pelo syncTick) ---
+  void syncTick;
+  const allUsers = storage.getAllUsers();
+  const cftpCourses = useMemo(
+    () => (storage.getAcademyCourses() || []).filter((c) => c.type === 'Formação'),
+    [syncTick]
+  );
+  const lessonPlans = storage.getLessonPlans();
+  const turmasCftp = storage.getTurmasCftp();
+  const alunosTurmaCftp = storage.getAlunosTurmaCftp();
+  const designacoesCftp = storage.getDesignacoesEquipeCftp();
+  const equipesCftp = storage.getEquipesProfessoresCftp();
+  const remessas = storage.getGestaoCursosRemessas();
+  const panes = storage.getGestaoCursosPanes();
+  const aulasSessoes = storage.getGestaoCursosAulasSessoes();
+
+  // --- Montar todas as aulas vinculadas ao professor logado ---
+  const myLessons = useMemo<MobileLessonItem[]>(() => {
+    if (!user) return [];
+    const uid = String(user.id || '').trim();
+    const uNameNorm = normPersonName(user.name);
+
+    const allScheduled: Array<MobileLessonItem & { isMine: boolean }> = [];
+    const seen = new Set<string>();
+
+    for (const course of cftpCourses) {
+      const rawRows = Array.isArray(course.moduleSchedule) ? course.moduleSchedule : [];
+      const sortedRows = rawRows
+        .map((r) => ({
+          r,
+          iso: normalizeIso(r.data),
+          slotId: normalizeSlot(r.horario),
+          turmaKey: normCftpTurmaKey(r.turma),
+          sigla: String(r.sigla || '').trim().toUpperCase()
+        }))
+        .filter((x) => x.iso && x.turmaKey && x.sigla)
+        .sort(
+          (a, b) =>
+            a.iso.localeCompare(b.iso) ||
+            SLOT_DEF[a.slotId].order - SLOT_DEF[b.slotId].order ||
+            a.turmaKey.localeCompare(b.turmaKey)
+        );
+
+      const seqCounter = new Map<string, number>();
+
+      for (const item of sortedRows) {
+        const seqKey = `${item.turmaKey}|${item.sigla}`;
+        const aulaNum = (seqCounter.get(seqKey) || 0) + 1;
+        seqCounter.set(seqKey, aulaNum);
+
+        const dedupKey = `${course.id}|${item.iso}|${item.slotId}|${item.turmaKey}|${item.sigla}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        const turmaObj = turmasCftp.find(
+          (t) => t.cursoId === course.id && normCftpTurmaKey(t.turma) === item.turmaKey
+        );
+        const turmaLabel = turmaObj?.turma || String(item.r.turma || '').trim();
+        const alunosCount =
+          alunosTurmaCftp.filter(
+            (a) =>
+              (turmaObj && a.turmaCftpId === turmaObj.id) ||
+              (a.cursoId === course.id && normCftpTurmaKey(a.turma) === item.turmaKey)
+          ).length || 30;
+
+        const matchedDesigs = designacoesCftp.filter((d) => {
+          if (d.cursoId !== course.id) return false;
+          if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
+          if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
+          const p = normalizeIso(d.primeiraAula || '');
+          const u = normalizeIso(d.ultimaAula || '');
+          if (p && item.iso < p) return false;
+          if (u && item.iso > u) return false;
+          return true;
+        });
+
+        const profs: Array<{ id?: string; nome: string; masp?: string }> = [];
+        let isMine = false;
+        for (const d of matchedDesigs) {
+          const eq = equipesCftp.find((e) => e.id === d.equipeId);
+          const slots = [
+            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
+            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
+            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
+            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
+            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
+            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
+          ];
+          for (const s of slots) {
+            const cleanNome = String(s.nome || '').trim();
+            if (!cleanNome && !s.id) continue;
+            const mu =
+              (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
+              (cleanNome ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome)) : undefined);
+            const resolvedName = mu?.name || cleanNome;
+            const resolvedId = mu?.id || s.id;
+            if (
+              (uid && resolvedId && String(resolvedId).trim() === uid) ||
+              (uNameNorm && resolvedName && normPersonName(resolvedName) === uNameNorm)
+            ) {
+              isMine = true;
+            }
+            if (resolvedName && !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))) {
+              profs.push({ id: resolvedId, nome: resolvedName, masp: mu?.masp });
+            }
+          }
+        }
+
+        // Vinculação direta por remessa
+        const hasRem = remessas.some((rem) => {
+          if (rem.status === 'CANCELADA') return false;
+          const sameDate = !rem.dataAula || String(rem.dataAula).slice(0, 10) === item.iso;
+          if (!sameDate) return false;
+          if (normCftpTurmaKey(rem.turmaCodigo) !== item.turmaKey) return false;
+          if (Number(rem.numeroAula) !== aulaNum) return false;
+          const sameSigla = !rem.siglaDisciplina || String(rem.siglaDisciplina).trim().toUpperCase() === item.sigla;
+          if (!sameSigla) return false;
+          if (uid && rem.professorUserId === uid) return true;
+          if (uNameNorm && normPersonName(rem.professorNome) === uNameNorm) return true;
+          const eqJoined = normPersonName(`${rem.professoresConfirmados || ''} ${rem.professoresEquipeNomes || ''}`);
+          return Boolean(uNameNorm && eqJoined.includes(uNameNorm));
+        });
+        if (hasRem) isMine = true;
+
+        // Vinculação direta por sessão aberta
+        const hasSess = aulasSessoes.some((sess) => {
+          if (sess.dataAula !== item.iso) return false;
+          if (normCftpTurmaKey(sess.turmaCodigo) !== item.turmaKey) return false;
+          if (Number(sess.numeroAula) !== aulaNum) return false;
+          const sameSigla = !sess.siglaDisciplina || String(sess.siglaDisciplina).trim().toUpperCase() === item.sigla;
+          if (!sameSigla) return false;
+          if (uid && sess.abertaPorUserId === uid) return true;
+          return Boolean(uNameNorm && normPersonName(sess.professoresConfirmados || '').includes(uNameNorm));
+        });
+        if (hasSess) isMine = true;
+
+        const slotMeta = SLOT_DEF[item.slotId];
+        const plan: LessonPlan | undefined = resolveLessonPlanForCourseSubject(
+          course,
+          lessonPlans,
+          item.sigla,
+          String(item.r.disciplina || '')
+        );
+        const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
+        const examMeta = resolveExamMeta(planLesson, plan?.lessonsData);
+        const shotsStudent = Number(planLesson?.shotsPerStudent || 0);
+        const shotsProf =
+          planLesson?.instructorShots != null
+            ? Number(planLesson.instructorShots)
+            : shotsStudent > 0
+              ? Math.ceil(shotsStudent / 2)
+              : 0;
+        const munPrev = shotsStudent > 0 ? alunosCount * shotsStudent + Math.max(1, profs.length) * shotsProf : 0;
+
+        allScheduled.push({
+          key: dedupKey,
+          cursoId: course.id,
+          cursoNome: course.name,
+          isoDate: item.iso,
+          brDate: formatBr(item.iso),
+          slotId: item.slotId,
+          slotOrder: slotMeta.order,
+          horarioInicio: slotMeta.start,
+          horarioFim: slotMeta.end,
+          startMs: buildLocalMs(item.iso, slotMeta.start),
+          endMs: buildLocalMs(item.iso, slotMeta.end),
+          turmaId: turmaObj?.id,
+          turmaKey: item.turmaKey,
+          turmaLabel,
+          sigla: item.sigla,
+          disciplina: String(item.r.disciplina || item.sigla).trim(),
+          sala: String(item.r.sala || '').trim(),
+          aulaNumero: aulaNum,
+          tituloAula: planLesson?.title || `Aula ${aulaNum}`,
+          classificacaoAula: planLesson?.classification || (munPrev > 0 ? 'TIRO' : 'TEORICA'),
+          avaliacaoTipo: examMeta.avaliacaoTipo,
+          notaMaximaProva: examMeta.notaMaximaProva,
+          notaMinimaAprovacao: examMeta.notaMinimaAprovacao,
+          provaTirosConfig: examMeta.provaTirosConfig,
+          descricaoMapa: examMeta.descricaoMapa,
+          tirosPorAluno: shotsStudent,
+          municaoPrevista: munPrev,
+          quantidadeAlunos: alunosCount,
+          planoAulaId: plan?.id,
+          planoAulaNome: plan?.name,
+          professores: profs,
+          isMine
+        });
+      }
+    }
+
+    const mineOnly = allScheduled
+      .filter((x) => x.isMine)
+      .map((lesson) => {
+        const nextCandidate = allScheduled.find(
+          (other) =>
+            other.key !== lesson.key &&
+            other.cursoId === lesson.cursoId &&
+            other.isoDate === lesson.isoDate &&
+            other.sigla === lesson.sigla &&
+            other.slotOrder === lesson.slotOrder + 1
+        );
+        return {
+          ...lesson,
+          nextLesson: nextCandidate
+            ? {
+                turmaLabel: nextCandidate.turmaLabel,
+                aulaNumero: nextCandidate.aulaNumero,
+                tituloAula: nextCandidate.tituloAula,
+                horarioInicio: nextCandidate.horarioInicio,
+                horarioFim: nextCandidate.horarioFim,
+                sala: nextCandidate.sala,
+                professores: nextCandidate.professores
+              }
+            : null
+        };
+      });
+
+    return mineOnly.sort(
+      (a, b) =>
+        a.isoDate.localeCompare(b.isoDate) ||
+        a.slotOrder - b.slotOrder ||
+        a.turmaLabel.localeCompare(b.turmaLabel, 'pt-BR', { numeric: true })
+    );
+  }, [user, cftpCourses, lessonPlans, turmasCftp, alunosTurmaCftp, designacoesCftp, equipesCftp, allUsers, remessas, aulasSessoes]);
+
+  const getRemessasForLesson = (lesson: MobileLessonItem): GestaoCursosRemessa[] => {
+    return remessas.filter((r) => {
+      if (r.status === 'CANCELADA') return false;
+      const sameTurma = normCftpTurmaKey(r.turmaCodigo) === lesson.turmaKey;
+      const sameAulaNum = Number(r.numeroAula) === lesson.aulaNumero;
+      const sameDate = !r.dataAula || String(r.dataAula).slice(0, 10) === lesson.isoDate;
+      const sameCourse = !r.cursoId || r.cursoId === lesson.cursoId;
+      const sameSigla = !r.siglaDisciplina || String(r.siglaDisciplina).trim().toUpperCase() === lesson.sigla;
+      return sameTurma && sameAulaNum && sameDate && sameCourse && sameSigla;
+    });
+  };
+
+  const getSessionForLesson = (lesson: MobileLessonItem): GestaoCursosAulaSessao | null => {
+    const exactKey = buildLessonSessionKey(lesson);
+    const byKey = aulasSessoes.find((s) => s.aulaChave === exactKey);
+    if (byKey) return byKey;
+    return (
+      aulasSessoes.find((s) => {
+        if (s.dataAula !== lesson.isoDate) return false;
+        if (normCftpTurmaKey(s.turmaCodigo) !== lesson.turmaKey) return false;
+        if (Number(s.numeroAula) !== lesson.aulaNumero) return false;
+        const sameCourse = !s.cursoId || s.cursoId === lesson.cursoId;
+        const sameSigla = !s.siglaDisciplina || String(s.siglaDisciplina).trim().toUpperCase() === lesson.sigla;
+        return sameCourse && sameSigla;
+      }) || null
+    );
+  };
+
+  const getClaimablePreviousRemessas = (lesson: MobileLessonItem): GestaoCursosRemessa[] => {
+    const ownRems = getRemessasForLesson(lesson);
+    const ownIds = new Set(ownRems.map((r) => r.id));
+    const alreadyHasSignedBoxes = ownRems.some(
+      (r) =>
+        (r.caixas || []).some((c) => !c.devolvida) &&
+        r.status !== 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+        r.status !== 'CANCELADA'
+    );
+    if (alreadyHasSignedBoxes) return [];
+
+    const originsWithPendingChild = new Set(
+      remessas
+        .filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' && r.remessaOrigemId)
+        .map((r) => String(r.remessaOrigemId))
+    );
+    const closedSessionKeys = new Set(
+      aulasSessoes.filter((s) => s.status === 'ENCERRADA').map((s) => s.aulaChave)
+    );
+
+    return remessas.filter((r) => {
+      if (ownIds.has(r.id)) return false;
+      if (originsWithPendingChild.has(r.id)) return false;
+      if (!['AULA_ENCERRADA', 'EM_AULA', 'AULA_INICIADA'].includes(r.status)) return false;
+      if (!(r.caixas || []).some((c) => !c.devolvida)) return false;
+
+      const remDate = r.dataAula ? String(r.dataAula).slice(0, 10) : '';
+      const sameDate = !remDate || remDate === lesson.isoDate;
+      const sameCourse = !r.cursoId || !lesson.cursoId || r.cursoId === lesson.cursoId;
+      const sameSigla = !r.siglaDisciplina || String(r.siglaDisciplina).trim().toUpperCase() === lesson.sigla;
+      if (!sameDate || (!sameCourse && !sameSigla)) return false;
+
+      if (r.status === 'AULA_ENCERRADA') return true;
+      const remSessKey = `${r.cursoId || lesson.cursoId}|${remDate || lesson.isoDate}|${normCftpTurmaKey(r.turmaCodigo)}|${String(r.siglaDisciplina || lesson.sigla).toUpperCase()}|${r.numeroAula}`;
+      if (closedSessionKeys.has(remSessKey)) return true;
+      if (r.horarioFim && lesson.horarioInicio && String(r.horarioFim) <= String(lesson.horarioInicio)) return true;
+      if (Number(r.numeroAula) < lesson.aulaNumero && normCftpTurmaKey(r.turmaCodigo) === lesson.turmaKey) return true;
+      return false;
+    });
+  };
+
+  // --- ESCOPO ESTRITO: SOMENTE AULA ATUAL EM ANDAMENTO E PRÓXIMA AULA VINCULADA ---
+  const { currentLesson, nextLesson } = useMemo(() => {
+    const graceBeforeMs = 15 * 60 * 1000;
+    const todayDate = new Date(nowTs);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayIso = `${todayDate.getFullYear()}-${pad(todayDate.getMonth() + 1)}-${pad(todayDate.getDate())}`;
+
+    // 1. Aula em andamento: prioridade para sessão ABERTA hoje (ou qualquer sessão ABERTA), depois faixa horária atual
+    const openLessons = myLessons.filter((l) => getSessionForLesson(l)?.status === 'ABERTA');
+    let current: MobileLessonItem | null =
+      openLessons.find((l) => l.isoDate === todayIso) || openLessons[0] || null;
+
+    if (!current) {
+      current =
+        myLessons.find((l) => {
+          if (l.isoDate !== todayIso) return false;
+          const sess = getSessionForLesson(l);
+          if (sess?.status === 'ENCERRADA') return false;
+          return nowTs >= l.startMs - graceBeforeMs && nowTs <= l.endMs;
+        }) || null;
+    }
+
+    // 2. Próxima aula vinculada: primeira aula cronologicamente posterior à atual (ou posterior ao agora)
+    let next: MobileLessonItem | null = null;
+    if (current) {
+      const idx = myLessons.findIndex((l) => l.key === current!.key);
+      for (let i = idx + 1; i < myLessons.length; i++) {
+        const cand = myLessons[i];
+        const sess = getSessionForLesson(cand);
+        if (sess?.status === 'ENCERRADA') continue;
+        if (cand.endMs < nowTs && sess?.status !== 'ABERTA') continue;
+        next = cand;
+        break;
+      }
+    } else {
+      next =
+        myLessons.find((l) => {
+          const sess = getSessionForLesson(l);
+          if (sess?.status === 'ENCERRADA') return false;
+          return l.endMs >= nowTs;
+        }) || null;
+    }
+
+    return { currentLesson: current, nextLesson: next };
+  }, [myLessons, aulasSessoes, nowTs]);
+
+  const visibleLessons = useMemo(() => {
+    const list: Array<{ lesson: MobileLessonItem; role: 'ATUAL' | 'PROXIMA' }> = [];
+    if (currentLesson) list.push({ lesson: currentLesson, role: 'ATUAL' });
+    if (nextLesson && nextLesson.key !== currentLesson?.key) {
+      list.push({ lesson: nextLesson, role: 'PROXIMA' });
+    }
+    return list;
+  }, [currentLesson, nextLesson]);
+
+  const openedLesson = useMemo(
+    () => myLessons.find((l) => l.key === openedLessonKey) || null,
+    [myLessons, openedLessonKey]
+  );
+  const openedSession = useMemo(
+    () => (openedLesson ? getSessionForLesson(openedLesson) : null),
+    [openedLesson, aulasSessoes]
+  );
+  const openedRemessas = useMemo(
+    () => (openedLesson ? getRemessasForLesson(openedLesson) : []),
+    [openedLesson, remessas]
+  );
+
+  // --- Ações de Recebimento de Material & Abertura da Aula ---
+  const handleStartOrEnterLesson = async (lesson: MobileLessonItem) => {
+    const existingSess = getSessionForLesson(lesson);
+    if (existingSess?.status === 'ABERTA') {
+      setOpenedLessonKey(lesson.key);
+      setStudentSearch('');
+      setStudentFilter('todos');
+      return;
+    }
+
+    const lessonRems = getRemessasForLesson(lesson);
+    const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+    const claimableRems = getClaimablePreviousRemessas(lesson);
+
+    if (pendingRems.length > 0 || claimableRems.length > 0) {
+      setSelectedClaimIds(claimableRems.map((r) => r.id));
+      setReceiptPassword('');
+      setReceiptLessonKey(lesson.key);
+      return;
+    }
+
+    await openSessionDirect(lesson, lessonRems);
+  };
+
+  const openSessionDirect = async (lesson: MobileLessonItem, lessonRems: GestaoCursosRemessa[]) => {
+    if (!user) return;
+    setOpeningLessonBusy(true);
+    try {
+      const profNames =
+        lesson.professores.length > 0 ? lesson.professores.map((p) => p.nome).join(', ') : user.name;
+      const sessRes = await storage.abrirAulaSessao({
+        aulaChave: buildLessonSessionKey(lesson),
+        cursoId: lesson.cursoId,
+        cursoNome: lesson.cursoNome,
+        turmaId: lesson.turmaId,
+        turmaCodigo: lesson.turmaLabel,
+        siglaDisciplina: lesson.sigla,
+        numeroAula: lesson.aulaNumero,
+        dataAula: lesson.isoDate,
+        horarioInicio: lesson.horarioInicio,
+        horarioFim: lesson.horarioFim,
+        salaAula: lesson.sala,
+        avaliacaoTipo: lesson.avaliacaoTipo,
+        notaMaxima: lesson.notaMaximaProva,
+        notaMinima: lesson.notaMinimaAprovacao,
+        provaTirosConfig: lesson.provaTirosConfig,
+        descricaoMapa: lesson.descricaoMapa,
+        tituloMapa: lesson.tituloAula,
+        professoresConfirmados: profNames
+      });
+
+      if (!sessRes.success) {
+        if (sessRes.code === 'MATERIAL_PENDENTE_RECEBIMENTO') {
+          await storage.refreshLessonPortalFast();
+          setReceiptPassword('');
+          setReceiptLessonKey(lesson.key);
+        }
+        showTopAlert(sessRes.error || 'Não foi possível abrir a aula.', 'warning');
+        return;
+      }
+
+      if (lessonRems[0]) {
+        await storage.iniciarAulaRemessa(lessonRems[0].id, {
+          professoresConfirmados: profNames,
+          siblingRemessaIds: lessonRems.slice(1).map((r) => r.id)
+        });
+      }
+
+      setOpenedLessonKey(lesson.key);
+      setStudentSearch('');
+      setStudentFilter('todos');
+      showTopAlert(`Aula aberta — Turma ${lesson.turmaLabel}.`, 'success');
+    } finally {
+      setOpeningLessonBusy(false);
+    }
+  };
+
+  const receiptLesson = useMemo(
+    () => myLessons.find((l) => l.key === receiptLessonKey) || null,
+    [myLessons, receiptLessonKey]
+  );
+
+  const handleConfirmReceiptAndOpen = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receiptLesson || !user) return;
+
+    const lessonRems = getRemessasForLesson(receiptLesson);
+    const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+    const claimableRems = getClaimablePreviousRemessas(receiptLesson).filter((r) =>
+      selectedClaimIds.includes(r.id)
+    );
+
+    if (pendingRems.length === 0 && claimableRems.length === 0) {
+      setReceiptLessonKey(null);
+      await openSessionDirect(receiptLesson, lessonRems);
+      return;
+    }
+
+    if (!receiptPassword.trim()) {
+      showTopAlert('Digite sua senha para assinar o recibo eletrônico.', 'warning');
+      return;
+    }
+
+    setOpeningLessonBusy(true);
+    try {
+      const profNames =
+        receiptLesson.professores.length > 0
+          ? receiptLesson.professores.map((p) => p.nome).join(', ')
+          : user.name;
+
+      const signRes = await storage.assumirMaterialEIniciarAula({
+        password: receiptPassword,
+        pendingRemessaIds: pendingRems.map((r) => r.id),
+        claimFromRemessaIds: claimableRems.map((r) => r.id),
+        aulaInfo: {
+          tipoCurso: 'Formação',
+          cursoId: receiptLesson.cursoId,
+          cursoNome: receiptLesson.cursoNome,
+          turmaId: receiptLesson.turmaId,
+          turmaCodigo: receiptLesson.turmaLabel,
+          siglaDisciplina: receiptLesson.sigla,
+          numeroAula: receiptLesson.aulaNumero,
+          tituloAula: receiptLesson.tituloAula,
+          classificacaoAula: receiptLesson.classificacaoAula,
+          dataAula: receiptLesson.isoDate,
+          horarioInicio: receiptLesson.horarioInicio,
+          horarioFim: receiptLesson.horarioFim,
+          salaAula: receiptLesson.sala,
+          professoresEquipeNomes: profNames,
+          quantidadeAlunos: receiptLesson.quantidadeAlunos,
+          planoAulaId: receiptLesson.planoAulaId,
+          planoAulaNome: receiptLesson.planoAulaNome
+        }
+      });
+
+      if (!signRes.success) {
+        showTopAlert(signRes.error || 'Erro ao assinar recebimento.', 'error');
+        return;
+      }
+
+      const sessRes = await storage.abrirAulaSessao({
+        aulaChave: buildLessonSessionKey(receiptLesson),
+        cursoId: receiptLesson.cursoId,
+        cursoNome: receiptLesson.cursoNome,
+        turmaId: receiptLesson.turmaId,
+        turmaCodigo: receiptLesson.turmaLabel,
+        siglaDisciplina: receiptLesson.sigla,
+        numeroAula: receiptLesson.aulaNumero,
+        dataAula: receiptLesson.isoDate,
+        horarioInicio: receiptLesson.horarioInicio,
+        horarioFim: receiptLesson.horarioFim,
+        salaAula: receiptLesson.sala,
+        avaliacaoTipo: receiptLesson.avaliacaoTipo,
+        notaMaxima: receiptLesson.notaMaximaProva,
+        notaMinima: receiptLesson.notaMinimaAprovacao,
+        provaTirosConfig: receiptLesson.provaTirosConfig,
+        descricaoMapa: receiptLesson.descricaoMapa,
+        tituloMapa: receiptLesson.tituloAula,
+        professoresConfirmados: profNames
+      });
+
+      if (!sessRes.success) {
+        showTopAlert(sessRes.error || 'Material recebido, mas houve erro ao abrir a aula.', 'error');
+        return;
+      }
+
+      setReceiptLessonKey(null);
+      setReceiptPassword('');
+      setOpenedLessonKey(receiptLesson.key);
+      setStudentSearch('');
+      setStudentFilter('todos');
+      showTopAlert('Recibo eletrônico assinado e aula aberta!', 'success');
+    } finally {
+      setOpeningLessonBusy(false);
+    }
+  };
+
+  // --- Frequência, Comentários e Pontuação em Tempo Real ---
+  const handleSetPresence = async (aluno: GestaoCursosAulaAlunoRegistro, targetPresente: boolean) => {
+    if (!openedSession || openedSession.status !== 'ABERTA' || !user) return;
+    if (aluno.presente === targetPresente && aluno.presencaPorUserId) return;
+    if (aluno.presencaPorUserId && aluno.presencaPorUserId !== user.id) {
+      showTopAlert(`Já lançado por ${shortName(aluno.presencaPorNome || 'outro professor')}.`, 'warning');
+      return;
+    }
+    setSavingAlunoIds((p) => ({ ...p, [aluno.alunoId]: true }));
+    try {
+      const res = await storage.atualizarAlunosAulaSessao(openedSession.id, [
+        {
+          alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
+          presente: targetPresente,
+          justificativaFalta: targetPresente ? null : aluno.justificativaFalta ?? null
+        }
+      ]);
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao atualizar frequência.', res.conflict ? 'warning' : 'error');
+      }
+    } finally {
+      setSavingAlunoIds((p) => ({ ...p, [aluno.alunoId]: false }));
+    }
+  };
+
+  const handleSaveComment = async (aluno: GestaoCursosAulaAlunoRegistro) => {
+    if (!openedSession || openedSession.status !== 'ABERTA') return;
+    const text = (commentDrafts[aluno.alunoId] ?? aluno.observacao ?? '').trim();
+    if (text === (aluno.observacao || '').trim()) {
+      setExpandedCommentId(null);
+      return;
+    }
+    setSavingAlunoIds((p) => ({ ...p, [aluno.alunoId]: true }));
+    try {
+      const res = await storage.atualizarAlunosAulaSessao(openedSession.id, [
+        {
+          alunoId: aluno.alunoId,
+          expectedVersao: aluno.versao,
+          observacao: text || null
+        }
+      ]);
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao salvar comentário.', res.conflict ? 'warning' : 'error');
+        return;
+      }
+      setExpandedCommentId(null);
+      showTopAlert('Comentário salvo.', 'success');
+    } finally {
+      setSavingAlunoIds((p) => ({ ...p, [aluno.alunoId]: false }));
+    }
+  };
+
+  const effectiveShotsConfig = useMemo<LessonExamShotSpec[] | null>(() => {
+    if (openedSession?.provaTirosConfig && openedSession.provaTirosConfig.length > 0) {
+      return openedSession.provaTirosConfig;
+    }
+    if (openedLesson?.provaTirosConfig && openedLesson.provaTirosConfig.length > 0) {
+      return openedLesson.provaTirosConfig;
+    }
+    return null;
+  }, [openedSession, openedLesson]);
+
+  const openGradingSheet = (aluno: GestaoCursosAulaAlunoRegistro) => {
+    if (!user) return;
+    if (aluno.notaPorUserId && aluno.notaPorUserId !== user.id) {
+      showTopAlert(`Nota já lançada por ${shortName(aluno.notaPorNome || 'outro professor')}.`, 'warning');
+      return;
+    }
+    if (effectiveShotsConfig && effectiveShotsConfig.length > 0) {
+      const existingByShot = new Map<number, GestaoCursosAlunoTiroResultado>();
+      for (const t of aluno.tirosLancados || []) {
+        existingByShot.set(Number(t.numeroTiro), t);
+      }
+      // Fator tempo SEMPRE começa como aprovado (dentro do previsto: spec.tempoRegra), podendo o professor alterar
+      setShotDrafts(
+        effectiveShotsConfig.map((spec) => {
+          const saved = existingByShot.get(spec.numeroTiro);
+          return {
+            numeroTiro: spec.numeroTiro,
+            notaInformada:
+              saved && Number.isFinite(Number(saved.notaInformada)) ? String(saved.notaInformada) : '',
+            tempoStatus:
+              saved && (saved.tempoStatus === 'ABAIXO' || saved.tempoStatus === 'ACIMA')
+                ? saved.tempoStatus
+                : spec.tempoRegra
+          };
+        })
+      );
+    } else {
+      setSimpleScoreDraft(
+        aluno.notaProva !== null && aluno.notaProva !== undefined ? String(aluno.notaProva) : ''
+      );
+    }
+    setGradingObsDraft((commentDrafts[aluno.alunoId] ?? aluno.observacao ?? '').trim());
+    setGradingAlunoId(aluno.alunoId);
+  };
+
+  const gradingAluno = useMemo(
+    () => (openedSession?.alunos || []).find((a) => a.alunoId === gradingAlunoId) || null,
+    [openedSession, gradingAlunoId]
+  );
+
+  const handleSaveGradeSheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openedSession || openedSession.status !== 'ABERTA' || !gradingAluno) return;
+
+    setSavingGrade(true);
+    try {
+      if (effectiveShotsConfig && effectiveShotsConfig.length > 0) {
+        const payloadShots: Array<{
+          numeroTiro: number;
+          notaInformada: number;
+          tempoStatus: LessonExamTimeRule;
+        }> = [];
+
+        for (let i = 0; i < effectiveShotsConfig.length; i++) {
+          const spec = effectiveShotsConfig[i];
+          const draft = shotDrafts[i];
+          if (!draft || draft.notaInformada.trim() === '') {
+            showTopAlert(`Informe a pontuação do ${spec.numeroTiro}º tiro.`, 'warning');
+            return;
+          }
+          const val = Number(draft.notaInformada.replace(',', '.'));
+          if (!Number.isFinite(val) || val < spec.notaMinima || val > spec.notaMaxima) {
+            showTopAlert(
+              `${spec.numeroTiro}º tiro deve ficar entre ${spec.notaMinima} e ${spec.notaMaxima}.`,
+              'warning'
+            );
+            return;
+          }
+          payloadShots.push({
+            numeroTiro: spec.numeroTiro,
+            notaInformada: Math.round(val * 100) / 100,
+            tempoStatus: draft.tempoStatus
+          });
+        }
+
+        const res = await storage.atualizarAlunosAulaSessao(openedSession.id, [
+          {
+            alunoId: gradingAluno.alunoId,
+            expectedVersao: gradingAluno.versao,
+            presente: true,
+            justificativaFalta: null,
+            tirosLancados: payloadShots,
+            observacao: gradingObsDraft.trim() || null
+          }
+        ]);
+        if (!res.success) {
+          showTopAlert(res.error || 'Erro ao lançar pontuação.', res.conflict ? 'warning' : 'error');
+          return;
+        }
+        showTopAlert(`Pontuação salva para ${shortName(gradingAluno.alunoNome)}.`, 'success');
+        setGradingAlunoId(null);
+      } else {
+        const trimmed = simpleScoreDraft.trim();
+        let parsed: number | null = null;
+        if (trimmed !== '') {
+          const n = Number(trimmed.replace(',', '.'));
+          const maxAllowed = openedSession.notaMaxima ?? openedLesson?.notaMaximaProva ?? 1000;
+          if (!Number.isFinite(n) || n < 0 || n > maxAllowed) {
+            showTopAlert(`Pontuação deve ficar entre 0 e ${maxAllowed}.`, 'warning');
+            return;
+          }
+          parsed = Math.round(n * 100) / 100;
+        }
+        const res = await storage.atualizarAlunosAulaSessao(openedSession.id, [
+          {
+            alunoId: gradingAluno.alunoId,
+            expectedVersao: gradingAluno.versao,
+            notaProva: parsed,
+            ...(parsed !== null ? { presente: true, justificativaFalta: null } : {}),
+            observacao: gradingObsDraft.trim() || null
+          }
+        ]);
+        if (!res.success) {
+          showTopAlert(res.error || 'Erro ao salvar pontuação.', res.conflict ? 'warning' : 'error');
+          return;
+        }
+        showTopAlert(`Pontuação salva para ${shortName(gradingAluno.alunoNome)}.`, 'success');
+        setGradingAlunoId(null);
+      }
+    } finally {
+      setSavingGrade(false);
+    }
+  };
+
+  // --- Devolver Material & Encerrar Aula ---
+  const activeWeaponRemessa = useMemo(
+    () =>
+      openedRemessas.find(
+        (r) => (r.caixas && r.caixas.length > 0) || r.tipoRecibo === 'ARMAS_MATERIAIS' || r.tipoRecibo === 'COMPLETO'
+      ) ||
+      openedRemessas[0] ||
+      null,
+    [openedRemessas]
+  );
+  const activeAmmoRemessas = useMemo(
+    () => openedRemessas.filter((r) => (r.municoes || []).length > 0),
+    [openedRemessas]
+  );
+
+  const openReturnBottomSheet = () => {
+    if (!openedLesson) return;
+    const hasBoxes = openedRemessas.some((r) => (r.caixas || []).length > 0);
+    const hasNext = Boolean(openedLesson.nextLesson);
+    const nextProfId = openedLesson.nextLesson?.professores.find((p) => p.id)?.id || '';
+
+    setReturnDestinoArmas(hasBoxes ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'NENHUM');
+    setReturnLocalArmas('COFRE_ESTANDE');
+    setReturnNextProfId(nextProfId);
+
+    const faltososCount = (openedSession?.alunos || []).filter((a) => !a.presente).length;
+    const initSobras: Record<string, number> = {};
+    let totalSug = 0;
+    for (const r of activeAmmoRemessas) {
+      for (const m of r.municoes || []) {
+        const sug = computeSuggestedAmmoReturn(m, openedLesson, faltososCount);
+        initSobras[m.id] = sug;
+        totalSug += sug;
+      }
+    }
+    setReturnSobraByRmId(initSobras);
+    setReturnDestinoSobra(totalSug > 0 ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'SEM_SOBRA');
+    setReturnNextProfSobraId(nextProfId);
+    setReturnPassword('');
+    setReturnObs('');
+    setShowReturnSheet(true);
+  };
+
+  const totalReturnSobra = useMemo(
+    () =>
+      (Object.values(returnSobraByRmId) as number[]).reduce(
+        (acc, v) => acc + Math.max(0, Math.trunc(Number(v || 0))),
+        0
+      ),
+    [returnSobraByRmId]
+  );
+
+  const handleConfirmReturnAndClose = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openedLesson) return;
+
+    const primaryRem = activeWeaponRemessa || openedRemessas[0];
+    setClosingBusy(true);
+    try {
+      if (primaryRem) {
+        if (!returnPassword.trim()) {
+          showTopAlert('Digite sua senha para assinar o recibo de devolução.', 'warning');
+          return;
+        }
+        const sobrasPayload: Array<{
+          remessaMunicaoId: string;
+          quantidadeUtilizada: number;
+          quantidadeSobra: number;
+        }> = [];
+        for (const r of activeAmmoRemessas) {
+          for (const m of r.municoes || []) {
+            const sobra = Math.min(
+              Number(m.quantidadeEnviada || 0),
+              Math.max(0, Math.trunc(Number(returnSobraByRmId[m.id] || 0)))
+            );
+            sobrasPayload.push({
+              remessaMunicaoId: m.id,
+              quantidadeUtilizada: Math.max(0, Number(m.quantidadeEnviada || 0) - sobra),
+              quantidadeSobra: sobra
+            });
+          }
+        }
+        const effDestinoSobra = totalReturnSobra > 0 ? returnDestinoSobra : 'SEM_SOBRA';
+        if (totalReturnSobra > 0 && effDestinoSobra === 'SEM_SOBRA') {
+          showTopAlert('Escolha o destino da sobra de munição.', 'warning');
+          return;
+        }
+
+        const res = await storage.fecharAulaRemessa(primaryRem.id, {
+          professorPassword: returnPassword,
+          tirosNaAulaPorArma: Math.max(0, Math.trunc(Number(openedLesson.tirosPorAluno || 0))),
+          weaponRemessaId: activeWeaponRemessa?.id,
+          ammoRemessaIds: activeAmmoRemessas.map((r) => r.id),
+          destinoArmas: returnDestinoArmas,
+          localEntregaArmas: returnLocalArmas,
+          proximoProfessorArmasId: returnNextProfId || undefined,
+          proximaAulaInfo: openedLesson.nextLesson
+            ? {
+                numeroAula: openedLesson.nextLesson.aulaNumero,
+                tituloAula: openedLesson.nextLesson.tituloAula,
+                dataAula: openedLesson.isoDate,
+                horarioInicio: openedLesson.nextLesson.horarioInicio,
+                horarioFim: openedLesson.nextLesson.horarioFim,
+                salaAula: openedLesson.nextLesson.sala,
+                turmaCodigo: openedLesson.nextLesson.turmaLabel,
+                professoresEquipeNomes: openedLesson.nextLesson.professores.map((p) => p.nome).join(', ')
+              }
+            : undefined,
+          sobrasMunicoes: sobrasPayload,
+          destinoSobra: effDestinoSobra,
+          proximoProfessorSobraId: returnNextProfSobraId || undefined,
+          observacoesDevolucao: returnObs.trim() || undefined
+        });
+
+        if (!res.success) {
+          showTopAlert(res.error || 'Erro ao devolver material.', 'error');
+          return;
+        }
+
+        if (openedSession && openedSession.status === 'ABERTA') {
+          await storage.encerrarAulaSessao(openedSession.id);
+        }
+
+        const updatedRems = storage.getGestaoCursosRemessas();
+        const generated = updatedRems.filter((r) => (res.generatedRemessaIds || []).includes(r.id));
+        const fallback = updatedRems.find((r) => r.id === primaryRem.id);
+        setShowReturnSheet(false);
+        setOpenedLessonKey(null);
+        showTopAlert('Material devolvido e aula encerrada com sucesso!', 'success');
+        if (generated.length > 0) {
+          setReceiptViewRemessas(generated);
+        } else if (fallback) {
+          setReceiptViewRemessas([fallback]);
+        }
+      } else if (openedSession) {
+        const res = await storage.encerrarAulaSessao(openedSession.id);
+        if (!res.success) {
+          showTopAlert(res.error || 'Erro ao encerrar aula.', 'error');
+          return;
+        }
+        setShowReturnSheet(false);
+        setOpenedLessonKey(null);
+        showTopAlert('Aula encerrada com sucesso!', 'success');
+      }
+    } finally {
+      setClosingBusy(false);
+    }
+  };
+
+  // --- Filtro de alunos na sala aberta ---
+  const filteredAlunos = useMemo(() => {
+    const list = openedSession?.alunos || [];
+    const q = studentSearch
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    return list.filter((a) => {
+      if (studentFilter === 'presentes' && !a.presente) return false;
+      if (studentFilter === 'faltas' && a.presente) return false;
+      if (studentFilter === 'sem_nota' && a.notaProva !== null && a.notaProva !== undefined) return false;
+      if (!q) return true;
+      const nameNorm = String(a.alunoNome || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return nameNorm.includes(q) || String(a.alunoMasp || '').includes(q);
+    });
+  }, [openedSession, studentSearch, studentFilter]);
+
+  const stats = useMemo(() => {
+    const list = openedSession?.alunos || [];
+    const total = list.length;
+    const presentes = list.filter((a) => a.presente).length;
+    const faltas = total - presentes;
+    const comNota = list.filter((a) => a.notaProva !== null && a.notaProva !== undefined).length;
+    return { total, presentes, faltas, comNota };
+  }, [openedSession]);
+
+  const isCurrentUserBiometricEnrolled = Boolean(
+    user && bioHint && bioHint.masp.replace(/\D/g, '') === String(user.masp || '').replace(/\D/g, '')
+  );
+
+  // =========================================================================
+  // TELA 1: LOGIN (MASP/SENHA + BIOMETRIA DO CELULAR)
+  // =========================================================================
+  if (!user) {
+    return (
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col justify-center px-5 py-8 pb-[calc(2rem+env(safe-area-inset-bottom))] font-sans">
+        <div className="w-full max-w-sm mx-auto space-y-7">
+          <div className="text-center space-y-3">
+            <img
+              src={DEFAULT_SYSTEM_LOGO}
+              alt="Polícia Civil de Minas Gerais"
+              className="w-16 h-16 mx-auto object-contain"
+            />
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-slate-100">Acesso às Aulas</h1>
+              <p className="text-sm text-slate-400 mt-0.5">Polícia Civil · Gestão de Aulas</p>
+            </div>
+          </div>
+
+          {bioSupported && bioHint && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="text-center space-y-1">
+                <p className="text-sm font-semibold text-slate-100">{shortName(bioHint.userName)}</p>
+                <p className="text-xs text-slate-400 font-mono tabular-nums">
+                  MASP {formatMasp(bioHint.masp)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bioBusy}
+                onClick={() => void handleBiometricLogin(false)}
+                className="w-full min-h-[52px] rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-bold text-base flex items-center justify-center gap-2.5 transition disabled:opacity-60"
+              >
+                {bioBusy ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Fingerprint className="w-5 h-5" />
+                )}
+                <span>{bioBusy ? 'Verificando biometria...' : 'Entrar com Biometria'}</span>
+              </button>
+
+              {!showPasswordForm && (
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordForm(true)}
+                  className="w-full min-h-[44px] text-sm text-slate-400 hover:text-slate-200 transition"
+                >
+                  Entrar com MASP e senha
+                </button>
+              )}
+            </div>
+          )}
+
+          {(!bioHint || !bioSupported || showPasswordForm) && (
+            <form onSubmit={handlePasswordLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-400 block">MASP</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="username"
+                  placeholder="Digite seu MASP"
+                  value={maspInput}
+                  onChange={(e) => setMaspInput(e.target.value)}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-slate-900 border border-slate-800 focus:border-amber-500 focus:outline-none text-base text-slate-100 placeholder:text-slate-600 tabular-nums"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-400 block">Senha</label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Digite sua senha"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-slate-900 border border-slate-800 focus:border-amber-500 focus:outline-none text-base text-slate-100 placeholder:text-slate-600"
+                />
+              </div>
+
+              {loginError && (
+                <p className="text-sm text-rose-400 text-center">{loginError}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={loginBusy}
+                className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-bold text-base flex items-center justify-center gap-2 transition disabled:opacity-60"
+              >
+                {loginBusy ? <Loader2 className="w-5 h-5 animate-spin" /> : <KeyRound className="w-5 h-5" />}
+                <span>{loginBusy ? 'Entrando...' : 'Entrar'}</span>
+              </button>
+
+              {bioSupported && !bioHint && (
+                <p className="text-xs text-slate-500 text-center">
+                  Após o primeiro acesso, você poderá ativar o login pela biometria do celular.
+                </p>
+              )}
+            </form>
+          )}
+
+          {loginError && !showPasswordForm && (
+            <p className="text-sm text-rose-400 text-center">{loginError}</p>
+          )}
+
+          {onExitToMainApp && (
+            <button
+              type="button"
+              onClick={onExitToMainApp}
+              className="w-full min-h-[44px] text-xs text-slate-500 hover:text-slate-300 transition"
+            >
+              Abrir sistema completo
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // TELA 2: SALA DE AULA ABERTA (ULTRA-LIMPA + TEMPO REAL)
+  // =========================================================================
+  if (openedLesson && openedSession) {
+    const canEdit = openedSession.status === 'ABERTA';
+
+    return (
+      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col font-sans pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        {/* Cabeçalho compacto */}
+        <header className="sticky top-0 z-20 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-3 h-14 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setOpenedLessonKey(null)}
+            className="min-h-[44px] min-w-[44px] -ml-1 flex items-center justify-center text-slate-300 hover:text-white"
+            aria-label="Voltar"
+          >
+            <ChevronLeft className="w-6 h-6" />
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <h1 className="text-sm font-bold text-slate-100 truncate">
+              Turma {openedLesson.turmaLabel} · Aula {openedLesson.aulaNumero}
+            </h1>
+            <p className="text-xs text-slate-400 truncate">
+              {openedLesson.disciplina} · {openedLesson.horarioInicio}–{openedLesson.horarioFim}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {openedRemessas.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setReceiptViewRemessas(openedRemessas)}
+                className="min-h-[44px] px-2.5 rounded-lg text-xs font-medium text-slate-300 hover:bg-slate-900 flex items-center gap-1"
+                title="Recibo Eletrônico"
+              >
+                <FileCheck2 className="w-4 h-4 text-amber-400" />
+                <span className="hidden xs:inline">Recibo</span>
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={openReturnBottomSheet}
+                className="min-h-[40px] px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>{openedRemessas.length > 0 ? 'Devolver' : 'Encerrar'}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Resumo limpo + busca + filtros */}
+        <div className="px-4 pt-3 pb-2 space-y-2.5 border-b border-slate-900">
+          <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+            <span>
+              <strong className="text-emerald-400">{stats.presentes}</strong> presentes ·{' '}
+              <strong className="text-rose-400">{stats.faltas}</strong> faltas ·{' '}
+              <strong className="text-amber-400">{stats.comNota}</strong>/{stats.total} notas
+            </span>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={refreshing}
+              className="p-1.5 text-slate-400 hover:text-slate-200"
+              aria-label="Atualizar"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={studentSearch}
+              onChange={(e) => setStudentSearch(e.target.value)}
+              placeholder="Buscar aluno ou MASP..."
+              className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-slate-900 border border-slate-800 focus:border-amber-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-4 gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800/80">
+            {(
+              [
+                ['todos', 'Todos'],
+                ['presentes', 'Presentes'],
+                ['faltas', 'Faltas'],
+                ['sem_nota', 'Sem nota']
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setStudentFilter(id)}
+                className={`min-h-[36px] rounded-lg text-xs font-medium transition ${
+                  studentFilter === id
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Lista de alunos extremamente limpa */}
+        <main className="flex-1 divide-y divide-slate-800/70">
+          {filteredAlunos.length === 0 ? (
+            <div className="py-12 px-4 text-center text-sm text-slate-500">
+              Nenhum aluno encontrado.
+            </div>
+          ) : (
+            filteredAlunos.map((aluno) => {
+              const isSaving = Boolean(savingAlunoIds[aluno.alunoId]);
+              const presencaLockedByOther = Boolean(
+                aluno.presencaPorUserId && aluno.presencaPorUserId !== user.id
+              );
+              const notaLockedByOther = Boolean(
+                aluno.notaPorUserId && aluno.notaPorUserId !== user.id
+              );
+              const isCommentOpen = expandedCommentId === aluno.alunoId;
+              const hasComment = Boolean((aluno.observacao || '').trim());
+              const hasScore = aluno.notaProva !== null && aluno.notaProva !== undefined;
+
+              return (
+                <div key={aluno.alunoId} className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-semibold text-slate-100 leading-snug">
+                        {aluno.alunoNome}
+                      </p>
+                      <p className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">
+                        {aluno.alunoMasp ? formatMasp(aluno.alunoMasp) : 'Sem MASP'}
+                        {presencaLockedByOther && (
+                          <span className="font-sans text-slate-500">
+                            {' '}· Freq. por {shortName(aluno.presencaPorNome || '')}
+                          </span>
+                        )}
+                      </p>
+                      {hasComment && !isCommentOpen && (
+                        <p className="text-xs text-amber-300/90 mt-1 leading-snug">
+                          “{aluno.observacao}”
+                        </p>
+                      )}
+                    </div>
+
+                    {hasScore && (
+                      <div className="text-right shrink-0 tabular-nums">
+                        <span
+                          className={`text-sm font-bold ${
+                            aluno.aprovado === false
+                              ? 'text-rose-400'
+                              : aluno.aprovado === true
+                                ? 'text-emerald-400'
+                                : 'text-amber-400'
+                          }`}
+                        >
+                          {String(aluno.notaProva).replace('.', ',')} pts
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Controles diretos de 1 toque */}
+                  <div className="flex items-center gap-2">
+                    {/* Presença / Falta */}
+                    <div className="flex-1 grid grid-cols-2 rounded-xl bg-slate-900 border border-slate-800 p-0.5">
+                      <button
+                        type="button"
+                        disabled={!canEdit || isSaving || presencaLockedByOther}
+                        onClick={() => void handleSetPresence(aluno, true)}
+                        className={`min-h-[42px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                          aluno.presente
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'text-slate-400 hover:text-slate-200'
+                        } disabled:opacity-50`}
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Presente</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canEdit || isSaving || presencaLockedByOther}
+                        onClick={() => void handleSetPresence(aluno, false)}
+                        className={`min-h-[42px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                          !aluno.presente
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                            : 'text-slate-400 hover:text-slate-200'
+                        } disabled:opacity-50`}
+                      >
+                        <X className="w-4 h-4" />
+                        <span>Falta</span>
+                      </button>
+                    </div>
+
+                    {/* Comentário */}
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => {
+                        if (isCommentOpen) {
+                          setExpandedCommentId(null);
+                        } else {
+                          setCommentDrafts((p) => ({
+                            ...p,
+                            [aluno.alunoId]: aluno.observacao || ''
+                          }));
+                          setExpandedCommentId(aluno.alunoId);
+                        }
+                      }}
+                      className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border flex items-center justify-center transition ${
+                        hasComment || isCommentOpen
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      } disabled:opacity-50`}
+                      aria-label="Comentário do aluno"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                    </button>
+
+                    {/* Pontuação / Nota */}
+                    <button
+                      type="button"
+                      disabled={!canEdit || notaLockedByOther}
+                      onClick={() => openGradingSheet(aluno)}
+                      className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition shrink-0 ${
+                        hasScore
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+                      } disabled:opacity-50`}
+                    >
+                      {notaLockedByOther ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Award className="w-4 h-4" />
+                      )}
+                      <span>{hasScore ? 'Editar' : 'Nota'}</span>
+                    </button>
+                  </div>
+
+                  {/* Input inline de comentário */}
+                  {isCommentOpen && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        maxLength={300}
+                        placeholder="Escreva um comentário sobre o aluno..."
+                        value={commentDrafts[aluno.alunoId] ?? ''}
+                        onChange={(e) =>
+                          setCommentDrafts((p) => ({ ...p, [aluno.alunoId]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveComment(aluno);
+                          }
+                        }}
+                        className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-slate-900 border border-slate-700 focus:border-amber-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => void handleSaveComment(aluno)}
+                        className="min-h-[44px] px-4 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shrink-0"
+                      >
+                        Salvar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </main>
+
+        {/* Bottom Sheet: Lançar Pontuação / Nota (com Fator Tempo já aprovado por padrão) */}
+        {gradingAluno && (
+          <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+            <form
+              onSubmit={handleSaveGradeSheet}
+              className="w-full max-w-md bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[88dvh] overflow-y-auto space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">{gradingAluno.alunoNome}</h2>
+                  <p className="text-xs text-slate-400">
+                    {effectiveShotsConfig
+                      ? 'Fator tempo já marcado como dentro do previsto — altere se necessário.'
+                      : 'Informe a pontuação do aluno.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGradingAlunoId(null)}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {effectiveShotsConfig && effectiveShotsConfig.length > 0 ? (
+                <div className="space-y-3">
+                  {effectiveShotsConfig.map((spec, idx) => {
+                    const draft = shotDrafts[idx] || {
+                      numeroTiro: spec.numeroTiro,
+                      notaInformada: '',
+                      tempoStatus: spec.tempoRegra
+                    };
+                    const isWithinTime = draft.tempoStatus === spec.tempoRegra;
+                    const altRule: LessonExamTimeRule = spec.tempoRegra === 'ABAIXO' ? 'ACIMA' : 'ABAIXO';
+
+                    return (
+                      <div
+                        key={spec.numeroTiro}
+                        className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-100">
+                            {spec.numeroTiro}º Tiro
+                          </span>
+                          <span className="text-xs text-slate-400 tabular-nums">
+                            {spec.notaMinima}–{spec.notaMaxima} pts · {spec.tempoSegundos}s (
+                            {spec.tempoRegra === 'ABAIXO' ? '≤ tempo' : '≥ tempo'})
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Pontos"
+                            value={draft.notaInformada}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setShotDrafts((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, notaInformada: val } : item))
+                              );
+                            }}
+                            className="w-28 min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-700 focus:border-amber-500 focus:outline-none text-base font-bold text-slate-100 tabular-nums"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShotDrafts((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, tempoStatus: isWithinTime ? altRule : spec.tempoRegra }
+                                    : item
+                                )
+                              );
+                            }}
+                            className={`flex-1 min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                              isWithinTime
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                            }`}
+                          >
+                            {isWithinTime ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
+                            <span>{isWithinTime ? 'No tempo (Aprovado)' : 'Fora do tempo (Zero)'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Prévia automática da pontuação */}
+                  <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm tabular-nums">
+                    <span className="text-slate-400">Total calculado</span>
+                    <span className="font-bold text-amber-400">
+                      {effectiveShotsConfig
+                        .reduce((acc, spec, idx) => {
+                          const d = shotDrafts[idx];
+                          if (!d || d.tempoStatus !== spec.tempoRegra) return acc;
+                          const n = Number(d.notaInformada.replace(',', '.'));
+                          return acc + (Number.isFinite(n) ? n : 0);
+                        }, 0)
+                        .toFixed(1)
+                        .replace('.0', '')
+                        .replace('.', ',')}{' '}
+                      pts
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="text-xs text-slate-400 block">
+                    Pontuação{' '}
+                    {openedSession.notaMaxima ? `(0 a ${openedSession.notaMaxima})` : ''}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex.: 9,5"
+                    value={simpleScoreDraft}
+                    onChange={(e) => setSimpleScoreDraft(e.target.value)}
+                    className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-lg font-bold text-slate-100 tabular-nums"
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-xs text-slate-400 block">Comentário (opcional)</label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  placeholder="Observação sobre o desempenho..."
+                  value={gradingObsDraft}
+                  onChange={(e) => setGradingObsDraft(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-amber-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-600"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingGrade}
+                className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-base flex items-center justify-center gap-2 transition disabled:opacity-60"
+              >
+                {savingGrade ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
+                <span>{savingGrade ? 'Salvando...' : 'Salvar Pontuação'}</span>
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Bottom Sheet: Devolver Material & Encerrar Aula */}
+        {showReturnSheet && (
+          <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+            <form
+              onSubmit={handleConfirmReturnAndClose}
+              className="w-full max-w-md bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[88dvh] overflow-y-auto space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">
+                    {openedRemessas.length > 0 ? 'Devolver Material e Encerrar' : 'Encerrar Aula'}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Turma {openedLesson.turmaLabel} · Aula {openedLesson.aulaNumero}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowReturnSheet(false)}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {openedRemessas.length > 0 ? (
+                <>
+                  {/* Destino das caixas/armas */}
+                  {openedRemessas.some((r) => (r.caixas || []).length > 0) && (
+                    <div className="space-y-2">
+                      <label className="text-xs font-medium text-slate-400 block">
+                        Destino das armas / materiais
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setReturnDestinoArmas('SETOR_MEAF')}
+                          className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold ${
+                            returnDestinoArmas === 'SETOR_MEAF'
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          Devolver ao MEAF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReturnDestinoArmas('PROXIMO_PROFESSOR')}
+                          className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold ${
+                            returnDestinoArmas === 'PROXIMO_PROFESSOR'
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          Próximo Professor
+                        </button>
+                      </div>
+
+                      {returnDestinoArmas === 'PROXIMO_PROFESSOR' && (
+                        <div className="space-y-2 pt-1">
+                          <select
+                            value={returnNextProfId}
+                            onChange={(e) => setReturnNextProfId(e.target.value)}
+                            className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+                          >
+                            <option value="">Selecione o próximo professor</option>
+                            {allUsers.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({formatMasp(u.masp)})
+                              </option>
+                            ))}
+                          </select>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReturnLocalArmas('COFRE_ESTANDE')}
+                              className={`min-h-[40px] rounded-xl border text-xs font-medium ${
+                                returnLocalArmas === 'COFRE_ESTANDE'
+                                  ? 'bg-slate-800 border-slate-600 text-slate-100'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              Cofre do Estande
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReturnLocalArmas('EM_MAOS')}
+                              className={`min-h-[40px] rounded-xl border text-xs font-medium ${
+                                returnLocalArmas === 'EM_MAOS'
+                                  ? 'bg-slate-800 border-slate-600 text-slate-100'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              Em Mãos
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Sobra de munição (pré-preenchida pela lógica automática) */}
+                  {activeAmmoRemessas.length > 0 && (
+                    <div className="space-y-2.5">
+                      <label className="text-xs font-medium text-slate-400 block">
+                        Sobra de munições a devolver (sugerida automaticamente)
+                      </label>
+                      {activeAmmoRemessas.flatMap((r) =>
+                        (r.municoes || []).map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-100 truncate">
+                                {m.calibreNome}
+                              </p>
+                              <p className="text-xs text-slate-400 tabular-nums">
+                                Enviadas: {m.quantidadeEnviada}
+                              </p>
+                            </div>
+                            <input
+                              type="number"
+                              min={0}
+                              max={m.quantidadeEnviada}
+                              value={returnSobraByRmId[m.id] ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(
+                                  0,
+                                  Math.min(Number(m.quantidadeEnviada || 0), Number(e.target.value || 0))
+                                );
+                                setReturnSobraByRmId((p) => ({ ...p, [m.id]: val }));
+                              }}
+                              className="w-24 min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-right font-bold text-slate-100 tabular-nums"
+                            />
+                          </div>
+                        ))
+                      )}
+
+                      {totalReturnSobra > 0 && (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReturnDestinoSobra('SETOR_MEAF')}
+                              className={`min-h-[42px] rounded-xl border text-xs font-semibold ${
+                                returnDestinoSobra === 'SETOR_MEAF'
+                                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              Devolver sobra MEAF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReturnDestinoSobra('PROXIMO_PROFESSOR')}
+                              className={`min-h-[42px] rounded-xl border text-xs font-semibold ${
+                                returnDestinoSobra === 'PROXIMO_PROFESSOR'
+                                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              Repassar sobra
+                            </button>
+                          </div>
+                          {returnDestinoSobra === 'PROXIMO_PROFESSOR' && (
+                            <select
+                              value={returnNextProfSobraId}
+                              onChange={(e) => setReturnNextProfSobraId(e.target.value)}
+                              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+                            >
+                              <option value="">Professor que receberá a sobra</option>
+                              {allUsers.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name} ({formatMasp(u.masp)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs text-slate-400 block">Observação (opcional)</label>
+                    <input
+                      type="text"
+                      value={returnObs}
+                      onChange={(e) => setReturnObs(e.target.value)}
+                      placeholder="Alguma ocorrência na devolução?"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs text-slate-400 block">
+                      Sua senha (assinatura eletrônica do recibo)
+                    </label>
+                    <input
+                      type="password"
+                      value={returnPassword}
+                      onChange={(e) => setReturnPassword(e.target.value)}
+                      placeholder="Digite sua senha"
+                      className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-slate-100"
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-slate-300">
+                  Confirma o encerramento desta aula? Frequência, comentários e notas já estão salvos.
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={closingBusy}
+                className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-base flex items-center justify-center gap-2 transition disabled:opacity-60"
+              >
+                {closingBusy ? <Loader2 className="w-5 h-5 animate-spin" /> : <FileCheck2 className="w-5 h-5" />}
+                <span>
+                  {closingBusy
+                    ? 'Processando...'
+                    : openedRemessas.length > 0
+                      ? 'Assinar Recibo e Encerrar'
+                      : 'Encerrar Aula'}
+                </span>
+              </button>
+            </form>
+          </div>
+        )}
+
+        {receiptViewRemessas && (
+          <ModalRecibosMovimentacaoAula
+            remessas={receiptViewRemessas}
+            allPanes={panes}
+            logoUrl={DEFAULT_SYSTEM_LOGO}
+            tituloModal="Recibo Eletrônico da Aula"
+            onClose={() => setReceiptViewRemessas(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // TELA 3: MINHAS AULAS (SOMENTE ATUAL EM ANDAMENTO E PRÓXIMA AULA)
+  // =========================================================================
+  return (
+    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col font-sans pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+      <header className="sticky top-0 z-20 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-4 h-14 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img src={DEFAULT_SYSTEM_LOGO} alt="PCMG" className="w-7 h-7 object-contain shrink-0" />
+          <div className="min-w-0">
+            <h1 className="text-sm font-bold text-slate-100 truncate">Minhas Aulas</h1>
+            <p className="text-xs text-slate-400 truncate">{shortName(user.name)}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-slate-100"
+            aria-label="Atualizar"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-rose-400"
+            aria-label="Sair"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 px-4 py-5 max-w-md w-full mx-auto space-y-5">
+        {/* Convite limpo de 1 toque para ativar biometria neste celular */}
+        {bioSupported && !isCurrentUserBiometricEnrolled && !bioBannerDismissed && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Fingerprint className="w-6 h-6 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-100">Ativar biometria</p>
+                <p className="text-xs text-slate-400">Entre mais rápido no próximo acesso</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={bioEnrollBusy}
+                onClick={handleEnrollBiometrics}
+                className="min-h-[40px] px-3.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs flex items-center gap-1"
+              >
+                {bioEnrollBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                <span>Ativar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBioBannerDismissed(true)}
+                className="min-h-[40px] min-w-[36px] flex items-center justify-center text-slate-500 hover:text-slate-300"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loadingInitial ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+            <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+            <p className="text-sm">Carregando sua aula...</p>
+          </div>
+        ) : visibleLessons.length === 0 ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+            <Clock className="w-7 h-7 text-slate-500 mx-auto" />
+            <p className="text-base font-semibold text-slate-200">Nenhuma aula em andamento</p>
+            <p className="text-sm text-slate-400">
+              Quando houver uma aula atual ou próxima vinculada ao seu usuário, ela aparecerá aqui.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {visibleLessons.map(({ lesson, role }) => {
+              const sess = getSessionForLesson(lesson);
+              const lessonRems = getRemessasForLesson(lesson);
+              const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+              const claimableRems = getClaimablePreviousRemessas(lesson);
+              const isOpen = sess?.status === 'ABERTA';
+              const needsReceipt = !isOpen && (pendingRems.length > 0 || claimableRems.length > 0);
+              const totalBoxes = lessonRems.reduce((a, r) => a + (r.caixas?.length || 0), 0);
+              const totalAmmo = lessonRems.reduce(
+                (a, r) => a + (r.municoes || []).reduce((mAcc, m) => mAcc + Number(m.quantidadeEnviada || 0), 0),
+                0
+              );
+
+              return (
+                <section
+                  key={lesson.key}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4"
+                >
+                  <div className="space-y-1">
+                    <p
+                      className={`text-xs font-bold uppercase tracking-wider ${
+                        role === 'ATUAL' ? 'text-amber-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {isOpen
+                        ? 'Aula aberta em andamento'
+                        : role === 'ATUAL'
+                          ? 'Aula atual'
+                          : 'Próxima aula'}
+                    </p>
+                    <h2 className="text-xl font-bold text-slate-100 tracking-tight">
+                      Turma {lesson.turmaLabel} · Aula {lesson.aulaNumero}
+                    </h2>
+                    <p className="text-sm text-slate-300">
+                      {lesson.disciplina}
+                      {lesson.tituloAula && lesson.tituloAula !== `Aula ${lesson.aulaNumero}`
+                        ? ` — ${lesson.tituloAula}`
+                        : ''}
+                    </p>
+                    <p className="text-xs text-slate-400 tabular-nums pt-0.5">
+                      {lesson.brDate} · {lesson.horarioInicio}–{lesson.horarioFim}
+                      {lesson.sala ? ` · ${lesson.sala}` : ''}
+                    </p>
+                  </div>
+
+                  {(lessonRems.length > 0 || claimableRems.length > 0) && (
+                    <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-300">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Package className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span className="truncate">
+                          {needsReceipt
+                            ? pendingRems.length > 0
+                              ? 'Material aguardando recibo eletrônico'
+                              : 'Material da aula anterior disponível para recebimento'
+                            : [
+                                totalBoxes > 0 ? `${totalBoxes} caixa(s)` : '',
+                                totalAmmo > 0 ? `${totalAmmo} munições` : ''
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || 'Material recebido'}
+                        </span>
+                      </div>
+                      {lessonRems.length > 0 && !needsReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptViewRemessas(lessonRems)}
+                          className="text-amber-400 font-semibold shrink-0 hover:underline"
+                        >
+                          Ver recibo
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={openingLessonBusy}
+                    onClick={() => void handleStartOrEnterLesson(lesson)}
+                    className={`w-full min-h-[50px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60 ${
+                      role === 'ATUAL' || isOpen
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                    }`}
+                  >
+                    {openingLessonBusy ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : needsReceipt ? (
+                      <FileCheck2 className="w-5 h-5" />
+                    ) : (
+                      <Play className="w-5 h-5" />
+                    )}
+                    <span>
+                      {isOpen
+                        ? 'Entrar na Aula'
+                        : needsReceipt
+                          ? 'Dar Recibo e Abrir Aula'
+                          : 'Abrir Aula'}
+                    </span>
+                  </button>
+                </section>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Sheet: Recibo Eletrônico de Recebimento de Material */}
+      {receiptLesson && (
+        <div className="fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={handleConfirmReceiptAndOpen}
+            className="w-full max-w-md bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[88dvh] overflow-y-auto space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-100">Recibo Eletrônico</h2>
+                <p className="text-xs text-slate-400">
+                  Turma {receiptLesson.turmaLabel} · Aula {receiptLesson.aulaNumero}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptLessonKey(null)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {getRemessasForLesson(receiptLesson)
+                .filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR')
+                .map((rem) => (
+                  <div key={rem.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                    <p className="text-xs font-mono text-amber-400">{rem.protocolo}</p>
+                    {(rem.caixas || []).map((cx) => {
+                      const armasQtd = (cx.itensSnapshot || []).filter((it) => it.tipoItem === 'ARMA').length;
+                      const totalItens = (cx.itensSnapshot || []).length;
+                      return (
+                        <p key={cx.id} className="text-sm text-slate-200">
+                          {cx.caixaNome}{' '}
+                          {armasQtd > 0 ? `(${armasQtd} armas)` : totalItens > 0 ? `(${totalItens} itens)` : ''}
+                        </p>
+                      );
+                    })}
+                    {(rem.municoes || []).map((m) => (
+                      <p key={m.id} className="text-sm text-slate-200 tabular-nums">
+                        {m.calibreNome}: {m.quantidadeEnviada} un.
+                      </p>
+                    ))}
+                  </div>
+                ))}
+
+              {getClaimablePreviousRemessas(receiptLesson).map((rem) => {
+                const checked = selectedClaimIds.includes(rem.id);
+                return (
+                  <label
+                    key={rem.id}
+                    className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setSelectedClaimIds((prev) =>
+                          e.target.checked ? [...prev, rem.id] : prev.filter((id) => id !== rem.id)
+                        );
+                      }}
+                      className="mt-1 w-4 h-4 accent-amber-500"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs text-amber-400 font-medium">
+                        Disponível da aula anterior ({rem.protocolo})
+                      </p>
+                      {(rem.caixas || [])
+                        .filter((c) => !c.devolvida)
+                        .map((cx) => {
+                          const armasQtd = (cx.itensSnapshot || []).filter((it) => it.tipoItem === 'ARMA').length;
+                          const totalItens = (cx.itensSnapshot || []).length;
+                          return (
+                            <p key={cx.id} className="text-sm text-slate-200">
+                              {cx.caixaNome}{' '}
+                              {armasQtd > 0 ? `(${armasQtd} armas)` : totalItens > 0 ? `(${totalItens} itens)` : ''}
+                            </p>
+                          );
+                        })}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-400 block">
+                Sua senha para assinar o recebimento
+              </label>
+              <input
+                type="password"
+                value={receiptPassword}
+                onChange={(e) => setReceiptPassword(e.target.value)}
+                placeholder="Digite sua senha"
+                className="w-full min-h-[48px] px-4 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none text-base text-slate-100"
+                autoFocus
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={openingLessonBusy}
+              className="w-full min-h-[50px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-base flex items-center justify-center gap-2 transition disabled:opacity-60"
+            >
+              {openingLessonBusy ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-5 h-5" />
+              )}
+              <span>{openingLessonBusy ? 'Assinando e abrindo...' : 'Assinar Recibo e Abrir Aula'}</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {receiptViewRemessas && (
+        <ModalRecibosMovimentacaoAula
+          remessas={receiptViewRemessas}
+          allPanes={panes}
+          logoUrl={DEFAULT_SYSTEM_LOGO}
+          tituloModal="Recibo Eletrônico da Aula"
+          onClose={() => setReceiptViewRemessas(null)}
+        />
+      )}
+    </div>
+  );
+};

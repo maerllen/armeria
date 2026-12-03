@@ -1382,7 +1382,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           tempoStatus:
             saved && (saved.tempoStatus === 'ABAIXO' || saved.tempoStatus === 'ACIMA')
               ? saved.tempoStatus
-              : ''
+              : spec.tempoRegra
         };
       })
     );

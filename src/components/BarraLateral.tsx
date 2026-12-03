@@ -21,7 +21,8 @@ import {
   Bomb,
   Dog,
   MessageCircle,
-  ClipboardList
+  ClipboardList,
+  QrCode
 } from 'lucide-react';
 import { formatMasp } from '../utils/masks';
 import { ThemeToggle } from './AlternadorTema';
@@ -207,6 +208,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'WhatsApp',
       icon: MessageCircle,
       visible: allowedModules.includes('whatsapp')
+    },
+    {
+      id: 'qr-code',
+      label: 'QR Code',
+      icon: QrCode,
+      visible: allowedModules.includes('qr-code')
     },
     {
       id: 'manual',

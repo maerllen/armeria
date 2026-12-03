@@ -217,6 +217,7 @@ class StorageService {
   private realtimeFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private isRealtimeFlushing = false;
   private visibilityListener: (() => void) | null = null;
+  private biometricEnrollToken: string | null = null;
 
   constructor() {
     // Expose tab client ID so mutating fetch calls tag their origin without redundant self-refresh
@@ -531,6 +532,49 @@ class StorageService {
     }
   }
 
+  // Ultra-fast lightweight refresh specifically for Mobile Lesson Portal (only lesson-related domains)
+  public async refreshLessonPortalFast(): Promise<void> {
+    const fetchSync = (url: string) =>
+      fetch(url, { headers: { 'x-skip-preloader': 'true' } }).then((r) => (r.ok ? r.json() : null));
+
+    const tasks: Array<{ url: string; apply: (d: any) => void }> = [
+      { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
+      { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } },
+      { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } },
+      { url: '/api/academy-courses', apply: (d) => { if (Array.isArray(d)) this.state.academyCourses = d; } },
+      { url: '/api/lesson-plans', apply: (d) => { if (Array.isArray(d)) this.state.lessonPlans = d; } },
+      { url: '/api/turmas-cftp', apply: (d) => { if (Array.isArray(d)) this.state.turmasCftp = d; } },
+      { url: '/api/alunos-turma-cftp', apply: (d) => { if (Array.isArray(d)) this.state.alunosTurmaCftp = d; } },
+      { url: '/api/designacoes-equipe-cftp', apply: (d) => { if (Array.isArray(d)) this.state.designacoesEquipeCftp = d; } },
+      { url: '/api/equipe-professores-cftp', apply: (d) => { if (Array.isArray(d)) this.state.equipesProfessoresCftp = d; } },
+      { url: '/api/users', apply: (d) => { if (Array.isArray(d)) this.state.users = d; } },
+      { url: '/api/units', apply: (d) => { if (Array.isArray(d)) this.state.units = d; } }
+    ];
+
+    try {
+      const results = await Promise.all(tasks.map((t) => fetchSync(t.url).catch(() => null)));
+      tasks.forEach((t, idx) => {
+        if (results[idx] !== null) t.apply(results[idx]);
+      });
+
+      if (this.state.currentUser && this.state.users.length > 0) {
+        const updatedUser = this.state.users.find((u) => u.id === this.state.currentUser?.id);
+        if (updatedUser) {
+          const currentActiveRole = this.state.currentUser.activeRole || updatedUser.role;
+          this.state.currentUser = {
+            ...updatedUser,
+            activeRole: currentActiveRole
+          };
+          sessionStorage.setItem('armeria_session_user', JSON.stringify(this.state.currentUser));
+        }
+      }
+
+      this.notifyListeners();
+    } catch (err) {
+      console.error('[StorageService] Error during fast lesson portal refresh:', err);
+    }
+  }
+
   // --- REFRESH DATA FROM MYSQL BACKEND SERVER ---
   public async refreshFromServer(): Promise<AppState> {
     try {
@@ -747,11 +791,19 @@ class StorageService {
   }
 
   // --- AUTHENTICATION ---
-  public async login(masp: string, pass: string, chosenRole?: string): Promise<{ success: boolean; user: User | null; error?: string; isDbError?: boolean }> {
+  public async login(
+    masp: string,
+    pass: string,
+    chosenRole?: string,
+    options?: { fastLessonMode?: boolean }
+  ): Promise<{ success: boolean; user: User | null; error?: string; isDbError?: boolean }> {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options?.fastLessonMode ? { 'x-skip-preloader': 'true' } : {})
+        },
         body: JSON.stringify({ maspDigits: masp, passwordDigits: pass, chosenRole })
       });
 
@@ -766,8 +818,13 @@ class StorageService {
       }
 
       this.state.currentUser = data.user;
+      this.biometricEnrollToken = typeof data.biometricEnrollToken === 'string' ? data.biometricEnrollToken : null;
       sessionStorage.setItem('armeria_session_user', JSON.stringify(data.user));
-      await this.refreshFromServer();
+      if (options?.fastLessonMode) {
+        await this.refreshLessonPortalFast();
+      } else {
+        await this.refreshFromServer();
+      }
       return { success: true, user: data.user };
     } catch (err: any) {
       return {
@@ -776,6 +833,312 @@ class StorageService {
         error: err.message || 'Erro de conexão com o servidor.',
         isDbError: true
       };
+    }
+  }
+
+  // --- BIOMETRIC AUTHENTICATION (WebAuthn Platform Authenticator) ---
+  private bufToBase64Url(buf: ArrayBuffer | Uint8Array): string {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  private base64UrlToUint8Array(base64url: string): Uint8Array {
+    const clean = String(base64url || '').replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (clean.length % 4)) % 4;
+    const binary = atob(clean + '='.repeat(padLen));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  public async isBiometricSupported(): Promise<boolean> {
+    if (
+      typeof window === 'undefined' ||
+      !window.isSecureContext ||
+      typeof PublicKeyCredential === 'undefined' ||
+      !navigator.credentials
+    ) {
+      return false;
+    }
+    try {
+      if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+        return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public getSavedBiometricHint(): { credentialId: string; masp: string; userName: string } | null {
+    try {
+      const raw = localStorage.getItem('armeria_bio_hint');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.credentialId === 'string' && parsed.credentialId.trim()) {
+        return {
+          credentialId: parsed.credentialId.trim(),
+          masp: String(parsed.masp || ''),
+          userName: String(parsed.userName || '')
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  public clearSavedBiometricHint(): void {
+    try {
+      localStorage.removeItem('armeria_bio_hint');
+    } catch {
+      // ignore
+    }
+  }
+
+  public async registerDeviceBiometrics(
+    passwordFallback?: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const user = this.state.currentUser;
+    if (!user) {
+      return { success: false, error: 'Faça login antes de ativar a biometria.' };
+    }
+    const supported = await this.isBiometricSupported();
+    if (!supported) {
+      return {
+        success: false,
+        error: 'Este aparelho ou navegador não suporta autenticação biométrica neste endereço.'
+      };
+    }
+
+    try {
+      const optRes = await fetch('/api/auth/webauthn/register-options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          userId: user.id,
+          biometricEnrollToken: this.biometricEnrollToken || undefined,
+          password: passwordFallback || undefined
+        })
+      });
+      const optData = await optRes.json();
+      if (!optRes.ok || !optData.success || !optData.options) {
+        return { success: false, error: optData.error || 'Não foi possível iniciar o cadastro biométrico.' };
+      }
+
+      const opts = optData.options;
+      const publicKeyOptions: PublicKeyCredentialCreationOptions = {
+        challenge: this.base64UrlToUint8Array(opts.challenge) as BufferSource,
+        rp: opts.rp,
+        user: {
+          id: this.base64UrlToUint8Array(opts.user.id) as BufferSource,
+          name: opts.user.name,
+          displayName: opts.user.displayName
+        },
+        pubKeyCredParams: opts.pubKeyCredParams,
+        timeout: opts.timeout || 60000,
+        attestation: 'none',
+        authenticatorSelection: opts.authenticatorSelection,
+        excludeCredentials: (opts.excludeCredentials || []).map((c: any) => ({
+          type: 'public-key' as const,
+          id: this.base64UrlToUint8Array(c.id) as BufferSource
+        }))
+      };
+
+      const credential = (await navigator.credentials.create({
+        publicKey: publicKeyOptions
+      })) as PublicKeyCredential | null;
+
+      if (!credential) {
+        return { success: false, error: 'Cadastro biométrico cancelado.' };
+      }
+
+      const response = credential.response as AuthenticatorAttestationResponse;
+      const publicKeySpkiBuf =
+        typeof response.getPublicKey === 'function' ? response.getPublicKey() : null;
+      const authenticatorDataBuf =
+        typeof response.getAuthenticatorData === 'function' ? response.getAuthenticatorData() : null;
+      const publicKeyAlgorithm =
+        typeof response.getPublicKeyAlgorithm === 'function' ? response.getPublicKeyAlgorithm() : -7;
+
+      if (!publicKeySpkiBuf) {
+        return {
+          success: false,
+          error: 'Seu navegador não exportou a chave biométrica. Atualize o navegador do celular e tente novamente.'
+        };
+      }
+
+      const credentialId = this.bufToBase64Url(credential.rawId);
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const deviceLabel = /iPhone|iPad/i.test(ua)
+        ? 'iPhone / Face ID ou Touch ID'
+        : /Android/i.test(ua)
+          ? 'Android / Biometria'
+          : 'Dispositivo com Biometria';
+
+      const verifyRes = await fetch('/api/auth/webauthn/register-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          userId: user.id,
+          biometricEnrollToken: this.biometricEnrollToken || undefined,
+          password: passwordFallback || undefined,
+          challengeKey: optData.challengeKey,
+          credentialId,
+          clientDataJSON: this.bufToBase64Url(response.clientDataJSON),
+          publicKeySpki: this.bufToBase64Url(publicKeySpkiBuf),
+          publicKeyAlgorithm,
+          authenticatorData: authenticatorDataBuf ? this.bufToBase64Url(authenticatorDataBuf) : undefined,
+          deviceLabel
+        })
+      });
+
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok || !verifyData.success) {
+        return { success: false, error: verifyData.error || 'Erro ao salvar biometria no servidor.' };
+      }
+
+      // Persist ONLY non-secret device hint so return visits prompt biometrics automatically
+      try {
+        localStorage.setItem(
+          'armeria_bio_hint',
+          JSON.stringify({
+            credentialId,
+            masp: user.masp,
+            userName: user.name
+          })
+        );
+      } catch {
+        // ignore
+      }
+
+      return { success: true };
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        return { success: false, error: 'Leitura biométrica cancelada ou não autorizada.' };
+      }
+      if (err?.name === 'InvalidStateError') {
+        return { success: false, error: 'A biometria deste aparelho já está vinculada à sua conta.' };
+      }
+      return { success: false, error: err?.message || 'Não foi possível ativar a biometria.' };
+    }
+  }
+
+  public async loginWithDeviceBiometrics(
+    hint?: { credentialId?: string; maspDigits?: string },
+    fastLessonMode = true
+  ): Promise<{ success: boolean; user: User | null; error?: string }> {
+    const supported = await this.isBiometricSupported();
+    if (!supported) {
+      return {
+        success: false,
+        user: null,
+        error: 'Biometria indisponível neste navegador.'
+      };
+    }
+
+    const savedHint = this.getSavedBiometricHint();
+    const credentialId = hint?.credentialId || savedHint?.credentialId || '';
+    const maspDigits = hint?.maspDigits || savedHint?.masp || '';
+
+    try {
+      const optRes = await fetch('/api/auth/webauthn/login-options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ credentialId: credentialId || undefined, maspDigits: maspDigits || undefined })
+      });
+      const optData = await optRes.json();
+      if (!optRes.ok || !optData.success) {
+        return { success: false, user: null, error: optData.error || 'Erro ao preparar login biométrico.' };
+      }
+      if (!optData.hasBiometrics || !optData.options) {
+        if (savedHint && credentialId === savedHint.credentialId) {
+          this.clearSavedBiometricHint();
+        }
+        return {
+          success: false,
+          user: null,
+          error: 'Nenhuma biometria cadastrada para este aparelho. Entre com MASP e senha.'
+        };
+      }
+
+      const opts = optData.options;
+      const assertion = (await navigator.credentials.get({
+        publicKey: {
+          challenge: this.base64UrlToUint8Array(opts.challenge) as BufferSource,
+          rpId: opts.rpId,
+          timeout: opts.timeout || 60000,
+          userVerification: 'required',
+          allowCredentials: (opts.allowCredentials || []).map((c: any) => ({
+            type: 'public-key' as const,
+            id: this.base64UrlToUint8Array(c.id) as BufferSource
+          }))
+        }
+      })) as PublicKeyCredential | null;
+
+      if (!assertion) {
+        return { success: false, user: null, error: 'Autenticação biométrica cancelada.' };
+      }
+
+      const response = assertion.response as AuthenticatorAssertionResponse;
+      const usedCredentialId = this.bufToBase64Url(assertion.rawId);
+
+      const verifyRes = await fetch('/api/auth/webauthn/login-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          challengeKey: optData.challengeKey,
+          credentialId: usedCredentialId,
+          clientDataJSON: this.bufToBase64Url(response.clientDataJSON),
+          authenticatorData: this.bufToBase64Url(response.authenticatorData),
+          signature: this.bufToBase64Url(response.signature)
+        })
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok || !verifyData.success || !verifyData.user) {
+        return {
+          success: false,
+          user: null,
+          error: verifyData.error || 'Falha ao validar biometria.'
+        };
+      }
+
+      this.state.currentUser = verifyData.user;
+      this.biometricEnrollToken =
+        typeof verifyData.biometricEnrollToken === 'string' ? verifyData.biometricEnrollToken : null;
+      sessionStorage.setItem('armeria_session_user', JSON.stringify(verifyData.user));
+
+      try {
+        localStorage.setItem(
+          'armeria_bio_hint',
+          JSON.stringify({
+            credentialId: usedCredentialId,
+            masp: verifyData.user.masp,
+            userName: verifyData.user.name
+          })
+        );
+      } catch {
+        // ignore
+      }
+
+      if (fastLessonMode) {
+        await this.refreshLessonPortalFast();
+      } else {
+        await this.refreshFromServer();
+      }
+
+      return { success: true, user: verifyData.user };
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        return { success: false, user: null, error: 'Leitura biométrica cancelada.' };
+      }
+      return { success: false, user: null, error: err?.message || 'Erro no login biométrico.' };
     }
   }
 
@@ -821,6 +1184,7 @@ class StorageService {
 
   public logout() {
     this.state.currentUser = null;
+    this.biometricEnrollToken = null;
     sessionStorage.removeItem('armeria_session_user');
   }
 
@@ -6676,7 +7040,7 @@ class StorageService {
     try {
       const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/iniciar-aula`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
         body: JSON.stringify({
           ...payload,
           actor: this.state.currentUser
@@ -6684,7 +7048,7 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao iniciar aula.' };
-      await this.refreshFromServer();
+      await this.refreshDomains(['gestao-cursos']);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao iniciar aula.' };
@@ -6771,7 +7135,7 @@ class StorageService {
     try {
       const res = await fetch(`/api/gestao-cursos/remessas/${encodeURIComponent(remessaId)}/fechar-aula`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
         body: JSON.stringify({
           ...payload,
           actor: this.state.currentUser
@@ -6779,7 +7143,7 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao fechar aula.' };
-      await this.refreshFromServer();
+      await this.refreshDomains(['gestao-cursos']);
       return {
         success: true,
         generatedRemessaIds: data.generatedRemessaIds || [],
@@ -6852,7 +7216,7 @@ class StorageService {
     try {
       const res = await fetch('/api/gestao-cursos/remessas/assumir-aula-anterior', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
         body: JSON.stringify({
           ...payload,
           actor: this.state.currentUser
@@ -6860,7 +7224,7 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao assinar recebimento dos materiais.' };
-      await this.refreshDomains(['gestao-cursos', 'weapons', 'materials', 'ammo']);
+      await this.refreshDomains(['gestao-cursos']);
       return {
         success: true,
         signedRemessaIds: data.signedRemessaIds || [],
@@ -7088,7 +7452,7 @@ class StorageService {
     try {
       const res = await fetch('/api/gestao-cursos/aulas-sessoes/abrir', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
         body: JSON.stringify({
           ...payload,
           actor: this.state.currentUser
@@ -7186,7 +7550,7 @@ class StorageService {
     try {
       const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/encerrar`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
         body: JSON.stringify({
           actor: this.state.currentUser
         })

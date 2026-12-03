@@ -4,6 +4,7 @@ import { registerWhatsappRoutes } from './whatsappRoutes';
 import { registerDesempenhoRoutes } from './desempenhoRoutes';
 import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
 import { registerGestaoCursosRoutes } from './gestaoCursosRoutes';
+import { registerWebAuthnRoutes, issueBiometricEnrollToken } from './webauthnRoutes';
 import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
@@ -480,7 +481,8 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       req.ip
     );
 
-    return res.json({ success: true, user: formattedUser });
+    const biometricEnrollToken = issueBiometricEnrollToken(formattedUser.id, formattedUser.masp);
+    return res.json({ success: true, user: formattedUser, biometricEnrollToken });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -25843,6 +25845,147 @@ registerRelatoriosArmasApiRoutes(apiRouter, { getPool, insertAuditLog });
 
 // --- MÓDULO GESTÃO DE CURSOS (MEAF — COORDENAÇÃO DE CURSOS) ---
 registerGestaoCursosRoutes(apiRouter, { getPool, insertAuditLog, hashPassword });
+
+// --- AUTENTICAÇÃO BIOMÉTRICA (WEBAUTHN / PASSKEY — AULA MOBILE) ---
+async function loadFormattedUserByIdForBiometrics(pool: any, userId: string): Promise<any | null> {
+  await ensureUsuariosCatColumns(pool);
+  let rows: any = [];
+  try {
+    [rows] = await pool.query(
+      `SELECT
+        ID_USUARIOS as id,
+        MASP_USUARIOS as masp,
+        NOME_USUARIOS as name,
+        TELEFONE_USUARIOS as phone,
+        FOTO_URL_USUARIOS as foto_url,
+        CARGO_USUARIOS as cargo,
+        PERFIL_USUARIOS as role,
+        ROLES_USUARIOS as roles_json,
+        DEPARTAMENTO_ID_USUARIOS as department_id,
+        UNIDADE_ID_USUARIOS as unit_id,
+        ABRANGENCIA_GESTAO_USUARIOS as management_scope,
+        PODE_MOVER_MUNICAO_USUARIOS as can_move_ammo,
+        PODE_MOVER_ARMAS_USUARIOS as can_move_weapons,
+        TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
+        EH_PROFESSOR_USUARIOS as is_teacher,
+        DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+        SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+        COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
+        MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
+        PODE_GERIR_FORMACAO_USUARIOS as can_manage_formacao,
+        PODE_GERIR_CONTINUADO_USUARIOS as can_manage_continuado,
+        PODE_CRIAR_CURSOS_USUARIOS as can_create_academy_courses,
+        PODE_CRIAR_BAIAS_ANIMAIS_USUARIOS as can_manage_canil_animals,
+        PODE_CADASTRAR_MED_CANIL_USUARIOS as can_register_canil_meds,
+        PODE_MINISTRAR_MED_CANIL_USUARIOS as can_administer_canil_meds,
+        PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS as can_view_all_canil_reports,
+        CAT_FUNCAO_USUARIOS as cat_funcao,
+        CAT_AERONAVES_JSON as cat_aeronaves_json,
+        CAT_HABILITACOES_JSON as cat_habilitacoes_json,
+        DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
+        DATA_CRIACAO_USUARIOS as created_at
+      FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [userId]
+    );
+  } catch {
+    [rows] = await pool.query(
+      `SELECT
+        ID_USUARIOS as id,
+        MASP_USUARIOS as masp,
+        NOME_USUARIOS as name,
+        TELEFONE_USUARIOS as phone,
+        NULL as foto_url,
+        CARGO_USUARIOS as cargo,
+        PERFIL_USUARIOS as role,
+        NULL as roles_json,
+        DEPARTAMENTO_ID_USUARIOS as department_id,
+        UNIDADE_ID_USUARIOS as unit_id,
+        ABRANGENCIA_GESTAO_USUARIOS as management_scope,
+        PODE_MOVER_MUNICAO_USUARIOS as can_move_ammo,
+        PODE_MOVER_ARMAS_USUARIOS as can_move_weapons,
+        TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
+        EH_PROFESSOR_USUARIOS as is_teacher,
+        DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+        SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+        0 as is_course_coordinator,
+        NULL as coordinator_subject,
+        0 as can_manage_formacao,
+        0 as can_manage_continuado,
+        0 as can_create_academy_courses,
+        0 as can_manage_canil_animals,
+        0 as can_register_canil_meds,
+        0 as can_administer_canil_meds,
+        0 as can_view_all_canil_reports,
+        NULL as cat_funcao,
+        NULL as cat_aeronaves_json,
+        NULL as cat_habilitacoes_json,
+        DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
+        DATA_CRIACAO_USUARIOS as created_at
+      FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [userId]
+    );
+  }
+  if (!rows || rows.length === 0) return null;
+  const dbUser = rows[0];
+  const [courses]: any = await pool.query(
+    'SELECT CURSO_ID_USUARIO_CURSOS as courseId, DATA_CONCLUSAO_USUARIO_CURSOS as completionDate, DATA_VALIDADE_USUARIO_CURSOS as expirationDate FROM USUARIO_CURSOS WHERE USUARIO_ID_USUARIO_CURSOS = ?',
+    [dbUser.id]
+  );
+  const userRoles = parseUserRoles(dbUser.roles_json, dbUser.role);
+  const habs = sanitizeCatHabilitacoesServer(
+    dbUser.cat_habilitacoes_json,
+    dbUser.cat_funcao,
+    dbUser.cat_aeronaves_json
+  );
+  const leg = deriveLegacyCatFields(habs);
+  return {
+    id: dbUser.id,
+    masp: dbUser.masp,
+    name: dbUser.name,
+    phone: dbUser.phone || '',
+    fotoUrl: dbUser.foto_url || null,
+    cargo: dbUser.cargo,
+    role: dbUser.role,
+    roles: userRoles,
+    activeRole: dbUser.role,
+    departmentId: dbUser.department_id || '',
+    unitId: dbUser.unit_id || '',
+    managementScope: (dbUser.management_scope as any) || 'unit',
+    canMoveAmmunition: Boolean(dbUser.can_move_ammo),
+    canMoveWeapons: Boolean(dbUser.can_move_weapons),
+    hasSystemAccess: Boolean(dbUser.has_system_access),
+    mustChangePassword: Boolean(dbUser.must_change_password),
+    isTeacher: Boolean(dbUser.is_teacher),
+    teacherSubject: dbUser.teacher_subject || undefined,
+    professorSigla: dbUser.professor_sigla || '',
+    professor_sigla: dbUser.professor_sigla || '',
+    isCourseCoordinator: Boolean(dbUser.is_course_coordinator),
+    coordinatorSubject: dbUser.coordinator_subject || undefined,
+    canManageFormacaoCourses: Boolean(dbUser.can_manage_formacao),
+    canManageContinuadoCourses: Boolean(dbUser.can_manage_continuado),
+    canCreateAcademyCourses: Boolean(dbUser.can_create_academy_courses),
+    canManageCanilAndAnimals: Boolean(dbUser.can_manage_canil_animals),
+    canRegisterCanilMeds: Boolean(dbUser.can_register_canil_meds),
+    canAdministerCanilMeds: Boolean(dbUser.can_administer_canil_meds),
+    canViewAllCanilReports: Boolean(dbUser.can_view_all_canil_reports),
+    catFuncao: leg.catFuncao || undefined,
+    catAeronaveIds: leg.catAeronaveIds,
+    catHabilitacoes: habs,
+    courses: (courses || []).map((c: any) => ({
+      courseId: c.courseId,
+      completionDate: c.completionDate ? new Date(c.completionDate).toISOString().split('T')[0] : '',
+      expirationDate: c.expirationDate ? new Date(c.expirationDate).toISOString().split('T')[0] : ''
+    })),
+    createdAt: dbUser.created_at
+  };
+}
+
+registerWebAuthnRoutes(apiRouter, {
+  getPool,
+  insertAuditLog,
+  hashPassword,
+  loadFormattedUserById: loadFormattedUserByIdForBiometrics
+});
 
 
 
