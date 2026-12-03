@@ -7087,4 +7087,170 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       return res.status(500).json({ error: err.message || 'Erro ao encerrar sessão de aula.' });
     }
   });
+
+  apiRouter.patch('/gestao-cursos/aulas-sessoes/:sessaoId/professores', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { sessaoId } = req.params;
+    const { actor, professoresConfirmados, novoProfessorUserId } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+
+    const normName = (v: unknown) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const normSubject = (v: unknown) => {
+      const s = String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!s) return '';
+      if (s === 'MEAF' || /\bMEAF\b/.test(s) || s.includes('MANEJO E EMPREGO DE ARMAS') || s.includes('ARMAMENTO E TIRO')) return 'MEAF';
+      if (s === 'TAP' || /\bTAP\b/.test(s) || s.includes('TECNICAS DE ABORDAGEM') || s.includes('ABORDAGEM POLICIAL')) return 'TAP';
+      if (s === 'DP' || /\bDP\b/.test(s) || s.includes('DEFESA PESSOAL')) return 'DP';
+      return s;
+    };
+
+    const rawList: string[] = Array.isArray(professoresConfirmados)
+      ? professoresConfirmados.map((n: unknown) => String(n || '').trim()).filter(Boolean)
+      : String(professoresConfirmados || '')
+          .split(',')
+          .map((n) => n.trim())
+          .filter(Boolean);
+
+    // Deduplica mantendo ordem
+    const dedupList: string[] = [];
+    const seenNorm = new Set<string>();
+    for (const nome of rawList) {
+      const k = normName(nome);
+      if (!k || seenNorm.has(k)) continue;
+      seenNorm.add(k);
+      dedupList.push(nome);
+    }
+
+    // Regra obrigatória: o usuário logado NÃO pode ser substituído nem removido da lista de professores presentes
+    const actorNameNorm = normName(actorUser.name);
+    if (!actorNameNorm || !seenNorm.has(actorNameNorm)) {
+      return res.status(400).json({
+        error: 'O usuário logado não pode ser substituído ou removido dos professores presentes.'
+      });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [sRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_AULA_SESSOES WHERE ID_SESSAO = ? FOR UPDATE',
+        [sessaoId]
+      );
+      if (!sRows || sRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Sessão de aula não encontrada.' });
+      }
+      const sessaoRow = sRows[0];
+      if (String(sessaoRow.STATUS_SESSAO) !== 'ABERTA') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({ error: 'Esta aula já foi encerrada.' });
+      }
+
+      const authorized = await isUserAuthorizedForLessonSession(connection, actorUser, sessaoRow);
+      if (!authorized) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas professores vinculados a esta aula podem atualizar os professores presentes.'
+        });
+      }
+
+      // Se um novo professor foi selecionado para substituição/adição, valida no banco se é professor da academia vinculado à matéria da aula
+      if (novoProfessorUserId) {
+        const [uRows]: any = await connection.query(
+          `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, EH_PROFESSOR_USUARIOS as isTeacher, DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject
+           FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+          [String(novoProfessorUserId).trim()]
+        );
+        if (!uRows || uRows.length === 0) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({ error: 'Professor substituto não encontrado no sistema.' });
+        }
+        const subUser = uRows[0];
+        if (!subUser.isTeacher) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({
+            error: `${subUser.name} não está cadastrado como professor da academia.`
+          });
+        }
+        const lessonSubj = normSubject(sessaoRow.SIGLA_DISCIPLINA);
+        const teacherSubj = normSubject(subUser.teacherSubject);
+        if (lessonSubj && teacherSubj !== lessonSubj) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({
+            error: `${subUser.name} não está vinculado à matéria ${lessonSubj} desta aula.`
+          });
+        }
+      }
+
+      const joinedProfs = dedupList.join(', ').slice(0, 490);
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_AULA_SESSOES
+         SET PROFESSORES_CONFIRMADOS = ?
+         WHERE ID_SESSAO = ?`,
+        [joinedProfs, sessaoId]
+      );
+
+      // Sincroniza também nas remessas ativas da mesma aula
+      const sessaoDataIso = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
+      if (sessaoDataIso && sessaoRow.TURMA_CODIGO) {
+        const remParams: any[] = [joinedProfs, sessaoDataIso, String(sessaoRow.TURMA_CODIGO), Number(sessaoRow.NUMERO_AULA || 1)];
+        let remWhere = `STATUS_REMESSA IN ('AGUARDANDO_ASSINATURA_PROFESSOR', 'EM_AULA', 'AULA_INICIADA') AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
+        if (sessaoRow.CURSO_ID) {
+          remWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
+          remParams.push(String(sessaoRow.CURSO_ID));
+        }
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS SET PROFESSORES_CONFIRMADOS = ? WHERE ${remWhere}`,
+          remParams
+        );
+      }
+
+      const sessao = await loadHydratedSessao(connection, sessaoId);
+      await connection.commit();
+      connection.release();
+
+      await insertAuditLog(
+        'Cursos',
+        'Professores Presentes',
+        `Professor ${actorUser.name} atualizou os professores presentes da Aula ${sessaoRow.NUMERO_AULA} (${sessaoRow.SIGLA_DISCIPLINA || 'CFTP'}) da Turma ${sessaoRow.TURMA_CODIGO}: ${joinedProfs}`,
+        actorUser,
+        req.ip
+      );
+
+      return res.json({ success: true, sessao });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em PATCH /gestao-cursos/aulas-sessoes/:sessaoId/professores:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao atualizar professores presentes.' });
+    }
+  });
 }

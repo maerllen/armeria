@@ -7563,6 +7563,33 @@ class StorageService {
       return { success: false, error: err?.message || 'Erro ao encerrar aula.' };
     }
   }
+
+  public async atualizarProfessoresAulaSessao(
+    sessaoId: string,
+    professoresConfirmados: string[],
+    novoProfessorUserId?: string
+  ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
+    try {
+      const res = await fetch(
+        `/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/professores`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+          body: JSON.stringify({
+            actor: this.state.currentUser,
+            professoresConfirmados,
+            novoProfessorUserId: novoProfessorUserId || undefined
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar professores presentes.' };
+      if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      return { success: true, sessao: data.sessao };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao atualizar professores presentes.' };
+    }
+  }
 }
 
 export const storage = new StorageService();

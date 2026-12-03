@@ -21,6 +21,7 @@ import { ModalRecibosMovimentacaoAula } from './ModalRecibosMovimentacaoAula';
 import {
   normCftpTurmaKey,
   normPersonName,
+  normalizeSubjectCode,
   resolveLessonPlanForCourseSubject,
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
@@ -42,7 +43,10 @@ import {
   Clock,
   ShieldCheck,
   Loader2,
-  KeyRound
+  KeyRound,
+  Users,
+  ArrowLeftRight,
+  Plus
 } from 'lucide-react';
 
 interface PortalAulaMobileQrProps {
@@ -323,6 +327,18 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
   // Visualização do Recibo Eletrônico (recebimento ou devolução)
   const [receiptViewRemessas, setReceiptViewRemessas] = useState<GestaoCursosRemessa[] | null>(null);
+
+  // Professores presentes (começa com previstos; usuário logado não pode ser substituído)
+  const [preOpenTeachersByKey, setPreOpenTeachersByKey] = useState<Record<string, string[]>>({});
+  const [teacherPickerTarget, setTeacherPickerTarget] = useState<{
+    lessonKey: string;
+    mode: 'replace' | 'add';
+    replaceIndex?: number;
+    replaceName?: string;
+    isOpenSession: boolean;
+  } | null>(null);
+  const [teacherPickerSearch, setTeacherPickerSearch] = useState('');
+  const [savingTeachers, setSavingTeachers] = useState(false);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowTs(Date.now()), 30000);
@@ -818,6 +834,147 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
     [openedLesson, remessas]
   );
 
+  // --- Professores Presentes (previstos + substituição por professor da academia vinculado à matéria) ---
+  const isLoggedInTeacherName = (teacherName: string): boolean => {
+    if (!user) return false;
+    return normPersonName(teacherName) === normPersonName(user.name);
+  };
+
+  const getPresentTeachersForLesson = (lesson: MobileLessonItem): string[] => {
+    const sess = getSessionForLesson(lesson);
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (name?: string | null) => {
+      const clean = String(name || '').trim();
+      if (!clean) return;
+      const k = normPersonName(clean);
+      if (!k || seen.has(k)) return;
+      seen.add(k);
+      list.push(clean);
+    };
+
+    if (sess?.professoresConfirmados && sess.professoresConfirmados.trim()) {
+      for (const n of sess.professoresConfirmados.split(',')) {
+        pushUnique(n);
+      }
+    } else if (preOpenTeachersByKey[lesson.key] && preOpenTeachersByKey[lesson.key].length > 0) {
+      for (const n of preOpenTeachersByKey[lesson.key]) {
+        pushUnique(n);
+      }
+    } else {
+      for (const p of lesson.professores) {
+        pushUnique(p.nome);
+      }
+    }
+
+    // Garante que o usuário logado esteja sempre presente e fixo na lista
+    if (user?.name) {
+      pushUnique(user.name);
+    }
+    return list;
+  };
+
+  const getEligibleSubjectTeachers = (
+    lesson: MobileLessonItem,
+    currentNames: string[]
+  ): User[] => {
+    const lessonSubj = normalizeSubjectCode(lesson.sigla, lesson.disciplina);
+    const currentSet = new Set(currentNames.map((n) => normPersonName(n)));
+    return allUsers
+      .filter((u) => {
+        if (!u.isTeacher) return false;
+        if (user && (u.id === user.id || normPersonName(u.name) === normPersonName(user.name))) {
+          return false;
+        }
+        if (currentSet.has(normPersonName(u.name))) return false;
+        if (lessonSubj) {
+          const uSubj = normalizeSubjectCode(u.teacherSubject, u.teacherSubject);
+          if (uSubj !== lessonSubj) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  };
+
+  const applyPresentTeachersUpdate = async (
+    lesson: MobileLessonItem,
+    nextList: string[],
+    novoProfessorUserId?: string
+  ) => {
+    if (!user) return;
+    // Garante que o usuário logado nunca seja removido ou substituído
+    const loggedNorm = normPersonName(user.name);
+    if (!nextList.some((n) => normPersonName(n) === loggedNorm)) {
+      showTopAlert('O usuário logado não pode ser substituído ou removido.', 'warning');
+      return;
+    }
+
+    const sess = getSessionForLesson(lesson);
+    if (sess && sess.status === 'ABERTA') {
+      setSavingTeachers(true);
+      try {
+        const res = await storage.atualizarProfessoresAulaSessao(
+          sess.id,
+          nextList,
+          novoProfessorUserId
+        );
+        if (!res.success) {
+          showTopAlert(res.error || 'Erro ao atualizar professores presentes.', 'error');
+          return;
+        }
+        showTopAlert('Professores presentes atualizados.', 'success');
+      } finally {
+        setSavingTeachers(false);
+      }
+    } else {
+      setPreOpenTeachersByKey((prev) => ({ ...prev, [lesson.key]: nextList }));
+    }
+  };
+
+  const handleSelectReplacementTeacher = async (selectedUser: User) => {
+    if (!teacherPickerTarget) return;
+    const lesson = myLessons.find((l) => l.key === teacherPickerTarget.lessonKey);
+    if (!lesson) {
+      setTeacherPickerTarget(null);
+      return;
+    }
+
+    const currentList = getPresentTeachersForLesson(lesson);
+    let nextList: string[];
+    if (
+      teacherPickerTarget.mode === 'replace' &&
+      teacherPickerTarget.replaceIndex !== undefined &&
+      teacherPickerTarget.replaceIndex >= 0 &&
+      teacherPickerTarget.replaceIndex < currentList.length
+    ) {
+      const targetName = currentList[teacherPickerTarget.replaceIndex];
+      if (isLoggedInTeacherName(targetName)) {
+        showTopAlert('O usuário logado não pode ser substituído.', 'warning');
+        setTeacherPickerTarget(null);
+        return;
+      }
+      nextList = currentList.map((n, idx) =>
+        idx === teacherPickerTarget.replaceIndex ? selectedUser.name : n
+      );
+    } else {
+      nextList = [...currentList, selectedUser.name];
+    }
+
+    setTeacherPickerTarget(null);
+    setTeacherPickerSearch('');
+    await applyPresentTeachersUpdate(lesson, nextList, selectedUser.id);
+  };
+
+  const handleRemoveTeacher = async (lesson: MobileLessonItem, teacherName: string) => {
+    if (isLoggedInTeacherName(teacherName)) {
+      showTopAlert('O usuário logado não pode ser removido.', 'warning');
+      return;
+    }
+    const currentList = getPresentTeachersForLesson(lesson);
+    const nextList = currentList.filter((n) => normPersonName(n) !== normPersonName(teacherName));
+    await applyPresentTeachersUpdate(lesson, nextList);
+  };
+
   // --- Ações de Recebimento de Material & Abertura da Aula ---
   const handleStartOrEnterLesson = async (lesson: MobileLessonItem) => {
     const existingSess = getSessionForLesson(lesson);
@@ -846,8 +1003,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
     if (!user) return;
     setOpeningLessonBusy(true);
     try {
-      const profNames =
-        lesson.professores.length > 0 ? lesson.professores.map((p) => p.nome).join(', ') : user.name;
+      const presentList = getPresentTeachersForLesson(lesson);
+      const profNames = presentList.length > 0 ? presentList.join(', ') : user.name;
       const sessRes = await storage.abrirAulaSessao({
         aulaChave: buildLessonSessionKey(lesson),
         cursoId: lesson.cursoId,
@@ -923,10 +1080,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
     setOpeningLessonBusy(true);
     try {
-      const profNames =
-        receiptLesson.professores.length > 0
-          ? receiptLesson.professores.map((p) => p.nome).join(', ')
-          : user.name;
+      const presentList = getPresentTeachersForLesson(receiptLesson);
+      const profNames = presentList.length > 0 ? presentList.join(', ') : user.name;
 
       const signRes = await storage.assumirMaterialEIniciarAula({
         password: receiptPassword,
@@ -1536,6 +1691,105 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
             )}
           </div>
         </header>
+
+        {/* Topo da Aula: Professores Presentes (começa com previstos; usuário logado fixo) */}
+        {(() => {
+          const presentTeachers = getPresentTeachersForLesson(openedLesson);
+          const eligibleToAdd = getEligibleSubjectTeachers(openedLesson, presentTeachers);
+          const lessonSubjCode = normalizeSubjectCode(openedLesson.sigla, openedLesson.disciplina);
+          return (
+            <section className="px-4 pt-3 pb-3 border-b border-slate-800/80 bg-slate-900/50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Users className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300 truncate">
+                    Professores presentes ({presentTeachers.length})
+                  </h2>
+                </div>
+                {canEdit && eligibleToAdd.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingTeachers}
+                    onClick={() => {
+                      setTeacherPickerSearch('');
+                      setTeacherPickerTarget({
+                        lessonKey: openedLesson.key,
+                        mode: 'add',
+                        isOpenSession: true
+                      });
+                    }}
+                    className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-amber-400 hover:bg-slate-800 flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="divide-y divide-slate-800/70 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                {presentTeachers.map((profName, idx) => {
+                  const isSelf = isLoggedInTeacherName(profName);
+                  return (
+                    <div
+                      key={`${profName}-${idx}`}
+                      className="px-3 py-2 flex items-center justify-between gap-2 min-h-[44px]"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="text-sm font-medium text-slate-100 truncate">
+                          {shortName(profName)}
+                        </span>
+                        {isSelf && (
+                          <span className="text-[11px] text-amber-400/90 font-medium flex items-center gap-1 shrink-0">
+                            <Lock className="w-3 h-3" />
+                            Você
+                          </span>
+                        )}
+                      </div>
+
+                      {canEdit && !isSelf && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingTeachers}
+                            onClick={() => {
+                              setTeacherPickerSearch('');
+                              setTeacherPickerTarget({
+                                lessonKey: openedLesson.key,
+                                mode: 'replace',
+                                replaceIndex: idx,
+                                replaceName: profName,
+                                isOpenSession: true
+                              });
+                            }}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-amber-500/50 text-xs font-medium text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Substituir</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingTeachers}
+                            onClick={() => void handleRemoveTeacher(openedLesson, profName)}
+                            className="min-h-[34px] min-w-[34px] rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-900 flex items-center justify-center disabled:opacity-50"
+                            aria-label={`Remover ${profName}`}
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {lessonSubjCode && (
+                <p className="text-[11px] text-slate-500">
+                  Substituição restrita a professores da academia vinculados a {lessonSubjCode}.
+                </p>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Resumo limpo + busca + filtros */}
         <div className="px-4 pt-3 pb-2 space-y-2.5 border-b border-slate-900">
@@ -2155,6 +2409,96 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
             onClose={() => setReceiptViewRemessas(null)}
           />
         )}
+
+        {/* Bottom Sheet: Substituir / Adicionar Professor Presente (somente professores da academia da matéria) */}
+        {teacherPickerTarget && (() => {
+          const targetLesson = myLessons.find((l) => l.key === teacherPickerTarget.lessonKey);
+          if (!targetLesson) return null;
+          const currentNames = getPresentTeachersForLesson(targetLesson);
+          const eligible = getEligibleSubjectTeachers(targetLesson, currentNames);
+          const q = teacherPickerSearch
+            .trim()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          const filteredTeachers = eligible.filter((u) => {
+            if (!q) return true;
+            const nNorm = u.name
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase();
+            return nNorm.includes(q) || String(u.masp || '').includes(q);
+          });
+          const subjLabel = normalizeSubjectCode(targetLesson.sigla, targetLesson.disciplina) || targetLesson.disciplina;
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+              <div className="w-full max-w-md bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[85dvh] flex flex-col gap-3.5">
+                <div className="flex items-start justify-between gap-3 shrink-0">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-100">
+                      {teacherPickerTarget.mode === 'replace'
+                        ? `Substituir ${shortName(teacherPickerTarget.replaceName || '')}`
+                        : 'Adicionar professor presente'}
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Professores da academia vinculados a {subjLabel}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTeacherPickerTarget(null)}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="relative shrink-0">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={teacherPickerSearch}
+                    onChange={(e) => setTeacherPickerSearch(e.target.value)}
+                    placeholder="Buscar professor ou MASP..."
+                    className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-slate-950 border border-slate-800 focus:border-amber-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
+                    autoFocus
+                  />
+                </div>
+
+                <div className="overflow-y-auto divide-y divide-slate-800/70 -mx-1 px-1">
+                  {filteredTeachers.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-slate-500">
+                      Nenhum outro professor da academia vinculado a {subjLabel} disponível.
+                    </p>
+                  ) : (
+                    filteredTeachers.map((prof) => (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        onClick={() => void handleSelectReplacementTeacher(prof)}
+                        className="w-full min-h-[52px] py-2.5 px-2 text-left flex items-center justify-between gap-3 hover:bg-slate-800/60 rounded-xl transition"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-100 truncate">
+                            {prof.name}
+                          </p>
+                          <p className="text-xs text-slate-400 font-mono tabular-nums">
+                            MASP {formatMasp(prof.masp)}
+                            {prof.professorSigla ? ` · ${prof.professorSigla}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-xs font-semibold text-amber-400 shrink-0">
+                          Selecionar
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -2286,6 +2630,78 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                       {lesson.sala ? ` · ${lesson.sala}` : ''}
                     </p>
                   </div>
+
+                  {/* Professores presentes previstos (ajustáveis antes ou ao abrir a aula; usuário logado fixo) */}
+                  {(() => {
+                    const cardTeachers = getPresentTeachersForLesson(lesson);
+                    const eligibleForCard = getEligibleSubjectTeachers(lesson, cardTeachers);
+                    return (
+                      <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-amber-400" />
+                            Professores presentes ({cardTeachers.length})
+                          </span>
+                          {!isOpen && eligibleForCard.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTeacherPickerSearch('');
+                                setTeacherPickerTarget({
+                                  lessonKey: lesson.key,
+                                  mode: 'add',
+                                  isOpenSession: false
+                                });
+                              }}
+                              className="text-xs font-semibold text-amber-400 hover:underline flex items-center gap-1"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Adicionar
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          {cardTeachers.map((profName, idx) => {
+                            const isSelf = isLoggedInTeacherName(profName);
+                            return (
+                              <div
+                                key={`${profName}-${idx}`}
+                                className="flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="text-slate-200 truncate flex items-center gap-1.5">
+                                  {shortName(profName)}
+                                  {isSelf && (
+                                    <span className="text-[11px] text-amber-400/90 inline-flex items-center gap-0.5">
+                                      <Lock className="w-3 h-3" /> Você
+                                    </span>
+                                  )}
+                                </span>
+                                {!isOpen && !isSelf && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTeacherPickerSearch('');
+                                      setTeacherPickerTarget({
+                                        lessonKey: lesson.key,
+                                        mode: 'replace',
+                                        replaceIndex: idx,
+                                        replaceName: profName,
+                                        isOpenSession: false
+                                      });
+                                    }}
+                                    className="text-amber-400 font-semibold shrink-0 hover:underline flex items-center gap-1"
+                                  >
+                                    <ArrowLeftRight className="w-3 h-3" />
+                                    Substituir
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {(lessonRems.length > 0 || claimableRems.length > 0) && (
                     <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-300">
@@ -2473,6 +2889,96 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
           onClose={() => setReceiptViewRemessas(null)}
         />
       )}
+
+      {/* Bottom Sheet: Substituir / Adicionar Professor Presente (antes de abrir a aula) */}
+      {teacherPickerTarget && (() => {
+        const targetLesson = myLessons.find((l) => l.key === teacherPickerTarget.lessonKey);
+        if (!targetLesson) return null;
+        const currentNames = getPresentTeachersForLesson(targetLesson);
+        const eligible = getEligibleSubjectTeachers(targetLesson, currentNames);
+        const q = teacherPickerSearch
+          .trim()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const filteredTeachers = eligible.filter((u) => {
+          if (!q) return true;
+          const nNorm = u.name
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          return nNorm.includes(q) || String(u.masp || '').includes(q);
+        });
+        const subjLabel = normalizeSubjectCode(targetLesson.sigla, targetLesson.disciplina) || targetLesson.disciplina;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+            <div className="w-full max-w-md bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[85dvh] flex flex-col gap-3.5">
+              <div className="flex items-start justify-between gap-3 shrink-0">
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">
+                    {teacherPickerTarget.mode === 'replace'
+                      ? `Substituir ${shortName(teacherPickerTarget.replaceName || '')}`
+                      : 'Adicionar professor presente'}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Professores da academia vinculados a {subjLabel}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTeacherPickerTarget(null)}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-slate-200"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="relative shrink-0">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={teacherPickerSearch}
+                  onChange={(e) => setTeacherPickerSearch(e.target.value)}
+                  placeholder="Buscar professor ou MASP..."
+                  className="w-full min-h-[44px] pl-10 pr-4 rounded-xl bg-slate-950 border border-slate-800 focus:border-amber-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
+                  autoFocus
+                />
+              </div>
+
+              <div className="overflow-y-auto divide-y divide-slate-800/70 -mx-1 px-1">
+                {filteredTeachers.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-slate-500">
+                    Nenhum outro professor da academia vinculado a {subjLabel} disponível.
+                  </p>
+                ) : (
+                  filteredTeachers.map((prof) => (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() => void handleSelectReplacementTeacher(prof)}
+                      className="w-full min-h-[52px] py-2.5 px-2 text-left flex items-center justify-between gap-3 hover:bg-slate-800/60 rounded-xl transition"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-100 truncate">
+                          {prof.name}
+                        </p>
+                        <p className="text-xs text-slate-400 font-mono tabular-nums">
+                          MASP {formatMasp(prof.masp)}
+                          {prof.professorSigla ? ` · ${prof.professorSigla}` : ''}
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-amber-400 shrink-0">
+                        Selecionar
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
