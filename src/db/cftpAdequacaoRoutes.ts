@@ -133,7 +133,7 @@ export async function resolveMeafAdminActor(
             u.DEPARTAMENTO_ID_USUARIOS as deptId, u.UNIDADE_ID_USUARIOS as unitId,
             u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
             u.MATERIA_COORDENACAO_USUARIOS as coordSubject,
-            d.NOME_DEPARTAMENTOS as deptName, d.SIGLA_DEPARTAMENTOS as deptCode,
+            d.NOME_DEPARTAMENTOS as deptName, d.CODIGO_DEPARTAMENTOS as deptCode,
             un.NOME_UNIDADES as unitName
      FROM USUARIOS u
      LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_USUARIOS
