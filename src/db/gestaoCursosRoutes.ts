@@ -6347,9 +6347,49 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         [cleanChave]
       );
 
-      // Bloqueio obrigatório: se houver armamento, material ou munição destinado a esta aula
-      // aguardando assinatura de recebimento pelo professor, a aula NÃO pode ser iniciada antes do recebimento!
+      // Bloqueio obrigatório: o professor só pode abrir uma nova aula após finalizar outra aula que já esteja aberta no dia
       if (!existingRows || existingRows.length === 0) {
+        const [openSameDayRows]: any = await connection.query(
+          `SELECT ID_SESSAO, AULA_CHAVE, TURMA_CODIGO, NUMERO_AULA, ABERTA_POR_USER_ID, PROFESSORES_CONFIRMADOS
+           FROM GESTAO_CURSOS_AULA_SESSOES
+           WHERE STATUS_SESSAO = 'ABERTA' AND DATA_AULA = ? AND AULA_CHAVE <> ?
+           FOR UPDATE`,
+          [cleanDataAula, cleanChave]
+        );
+        const normActorName = String(actorUser.name || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .replace(/\s+/g, ' ')
+          .trim();
+        const conflictingOpen = (openSameDayRows || []).find((row: any) => {
+          if (String(row.ABERTA_POR_USER_ID || '').trim() === String(actorUser.id || '').trim()) {
+            return true;
+          }
+          const profsList = String(row.PROFESSORES_CONFIRMADOS || '')
+            .split(',')
+            .map((p: string) =>
+              p
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toUpperCase()
+                .replace(/\s+/g, ' ')
+                .trim()
+            )
+            .filter(Boolean);
+          return Boolean(normActorName && profsList.includes(normActorName));
+        });
+        if (conflictingOpen) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `Finalize a Aula ${conflictingOpen.NUMERO_AULA} (Turma ${conflictingOpen.TURMA_CODIGO}) antes de abrir outra aula.`,
+            code: 'OUTRA_AULA_ABERTA'
+          });
+        }
+
+        // Bloqueio obrigatório: se houver armamento, material ou munição destinado a esta aula
+        // aguardando assinatura de recebimento pelo professor, a aula NÃO pode ser iniciada antes do recebimento!
         const pendingParams: any[] = [cleanDataAula, cleanTurmaCodigo, cleanNumAula];
         let pendingWhere = `STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
         if (cleanCursoId) {

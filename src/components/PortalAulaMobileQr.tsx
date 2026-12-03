@@ -766,34 +766,36 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
     });
   };
 
-  // --- ESCOPO ESTRITO: SOMENTE AULA ATUAL EM ANDAMENTO E PRÓXIMA AULA VINCULADA ---
-  const { currentLesson, nextLesson } = useMemo(() => {
+  // --- ESCOPO ESTRITO: EXCLUSIVAMENTE AULAS DO DIA (ATUAL EM ANDAMENTO E PRÓXIMA DE HOJE) ---
+  const { currentLesson, nextLesson, activeOpenLesson } = useMemo(() => {
     const graceBeforeMs = 15 * 60 * 1000;
     const todayDate = new Date(nowTs);
     const pad = (n: number) => String(n).padStart(2, '0');
     const todayIso = `${todayDate.getFullYear()}-${pad(todayDate.getMonth() + 1)}-${pad(todayDate.getDate())}`;
 
-    // 1. Aula em andamento: prioridade para sessão ABERTA hoje (ou qualquer sessão ABERTA), depois faixa horária atual
-    const openLessons = myLessons.filter((l) => getSessionForLesson(l)?.status === 'ABERTA');
-    let current: MobileLessonItem | null =
-      openLessons.find((l) => l.isoDate === todayIso) || openLessons[0] || null;
+    // Exclusivamente aulas do dia de hoje vinculadas ao usuário
+    const todayLessons = myLessons.filter((l) => l.isoDate === todayIso);
 
+    // Verifica se o usuário já possui alguma aula aberta hoje
+    const openToday = todayLessons.find((l) => getSessionForLesson(l)?.status === 'ABERTA') || null;
+
+    // 1. Aula em andamento: prioridade para sessão ABERTA hoje, depois faixa horária atual de hoje
+    let current: MobileLessonItem | null = openToday;
     if (!current) {
       current =
-        myLessons.find((l) => {
-          if (l.isoDate !== todayIso) return false;
+        todayLessons.find((l) => {
           const sess = getSessionForLesson(l);
           if (sess?.status === 'ENCERRADA') return false;
           return nowTs >= l.startMs - graceBeforeMs && nowTs <= l.endMs;
         }) || null;
     }
 
-    // 2. Próxima aula vinculada: primeira aula cronologicamente posterior à atual (ou posterior ao agora)
+    // 2. Próxima aula prevista de HOJE: primeira aula do dia cronologicamente posterior à atual (ou posterior ao agora)
     let next: MobileLessonItem | null = null;
     if (current) {
-      const idx = myLessons.findIndex((l) => l.key === current!.key);
-      for (let i = idx + 1; i < myLessons.length; i++) {
-        const cand = myLessons[i];
+      const idx = todayLessons.findIndex((l) => l.key === current!.key);
+      for (let i = idx + 1; i < todayLessons.length; i++) {
+        const cand = todayLessons[i];
         const sess = getSessionForLesson(cand);
         if (sess?.status === 'ENCERRADA') continue;
         if (cand.endMs < nowTs && sess?.status !== 'ABERTA') continue;
@@ -802,14 +804,14 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
       }
     } else {
       next =
-        myLessons.find((l) => {
+        todayLessons.find((l) => {
           const sess = getSessionForLesson(l);
           if (sess?.status === 'ENCERRADA') return false;
           return l.endMs >= nowTs;
         }) || null;
     }
 
-    return { currentLesson: current, nextLesson: next };
+    return { currentLesson: current, nextLesson: next, activeOpenLesson: openToday };
   }, [myLessons, aulasSessoes, nowTs]);
 
   const visibleLessons = useMemo(() => {
@@ -985,6 +987,15 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
       return;
     }
 
+    // Regra obrigatória: somente pode abrir uma aula após finalizar a aula atualmente aberta
+    if (activeOpenLesson && activeOpenLesson.key !== lesson.key) {
+      showTopAlert(
+        `Finalize a Aula ${activeOpenLesson.aulaNumero} (Turma ${activeOpenLesson.turmaLabel}) antes de abrir outra aula.`,
+        'warning'
+      );
+      return;
+    }
+
     const lessonRems = getRemessasForLesson(lesson);
     const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
     const claimableRems = getClaimablePreviousRemessas(lesson);
@@ -1001,6 +1012,13 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
   const openSessionDirect = async (lesson: MobileLessonItem, lessonRems: GestaoCursosRemessa[]) => {
     if (!user) return;
+    if (activeOpenLesson && activeOpenLesson.key !== lesson.key) {
+      showTopAlert(
+        `Finalize a Aula ${activeOpenLesson.aulaNumero} (Turma ${activeOpenLesson.turmaLabel}) antes de abrir outra aula.`,
+        'warning'
+      );
+      return;
+    }
     setOpeningLessonBusy(true);
     try {
       const presentList = getPresentTeachersForLesson(lesson);
@@ -2579,9 +2597,9 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         ) : visibleLessons.length === 0 ? (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
             <Clock className="w-7 h-7 text-slate-500 mx-auto" />
-            <p className="text-base font-semibold text-slate-200">Nenhuma aula em andamento</p>
+            <p className="text-base font-semibold text-slate-200">Nenhuma aula prevista para hoje</p>
             <p className="text-sm text-slate-400">
-              Quando houver uma aula atual ou próxima vinculada ao seu usuário, ela aparecerá aqui.
+              Apenas a aula atual e a próxima aula do dia vinculadas ao seu usuário ficam visíveis aqui.
             </p>
           </div>
         ) : (
@@ -2592,6 +2610,9 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
               const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
               const claimableRems = getClaimablePreviousRemessas(lesson);
               const isOpen = sess?.status === 'ABERTA';
+              const blockedByOtherOpen = Boolean(
+                !isOpen && activeOpenLesson && activeOpenLesson.key !== lesson.key
+              );
               const needsReceipt = !isOpen && (pendingRems.length > 0 || claimableRems.length > 0);
               const totalBoxes = lessonRems.reduce((a, r) => a + (r.caixas?.length || 0), 0);
               const totalAmmo = lessonRems.reduce(
@@ -2732,18 +2753,31 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                     </div>
                   )}
 
+                  {blockedByOtherOpen && activeOpenLesson && (
+                    <p className="text-xs text-amber-300/90 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Finalize a Aula {activeOpenLesson.aulaNumero} (Turma {activeOpenLesson.turmaLabel}) para abrir esta aula.
+                      </span>
+                    </p>
+                  )}
+
                   <button
                     type="button"
-                    disabled={openingLessonBusy}
+                    disabled={openingLessonBusy || blockedByOtherOpen}
                     onClick={() => void handleStartOrEnterLesson(lesson)}
-                    className={`w-full min-h-[50px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60 ${
-                      role === 'ATUAL' || isOpen
-                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                    className={`w-full min-h-[50px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-50 ${
+                      blockedByOtherOpen
+                        ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
+                        : role === 'ATUAL' || isOpen
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
                     }`}
                   >
                     {openingLessonBusy ? (
                       <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : blockedByOtherOpen ? (
+                      <Lock className="w-4 h-4" />
                     ) : needsReceipt ? (
                       <FileCheck2 className="w-5 h-5" />
                     ) : (
@@ -2752,9 +2786,11 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                     <span>
                       {isOpen
                         ? 'Entrar na Aula'
-                        : needsReceipt
-                          ? 'Dar Recibo e Abrir Aula'
-                          : 'Abrir Aula'}
+                        : blockedByOtherOpen
+                          ? 'Finalize a aula atual primeiro'
+                          : needsReceipt
+                            ? 'Dar Recibo e Abrir Aula'
+                            : 'Abrir Aula'}
                     </span>
                   </button>
                 </section>
