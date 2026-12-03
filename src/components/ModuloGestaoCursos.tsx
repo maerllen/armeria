@@ -34,6 +34,7 @@ import {
   isWeaponPracticeLesson,
   computeLessonAmmoNeed
 } from './PrevisaoGastosCursoPanel';
+import { PainelPermutasAulas } from './PainelPermutasAulas';
 import {
   GraduationCap,
   Award,
@@ -82,7 +83,7 @@ interface ModuloGestaoCursosProps {
 }
 
 type TopCourseTab = 'FORMACAO' | 'CONTINUADO';
-type FormacaoSubTab = 'TURMAS_GRADE' | 'CAIXAS' | 'MOVIMENTACOES' | 'PREVISAO';
+type FormacaoSubTab = 'TURMAS_GRADE' | 'CAIXAS' | 'MOVIMENTACOES' | 'PERMUTAS' | 'PREVISAO';
 
 function normStr(v?: string | null): string {
   return String(v || '')
@@ -153,9 +154,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const alunosTurmaCftp = storage.getAlunosTurmaCftp();
   const courseClasses = storage.getCourseClasses();
   const designacoesEquipe = storage.getDesignacoesEquipeCftp();
+  const equipesCftp = storage.getEquipesProfessoresCftp();
   const materiais = storage.getMateriais();
   const caixas = storage.getGestaoCursosCaixas();
   const remessas = storage.getGestaoCursosRemessas();
+  const permutas = storage.getGestaoCursosPermutas();
 
   // Tabs
   const [topTab, setTopTab] = useState<TopCourseTab>('FORMACAO');
@@ -2769,6 +2772,12 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   (r) => r.tipoCurso === 'Formação' && r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
                 ).length
               },
+              {
+                id: 'PERMUTAS' as const,
+                label: 'Permutas & Histórico',
+                icon: Repeat,
+                badge: permutas.filter((p) => p.status === 'PENDENTE' && !p.assinaturaMeafHash).length
+              },
               { id: 'PREVISAO' as const, label: 'Previsão de Gastos', icon: BarChart3 }
             ].map((tab) => {
               const Icon = tab.icon;
@@ -3098,6 +3107,23 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
 
           {/* SUB-ABA 1.3: MOVIMENTAÇÕES & DUPLA ASSINATURA */}
           {formacaoSubTab === 'MOVIMENTACOES' && renderMovimentacoesManager()}
+
+          {/* SUB-ABA 1.3B: PERMUTAS & HISTÓRICO DE PERMUTAS */}
+          {formacaoSubTab === 'PERMUTAS' && (
+            <PainelPermutasAulas
+              currentUser={currentUser}
+              cftpCourses={formacaoCourses}
+              equipesCftpList={equipesCftp}
+              designacoesCftpList={designacoesEquipe}
+              turmasCftpList={turmasCftp}
+              initialTab={
+                permutas.some((p) => p.status === 'PENDENTE' && !p.assinaturaMeafHash)
+                  ? 'assinaturas'
+                  : 'historico'
+              }
+              onRefresh={onRefresh}
+            />
+          )}
 
           {/* SUB-ABA 1.4: PREVISÃO DE GASTOS */}
           {formacaoSubTab === 'PREVISAO' && (

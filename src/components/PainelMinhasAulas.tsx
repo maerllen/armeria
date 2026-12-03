@@ -25,6 +25,7 @@ import { ModalRecibosMovimentacaoAula, buildPaneReceiptSentence } from './ModalR
 import {
   normCftpTurmaKey,
   normPersonName,
+  normalizeSubjectCode,
   formatHourHumanPt,
   resolveLessonPlanForCourseSubject,
   roundSuggestedCourseAmmo
@@ -429,6 +430,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const remessas = storage.getGestaoCursosRemessas();
   const panes = storage.getGestaoCursosPanes();
   const aulasSessoes = storage.getGestaoCursosAulasSessoes();
+  const permutas = storage.getGestaoCursosPermutas();
 
   const unitNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -537,6 +539,47 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             }
           }
         }
+
+        // Aplica permutas DEFERIDAS para esta aula específica (sem alterar a equipe)
+        const matchingApprovedPermutas = permutas.filter((perm) => {
+          if (perm.status !== 'DEFERIDA') return false;
+          if (perm.aulaChave && perm.aulaChave === dedupKey) return true;
+          const sameDate = perm.dataAula === item.iso;
+          const sameTurma = normKey(perm.turmaCodigo) === item.turmaKey;
+          const sameNum = Number(perm.numeroAula) === aulaNum;
+          const sameSigla = !perm.siglaDisciplina || String(perm.siglaDisciplina).trim().toUpperCase() === item.sigla;
+          const sameCurso = !perm.cursoId || perm.cursoId === course.id;
+          return sameDate && sameTurma && sameNum && sameSigla && sameCurso;
+        });
+        for (const perm of matchingApprovedPermutas) {
+          const solId = String(perm.solicitanteUserId || '').trim();
+          const solNorm = normPersonName(perm.solicitanteNome);
+          const subId = String(perm.substitutoUserId || '').trim();
+          const subUser =
+            (subId ? allUsers.find((u) => u.id === subId) : undefined) ||
+            allUsers.find((u) => normPersonName(u.name) === normPersonName(perm.substitutoNome));
+          const subName = subUser?.name || perm.substitutoNome;
+          // Remove solicitante desta aula específica
+          for (let pi = profs.length - 1; pi >= 0; pi--) {
+            const pItem = profs[pi];
+            if (
+              (solId && pItem.id && String(pItem.id).trim() === solId) ||
+              (solNorm && normPersonName(pItem.nome) === solNorm)
+            ) {
+              profs.splice(pi, 1);
+            }
+          }
+          // Adiciona substituto nesta aula específica
+          if (subName && !profs.some((p) => normPersonName(p.nome) === normPersonName(subName))) {
+            profs.push({ id: subUser?.id || subId || undefined, nome: subName, masp: subUser?.masp || perm.substitutoMasp || undefined });
+          }
+        }
+        // Recalcula isMine após permutas deferidas
+        isMine = profs.some(
+          (p) =>
+            (uid && p.id && String(p.id).trim() === uid) ||
+            (uNameNorm && normPersonName(p.nome) === uNameNorm)
+        );
 
         // Também considerar minha se houver remessa atribuída diretamente ao usuário logado ou à equipe confirmada
         const hasDirectRemessa = remessas.some((rem) => {
@@ -681,7 +724,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     equipesCftpList,
     allUsers,
     remessas,
-    aulasSessoes
+    aulasSessoes,
+    permutas
   ]);
 
   // Vincular remessas existentes a cada aula
@@ -1001,6 +1045,29 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
     setStartingClass(true);
     try {
+      const prevNames = activeLesson.professores.map((p) => p.nome);
+      const ensuredConfirmed = confirmedProfNames.some(
+        (n) => normPersonName(n) === normPersonName(currentUser.name)
+      )
+        ? confirmedProfNames
+        : [currentUser.name, ...confirmedProfNames];
+
+      if (activeSession && activeSession.status === 'ABERTA') {
+        const updRes = await storage.atualizarProfessoresAulaSessao(
+          activeSession.id,
+          ensuredConfirmed,
+          undefined,
+          { professoresPrevistos: prevNames }
+        );
+        if (!updRes.success) {
+          showTopAlert(updRes.error || 'Erro ao atualizar professores da aula.', 'warning');
+          return;
+        }
+        showTopAlert('Professores desta aula atualizados (sem alterar a equipe).', 'success');
+        await onRefresh();
+        return;
+      }
+
       const sessRes = await storage.abrirAulaSessao({
         aulaChave: buildLessonSessionKey(activeLesson),
         cursoId: activeLesson.cursoId,
@@ -1010,6 +1077,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         siglaDisciplina: activeLesson.sigla,
         numeroAula: activeLesson.aulaNumero,
         dataAula: activeLesson.isoDate,
+        slotId: activeLesson.slotId,
         horarioInicio: activeLesson.horarioInicio,
         horarioFim: activeLesson.horarioFim,
         salaAula: activeLesson.sala,
@@ -1019,7 +1087,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         provaTirosConfig: activeLesson.provaTirosConfig,
         descricaoMapa: activeLesson.descricaoMapa,
         tituloMapa: activeLesson.tituloAula,
-        professoresConfirmados: confirmedProfNames.join(', ')
+        professoresConfirmados: ensuredConfirmed.join(', '),
+        professoresPrevistos: prevNames
       });
       if (!sessRes.success) {
         if (sessRes.code === 'MATERIAL_PENDENTE_RECEBIMENTO') {
@@ -1034,7 +1103,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const primaryRem = activeLessonRemessas[0];
       if (primaryRem) {
         const res = await storage.iniciarAulaRemessa(primaryRem.id, {
-          professoresConfirmados: confirmedProfNames.join(', '),
+          professoresConfirmados: ensuredConfirmed.join(', '),
           siblingRemessaIds: activeLessonRemessas.slice(1).map((r) => r.id),
           professorPassword: startSignPassword || undefined
         });
@@ -1124,6 +1193,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         siglaDisciplina: activeLesson.sigla,
         numeroAula: activeLesson.aulaNumero,
         dataAula: activeLesson.isoDate,
+        slotId: activeLesson.slotId,
         horarioInicio: activeLesson.horarioInicio,
         horarioFim: activeLesson.horarioFim,
         salaAula: activeLesson.sala,
@@ -1133,7 +1203,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         provaTirosConfig: activeLesson.provaTirosConfig,
         descricaoMapa: activeLesson.descricaoMapa,
         tituloMapa: activeLesson.tituloAula,
-        professoresConfirmados: confirmedProfNames.join(', ') || currentUser.name
+        professoresConfirmados: confirmedProfNames.join(', ') || currentUser.name,
+        professoresPrevistos: activeLesson.professores.map((p) => p.nome)
       });
 
       if (!sessRes.success) {
@@ -1979,70 +2050,116 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             </div>
 
             {/* 1. Confirmação / Alteração de Professores */}
-            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
-                  <Users className="w-4 h-4 text-amber-400" />
-                  <span>1. Confirmar ou Alterar Professores da Aula</span>
-                </div>
-                {isStarted && (
-                  <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Aula Iniciada
-                  </span>
-                )}
-              </div>
+            {(() => {
+              const targetSubjectCode = normalizeSubjectCode(
+                currentUser.teacherSubject || activeLesson.sigla,
+                activeLesson.disciplina
+              );
+              const eligibleSubjectTeachers = allUsers
+                .filter((u) => {
+                  if (!u.isTeacher) return false;
+                  if (confirmedProfNames.some((n) => normPersonName(n) === normPersonName(u.name))) {
+                    return false;
+                  }
+                  if (targetSubjectCode) {
+                    const uSubj = normalizeSubjectCode(u.teacherSubject, u.teacherSubject);
+                    if (uSubj !== targetSubjectCode) return false;
+                  }
+                  return true;
+                })
+                .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
-              <div className="flex flex-wrap gap-2">
-                {confirmedProfNames.map((name) => (
-                  <span
-                    key={name}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-100"
-                  >
-                    <span>{name}</span>
-                    {!isClosed && (
+              return (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
+                        <Users className="w-4 h-4 text-amber-400" />
+                        <span>1. Confirmar Professores da Aula</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Somente professores da Acadepol vinculados à matéria{' '}
+                        <strong className="text-amber-300">{targetSubjectCode || activeLesson.sigla}</strong>. A troca vale apenas para esta aula e não altera a equipe.
+                      </p>
+                    </div>
+                    {isStarted && (
+                      <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Aula Iniciada
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {confirmedProfNames.map((name) => {
+                      const isSelf = normPersonName(name) === normPersonName(currentUser.name);
+                      return (
+                        <span
+                          key={name}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                            isSelf
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          <span>{name}</span>
+                          {isSelf ? (
+                            <span className="text-[10px] font-bold text-amber-300/90 flex items-center gap-0.5">
+                              <Lock className="w-3 h-3" /> Você
+                            </span>
+                          ) : (
+                            !isClosed && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmedProfNames((prev) => prev.filter((p) => p !== name))}
+                                className="text-slate-400 hover:text-red-400"
+                                title="Remover professor desta aula"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {!isClosed && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={addProfUserId}
+                        onChange={(e) => setAddProfUserId(e.target.value)}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[260px]"
+                      >
+                        <option value="">
+                          {eligibleSubjectTeachers.length > 0
+                            ? `Adicionar / substituir professor (${targetSubjectCode || activeLesson.sigla})...`
+                            : `Nenhum outro professor da Acadepol disponível em ${targetSubjectCode || activeLesson.sigla}`}
+                        </option>
+                        {eligibleSubjectTeachers.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({formatMasp(u.masp)})
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
-                        onClick={() => setConfirmedProfNames((prev) => prev.filter((p) => p !== name))}
-                        className="text-slate-400 hover:text-red-400"
-                        title="Remover professor"
+                        disabled={!addProfUserId}
+                        onClick={() => {
+                          const u = eligibleSubjectTeachers.find((x) => x.id === addProfUserId);
+                          if (u && !confirmedProfNames.some((n) => normPersonName(n) === normPersonName(u.name))) {
+                            setConfirmedProfNames((prev) => [...prev, u.name]);
+                            setAddProfUserId('');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-bold inline-flex items-center gap-1"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <Plus className="w-3.5 h-3.5" /> Adicionar
                       </button>
-                    )}
-                  </span>
-                ))}
-              </div>
-
-              {!isClosed && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={addProfUserId}
-                    onChange={(e) => setAddProfUserId(e.target.value)}
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[220px]"
-                  >
-                    <option value="">Adicionar / substituir professor...</option>
-                    {allUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({formatMasp(u.masp)})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const u = allUsers.find((x) => x.id === addProfUserId);
-                      if (u && !confirmedProfNames.includes(u.name)) {
-                        setConfirmedProfNames((prev) => [...prev, u.name]);
-                        setAddProfUserId('');
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Adicionar
-                  </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             {/* 2. Materiais, Armas e Munições Adquiridos para esta Aula */}
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">

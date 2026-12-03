@@ -2967,3 +2967,51 @@ export interface GestaoCursosAulaSessao {
   updatedAt?: string | null;
   alunos: GestaoCursosAulaAlunoRegistro[];
 }
+
+export type GestaoCursosPermutaStatus = 'PENDENTE' | 'DEFERIDA' | 'INDEFERIDA';
+export type GestaoCursosPermutaTipo = 'PERMUTA' | 'TROCA_AULA';
+
+export interface GestaoCursosPermuta {
+  id: string;
+  protocolo: string;
+  tipo: GestaoCursosPermutaTipo;
+  status: GestaoCursosPermutaStatus;
+  cursoId?: string | null;
+  cursoNome?: string | null;
+  cursoModulo?: string | null;
+  cursoAno?: number | null;
+  turmaId?: string | null;
+  turmaCodigo: string;
+  siglaDisciplina?: string | null;
+  disciplinaNome?: string | null;
+  numeroAula: number;
+  dataAula: string; // YYYY-MM-DD
+  slotId?: string | null;
+  horarioInicio?: string | null;
+  horarioFim?: string | null;
+  salaAula?: string | null;
+  aulaChave: string;
+  solicitanteUserId?: string | null;
+  solicitanteNome: string;
+  solicitanteMasp?: string | null;
+  substitutoUserId?: string | null;
+  substitutoNome: string;
+  substitutoMasp?: string | null;
+  motivo?: string | null;
+  assinaturaSolicitanteHash?: string | null;
+  assinaturaSolicitanteEm?: string | null;
+  assinaturaSubstitutoHash?: string | null;
+  assinaturaSubstitutoEm?: string | null;
+  assinaturaMeafUserId?: string | null;
+  assinaturaMeafNome?: string | null;
+  assinaturaMeafMasp?: string | null;
+  assinaturaMeafHash?: string | null;
+  assinaturaMeafEm?: string | null;
+  indeferidaPorUserId?: string | null;
+  indeferidaPorNome?: string | null;
+  indeferidaMotivo?: string | null;
+  indeferidaEm?: string | null;
+  criadoEm: string;
+  atualizadoEm?: string | null;
+}
+

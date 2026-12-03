@@ -486,6 +486,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
   const remessas = storage.getGestaoCursosRemessas();
   const panes = storage.getGestaoCursosPanes();
   const aulasSessoes = storage.getGestaoCursosAulasSessoes();
+  const permutas = storage.getGestaoCursosPermutas();
 
   // --- Montar todas as aulas vinculadas ao professor logado ---
   const myLessons = useMemo<MobileLessonItem[]>(() => {
@@ -578,6 +579,44 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
             }
           }
         }
+
+        // Aplica permutas DEFERIDAS para esta aula específica (sem alterar a equipe)
+        const approvedPermutas = permutas.filter((perm) => {
+          if (perm.status !== 'DEFERIDA') return false;
+          if (perm.aulaChave && perm.aulaChave === dedupKey) return true;
+          const sameDate = perm.dataAula === item.iso;
+          const sameTurma = normCftpTurmaKey(perm.turmaCodigo) === item.turmaKey;
+          const sameNum = Number(perm.numeroAula) === aulaNum;
+          const sameSigla = !perm.siglaDisciplina || String(perm.siglaDisciplina).trim().toUpperCase() === item.sigla;
+          const sameCurso = !perm.cursoId || perm.cursoId === course.id;
+          return sameDate && sameTurma && sameNum && sameSigla && sameCurso;
+        });
+        for (const perm of approvedPermutas) {
+          const solId = String(perm.solicitanteUserId || '').trim();
+          const solNorm = normPersonName(perm.solicitanteNome);
+          const subId = String(perm.substitutoUserId || '').trim();
+          const subUser =
+            (subId ? allUsers.find((u) => u.id === subId) : undefined) ||
+            allUsers.find((u) => normPersonName(u.name) === normPersonName(perm.substitutoNome));
+          const subName = subUser?.name || perm.substitutoNome;
+          for (let pi = profs.length - 1; pi >= 0; pi--) {
+            const pItem = profs[pi];
+            if (
+              (solId && pItem.id && String(pItem.id).trim() === solId) ||
+              (solNorm && normPersonName(pItem.nome) === solNorm)
+            ) {
+              profs.splice(pi, 1);
+            }
+          }
+          if (subName && !profs.some((p) => normPersonName(p.nome) === normPersonName(subName))) {
+            profs.push({ id: subUser?.id || subId || undefined, nome: subName, masp: subUser?.masp || perm.substitutoMasp || undefined });
+          }
+        }
+        isMine = profs.some(
+          (p) =>
+            (uid && p.id && String(p.id).trim() === uid) ||
+            (uNameNorm && normPersonName(p.nome) === uNameNorm)
+        );
 
         // Vinculação direta por remessa
         const hasRem = remessas.some((rem) => {
@@ -695,7 +734,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         a.slotOrder - b.slotOrder ||
         a.turmaLabel.localeCompare(b.turmaLabel, 'pt-BR', { numeric: true })
     );
-  }, [user, cftpCourses, lessonPlans, turmasCftp, alunosTurmaCftp, designacoesCftp, equipesCftp, allUsers, remessas, aulasSessoes]);
+  }, [user, cftpCourses, lessonPlans, turmasCftp, alunosTurmaCftp, designacoesCftp, equipesCftp, allUsers, remessas, aulasSessoes, permutas]);
 
   const getRemessasForLesson = (lesson: MobileLessonItem): GestaoCursosRemessa[] => {
     return remessas.filter((r) => {
@@ -880,7 +919,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
     lesson: MobileLessonItem,
     currentNames: string[]
   ): User[] => {
-    const lessonSubj = normalizeSubjectCode(lesson.sigla, lesson.disciplina);
+    const targetSubj = normalizeSubjectCode(user?.teacherSubject || lesson.sigla, lesson.disciplina);
     const currentSet = new Set(currentNames.map((n) => normPersonName(n)));
     return allUsers
       .filter((u) => {
@@ -889,9 +928,9 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
           return false;
         }
         if (currentSet.has(normPersonName(u.name))) return false;
-        if (lessonSubj) {
+        if (targetSubj) {
           const uSubj = normalizeSubjectCode(u.teacherSubject, u.teacherSubject);
-          if (uSubj !== lessonSubj) return false;
+          if (uSubj !== targetSubj) return false;
         }
         return true;
       })
@@ -901,7 +940,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
   const applyPresentTeachersUpdate = async (
     lesson: MobileLessonItem,
     nextList: string[],
-    novoProfessorUserId?: string
+    novoProfessorUserId?: string,
+    substituidoNome?: string
   ) => {
     if (!user) return;
     // Garante que o usuário logado nunca seja removido ou substituído
@@ -918,13 +958,17 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         const res = await storage.atualizarProfessoresAulaSessao(
           sess.id,
           nextList,
-          novoProfessorUserId
+          novoProfessorUserId,
+          {
+            substituidoNome,
+            professoresPrevistos: lesson.professores.map((p) => p.nome)
+          }
         );
         if (!res.success) {
           showTopAlert(res.error || 'Erro ao atualizar professores presentes.', 'error');
           return;
         }
-        showTopAlert('Professores presentes atualizados.', 'success');
+        showTopAlert('Professores presentes atualizados (sem alterar a equipe).', 'success');
       } finally {
         setSavingTeachers(false);
       }
@@ -943,6 +987,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
     const currentList = getPresentTeachersForLesson(lesson);
     let nextList: string[];
+    let replacedName: string | undefined;
     if (
       teacherPickerTarget.mode === 'replace' &&
       teacherPickerTarget.replaceIndex !== undefined &&
@@ -955,6 +1000,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         setTeacherPickerTarget(null);
         return;
       }
+      replacedName = targetName;
       nextList = currentList.map((n, idx) =>
         idx === teacherPickerTarget.replaceIndex ? selectedUser.name : n
       );
@@ -964,7 +1010,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
     setTeacherPickerTarget(null);
     setTeacherPickerSearch('');
-    await applyPresentTeachersUpdate(lesson, nextList, selectedUser.id);
+    await applyPresentTeachersUpdate(lesson, nextList, selectedUser.id, replacedName);
   };
 
   const handleRemoveTeacher = async (lesson: MobileLessonItem, teacherName: string) => {
@@ -1032,6 +1078,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         siglaDisciplina: lesson.sigla,
         numeroAula: lesson.aulaNumero,
         dataAula: lesson.isoDate,
+        slotId: lesson.slotId,
         horarioInicio: lesson.horarioInicio,
         horarioFim: lesson.horarioFim,
         salaAula: lesson.sala,
@@ -1041,7 +1088,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         provaTirosConfig: lesson.provaTirosConfig,
         descricaoMapa: lesson.descricaoMapa,
         tituloMapa: lesson.tituloAula,
-        professoresConfirmados: profNames
+        professoresConfirmados: profNames,
+        professoresPrevistos: lesson.professores.map((p) => p.nome)
       });
 
       if (!sessRes.success) {
@@ -1140,6 +1188,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         siglaDisciplina: receiptLesson.sigla,
         numeroAula: receiptLesson.aulaNumero,
         dataAula: receiptLesson.isoDate,
+        slotId: receiptLesson.slotId,
         horarioInicio: receiptLesson.horarioInicio,
         horarioFim: receiptLesson.horarioFim,
         salaAula: receiptLesson.sala,
@@ -1149,7 +1198,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         provaTirosConfig: receiptLesson.provaTirosConfig,
         descricaoMapa: receiptLesson.descricaoMapa,
         tituloMapa: receiptLesson.tituloAula,
-        professoresConfirmados: profNames
+        professoresConfirmados: profNames,
+        professoresPrevistos: receiptLesson.professores.map((p) => p.nome)
       });
 
       if (!sessRes.success) {

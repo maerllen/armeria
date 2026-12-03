@@ -23,7 +23,8 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { PainelMinhasAulas } from './PainelMinhasAulas';
 import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
-import { getLocalTodayIso, normalizeSubjectCode, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
+import { PainelPermutasAulas, canUserViewHistoricoPermutas } from './PainelPermutasAulas';
+import { getLocalTodayIso, normalizeSubjectCode, normPersonName, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
 import {
   Calendar,
   Clock,
@@ -49,7 +50,11 @@ import {
   Award,
   Users,
   FileText,
-  BarChart3
+  BarChart3,
+  ArrowLeftRight,
+  History,
+  CheckCircle2,
+  XCircle
 } from 'lucide-react';
 
 interface CalendarModuleProps {
@@ -364,8 +369,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
   const [designacoesCftpList, setDesignacoesCftpList] = useState<DesignacaoEquipeTurmaCftp[]>([]);
   const [turmasCftpList, setTurmasCftpList] = useState<TurmaCftp[]>([]);
 
-  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
-  const [calendarViewMode, setCalendarViewMode] = useState<'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'desempenho' | 'aulas-do-dia' | 'legacy'>('cftp');
+  // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'permutas', 'historico-permutas', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
+  const [calendarViewMode, setCalendarViewMode] = useState<
+    'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'permutas' | 'historico-permutas' | 'desempenho' | 'aulas-do-dia' | 'legacy'
+  >('cftp');
+  const [storageSyncTick, setStorageSyncTick] = useState<number>(0);
+  const [myReportPermutasGroupBy, setMyReportPermutasGroupBy] = useState<'MES' | 'TURMA' | 'OUTRO_USUARIO'>('MES');
+  const [myReportPermutasStatusFilter, setMyReportPermutasStatusFilter] = useState<'TODOS' | 'DEFERIDA' | 'INDEFERIDA' | 'PENDENTE'>('TODOS');
+
+  useEffect(() => {
+    const unsub = storage.subscribe(() => setStorageSyncTick((t) => t + 1));
+    return unsub;
+  }, []);
+  void storageSyncTick;
+
+  const canViewHistoricoPermutas = canUserViewHistoricoPermutas(currentUser);
+  const allPermutasList = storage.getGestaoCursosPermutas();
+  const allAulasSessoesList = storage.getGestaoCursosAulasSessoes();
 
   const isCurrentUserMeaf = useMemo(() => {
     if (!currentUser) return false;
@@ -377,7 +397,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
       .replace(/[\u0300-\u036f]/g, '')
       .toUpperCase();
     return uName.includes('MEAF');
-  }, [currentUser, loading]);
+  }, [currentUser, loading, storageSyncTick]);
+
+  const pendingPermutasToSignCount = useMemo(() => {
+    if (!currentUser) return 0;
+    const uid = String(currentUser.id || '').trim();
+    return allPermutasList.filter((p) => {
+      if (p.status !== 'PENDENTE') return false;
+      const needsSub = p.substitutoUserId === uid && !p.assinaturaSubstitutoHash;
+      const needsMeaf =
+        isCurrentUserMeaf &&
+        !p.assinaturaMeafHash &&
+        p.solicitanteUserId !== uid &&
+        (p.substitutoUserId !== uid || Boolean(p.assinaturaSubstitutoHash));
+      return needsSub || needsMeaf;
+    }).length;
+  }, [allPermutasList, currentUser, isCurrentUserMeaf]);
+
   const [selectedCftpCourseId, setSelectedCftpCourseId] = useState<string>('');
   const [cftpSelectedSubject, setCftpSelectedSubject] = useState<string>('');
   const [cftpFilterTurma, setCftpFilterTurma] = useState<string>('TODAS');
@@ -2039,13 +2075,14 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
     equipeApelido?: string;
     usuarioNome: string;
     horasAula: number;
+    origemAjuste?: 'PERMUTA' | 'TROCA_AULA';
   }
 
   const myReportAllCourseLessons = useMemo<MyReportLessonItem[]>(() => {
     if (!selectedReportCourseObj || !currentUser) return [];
 
     const currentUserId = String(currentUser.id || '').trim();
-    const currentUserNameNorm = String(currentUser.name || '').trim().toLowerCase();
+    const currentUserNameNorm = normPersonName(currentUser.name);
     const rawRows = Array.isArray(selectedReportCourseObj.moduleSchedule)
       ? selectedReportCourseObj.moduleSchedule
       : [];
@@ -2063,17 +2100,36 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
       }
     }
 
+    const preparedRows = rawRows
+      .map((r) => {
+        const isoDate = normalizeCftpDateToIso(r.data);
+        const sigla = String(r.sigla || '').trim().toUpperCase();
+        const turmaKey = normCftpTurmaKey(r.turma || '');
+        const slotId = normalizeCftpHorarioKey(r.horario);
+        const slotDef = slotById.get(slotId) || CFTP_STANDARD_SLOTS[0];
+        return { r, isoDate, sigla, turmaKey, slotId, slotDef };
+      })
+      .filter((x) => x.isoDate && x.sigla && x.turmaKey)
+      .sort(
+        (a, b) =>
+          a.isoDate.localeCompare(b.isoDate) ||
+          a.slotDef.order - b.slotDef.order ||
+          a.turmaKey.localeCompare(b.turmaKey)
+      );
+
+    const seqCounter = new Map<string, number>();
     const seenKeys = new Set<string>();
     const result: MyReportLessonItem[] = [];
 
-    for (const r of rawRows) {
-      const isoDate = normalizeCftpDateToIso(r.data);
-      if (!isoDate) continue;
-      const sigla = String(r.sigla || '').trim().toUpperCase();
-      if (!sigla) continue;
+    for (const item of preparedRows) {
+      const { r, isoDate, sigla, turmaKey, slotId, slotDef } = item;
+      const seqKey = `${turmaKey}|${sigla}`;
+      const aulaNum = (seqCounter.get(seqKey) || 0) + 1;
+      seqCounter.set(seqKey, aulaNum);
 
-      const turmaKey = normCftpTurmaKey(r.turma || '');
-      if (!turmaKey) continue;
+      const dedupKey = `${selectedReportCourseObj.id}|${isoDate}|${slotId}|${turmaKey}|${sigla}`;
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
 
       const matchedDesigs = designacoesCftpList.filter(d => {
         if (d.cursoId !== selectedReportCourseObj.id) return false;
@@ -2086,10 +2142,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         return true;
       });
 
-      if (matchedDesigs.length === 0) continue;
-
       let matchedTeamApelido: string | undefined;
-      const userIsAssigned = matchedDesigs.some(d => {
+      const assignedByTeam = matchedDesigs.some(d => {
         const eqObj = equipesCftpList.find(e => e.id === d.equipeId);
         const slots: Array<{ id?: string; nome?: string }> = [
           { id: eqObj?.equipe01Id, nome: d.equipe01 || eqObj?.equipe01 },
@@ -2101,7 +2155,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         ];
         const found = slots.some(s => {
           if (currentUserId && s.id && String(s.id).trim() === currentUserId) return true;
-          const slotName = String(s.nome || '').trim().toLowerCase();
+          const slotName = normPersonName(s.nome || '');
           return Boolean(currentUserNameNorm && slotName && slotName === currentUserNameNorm);
         });
         if (found) {
@@ -2110,13 +2164,64 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         return found;
       });
 
-      if (!userIsAssigned) continue;
+      let userIsAssigned = assignedByTeam;
+      let origemAjuste: 'PERMUTA' | 'TROCA_AULA' | undefined;
 
-      const slotId = normalizeCftpHorarioKey(r.horario);
-      const slotDef = slotById.get(slotId) || CFTP_STANDARD_SLOTS[0];
-      const dedupKey = `${selectedReportCourseObj.id}|${isoDate}|${slotId}|${turmaKey}|${sigla}`;
-      if (seenKeys.has(dedupKey)) continue;
-      seenKeys.add(dedupKey);
+      // 1) Recalcula considerando permutas DEFERIDAS (tira do solicitante, soma no substituto)
+      const approvedPermutasForLesson = allPermutasList.filter((perm) => {
+        if (perm.status !== 'DEFERIDA') return false;
+        if (perm.aulaChave && perm.aulaChave === dedupKey) return true;
+        return (
+          perm.dataAula === isoDate &&
+          normCftpTurmaKey(perm.turmaCodigo) === turmaKey &&
+          Number(perm.numeroAula) === aulaNum &&
+          (!perm.siglaDisciplina || String(perm.siglaDisciplina).trim().toUpperCase() === sigla) &&
+          (!perm.cursoId || perm.cursoId === selectedReportCourseObj.id)
+        );
+      });
+
+      for (const perm of approvedPermutasForLesson) {
+        const isSol =
+          (currentUserId && perm.solicitanteUserId === currentUserId) ||
+          (currentUserNameNorm && normPersonName(perm.solicitanteNome) === currentUserNameNorm);
+        const isSub =
+          (currentUserId && perm.substitutoUserId === currentUserId) ||
+          (currentUserNameNorm && normPersonName(perm.substitutoNome) === currentUserNameNorm);
+        if (isSol) {
+          userIsAssigned = false;
+        }
+        if (isSub) {
+          userIsAssigned = true;
+          origemAjuste = perm.tipo === 'TROCA_AULA' ? 'TROCA_AULA' : 'PERMUTA';
+        }
+      }
+
+      // 2) Recalcula considerando professores efetivamente confirmados na abertura/execução da aula
+      const matchingSess = allAulasSessoesList.find((sess) => {
+        if (sess.aulaChave && sess.aulaChave === dedupKey) return true;
+        return (
+          sess.dataAula === isoDate &&
+          normCftpTurmaKey(sess.turmaCodigo) === turmaKey &&
+          Number(sess.numeroAula) === aulaNum &&
+          (!sess.siglaDisciplina || String(sess.siglaDisciplina).trim().toUpperCase() === sigla) &&
+          (!sess.cursoId || sess.cursoId === selectedReportCourseObj.id)
+        );
+      });
+      if (matchingSess && matchingSess.professoresConfirmados) {
+        const confirmedList = String(matchingSess.professoresConfirmados)
+          .split(/[,;]+/)
+          .map((n) => normPersonName(n))
+          .filter(Boolean);
+        if (confirmedList.length > 0) {
+          const inConfirmed = Boolean(currentUserNameNorm && confirmedList.includes(currentUserNameNorm));
+          if (inConfirmed && !assignedByTeam && !origemAjuste) {
+            origemAjuste = 'TROCA_AULA';
+          }
+          userIsAssigned = inConfirmed;
+        }
+      }
+
+      if (!userIsAssigned) continue;
 
       const turmaLabel = turmaLabelMap.get(turmaKey) || formatCftpTurmaLabel(r.turma || '') || r.turma || '—';
 
@@ -2133,7 +2238,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         sala: String(r.sala || '').trim(),
         equipeApelido: matchedTeamApelido,
         usuarioNome: currentUser.name,
-        horasAula: 2
+        horasAula: 2,
+        origemAjuste
       });
     }
 
@@ -2143,7 +2249,84 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
         a.slotOrder - b.slotOrder ||
         a.turmaLabel.localeCompare(b.turmaLabel, 'pt-BR', { numeric: true, sensitivity: 'base' })
     );
-  }, [selectedReportCourseObj, currentUser, designacoesCftpList, equipesCftpList, turmasCftpList]);
+  }, [
+    selectedReportCourseObj,
+    currentUser,
+    designacoesCftpList,
+    equipesCftpList,
+    turmasCftpList,
+    allPermutasList,
+    allAulasSessoesList
+  ]);
+
+  // Permutas em que o usuário logado está envolvido (Deferidas, Indeferidas e Pendentes) — para o rodapé de "Meu Relatório"
+  const myInvolvedPermutas = useMemo(() => {
+    if (!currentUser) return [];
+    const uid = String(currentUser.id || '').trim();
+    const uNameNorm = normPersonName(currentUser.name);
+    return allPermutasList
+      .filter((p) => {
+        const isSol =
+          (uid && p.solicitanteUserId === uid) ||
+          (uNameNorm && normPersonName(p.solicitanteNome) === uNameNorm);
+        const isSub =
+          (uid && p.substitutoUserId === uid) ||
+          (uNameNorm && normPersonName(p.substitutoNome) === uNameNorm);
+        if (!isSol && !isSub) return false;
+        if (myReportPermutasStatusFilter !== 'TODOS' && p.status !== myReportPermutasStatusFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.dataAula.localeCompare(a.dataAula) || b.criadoEm.localeCompare(a.criadoEm));
+  }, [allPermutasList, currentUser, myReportPermutasStatusFilter]);
+
+  const myInvolvedPermutasGrouped = useMemo(() => {
+    if (!currentUser) return [];
+    const uid = String(currentUser.id || '').trim();
+    const uNameNorm = normPersonName(currentUser.name);
+
+    const groups = new Map<string, { groupKey: string; groupLabel: string; items: typeof myInvolvedPermutas }>();
+    for (const p of myInvolvedPermutas) {
+      let groupKey = '';
+      let groupLabel = '';
+      if (myReportPermutasGroupBy === 'MES') {
+        const y = Number((p.dataAula || '').slice(0, 4));
+        const m = Number((p.dataAula || '').slice(5, 7)) - 1;
+        if (y >= 2000 && m >= 0 && m <= 11) {
+          groupKey = `${y}-${String(m).padStart(2, '0')}`;
+          groupLabel = `${MONTH_NAMES[m]}/${y}`;
+        } else {
+          groupKey = '0000-00';
+          groupLabel = 'Sem data';
+        }
+      } else if (myReportPermutasGroupBy === 'TURMA') {
+        const tk = normCftpTurmaKey(p.turmaCodigo) || 'SEM_TURMA';
+        groupKey = tk;
+        groupLabel = `Turma ${p.turmaCodigo || '—'}${p.cursoModulo ? ` • ${p.cursoModulo}` : ''}`;
+      } else {
+        const isSol =
+          (uid && p.solicitanteUserId === uid) ||
+          (uNameNorm && normPersonName(p.solicitanteNome) === uNameNorm);
+        const otherName = (isSol ? p.substitutoNome : p.solicitanteNome) || 'Outro Professor';
+        groupKey = normPersonName(otherName) || 'OUTRO';
+        groupLabel = otherName;
+      }
+
+      const existing = groups.get(groupKey);
+      if (existing) {
+        existing.items.push(p);
+      } else {
+        groups.set(groupKey, { groupKey, groupLabel, items: [p] });
+      }
+    }
+
+    const arr = Array.from(groups.values());
+    if (myReportPermutasGroupBy === 'MES') {
+      return arr.sort((a, b) => b.groupKey.localeCompare(a.groupKey));
+    }
+    return arr.sort((a, b) => a.groupLabel.localeCompare(b.groupLabel, 'pt-BR', { numeric: true }));
+  }, [myInvolvedPermutas, myReportPermutasGroupBy, currentUser]);
 
   const myReportAvailableSubjects = useMemo(() => {
     return Array.from(new Set(myReportAllCourseLessons.map(l => l.sigla))).sort();
@@ -2496,6 +2679,43 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
             </button>
             <button
               type="button"
+              onClick={() => setCalendarViewMode('permutas')}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                calendarViewMode === 'permutas'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Permutas</span>
+              {pendingPermutasToSignCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-black font-mono ${
+                    calendarViewMode === 'permutas'
+                      ? 'bg-slate-950 text-amber-400'
+                      : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {pendingPermutasToSignCount}
+                </span>
+              )}
+            </button>
+            {canViewHistoricoPermutas && (
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('historico-permutas')}
+                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                  calendarViewMode === 'historico-permutas'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Histórico de Permutas</span>
+              </button>
+            )}
+            <button
+              type="button"
               onClick={() => setCalendarViewMode('desempenho')}
               className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
                 calendarViewMode === 'desempenho'
@@ -2583,6 +2803,32 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
           equipesCftpList={equipesCftpList}
           designacoesCftpList={designacoesCftpList}
           turmasCftpList={turmasCftpList}
+          onRefresh={loadData}
+        />
+      )}
+
+      {/* MODO PERMUTAS E ASSINATURAS PENDENTES */}
+      {calendarViewMode === 'permutas' && currentUser && (
+        <PainelPermutasAulas
+          currentUser={currentUser}
+          cftpCourses={cftpCourses}
+          equipesCftpList={equipesCftpList}
+          designacoesCftpList={designacoesCftpList}
+          turmasCftpList={turmasCftpList}
+          initialTab={pendingPermutasToSignCount > 0 ? 'assinaturas' : 'solicitar'}
+          onRefresh={loadData}
+        />
+      )}
+
+      {/* MODO HISTÓRICO DE PERMUTAS (SOMENTE ARMEIRO E ADMINISTRADOR) */}
+      {calendarViewMode === 'historico-permutas' && currentUser && canViewHistoricoPermutas && (
+        <PainelPermutasAulas
+          currentUser={currentUser}
+          cftpCourses={cftpCourses}
+          equipesCftpList={equipesCftpList}
+          designacoesCftpList={designacoesCftpList}
+          turmasCftpList={turmasCftpList}
+          initialTab="historico"
           onRefresh={loadData}
         />
       )}
@@ -3497,13 +3743,181 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser }) =
                         <td className="py-2.5 px-3 font-mono text-amber-300 whitespace-nowrap">{l.slotTime}</td>
                         <td className="py-2.5 px-3 font-mono font-black text-white whitespace-nowrap">{l.turmaLabel}</td>
                         <td className="py-2.5 px-3 font-mono text-cyan-300 font-bold">{l.sigla}</td>
-                        <td className="py-2.5 px-3 text-slate-200 font-medium">{l.usuarioNome}</td>
+                        <td className="py-2.5 px-3 text-slate-200 font-medium">
+                          <span>{l.usuarioNome}</span>
+                          {l.origemAjuste === 'PERMUTA' && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
+                              Permuta
+                            </span>
+                          )}
+                          {l.origemAjuste === 'TROCA_AULA' && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold">
+                              Substituição em aula
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-400">2 h/a</td>
                         <td className="py-2.5 px-3 text-slate-500 font-mono text-[10px]">______________________</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+
+          {/* PERMUTAS EM QUE O USUÁRIO ESTÁ ENVOLVIDO (DEFERIDAS, INDEFERIDAS E PENDENTES) */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <h4 className="text-xs font-extrabold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-400" />
+                  <span>Minhas Permutas e Trocas de Aula ({myInvolvedPermutas.length})</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Permutas deferidas, indeferidas e pendentes em que você está envolvido. As trocas deferidas já recalculam automaticamente a quantidade de aulas e horas-aula acima.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-xl p-1 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setMyReportPermutasGroupBy('MES')}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      myReportPermutasGroupBy === 'MES'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Por Mês
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMyReportPermutasGroupBy('TURMA')}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      myReportPermutasGroupBy === 'TURMA'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Por Turma
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMyReportPermutasGroupBy('OUTRO_USUARIO')}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      myReportPermutasGroupBy === 'OUTRO_USUARIO'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Por Outro Usuário
+                  </button>
+                </div>
+
+                <select
+                  value={myReportPermutasStatusFilter}
+                  onChange={(e) => setMyReportPermutasStatusFilter(e.target.value as any)}
+                  className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-[11px] text-slate-200 font-semibold focus:border-amber-400 focus:outline-none"
+                >
+                  <option value="TODOS">Todos os Status</option>
+                  <option value="DEFERIDA">Deferidas</option>
+                  <option value="INDEFERIDA">Indeferidas</option>
+                  <option value="PENDENTE">Pendentes</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setCalendarViewMode('permutas')}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold transition"
+                >
+                  Solicitar Permuta
+                </button>
+              </div>
+            </div>
+
+            {myInvolvedPermutasGrouped.length === 0 ? (
+              <div className="text-center py-6 text-xs text-slate-400 bg-slate-950/50 rounded-xl border border-slate-800">
+                Nenhuma permuta registrada para <strong className="text-slate-200">{currentUser?.name}</strong>.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {myInvolvedPermutasGrouped.map((grp) => (
+                  <div
+                    key={grp.groupKey}
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden"
+                  >
+                    <div className="px-4 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-amber-300">{grp.groupLabel}</span>
+                      <span className="text-[11px] font-mono text-slate-400">{grp.items.length} registro(s)</span>
+                    </div>
+                    <div className="divide-y divide-slate-800/70">
+                      {grp.items.map((p) => {
+                        const isRequester =
+                          (currentUser?.id && p.solicitanteUserId === currentUser.id) ||
+                          normPersonName(p.solicitanteNome) === normPersonName(currentUser?.name || '');
+                        const otherName = isRequester ? p.substitutoNome : p.solicitanteNome;
+                        return (
+                          <div
+                            key={p.id}
+                            className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-bold text-amber-300">{p.protocolo}</span>
+                                <span className="font-mono text-slate-200 font-semibold">
+                                  {formatIsoToBr(p.dataAula)}
+                                  {p.horarioInicio ? ` • ${p.horarioInicio}–${p.horarioFim || ''}` : ''}
+                                </span>
+                                <span className="font-bold text-white">
+                                  Turma {p.turmaCodigo} — Aula {p.numeroAula} ({p.siglaDisciplina || 'CFTP'})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-300">
+                                {isRequester ? (
+                                  <>
+                                    <span className="text-red-300 font-bold">Aula cedida (-2 h/a se deferida)</span>{' '}
+                                    para <strong className="text-white">{otherName}</strong>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-emerald-300 font-bold">Aula assumida (+2 h/a se deferida)</span>{' '}
+                                    de <strong className="text-white">{otherName}</strong>
+                                  </>
+                                )}
+                                {p.tipo === 'TROCA_AULA' && (
+                                  <span className="ml-2 text-cyan-300">(Confirmada na abertura da aula)</span>
+                                )}
+                              </div>
+                              {p.status === 'INDEFERIDA' && p.indeferidaMotivo && (
+                                <div className="text-[11px] text-red-300">
+                                  Indeferida por {p.indeferidaPorNome}: {p.indeferidaMotivo}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="shrink-0">
+                              {p.status === 'DEFERIDA' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" /> Deferida
+                                </span>
+                              ) : p.status === 'INDEFERIDA' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-bold">
+                                  <XCircle className="w-3.5 h-3.5" /> Indeferida
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                                  <Clock className="w-3.5 h-3.5" /> Pendente
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

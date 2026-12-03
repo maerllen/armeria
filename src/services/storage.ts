@@ -73,6 +73,7 @@ import {
   GestaoCursosPaneArma,
   GestaoCursosDefeitoTipo,
   GestaoCursosAulaSessao,
+  GestaoCursosPermuta,
   LessonExamType,
   LessonExamShotSpec,
   LessonExamTimeRule
@@ -138,6 +139,7 @@ export interface AppState {
   gestaoCursosRemessas: GestaoCursosRemessa[];
   gestaoCursosPanes: GestaoCursosPaneArma[];
   gestaoCursosAulasSessoes: GestaoCursosAulaSessao[];
+  gestaoCursosPermutas: GestaoCursosPermuta[];
 }
 
 class StorageService {
@@ -199,7 +201,8 @@ class StorageService {
     gestaoCursosCaixas: [],
     gestaoCursosRemessas: [],
     gestaoCursosPanes: [],
-    gestaoCursosAulasSessoes: []
+    gestaoCursosAulasSessoes: [],
+    gestaoCursosPermutas: []
   };
 
   private realtimeClientId: string =
@@ -408,7 +411,8 @@ class StorageService {
         { url: '/api/gestao-cursos/caixas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosCaixas = d; } },
         { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
         { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } },
-        { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } }
+        { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } },
+        { url: '/api/gestao-cursos/permutas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPermutas = d; } }
       ],
       weapons: [
         { url: '/api/weapons', apply: (d) => { if (Array.isArray(d)) this.state.weapons = d; } },
@@ -541,6 +545,7 @@ class StorageService {
       { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
       { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } },
       { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } },
+      { url: '/api/gestao-cursos/permutas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPermutas = d; } },
       { url: '/api/academy-courses', apply: (d) => { if (Array.isArray(d)) this.state.academyCourses = d; } },
       { url: '/api/lesson-plans', apply: (d) => { if (Array.isArray(d)) this.state.lessonPlans = d; } },
       { url: '/api/turmas-cftp', apply: (d) => { if (Array.isArray(d)) this.state.turmasCftp = d; } },
@@ -636,7 +641,8 @@ class StorageService {
         gestaoCursosCaixasRes,
         gestaoCursosRemessasRes,
         gestaoCursosPanesRes,
-        gestaoCursosAulasSessoesRes
+        gestaoCursosAulasSessoesRes,
+        gestaoCursosPermutasRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -693,7 +699,8 @@ class StorageService {
         fetchSync('/api/gestao-cursos/caixas'),
         fetchSync('/api/gestao-cursos/remessas'),
         fetchSync('/api/gestao-cursos/panes'),
-        fetchSync('/api/gestao-cursos/aulas-sessoes')
+        fetchSync('/api/gestao-cursos/aulas-sessoes'),
+        fetchSync('/api/gestao-cursos/permutas')
       ]);
 
       this.state.users = usersRes || [];
@@ -751,6 +758,7 @@ class StorageService {
       this.state.gestaoCursosRemessas = Array.isArray(gestaoCursosRemessasRes) ? gestaoCursosRemessasRes : [];
       this.state.gestaoCursosPanes = Array.isArray(gestaoCursosPanesRes) ? gestaoCursosPanesRes : [];
       this.state.gestaoCursosAulasSessoes = Array.isArray(gestaoCursosAulasSessoesRes) ? gestaoCursosAulasSessoesRes : [];
+      this.state.gestaoCursosPermutas = Array.isArray(gestaoCursosPermutasRes) ? gestaoCursosPermutasRes : [];
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -7441,6 +7449,10 @@ class StorageService {
     descricaoMapa?: string;
     tituloMapa?: string;
     professoresConfirmados?: string;
+    professoresPrevistos?: string[];
+    slotId?: string;
+    cursoModulo?: string;
+    cursoAno?: number;
   }): Promise<{
     success: boolean;
     sessao?: GestaoCursosAulaSessao;
@@ -7567,7 +7579,8 @@ class StorageService {
   public async atualizarProfessoresAulaSessao(
     sessaoId: string,
     professoresConfirmados: string[],
-    novoProfessorUserId?: string
+    novoProfessorUserId?: string,
+    options?: { substituidoNome?: string; professoresPrevistos?: string[] }
   ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
     try {
       const res = await fetch(
@@ -7578,19 +7591,107 @@ class StorageService {
           body: JSON.stringify({
             actor: this.state.currentUser,
             professoresConfirmados,
-            novoProfessorUserId: novoProfessorUserId || undefined
+            novoProfessorUserId: novoProfessorUserId || undefined,
+            substituidoNome: options?.substituidoNome || undefined,
+            professoresPrevistos: options?.professoresPrevistos || undefined
           })
         }
       );
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar professores presentes.' };
       if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
+      // Atualiza lista de permutas/trocas em segundo plano
+      this.refreshDomains(['gestao-cursos']).catch(() => {});
       return { success: true, sessao: data.sessao };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao atualizar professores presentes.' };
     }
   }
+
+  // ---- Permutas e Trocas de Professores de Aula ----
+
+  public getGestaoCursosPermutas(): GestaoCursosPermuta[] {
+    return this.state.gestaoCursosPermutas || [];
+  }
+
+  private upsertLocalPermuta(permuta?: GestaoCursosPermuta | null) {
+    if (!permuta || !permuta.id) return;
+    const list = [...(this.state.gestaoCursosPermutas || [])];
+    const idx = list.findIndex((p) => p.id === permuta.id);
+    if (idx >= 0) {
+      list[idx] = permuta;
+    } else {
+      list.unshift(permuta);
+    }
+    this.state.gestaoCursosPermutas = list;
+    this.notifyListeners();
+  }
+
+  public async criarPermutaAula(payload: {
+    password: string;
+    substitutoUserId: string;
+    cursoId?: string;
+    cursoNome?: string;
+    cursoModulo?: string;
+    cursoAno?: number;
+    turmaId?: string;
+    turmaCodigo: string;
+    siglaDisciplina?: string;
+    disciplinaNome?: string;
+    numeroAula: number;
+    dataAula: string;
+    slotId?: string;
+    horarioInicio?: string;
+    horarioFim?: string;
+    salaAula?: string;
+    aulaChave: string;
+    motivo?: string;
+  }): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/permutas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao solicitar permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao solicitar permuta.' };
+    }
+  }
+
+  public async assinarOuIndeferirPermuta(
+    permutaId: string,
+    payload: {
+      password: string;
+      acao: 'ASSINAR' | 'INDEFERIR';
+      motivoIndeferimento?: string;
+    }
+  ): Promise<{ success: boolean; permuta?: GestaoCursosPermuta; error?: string }> {
+    try {
+      const res = await fetch(`/api/gestao-cursos/permutas/${encodeURIComponent(permutaId)}/assinar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({
+          ...payload,
+          actor: this.state.currentUser
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar assinatura na permuta.' };
+      if (data.permuta) this.upsertLocalPermuta(data.permuta);
+      return { success: true, permuta: data.permuta };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao registrar assinatura na permuta.' };
+    }
+  }
 }
 
 export const storage = new StorageService();
+
 

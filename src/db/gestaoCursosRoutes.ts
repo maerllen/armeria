@@ -549,6 +549,59 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       }
     }
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_PERMUTAS\` (
+        \`ID_PERMUTA\` VARCHAR(64) NOT NULL,
+        \`PROTOCOLO\` VARCHAR(64) NOT NULL,
+        \`TIPO_PERMUTA\` VARCHAR(32) NOT NULL DEFAULT 'PERMUTA',
+        \`STATUS_PERMUTA\` VARCHAR(32) NOT NULL DEFAULT 'PENDENTE',
+        \`CURSO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CURSO_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`CURSO_MODULO\` VARCHAR(128) DEFAULT NULL,
+        \`CURSO_ANO\` INT DEFAULT NULL,
+        \`TURMA_ID\` VARCHAR(64) DEFAULT NULL,
+        \`TURMA_CODIGO\` VARCHAR(128) NOT NULL,
+        \`SIGLA_DISCIPLINA\` VARCHAR(64) DEFAULT NULL,
+        \`DISCIPLINA_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`NUMERO_AULA\` INT NOT NULL DEFAULT 1,
+        \`DATA_AULA\` DATE NOT NULL,
+        \`SLOT_ID\` VARCHAR(32) DEFAULT NULL,
+        \`HORARIO_INICIO\` VARCHAR(16) DEFAULT NULL,
+        \`HORARIO_FIM\` VARCHAR(16) DEFAULT NULL,
+        \`SALA_AULA\` VARCHAR(128) DEFAULT NULL,
+        \`AULA_CHAVE\` VARCHAR(255) NOT NULL,
+        \`SOLICITANTE_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`SOLICITANTE_NOME\` VARCHAR(255) NOT NULL,
+        \`SOLICITANTE_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`SUBSTITUTO_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`SUBSTITUTO_NOME\` VARCHAR(255) NOT NULL,
+        \`SUBSTITUTO_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`MOTIVO\` TEXT DEFAULT NULL,
+        \`ASSINATURA_SOLICITANTE_HASH\` VARCHAR(64) DEFAULT NULL,
+        \`ASSINATURA_SOLICITANTE_EM\` DATETIME DEFAULT NULL,
+        \`ASSINATURA_SUBSTITUTO_HASH\` VARCHAR(64) DEFAULT NULL,
+        \`ASSINATURA_SUBSTITUTO_EM\` DATETIME DEFAULT NULL,
+        \`ASSINATURA_MEAF_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`ASSINATURA_MEAF_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`ASSINATURA_MEAF_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`ASSINATURA_MEAF_HASH\` VARCHAR(64) DEFAULT NULL,
+        \`ASSINATURA_MEAF_EM\` DATETIME DEFAULT NULL,
+        \`INDEFERIDA_POR_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`INDEFERIDA_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`INDEFERIDA_MOTIVO\` TEXT DEFAULT NULL,
+        \`INDEFERIDA_EM\` DATETIME DEFAULT NULL,
+        \`CRIADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`ATUALIZADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_PERMUTA\`),
+        KEY \`idx_gc_perm_status\` (\`STATUS_PERMUTA\`),
+        KEY \`idx_gc_perm_curso\` (\`CURSO_ID\`),
+        KEY \`idx_gc_perm_data\` (\`DATA_AULA\`),
+        KEY \`idx_gc_perm_solic\` (\`SOLICITANTE_USER_ID\`),
+        KEY \`idx_gc_perm_subst\` (\`SUBSTITUTO_USER_ID\`),
+        KEY \`idx_gc_perm_chave\` (\`AULA_CHAVE\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     schemaEnsured = true;
   } catch (err) {
     console.warn('[Gestão de Cursos] Aviso ao garantir schema:', err);
@@ -564,7 +617,277 @@ interface VerifiedDbUser {
   unitId: string;
   unitName: string;
   isCourseCoordinator: boolean;
+  isTeacher: boolean;
+  teacherSubject: string;
   passwordHash: string;
+}
+
+function normalizeSubjectCodeServer(v?: string | null): string {
+  const s = String(v || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  if (s === 'MEAF' || /\bMEAF\b/.test(s) || s.includes('MANEJO E EMPREGO DE ARMAS') || s.includes('ARMAMENTO E TIRO')) {
+    return 'MEAF';
+  }
+  if (s === 'TAP' || /\bTAP\b/.test(s) || s.includes('TECNICAS DE ABORDAGEM') || s.includes('ABORDAGEM POLICIAL')) {
+    return 'TAP';
+  }
+  if (s === 'DP' || /\bDP\b/.test(s) || s.includes('DEFESA PESSOAL')) {
+    return 'DP';
+  }
+  return s;
+}
+
+function hydratePermutaRow(r: any) {
+  return {
+    id: String(r.ID_PERMUTA),
+    protocolo: String(r.PROTOCOLO || ''),
+    tipo: String(r.TIPO_PERMUTA || 'PERMUTA') as 'PERMUTA' | 'TROCA_AULA',
+    status: String(r.STATUS_PERMUTA || 'PENDENTE') as 'PENDENTE' | 'DEFERIDA' | 'INDEFERIDA',
+    cursoId: r.CURSO_ID ? String(r.CURSO_ID) : null,
+    cursoNome: r.CURSO_NOME ? String(r.CURSO_NOME) : null,
+    cursoModulo: r.CURSO_MODULO ? String(r.CURSO_MODULO) : null,
+    cursoAno: r.CURSO_ANO !== null && r.CURSO_ANO !== undefined ? Number(r.CURSO_ANO) : null,
+    turmaId: r.TURMA_ID ? String(r.TURMA_ID) : null,
+    turmaCodigo: String(r.TURMA_CODIGO || ''),
+    siglaDisciplina: r.SIGLA_DISCIPLINA ? String(r.SIGLA_DISCIPLINA) : null,
+    disciplinaNome: r.DISCIPLINA_NOME ? String(r.DISCIPLINA_NOME) : null,
+    numeroAula: Number(r.NUMERO_AULA || 1),
+    dataAula: normalizeIsoDateOnly(r.DATA_AULA),
+    slotId: r.SLOT_ID ? String(r.SLOT_ID) : null,
+    horarioInicio: r.HORARIO_INICIO ? String(r.HORARIO_INICIO) : null,
+    horarioFim: r.HORARIO_FIM ? String(r.HORARIO_FIM) : null,
+    salaAula: r.SALA_AULA ? String(r.SALA_AULA) : null,
+    aulaChave: String(r.AULA_CHAVE || ''),
+    solicitanteUserId: r.SOLICITANTE_USER_ID ? String(r.SOLICITANTE_USER_ID) : null,
+    solicitanteNome: String(r.SOLICITANTE_NOME || ''),
+    solicitanteMasp: r.SOLICITANTE_MASP ? String(r.SOLICITANTE_MASP) : null,
+    substitutoUserId: r.SUBSTITUTO_USER_ID ? String(r.SUBSTITUTO_USER_ID) : null,
+    substitutoNome: String(r.SUBSTITUTO_NOME || ''),
+    substitutoMasp: r.SUBSTITUTO_MASP ? String(r.SUBSTITUTO_MASP) : null,
+    motivo: r.MOTIVO ? String(r.MOTIVO) : null,
+    assinaturaSolicitanteHash: r.ASSINATURA_SOLICITANTE_HASH ? String(r.ASSINATURA_SOLICITANTE_HASH) : null,
+    assinaturaSolicitanteEm: r.ASSINATURA_SOLICITANTE_EM ? new Date(r.ASSINATURA_SOLICITANTE_EM).toISOString() : null,
+    assinaturaSubstitutoHash: r.ASSINATURA_SUBSTITUTO_HASH ? String(r.ASSINATURA_SUBSTITUTO_HASH) : null,
+    assinaturaSubstitutoEm: r.ASSINATURA_SUBSTITUTO_EM ? new Date(r.ASSINATURA_SUBSTITUTO_EM).toISOString() : null,
+    assinaturaMeafUserId: r.ASSINATURA_MEAF_USER_ID ? String(r.ASSINATURA_MEAF_USER_ID) : null,
+    assinaturaMeafNome: r.ASSINATURA_MEAF_NOME ? String(r.ASSINATURA_MEAF_NOME) : null,
+    assinaturaMeafMasp: r.ASSINATURA_MEAF_MASP ? String(r.ASSINATURA_MEAF_MASP) : null,
+    assinaturaMeafHash: r.ASSINATURA_MEAF_HASH ? String(r.ASSINATURA_MEAF_HASH) : null,
+    assinaturaMeafEm: r.ASSINATURA_MEAF_EM ? new Date(r.ASSINATURA_MEAF_EM).toISOString() : null,
+    indeferidaPorUserId: r.INDEFERIDA_POR_USER_ID ? String(r.INDEFERIDA_POR_USER_ID) : null,
+    indeferidaPorNome: r.INDEFERIDA_POR_NOME ? String(r.INDEFERIDA_POR_NOME) : null,
+    indeferidaMotivo: r.INDEFERIDA_MOTIVO ? String(r.INDEFERIDA_MOTIVO) : null,
+    indeferidaEm: r.INDEFERIDA_EM ? new Date(r.INDEFERIDA_EM).toISOString() : null,
+    criadoEm: r.CRIADO_EM ? new Date(r.CRIADO_EM).toISOString() : new Date().toISOString(),
+    atualizadoEm: r.ATUALIZADO_EM ? new Date(r.ATUALIZADO_EM).toISOString() : null
+  };
+}
+
+async function resolveCourseModuloAndAno(
+  conn: any,
+  cursoId?: string | null,
+  cursoNome?: string | null,
+  dataAula?: string | null,
+  providedModulo?: string | null,
+  providedAno?: number | string | null
+): Promise<{ modulo: string | null; ano: number | null; cursoNomeResolved: string | null }> {
+  let modulo = String(providedModulo || '').trim() || null;
+  let cursoNomeResolved = String(cursoNome || '').trim() || null;
+  let ano: number | null = null;
+  const parsedProvidedAno = Number(providedAno);
+  if (Number.isFinite(parsedProvidedAno) && parsedProvidedAno >= 2000 && parsedProvidedAno <= 2100) {
+    ano = Math.trunc(parsedProvidedAno);
+  }
+  if (cursoId && (!modulo || !ano || !cursoNomeResolved)) {
+    try {
+      const [cRows]: any = await conn.query(
+        'SELECT NOME_CURSO, MODULO_CURSO, DATA_INICIO_CURSO FROM CURSOS_ACADEPOL WHERE ID_CURSO = ? LIMIT 1',
+        [cursoId]
+      );
+      if (cRows && cRows.length > 0) {
+        if (!cursoNomeResolved && cRows[0].NOME_CURSO) cursoNomeResolved = String(cRows[0].NOME_CURSO).trim();
+        if (!modulo && cRows[0].MODULO_CURSO) modulo = String(cRows[0].MODULO_CURSO).trim();
+        if (!ano && cRows[0].DATA_INICIO_CURSO) {
+          const iso = normalizeIsoDateOnly(cRows[0].DATA_INICIO_CURSO);
+          if (iso) ano = Number(iso.slice(0, 4));
+        }
+      }
+    } catch {
+      // ignore if table differs
+    }
+  }
+  if (!ano && dataAula) {
+    const iso = normalizeIsoDateOnly(dataAula);
+    if (iso) ano = Number(iso.slice(0, 4));
+  }
+  return { modulo, ano, cursoNomeResolved };
+}
+
+async function recordLessonTeacherSwapsInPermutas(
+  conn: any,
+  params: {
+    aulaChave: string;
+    cursoId?: string | null;
+    cursoNome?: string | null;
+    cursoModulo?: string | null;
+    cursoAno?: number | null;
+    turmaId?: string | null;
+    turmaCodigo: string;
+    siglaDisciplina?: string | null;
+    disciplinaNome?: string | null;
+    numeroAula: number;
+    dataAula: string;
+    slotId?: string | null;
+    horarioInicio?: string | null;
+    horarioFim?: string | null;
+    salaAula?: string | null;
+    actorUser: VerifiedDbUser;
+    previousNames: string[];
+    confirmedNames: string[];
+    explicitRemovedName?: string | null;
+    explicitAddedUser?: { id: string; name: string; masp?: string | null } | null;
+  }
+): Promise<void> {
+  const normN = (v?: string | null) =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const prevClean = params.previousNames.map((n) => String(n || '').trim()).filter(Boolean);
+  const confClean = params.confirmedNames.map((n) => String(n || '').trim()).filter(Boolean);
+  const prevSet = new Set(prevClean.map(normN));
+  const confSet = new Set(confClean.map(normN));
+
+  const pairs: Array<{ fromName: string; toName: string; toUserId?: string | null; toMasp?: string | null }> = [];
+
+  if (params.explicitAddedUser && params.explicitRemovedName) {
+    const fNorm = normN(params.explicitRemovedName);
+    const tNorm = normN(params.explicitAddedUser.name);
+    if (fNorm && tNorm && fNorm !== tNorm) {
+      pairs.push({
+        fromName: params.explicitRemovedName.trim(),
+        toName: params.explicitAddedUser.name.trim(),
+        toUserId: params.explicitAddedUser.id,
+        toMasp: params.explicitAddedUser.masp || null
+      });
+    }
+  } else {
+    const removed = prevClean.filter((n) => !confSet.has(normN(n)));
+    const added = confClean.filter((n) => !prevSet.has(normN(n)));
+    const pairCount = Math.max(removed.length, added.length);
+    for (let i = 0; i < pairCount; i++) {
+      const fromName = removed[i] || '';
+      const toName = added[i] || '';
+      if (!fromName && !toName) continue;
+      if (fromName && toName && normN(fromName) === normN(toName)) continue;
+      if (toName) {
+        pairs.push({
+          fromName: fromName || 'Equipe Prevista',
+          toName
+        });
+      }
+    }
+  }
+
+  if (pairs.length === 0) return;
+
+  const { modulo, ano, cursoNomeResolved } = await resolveCourseModuloAndAno(
+    conn,
+    params.cursoId,
+    params.cursoNome,
+    params.dataAula,
+    params.cursoModulo,
+    params.cursoAno
+  );
+
+  // Carrega usuários para mapear IDs e MASPs pelos nomes
+  const [allURows]: any = await conn.query(
+    'SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp FROM USUARIOS'
+  );
+  const userByNormName = new Map<string, { id: string; name: string; masp: string }>();
+  for (const ur of allURows || []) {
+    const k = normN(ur.name);
+    if (k) userByNormName.set(k, { id: String(ur.id), name: String(ur.name), masp: String(ur.masp || '') });
+  }
+
+  const nowIso = new Date().toISOString();
+
+  for (const p of pairs) {
+    const fromUser = userByNormName.get(normN(p.fromName)) || null;
+    const toUser = p.toUserId
+      ? { id: p.toUserId, name: p.toName, masp: p.toMasp || '' }
+      : userByNormName.get(normN(p.toName)) || null;
+
+    // Evita duplicar exatamente o mesmo par de troca na mesma aula
+    const [dupRows]: any = await conn.query(
+      `SELECT ID_PERMUTA FROM GESTAO_CURSOS_PERMUTAS
+       WHERE AULA_CHAVE = ? AND TIPO_PERMUTA = 'TROCA_AULA'
+         AND UPPER(SOLICITANTE_NOME) = UPPER(?) AND UPPER(SUBSTITUTO_NOME) = UPPER(?)
+       LIMIT 1`,
+      [params.aulaChave, fromUser?.name || p.fromName, toUser?.name || p.toName]
+    );
+    if (dupRows && dupRows.length > 0) continue;
+
+    const permId = `gcp-${crypto.randomUUID()}`;
+    const protocolo = `TR-${new Date().getFullYear()}-${String(Math.floor(100000 + Math.random() * 900000))}`;
+    const sigHash = makeSignatureHash(
+      protocolo,
+      params.actorUser.id,
+      params.actorUser.masp || '',
+      'TROCA_AULA',
+      nowIso
+    );
+
+    await conn.query(
+      `INSERT INTO GESTAO_CURSOS_PERMUTAS (
+        ID_PERMUTA, PROTOCOLO, TIPO_PERMUTA, STATUS_PERMUTA,
+        CURSO_ID, CURSO_NOME, CURSO_MODULO, CURSO_ANO,
+        TURMA_ID, TURMA_CODIGO, SIGLA_DISCIPLINA, DISCIPLINA_NOME,
+        NUMERO_AULA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, AULA_CHAVE,
+        SOLICITANTE_USER_ID, SOLICITANTE_NOME, SOLICITANTE_MASP,
+        SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, SUBSTITUTO_MASP,
+        MOTIVO, ASSINATURA_SOLICITANTE_HASH, ASSINATURA_SOLICITANTE_EM,
+        ASSINATURA_SUBSTITUTO_HASH, ASSINATURA_SUBSTITUTO_EM
+      ) VALUES (?, ?, 'TROCA_AULA', 'DEFERIDA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)`,
+      [
+        permId,
+        protocolo,
+        params.cursoId || null,
+        cursoNomeResolved || null,
+        modulo || null,
+        ano || null,
+        params.turmaId || null,
+        params.turmaCodigo,
+        params.siglaDisciplina || null,
+        params.disciplinaNome || params.siglaDisciplina || null,
+        params.numeroAula,
+        params.dataAula,
+        params.slotId || null,
+        params.horarioInicio || null,
+        params.horarioFim || null,
+        params.salaAula || null,
+        params.aulaChave,
+        fromUser?.id || null,
+        (fromUser?.name || p.fromName).slice(0, 255),
+        fromUser?.masp || null,
+        toUser?.id || null,
+        (toUser?.name || p.toName).slice(0, 255),
+        toUser?.masp || null,
+        `Substituição pontual em "Confirmar Professores" registrada por ${params.actorUser.name} (sem alteração de equipe).`,
+        sigHash,
+        sigHash
+      ]
+    );
+  }
 }
 
 async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }): Promise<VerifiedDbUser | null> {
@@ -584,6 +907,8 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
        u.DEPARTAMENTO_ID_USUARIOS as departmentId,
        u.UNIDADE_ID_USUARIOS as unitId,
        u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
+       u.EH_PROFESSOR_USUARIOS as isTeacher,
+       u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
        u.SENHA_USUARIOS as passwordHash,
        un.NOME_UNIDADES as unitName
      FROM USUARIOS u
@@ -604,6 +929,8 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
     unitId: String(r.unitId || ''),
     unitName: String(r.unitName || ''),
     isCourseCoordinator: Boolean(r.isCourseCoordinator),
+    isTeacher: Boolean(r.isTeacher),
+    teacherSubject: String(r.teacherSubject || ''),
     passwordHash: String(r.passwordHash || '')
   };
 }
@@ -6285,7 +6612,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       provaTirosConfig,
       descricaoMapa,
       tituloMapa,
-      professoresConfirmados
+      professoresConfirmados,
+      professoresPrevistos,
+      slotId,
+      cursoModulo,
+      cursoAno
     } = req.body || {};
 
     const cleanChave = String(aulaChave || '').trim().slice(0, 255);
@@ -6526,6 +6857,41 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           cleanTurmaId,
           cleanTurmaCodigo
         );
+      }
+
+      // Se houve substituição pontual em "Confirmar Professores" ao abrir/atualizar a aula,
+      // registra automaticamente no Histórico de Permutas (sem alterar a equipe!)
+      const prevNamesArr: string[] = Array.isArray(professoresPrevistos)
+        ? professoresPrevistos.map((n: unknown) => String(n || '').trim()).filter(Boolean)
+        : String(professoresPrevistos || '')
+            .split(/[,;]+/)
+            .map((n) => n.trim())
+            .filter(Boolean);
+      const confNamesArr: string[] = String(incomingProfs || '')
+        .split(/[,;]+/)
+        .map((n) => n.trim())
+        .filter(Boolean);
+
+      if (prevNamesArr.length > 0 && confNamesArr.length > 0) {
+        await recordLessonTeacherSwapsInPermutas(connection, {
+          aulaChave: cleanChave,
+          cursoId: cleanCursoId || null,
+          cursoNome: cleanCursoNome || null,
+          cursoModulo: cursoModulo ? String(cursoModulo).trim() : null,
+          cursoAno: cursoAno ? Number(cursoAno) : null,
+          turmaId: cleanTurmaId || null,
+          turmaCodigo: cleanTurmaCodigo,
+          siglaDisciplina: cleanSigla || null,
+          numeroAula: cleanNumAula,
+          dataAula: cleanDataAula,
+          slotId: slotId ? String(slotId).trim() : null,
+          horarioInicio: cleanHorarioInicio || null,
+          horarioFim: cleanHorarioFim || null,
+          salaAula: cleanSala || null,
+          actorUser,
+          previousNames: prevNamesArr,
+          confirmedNames: confNamesArr
+        });
       }
 
       const sessao = await loadHydratedSessao(connection, sessaoId);
@@ -7134,7 +7500,13 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     await ensureGestaoCursosSchema(pool);
 
     const { sessaoId } = req.params;
-    const { actor, professoresConfirmados, novoProfessorUserId } = req.body || {};
+    const {
+      actor,
+      professoresConfirmados,
+      novoProfessorUserId,
+      substituidoNome,
+      professoresPrevistos
+    } = req.body || {};
 
     const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
     if (!actorUser) {
@@ -7148,21 +7520,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         .toUpperCase()
         .replace(/\s+/g, ' ')
         .trim();
-
-    const normSubject = (v: unknown) => {
-      const s = String(v || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toUpperCase()
-        .replace(/[^A-Z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!s) return '';
-      if (s === 'MEAF' || /\bMEAF\b/.test(s) || s.includes('MANEJO E EMPREGO DE ARMAS') || s.includes('ARMAMENTO E TIRO')) return 'MEAF';
-      if (s === 'TAP' || /\bTAP\b/.test(s) || s.includes('TECNICAS DE ABORDAGEM') || s.includes('ABORDAGEM POLICIAL')) return 'TAP';
-      if (s === 'DP' || /\bDP\b/.test(s) || s.includes('DEFESA PESSOAL')) return 'DP';
-      return s;
-    };
 
     const rawList: string[] = Array.isArray(professoresConfirmados)
       ? professoresConfirmados.map((n: unknown) => String(n || '').trim()).filter(Boolean)
@@ -7217,10 +7574,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         });
       }
 
-      // Se um novo professor foi selecionado para substituição/adição, valida no banco se é professor da academia vinculado à matéria da aula
+      let validatedNewProf: { id: string; name: string; masp: string } | null = null;
+      // Se um novo professor foi selecionado para substituição/adição, valida no banco se é professor da academia vinculado à matéria
       if (novoProfessorUserId) {
         const [uRows]: any = await connection.query(
-          `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, EH_PROFESSOR_USUARIOS as isTeacher, DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject
+          `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp, EH_PROFESSOR_USUARIOS as isTeacher, DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject
            FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
           [String(novoProfessorUserId).trim()]
         );
@@ -7237,16 +7595,31 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             error: `${subUser.name} não está cadastrado como professor da academia.`
           });
         }
-        const lessonSubj = normSubject(sessaoRow.SIGLA_DISCIPLINA);
-        const teacherSubj = normSubject(subUser.teacherSubject);
-        if (lessonSubj && teacherSubj !== lessonSubj) {
+        const targetSubj =
+          normalizeSubjectCodeServer(actorUser.teacherSubject) ||
+          normalizeSubjectCodeServer(sessaoRow.SIGLA_DISCIPLINA);
+        const teacherSubj = normalizeSubjectCodeServer(subUser.teacherSubject);
+        if (targetSubj && teacherSubj !== targetSubj) {
           await connection.rollback();
           connection.release();
           return res.status(400).json({
-            error: `${subUser.name} não está vinculado à matéria ${lessonSubj} desta aula.`
+            error: `${subUser.name} não está vinculado à matéria ${targetSubj}.`
           });
         }
+        validatedNewProf = {
+          id: String(subUser.id),
+          name: String(subUser.name),
+          masp: String(subUser.masp || '')
+        };
       }
+
+      const previousConfirmedArr = String(sessaoRow.PROFESSORES_CONFIRMADOS || '')
+        .split(/[,;]+/)
+        .map((s: string) => s.trim())
+        .filter(Boolean);
+      const baselinePrevArr = Array.isArray(professoresPrevistos) && professoresPrevistos.length > 0
+        ? professoresPrevistos.map((n: unknown) => String(n || '').trim()).filter(Boolean)
+        : previousConfirmedArr;
 
       const joinedProfs = dedupList.join(', ').slice(0, 490);
       await connection.query(
@@ -7256,7 +7629,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         [joinedProfs, sessaoId]
       );
 
-      // Sincroniza também nas remessas ativas da mesma aula
+      // Sincroniza também nas remessas ativas da mesma aula (NUNCA altera a equipe!)
       const sessaoDataIso = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
       if (sessaoDataIso && sessaoRow.TURMA_CODIGO) {
         const remParams: any[] = [joinedProfs, sessaoDataIso, String(sessaoRow.TURMA_CODIGO), Number(sessaoRow.NUMERO_AULA || 1)];
@@ -7270,6 +7643,26 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           remParams
         );
       }
+
+      // Registra automaticamente no Histórico de Permutas qualquer troca pontual de professor desta aula
+      await recordLessonTeacherSwapsInPermutas(connection, {
+        aulaChave: String(sessaoRow.AULA_CHAVE),
+        cursoId: sessaoRow.CURSO_ID ? String(sessaoRow.CURSO_ID) : null,
+        cursoNome: sessaoRow.CURSO_NOME ? String(sessaoRow.CURSO_NOME) : null,
+        turmaId: sessaoRow.TURMA_ID ? String(sessaoRow.TURMA_ID) : null,
+        turmaCodigo: String(sessaoRow.TURMA_CODIGO),
+        siglaDisciplina: sessaoRow.SIGLA_DISCIPLINA ? String(sessaoRow.SIGLA_DISCIPLINA) : null,
+        numeroAula: Number(sessaoRow.NUMERO_AULA || 1),
+        dataAula: sessaoDataIso,
+        horarioInicio: sessaoRow.HORARIO_INICIO ? String(sessaoRow.HORARIO_INICIO) : null,
+        horarioFim: sessaoRow.HORARIO_FIM ? String(sessaoRow.HORARIO_FIM) : null,
+        salaAula: sessaoRow.SALA_AULA ? String(sessaoRow.SALA_AULA) : null,
+        actorUser,
+        previousNames: baselinePrevArr,
+        confirmedNames: dedupList,
+        explicitRemovedName: substituidoNome ? String(substituidoNome).trim() : null,
+        explicitAddedUser: validatedNewProf
+      });
 
       const sessao = await loadHydratedSessao(connection, sessaoId);
       await connection.commit();
@@ -7291,6 +7684,375 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       connection.release();
       console.error('Erro em PATCH /gestao-cursos/aulas-sessoes/:sessaoId/professores:', err);
       return res.status(500).json({ error: err.message || 'Erro ao atualizar professores presentes.' });
+    }
+  });
+
+  // =========================================================================
+  // PERMUTAS E TROCAS DE PROFESSORES DE AULA
+  // =========================================================================
+
+  apiRouter.get('/gestao-cursos/permutas', async (_req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    try {
+      const [rows]: any = await pool.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS ORDER BY CRIADO_EM DESC, DATA_AULA DESC'
+      );
+      return res.json((rows || []).map(hydratePermutaRow));
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/permutas:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar permutas de aulas.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/permutas', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const {
+      actor,
+      password,
+      substitutoUserId,
+      cursoId,
+      cursoNome,
+      cursoModulo,
+      cursoAno,
+      turmaId,
+      turmaCodigo,
+      siglaDisciplina,
+      disciplinaNome,
+      numeroAula,
+      dataAula,
+      slotId,
+      horarioInicio,
+      horarioFim,
+      salaAula,
+      aulaChave,
+      motivo
+    } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário solicitante não encontrado.' });
+    }
+
+    if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+      return res.status(401).json({ error: 'Senha eletrônica incorreta. Confirme sua senha para solicitar a permuta.' });
+    }
+
+    const cleanSubId = String(substitutoUserId || '').trim();
+    if (!cleanSubId) {
+      return res.status(400).json({ error: 'Selecione o professor substituto que assumirá a aula.' });
+    }
+    if (cleanSubId === actorUser.id) {
+      return res.status(400).json({ error: 'Você não pode solicitar permuta consigo mesmo.' });
+    }
+
+    const subUser = await fetchDbUser(pool, { id: cleanSubId });
+    if (!subUser) {
+      return res.status(404).json({ error: 'Professor substituto não encontrado no sistema.' });
+    }
+    if (!subUser.isTeacher) {
+      return res.status(400).json({ error: `${subUser.name} não está cadastrado como professor da academia de polícia.` });
+    }
+
+    const requesterSubj =
+      normalizeSubjectCodeServer(actorUser.teacherSubject) || normalizeSubjectCodeServer(siglaDisciplina);
+    const subSubj = normalizeSubjectCodeServer(subUser.teacherSubject);
+    if (requesterSubj && subSubj !== requesterSubj) {
+      return res.status(400).json({
+        error: `${subUser.name} não está vinculado à matéria ${requesterSubj} do professor solicitante.`
+      });
+    }
+
+    const cleanDataAula = normalizeIsoDateOnly(dataAula);
+    const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
+    const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
+    const cleanSigla = String(siglaDisciplina || requesterSubj || '').trim().slice(0, 64);
+    const cleanAulaChave = String(aulaChave || '').trim().slice(0, 255);
+    if (!cleanDataAula || !cleanTurmaCodigo || !cleanAulaChave) {
+      return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes para solicitação de permuta.' });
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+
+      // Impede permuta duplicada pendente do mesmo solicitante na mesma aula
+      const [dupRows]: any = await connection.query(
+        `SELECT ID_PERMUTA, PROTOCOLO FROM GESTAO_CURSOS_PERMUTAS
+         WHERE AULA_CHAVE = ? AND SOLICITANTE_USER_ID = ? AND STATUS_PERMUTA = 'PENDENTE'
+         FOR UPDATE`,
+        [cleanAulaChave, actorUser.id]
+      );
+      if (dupRows && dupRows.length > 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({
+          error: `Já existe uma solicitação de permuta pendente (${dupRows[0].PROTOCOLO}) para você nesta aula.`
+        });
+      }
+
+      const { modulo, ano, cursoNomeResolved } = await resolveCourseModuloAndAno(
+        connection,
+        cursoId ? String(cursoId).trim() : null,
+        cursoNome ? String(cursoNome).trim() : null,
+        cleanDataAula,
+        cursoModulo ? String(cursoModulo).trim() : null,
+        cursoAno
+      );
+
+      const idPermuta = `gcp-${crypto.randomUUID()}`;
+      const protocolo = `PRM-${new Date().getFullYear()}-${String(Math.floor(100000 + Math.random() * 900000))}`;
+      const nowIso = new Date().toISOString();
+      const solicitanteHash = makeSignatureHash(
+        protocolo,
+        actorUser.id,
+        actorUser.masp || '',
+        'PERMUTA_SOLICITANTE',
+        nowIso
+      );
+
+      await connection.query(
+        `INSERT INTO GESTAO_CURSOS_PERMUTAS (
+          ID_PERMUTA, PROTOCOLO, TIPO_PERMUTA, STATUS_PERMUTA,
+          CURSO_ID, CURSO_NOME, CURSO_MODULO, CURSO_ANO,
+          TURMA_ID, TURMA_CODIGO, SIGLA_DISCIPLINA, DISCIPLINA_NOME,
+          NUMERO_AULA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, AULA_CHAVE,
+          SOLICITANTE_USER_ID, SOLICITANTE_NOME, SOLICITANTE_MASP,
+          SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, SUBSTITUTO_MASP,
+          MOTIVO, ASSINATURA_SOLICITANTE_HASH, ASSINATURA_SOLICITANTE_EM
+        ) VALUES (?, ?, 'PERMUTA', 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        [
+          idPermuta,
+          protocolo,
+          cursoId ? String(cursoId).trim().slice(0, 64) : null,
+          cursoNomeResolved ? cursoNomeResolved.slice(0, 255) : null,
+          modulo ? modulo.slice(0, 128) : null,
+          ano || null,
+          turmaId ? String(turmaId).trim().slice(0, 64) : null,
+          cleanTurmaCodigo,
+          cleanSigla || null,
+          disciplinaNome ? String(disciplinaNome).trim().slice(0, 255) : cleanSigla || null,
+          cleanNumAula,
+          cleanDataAula,
+          slotId ? String(slotId).trim().slice(0, 32) : null,
+          horarioInicio ? String(horarioInicio).trim().slice(0, 16) : null,
+          horarioFim ? String(horarioFim).trim().slice(0, 16) : null,
+          salaAula ? String(salaAula).trim().slice(0, 128) : null,
+          cleanAulaChave,
+          actorUser.id,
+          actorUser.name.slice(0, 255),
+          actorUser.masp || null,
+          subUser.id,
+          subUser.name.slice(0, 255),
+          subUser.masp || null,
+          motivo ? String(motivo).trim().slice(0, 1000) : null,
+          solicitanteHash
+        ]
+      );
+
+      const [savedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [idPermuta]
+      );
+      await connection.commit();
+      connection.release();
+
+      const permuta = hydratePermutaRow(savedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        'Solicitação de Permuta',
+        `Professor ${actorUser.name} solicitou permuta (${protocolo}) da Aula ${cleanNumAula} (${cleanSigla}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}) com ${subUser.name}. Aguardando assinatura do substituto e do setor MEAF.`,
+        actorUser,
+        req.ip
+      );
+
+      return res.json({ success: true, permuta });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao registrar solicitação de permuta.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/permutas/:id/assinar', async (req: Request, res: Response) => {
+    const pool = getPool();
+    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    await ensureGestaoCursosSchema(pool);
+
+    const { id } = req.params;
+    const { actor, password, acao, motivoIndeferimento } = req.body || {};
+
+    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+    if (!actorUser) {
+      return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+
+    if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+      return res.status(401).json({ error: 'Senha eletrônica incorreta.' });
+    }
+
+    const cleanAcao = String(acao || 'ASSINAR').trim().toUpperCase() === 'INDEFERIR' ? 'INDEFERIR' : 'ASSINAR';
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ? FOR UPDATE',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ error: 'Permuta não encontrada.' });
+      }
+      const perm = rows[0];
+      if (String(perm.STATUS_PERMUTA) !== 'PENDENTE') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: `Esta permuta já está com status ${perm.STATUS_PERMUTA} e não aceita novas assinaturas.`
+        });
+      }
+
+      const isSubstituto = String(perm.SUBSTITUTO_USER_ID || '') === actorUser.id;
+      const isMeaf = isMeafUnitNameOrId(actorUser.unitId, actorUser.unitName);
+      if (!isSubstituto && !isMeaf) {
+        await connection.rollback();
+        connection.release();
+        return res.status(403).json({
+          error: 'Apenas o professor substituto indicado ou um usuário do setor MEAF pode assinar ou indeferir esta permuta.'
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (cleanAcao === 'INDEFERIR') {
+        const cleanMotivo = String(motivoIndeferimento || '').trim().slice(0, 1000);
+        if (!cleanMotivo) {
+          await connection.rollback();
+          connection.release();
+          return res.status(400).json({ error: 'Informe o motivo do indeferimento.' });
+        }
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_PERMUTAS
+           SET STATUS_PERMUTA = 'INDEFERIDA',
+               INDEFERIDA_POR_USER_ID = ?,
+               INDEFERIDA_POR_NOME = ?,
+               INDEFERIDA_MOTIVO = ?,
+               INDEFERIDA_EM = CURRENT_TIMESTAMP
+           WHERE ID_PERMUTA = ?`,
+          [actorUser.id, actorUser.name.slice(0, 255), cleanMotivo, id]
+        );
+
+        const [updatedRows]: any = await connection.query(
+          'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+          [id]
+        );
+        await connection.commit();
+        connection.release();
+
+        const updatedPerm = hydratePermutaRow(updatedRows[0]);
+        await insertAuditLog(
+          'Cursos',
+          'Permuta Indeferida',
+          `${actorUser.name} indeferiu a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Motivo: ${cleanMotivo}`,
+          actorUser,
+          req.ip
+        );
+        return res.json({ success: true, permuta: updatedPerm });
+      }
+
+      // Ação ASSINAR: pode preencher assinatura do Substituto, do MEAF, ou ambos se o substituto também for MEAF (registra cada uma que estiver pendente para o papel aplicável)
+      let subHash = perm.ASSINATURA_SUBSTITUTO_HASH ? String(perm.ASSINATURA_SUBSTITUTO_HASH) : null;
+      let meafHash = perm.ASSINATURA_MEAF_HASH ? String(perm.ASSINATURA_MEAF_HASH) : null;
+      let signedSomething = false;
+      const setClauses: string[] = [];
+      const setParams: any[] = [];
+
+      if (isSubstituto && !subHash) {
+        subHash = makeSignatureHash(
+          String(perm.PROTOCOLO),
+          actorUser.id,
+          actorUser.masp || '',
+          'PERMUTA_SUBSTITUTO',
+          nowIso
+        );
+        setClauses.push('ASSINATURA_SUBSTITUTO_HASH = ?', 'ASSINATURA_SUBSTITUTO_EM = CURRENT_TIMESTAMP');
+        setParams.push(subHash);
+        signedSomething = true;
+      }
+
+      // Um usuário do setor MEAF (que não seja o próprio solicitante) pode assinar a autorização do setor MEAF
+      if (isMeaf && !meafHash && (!isSubstituto || String(perm.SOLICITANTE_USER_ID || '') !== actorUser.id)) {
+        // Se o substituto também é MEAF, na primeira assinatura ele assina como substituto; outro MEAF (ou ele novamente se já assinou substituto) assina pelo MEAF
+        if (!isSubstituto || Boolean(perm.ASSINATURA_SUBSTITUTO_HASH)) {
+          meafHash = makeSignatureHash(
+            String(perm.PROTOCOLO),
+            actorUser.id,
+            actorUser.masp || '',
+            'PERMUTA_MEAF',
+            nowIso
+          );
+          setClauses.push(
+            'ASSINATURA_MEAF_USER_ID = ?',
+            'ASSINATURA_MEAF_NOME = ?',
+            'ASSINATURA_MEAF_MASP = ?',
+            'ASSINATURA_MEAF_HASH = ?',
+            'ASSINATURA_MEAF_EM = CURRENT_TIMESTAMP'
+          );
+          setParams.push(actorUser.id, actorUser.name.slice(0, 255), actorUser.masp || null, meafHash);
+          signedSomething = true;
+        }
+      }
+
+      if (!signedSomething) {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error: 'Sua assinatura já foi registrada nesta permuta. Aguardando a outra assinatura obrigatória.'
+        });
+      }
+
+      const nextStatus = subHash && meafHash ? 'DEFERIDA' : 'PENDENTE';
+      setClauses.push('STATUS_PERMUTA = ?');
+      setParams.push(nextStatus, id);
+
+      await connection.query(
+        `UPDATE GESTAO_CURSOS_PERMUTAS SET ${setClauses.join(', ')} WHERE ID_PERMUTA = ?`,
+        setParams
+      );
+
+      const [updatedRows]: any = await connection.query(
+        'SELECT * FROM GESTAO_CURSOS_PERMUTAS WHERE ID_PERMUTA = ?',
+        [id]
+      );
+      await connection.commit();
+      connection.release();
+
+      const updatedPerm = hydratePermutaRow(updatedRows[0]);
+      await insertAuditLog(
+        'Cursos',
+        nextStatus === 'DEFERIDA' ? 'Permuta Deferida' : 'Assinatura de Permuta',
+        `${actorUser.name} assinou eletronicamente a permuta ${updatedPerm.protocolo} (${updatedPerm.solicitanteNome} → ${updatedPerm.substitutoNome}, Turma ${updatedPerm.turmaCodigo}). Status: ${nextStatus}.`,
+        actorUser,
+        req.ip
+      );
+      return res.json({ success: true, permuta: updatedPerm });
+    } catch (err: any) {
+      try {
+        await connection.rollback();
+      } catch {}
+      connection.release();
+      console.error('Erro em POST /gestao-cursos/permutas/:id/assinar:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao assinar permuta.' });
     }
   });
 }
