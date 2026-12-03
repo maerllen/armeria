@@ -602,6 +602,55 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    const permutaExtraCols: Array<[string, string]> = [
+      [
+        'POSTO_SOLICITANTE',
+        "ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `POSTO_SOLICITANTE` VARCHAR(4) DEFAULT '03' AFTER `SOLICITANTE_MASP`"
+      ],
+      [
+        'MODO_SUBSTITUICAO_01',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `MODO_SUBSTITUICAO_01` VARCHAR(32) DEFAULT NULL AFTER `POSTO_SOLICITANTE`'
+      ],
+      [
+        'PROFESSOR_02_PROMOVIDO_USER_ID',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `PROFESSOR_02_PROMOVIDO_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `MODO_SUBSTITUICAO_01`'
+      ],
+      [
+        'PROFESSOR_02_PROMOVIDO_NOME',
+        'ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `PROFESSOR_02_PROMOVIDO_NOME` VARCHAR(255) DEFAULT NULL AFTER `PROFESSOR_02_PROMOVIDO_USER_ID`'
+      ],
+      [
+        'POSTO_SUBSTITUTO',
+        "ALTER TABLE `GESTAO_CURSOS_PERMUTAS` ADD COLUMN `POSTO_SUBSTITUTO` VARCHAR(4) DEFAULT '03' AFTER `SUBSTITUTO_MASP`"
+      ]
+    ];
+    for (const [colName, ddl] of permutaExtraCols) {
+      const [colRows]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_PERMUTAS' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (Number(colRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(ddl);
+      }
+    }
+
+    // Garantir coluna NIVEL_PROFESSOR_USUARIOS na tabela USUARIOS com padrão 03
+    try {
+      const [nivelCol]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'NIVEL_PROFESSOR_USUARIOS'`
+      );
+      if (Number(nivelCol?.[0]?.cnt || 0) === 0) {
+        await pool.query(
+          "ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_PROFESSOR_USUARIOS` VARCHAR(4) NOT NULL DEFAULT '03' AFTER `DISCIPLINA_PROFESSOR_USUARIOS`"
+        );
+        await pool.query(
+          "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '')"
+        );
+      }
+    } catch {}
+
     schemaEnsured = true;
   } catch (err) {
     console.warn('[Gestão de Cursos] Aviso ao garantir schema:', err);
@@ -619,7 +668,20 @@ interface VerifiedDbUser {
   isCourseCoordinator: boolean;
   isTeacher: boolean;
   teacherSubject: string;
+  teacherLevel: '01' | '02' | '03' | '04';
   passwordHash: string;
+}
+
+function normalizeTeacherLevelGc(v?: unknown): '01' | '02' | '03' | '04' {
+  const clean = String(v ?? '').trim().padStart(2, '0');
+  if (clean === '01' || clean === '02' || clean === '03' || clean === '04') {
+    return clean;
+  }
+  return '03';
+}
+
+function canLevelAssumePostGc(candidateLevel: string, targetPost: string): boolean {
+  return Number(normalizeTeacherLevelGc(candidateLevel)) <= Number(normalizeTeacherLevelGc(targetPost));
 }
 
 function normalizeSubjectCodeServer(v?: string | null): string {
@@ -667,9 +729,17 @@ function hydratePermutaRow(r: any) {
     solicitanteUserId: r.SOLICITANTE_USER_ID ? String(r.SOLICITANTE_USER_ID) : null,
     solicitanteNome: String(r.SOLICITANTE_NOME || ''),
     solicitanteMasp: r.SOLICITANTE_MASP ? String(r.SOLICITANTE_MASP) : null,
+    postoSolicitante: r.POSTO_SOLICITANTE ? normalizeTeacherLevelGc(r.POSTO_SOLICITANTE) : null,
+    modoSubstituicao01:
+      r.MODO_SUBSTITUICAO_01 === 'SUBSTITUIR_01' || r.MODO_SUBSTITUICAO_01 === 'PROMOVER_02'
+        ? (r.MODO_SUBSTITUICAO_01 as 'SUBSTITUIR_01' | 'PROMOVER_02')
+        : null,
+    professor02PromovidoUserId: r.PROFESSOR_02_PROMOVIDO_USER_ID ? String(r.PROFESSOR_02_PROMOVIDO_USER_ID) : null,
+    professor02PromovidoNome: r.PROFESSOR_02_PROMOVIDO_NOME ? String(r.PROFESSOR_02_PROMOVIDO_NOME) : null,
     substitutoUserId: r.SUBSTITUTO_USER_ID ? String(r.SUBSTITUTO_USER_ID) : null,
     substitutoNome: String(r.SUBSTITUTO_NOME || ''),
     substitutoMasp: r.SUBSTITUTO_MASP ? String(r.SUBSTITUTO_MASP) : null,
+    postoSubstituto: r.POSTO_SUBSTITUTO ? normalizeTeacherLevelGc(r.POSTO_SUBSTITUTO) : null,
     motivo: r.MOTIVO ? String(r.MOTIVO) : null,
     assinaturaSolicitanteHash: r.ASSINATURA_SOLICITANTE_HASH ? String(r.ASSINATURA_SOLICITANTE_HASH) : null,
     assinaturaSolicitanteEm: r.ASSINATURA_SOLICITANTE_EM ? new Date(r.ASSINATURA_SOLICITANTE_EM).toISOString() : null,
@@ -898,25 +968,50 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
   const whereClause = cleanId ? 'u.ID_USUARIOS = ?' : 'u.MASP_USUARIOS = ?';
   const param = cleanId || cleanMasp;
 
-  const [rows]: any = await pool.query(
-    `SELECT
-       u.ID_USUARIOS as id,
-       u.NOME_USUARIOS as name,
-       u.MASP_USUARIOS as masp,
-       u.PERFIL_USUARIOS as role,
-       u.DEPARTAMENTO_ID_USUARIOS as departmentId,
-       u.UNIDADE_ID_USUARIOS as unitId,
-       u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
-       u.EH_PROFESSOR_USUARIOS as isTeacher,
-       u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
-       u.SENHA_USUARIOS as passwordHash,
-       un.NOME_UNIDADES as unitName
-     FROM USUARIOS u
-     LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
-     WHERE ${whereClause}
-     LIMIT 1`,
-    [param]
-  );
+  let rows: any;
+  try {
+    [rows] = await pool.query(
+      `SELECT
+         u.ID_USUARIOS as id,
+         u.NOME_USUARIOS as name,
+         u.MASP_USUARIOS as masp,
+         u.PERFIL_USUARIOS as role,
+         u.DEPARTAMENTO_ID_USUARIOS as departmentId,
+         u.UNIDADE_ID_USUARIOS as unitId,
+         u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
+         u.EH_PROFESSOR_USUARIOS as isTeacher,
+         u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
+         u.NIVEL_PROFESSOR_USUARIOS as teacherLevel,
+         u.SENHA_USUARIOS as passwordHash,
+         un.NOME_UNIDADES as unitName
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       WHERE ${whereClause}
+       LIMIT 1`,
+      [param]
+    );
+  } catch {
+    [rows] = await pool.query(
+      `SELECT
+         u.ID_USUARIOS as id,
+         u.NOME_USUARIOS as name,
+         u.MASP_USUARIOS as masp,
+         u.PERFIL_USUARIOS as role,
+         u.DEPARTAMENTO_ID_USUARIOS as departmentId,
+         u.UNIDADE_ID_USUARIOS as unitId,
+         u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
+         u.EH_PROFESSOR_USUARIOS as isTeacher,
+         u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
+         '03' as teacherLevel,
+         u.SENHA_USUARIOS as passwordHash,
+         un.NOME_UNIDADES as unitName
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       WHERE ${whereClause}
+       LIMIT 1`,
+      [param]
+    );
+  }
 
   if (!rows || rows.length === 0) return null;
   const r = rows[0];
@@ -931,6 +1026,7 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
     isCourseCoordinator: Boolean(r.isCourseCoordinator),
     isTeacher: Boolean(r.isTeacher),
     teacherSubject: String(r.teacherSubject || ''),
+    teacherLevel: normalizeTeacherLevelGc(r.teacherLevel),
     passwordHash: String(r.passwordHash || '')
   };
 }
@@ -7716,6 +7812,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       actor,
       password,
       substitutoUserId,
+      postoSolicitante,
+      modoSubstituicao01,
+      professor02PromovidoUserId,
+      professor02PromovidoNome,
+      postoSubstituto,
       cursoId,
       cursoNome,
       cursoModulo,
@@ -7768,6 +7869,37 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       });
     }
 
+    // Validação da hierarquia numérica de professores (01, 02, 03, 04)
+    const cleanPostoSolicitante = normalizeTeacherLevelGc(postoSolicitante || actorUser.teacherLevel || '03');
+    let cleanModo01: 'SUBSTITUIR_01' | 'PROMOVER_02' | null = null;
+    let cleanProf02Id: string | null = null;
+    let cleanProf02Nome: string | null = null;
+    let requiredPostForSub: '01' | '02' | '03' | '04' = cleanPostoSolicitante;
+
+    if (cleanPostoSolicitante === '01') {
+      cleanModo01 = modoSubstituicao01 === 'PROMOVER_02' ? 'PROMOVER_02' : 'SUBSTITUIR_01';
+      if (cleanModo01 === 'PROMOVER_02') {
+        cleanProf02Nome = String(professor02PromovidoNome || '').trim().slice(0, 255) || null;
+        cleanProf02Id = professor02PromovidoUserId ? String(professor02PromovidoUserId).trim().slice(0, 64) : null;
+        if (!cleanProf02Nome) {
+          return res.status(400).json({
+            error: 'Informe qual professor 02 da aula assumirá como 01 para liberar a vaga de 02.'
+          });
+        }
+        requiredPostForSub = '02';
+      } else {
+        requiredPostForSub = '01';
+      }
+    } else if (postoSubstituto) {
+      requiredPostForSub = normalizeTeacherLevelGc(postoSubstituto);
+    }
+
+    if (!canLevelAssumePostGc(subUser.teacherLevel, requiredPostForSub)) {
+      return res.status(400).json({
+        error: `O professor ${subUser.name} possui numérica ${subUser.teacherLevel} e não pode assumir o posto ${requiredPostForSub}. Regra: 01 assume 01–04; 02 assume 02–04; 03 assume 03–04; 04 assume 04.`
+      });
+    }
+
     const cleanDataAula = normalizeIsoDateOnly(dataAula);
     const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
     const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
@@ -7775,6 +7907,19 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     const cleanAulaChave = String(aulaChave || '').trim().slice(0, 255);
     if (!cleanDataAula || !cleanTurmaCodigo || !cleanAulaChave) {
       return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes para solicitação de permuta.' });
+    }
+
+    // Impedir permuta em aulas já encerradas ou que já ocorreram
+    const todayIso = new Date().toLocaleDateString('en-CA');
+    if (cleanDataAula < todayIso) {
+      return res.status(400).json({ error: 'Não é possível solicitar permuta para uma aula cuja data já passou.' });
+    }
+    const [closedSess]: any = await pool.query(
+      `SELECT STATUS_SESSAO FROM GESTAO_CURSOS_AULAS_SESSOES WHERE AULA_CHAVE = ? AND STATUS_SESSAO = 'ENCERRADA' LIMIT 1`,
+      [cleanAulaChave]
+    );
+    if (closedSess && closedSess.length > 0) {
+      return res.status(400).json({ error: 'Esta aula já foi encerrada e não aceita solicitações de permuta.' });
     }
 
     const connection = await pool.getConnection();
@@ -7823,9 +7968,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           TURMA_ID, TURMA_CODIGO, SIGLA_DISCIPLINA, DISCIPLINA_NOME,
           NUMERO_AULA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, AULA_CHAVE,
           SOLICITANTE_USER_ID, SOLICITANTE_NOME, SOLICITANTE_MASP,
-          SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, SUBSTITUTO_MASP,
+          POSTO_SOLICITANTE, MODO_SUBSTITUICAO_01, PROFESSOR_02_PROMOVIDO_USER_ID, PROFESSOR_02_PROMOVIDO_NOME,
+          SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, SUBSTITUTO_MASP, POSTO_SUBSTITUTO,
           MOTIVO, ASSINATURA_SOLICITANTE_HASH, ASSINATURA_SOLICITANTE_EM
-        ) VALUES (?, ?, 'PERMUTA', 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, 'PERMUTA', 'PENDENTE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [
           idPermuta,
           protocolo,
@@ -7847,9 +7993,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           actorUser.id,
           actorUser.name.slice(0, 255),
           actorUser.masp || null,
+          cleanPostoSolicitante,
+          cleanModo01,
+          cleanProf02Id,
+          cleanProf02Nome,
           subUser.id,
           subUser.name.slice(0, 255),
           subUser.masp || null,
+          requiredPostForSub,
           motivo ? String(motivo).trim().slice(0, 1000) : null,
           solicitanteHash
         ]
@@ -7863,10 +8014,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       connection.release();
 
       const permuta = hydratePermutaRow(savedRows[0]);
+      const extraDesc =
+        cleanModo01 === 'PROMOVER_02' && cleanProf02Nome
+          ? ` (Prof 02 ${cleanProf02Nome} assume como 01 e ${subUser.name} assume como 02)`
+          : ` (Posto ${requiredPostForSub})`;
       await insertAuditLog(
         'Cursos',
         'Solicitação de Permuta',
-        `Professor ${actorUser.name} solicitou permuta (${protocolo}) da Aula ${cleanNumAula} (${cleanSigla}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}) com ${subUser.name}. Aguardando assinatura do substituto e do setor MEAF.`,
+        `Professor ${actorUser.name} [Posto ${cleanPostoSolicitante}] solicitou permuta (${protocolo}) da Aula ${cleanNumAula} (${cleanSigla}) da Turma ${cleanTurmaCodigo} (${cleanDataAula}) com ${subUser.name}${extraDesc}. Aguardando assinatura do substituto e do setor MEAF.`,
         actorUser,
         req.ip
       );

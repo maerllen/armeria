@@ -108,6 +108,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`TEM_ACESSO_SISTEMA_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 1,
         \`EH_PROFESSOR_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`DISCIPLINA_PROFESSOR_USUARIOS\` VARCHAR(32) DEFAULT NULL,
+        \`NIVEL_PROFESSOR_USUARIOS\` VARCHAR(4) NOT NULL DEFAULT '03',
         \`SIGLA_PROFESSOR_USUARIOS\` VARCHAR(64) DEFAULT NULL,
         \`COORDENACAO_CURSO_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`MATERIA_COORDENACAO_USUARIOS\` VARCHAR(32) DEFAULT NULL,
@@ -157,6 +158,19 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       if (colFoto[0]?.cnt === 0) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`FOTO_URL_USUARIOS\` MEDIUMTEXT DEFAULT NULL AFTER \`TELEFONE_USUARIOS\``);
       }
+      const [colNivelProf]: any = await connection.query(`
+        SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'NIVEL_PROFESSOR_USUARIOS'
+      `);
+      if (colNivelProf[0]?.cnt === 0) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`NIVEL_PROFESSOR_USUARIOS\` VARCHAR(4) NOT NULL DEFAULT '03' AFTER \`DISCIPLINA_PROFESSOR_USUARIOS\``);
+      }
+      await connection.query(`
+        UPDATE \`USUARIOS\`
+        SET \`NIVEL_PROFESSOR_USUARIOS\` = '03'
+        WHERE \`EH_PROFESSOR_USUARIOS\` = 1
+          AND (\`NIVEL_PROFESSOR_USUARIOS\` IS NULL OR TRIM(\`NIVEL_PROFESSOR_USUARIOS\`) = '' OR \`NIVEL_PROFESSOR_USUARIOS\` NOT IN ('01','02','03','04'))
+      `);
     } catch (migErr) {
       console.warn('[Aviso Migração USUARIOS]', migErr);
     }

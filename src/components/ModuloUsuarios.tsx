@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, TEACHER_LEVELS, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename } from '../utils/printHelper';
@@ -116,7 +116,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
   // Teacher & Academy Coordinator states
   const [isTeacher, setIsTeacher] = useState(false);
   const [teacherSubject, setTeacherSubject] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
+  const [teacherLevel, setTeacherLevel] = useState<TeacherLevel>('03');
   const [professorSigla, setProfessorSigla] = useState('');
+  const [teacherGroupSubjectFilter, setTeacherGroupSubjectFilter] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
+  const [teacherGroupSearch, setTeacherGroupSearch] = useState('');
+  const [teacherGroupLevelFilter, setTeacherGroupLevelFilter] = useState<'' | TeacherLevel>('');
+  const [savingTeacherLevelId, setSavingTeacherLevelId] = useState<string | null>(null);
   const [isCourseCoordinator, setIsCourseCoordinator] = useState(false);
   const [coordinatorSubject, setCoordinatorSubject] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
   const [canManageFormacaoCourses, setCanManageFormacaoCourses] = useState(false);
@@ -162,6 +167,99 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const isRestrictedRegistrar = (isExplosivista || isAdministrador) && !isGeral && !isArmeiro;
   const isAdminOrArmeiro = isAdministrador || isArmeiro;
   const isPolicial = currentUserRoles.length === 1 && currentUserRoles[0] === 'Policial';
+
+  const currentUserUnitObj = useMemo(
+    () => units.find((u) => u.id === currentUser.unitId) || null,
+    [units, currentUser.unitId]
+  );
+
+  const isMeafUnit = useMemo(() => {
+    const uid = String(currentUser.unitId || '').trim().toLowerCase();
+    if (uid === 'unit-acad-meaf' || uid.includes('meaf')) return true;
+    const uname = String(currentUserUnitObj?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    return /\bMEAF\b/.test(uname) || uname.includes('MANEJO E EMPREGO DE ARMAS') || uname.includes('ARMAMENTO E TIRO');
+  }, [currentUser.unitId, currentUserUnitObj]);
+
+  // Apenas Armeiro ou Administrador vinculado ao MEAF (ou Geral) pode definir a numérica (01, 02, 03, 04) dos professores
+  const canEditTeacherLevel = isGeral || (isAdminOrArmeiro && isMeafUnit);
+
+  const linkedUserSubject: 'MEAF' | 'TAP' | 'DP' | null = useMemo(() => {
+    if (currentUser.teacherSubject === 'MEAF' || currentUser.teacherSubject === 'TAP' || currentUser.teacherSubject === 'DP') {
+      return currentUser.teacherSubject;
+    }
+    if (currentUser.coordinatorSubject === 'MEAF' || currentUser.coordinatorSubject === 'TAP' || currentUser.coordinatorSubject === 'DP') {
+      return currentUser.coordinatorSubject;
+    }
+    if (isMeafUnit) return 'MEAF';
+    const uname = String(currentUserUnitObj?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    if (/\bTAP\b/.test(uname) || uname.includes('ABORDAGEM') || uname.includes('ACOES POLICIAIS')) return 'TAP';
+    if (/\bDP\b/.test(uname) || uname.includes('DEFESA PESSOAL')) return 'DP';
+    return null;
+  }, [currentUser.teacherSubject, currentUser.coordinatorSubject, isMeafUnit, currentUserUnitObj]);
+
+  const showSubjectTeachersGroup = (isAdminOrArmeiro || isGeral) && Boolean(linkedUserSubject || isGeral);
+  const activeSubjectGroupCode: 'MEAF' | 'TAP' | 'DP' = isGeral
+    ? teacherGroupSubjectFilter
+    : (linkedUserSubject || 'MEAF');
+
+  const allTeacherGroupUnits = useMemo(() => storage.getAllUnits(), [units, users]);
+  const allTeacherGroupDepts = useMemo(() => storage.getAllDepartments(), [departments, users]);
+
+  const allSubjectTeachers = useMemo(() => {
+    const allProfs = storage.getProfessorUsersUnscoped();
+    return allProfs
+      .filter((u) => u.isTeacher && String(u.teacherSubject || '').toUpperCase() === activeSubjectGroupCode)
+      .sort((a, b) => {
+        const lvlCmp = Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel));
+        if (lvlCmp !== 0) return lvlCmp;
+        return (a.name || '').localeCompare(b.name || '', 'pt-BR');
+      });
+  }, [users, activeSubjectGroupCode]);
+
+  const filteredSubjectTeachers = useMemo(() => {
+    const term = teacherGroupSearch.trim().toLowerCase();
+    return allSubjectTeachers.filter((u) => {
+      if (teacherGroupLevelFilter && normalizeTeacherLevel(u.teacherLevel) !== teacherGroupLevelFilter) {
+        return false;
+      }
+      if (!term) return true;
+      const uUnit = allTeacherGroupUnits.find((un) => un.id === u.unitId);
+      const uDept = allTeacherGroupDepts.find((dp) => dp.id === (u.departmentId || uUnit?.departmentId));
+      return (
+        (u.name || '').toLowerCase().includes(term) ||
+        (u.masp || '').toLowerCase().includes(term) ||
+        formatMasp(u.masp).toLowerCase().includes(term) ||
+        (u.professorSigla || '').toLowerCase().includes(term) ||
+        (uUnit?.name || '').toLowerCase().includes(term) ||
+        (uDept?.name || '').toLowerCase().includes(term)
+      );
+    });
+  }, [allSubjectTeachers, teacherGroupSearch, teacherGroupLevelFilter, allTeacherGroupUnits, allTeacherGroupDepts]);
+
+  const handleQuickUpdateTeacherLevel = async (targetUser: User, nextLevel: TeacherLevel) => {
+    if (!canEditTeacherLevel) return;
+    if (normalizeTeacherLevel(targetUser.teacherLevel) === nextLevel) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSavingTeacherLevelId(targetUser.id);
+    try {
+      const res = await storage.updateTeacherLevel(targetUser.id, nextLevel);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao atualizar a numérica do professor.');
+      } else {
+        setSuccessMsg(`Numérica do professor ${targetUser.name} atualizada para ${nextLevel}.`);
+        onRefresh();
+      }
+    } finally {
+      setSavingTeacherLevelId(null);
+    }
+  };
 
   // Regra de autorização hierárquica solicitada:
   // "o usuario que tem permição para cadastrar novos usuarios só poderão liberar acesso a perfis que possui"
@@ -333,6 +431,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setUserCourses(usr.courses || []);
       setIsTeacher(Boolean(usr.isTeacher));
       setTeacherSubject(usr.teacherSubject || 'MEAF');
+      setTeacherLevel(normalizeTeacherLevel(usr.teacherLevel));
       setProfessorSigla(usr.professorSigla || '');
       setIsCourseCoordinator(Boolean(usr.isCourseCoordinator));
       setCoordinatorSubject(usr.coordinatorSubject || 'MEAF');
@@ -377,6 +476,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setUserCourses([]);
       setIsTeacher(false);
       setTeacherSubject('MEAF');
+      setTeacherLevel('03');
       setProfessorSigla('');
       setIsCourseCoordinator(false);
       setCoordinatorSubject('MEAF');
@@ -536,6 +636,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           courses: userCourses,
           isTeacher,
           teacherSubject: isTeacher ? teacherSubject : undefined,
+          teacherLevel: isTeacher && canEditTeacherLevel ? teacherLevel : undefined,
           professorSigla: professorSigla.trim() || undefined,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
@@ -568,6 +669,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           courses: userCourses,
           isTeacher,
           teacherSubject: isTeacher ? teacherSubject : undefined,
+          teacherLevel: isTeacher ? (canEditTeacherLevel ? teacherLevel : '03') : undefined,
           professorSigla: professorSigla.trim() || undefined,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
@@ -1082,14 +1184,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-100">
-              {selectedUnitId
+              {selectedUnitId === '__PROFESSORES_MATERIA__'
+                ? `Professores — ${activeSubjectGroupCode}`
+                : selectedUnitId
                 ? `Policiais Cadastrados — ${selectedUnitObj ? selectedUnitObj.name : 'Sem Unidade Vinculada'}`
                 : 'Gestão de Usuários por Unidade'}
             </h1>
             <p className="text-xs text-slate-400">
-              {selectedUnitId
+              {selectedUnitId === '__PROFESSORES_MATERIA__'
+                ? `Todos os usuários do sistema vinculados como professores da matéria ${activeSubjectGroupCode} e suas numéricas (01, 02, 03, 04).`
+                : selectedUnitId
                 ? 'Filtre os policiais cadastrados nesta unidade por cargo, perfil de acesso e situação de acesso.'
-                : 'Escolha uma unidade abaixo para visualizar os policiais cadastrados.'}
+                : 'Escolha uma unidade abaixo ou acesse o grupo de professores da sua matéria.'}
             </p>
           </div>
         </div>
@@ -1159,7 +1265,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             </span>
           </div>
 
-          {filteredUnitsList.length === 0 && unassignedCount === 0 ? (
+          {filteredUnitsList.length === 0 && unassignedCount === 0 && !showSubjectTeachersGroup ? (
             <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
               <Building2 className="w-10 h-10 text-slate-600 mx-auto" />
               <p className="text-sm font-semibold text-slate-300">
@@ -1168,6 +1274,56 @@ export const UserModule: React.FC<UserModuleProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {showSubjectTeachersGroup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (linkedUserSubject && !isGeral) {
+                      setTeacherGroupSubjectFilter(linkedUserSubject);
+                    }
+                    setTeacherGroupSearch('');
+                    setTeacherGroupLevelFilter('');
+                    handleSelectUnit('__PROFESSORES_MATERIA__');
+                  }}
+                  className="group text-left bg-gradient-to-br from-amber-950/40 via-slate-900 to-slate-900 hover:from-amber-950/60 border border-amber-500/40 hover:border-amber-400 rounded-2xl p-5 shadow-sm transition flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5 w-full">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="p-2.5 bg-amber-500/20 text-amber-300 rounded-xl border border-amber-500/40 group-hover:bg-amber-500/30 transition">
+                        <GraduationCap className="w-5 h-5" />
+                      </div>
+                      <span className="text-[10px] font-mono font-black uppercase bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30">
+                        Grupo Docente • {activeSubjectGroupCode}
+                      </span>
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-amber-200 group-hover:text-amber-100 transition">
+                        Professores {activeSubjectGroupCode}
+                      </h2>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        Todos os professores do sistema vinculados à matéria {activeSubjectGroupCode} e classificação numérica (01, 02, 03, 04)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-3 border-t border-amber-500/20 w-full">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-amber-500/30 text-amber-300 font-bold font-mono">
+                        {allSubjectTeachers.length} {allSubjectTeachers.length === 1 ? 'Professor' : 'Professores'}
+                      </span>
+                      {canEditTeacherLevel && (
+                        <span className="text-[10px] text-emerald-300 font-semibold">
+                          Definir 01–04
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-bold text-amber-300 group-hover:text-amber-200 flex items-center gap-1 transition">
+                      <span>Abrir</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </div>
+                </button>
+              )}
+
               {filteredUnitsList.map((u) => {
                 const dept = departments.find(d => d.id === u.departmentId);
                 const stats = usersCountByUnit.get(u.id) || { total: 0, activeAccess: 0 };
@@ -1268,6 +1424,209 @@ export const UserModule: React.FC<UserModuleProps> = ({
               )}
             </div>
           )}
+        </div>
+      ) : selectedUnitId === '__PROFESSORES_MATERIA__' ? (
+        /* GRUPO ESPECIAL: PROFESSORES DA MATÉRIA VINCULADA (TODOS OS USUÁRIOS DO SISTEMA) */
+        <div className="space-y-4">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedUnitId(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center space-x-1.5 transition"
+              >
+                <ArrowLeft className="w-4 h-4 text-amber-400" />
+                <span>Voltar para Unidades</span>
+              </button>
+
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 bg-amber-500/15 text-amber-300 rounded-lg border border-amber-500/30">
+                  <GraduationCap className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
+                    Professores {activeSubjectGroupCode} (Todo o Sistema)
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Total na matéria: <strong className="text-amber-300">{allSubjectTeachers.length}</strong> professor(es) • Padrão inicial: <strong className="text-slate-200">03</strong>
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {isGeral && (
+              <div className="flex items-center gap-1.5">
+                {(['MEAF', 'TAP', 'DP'] as const).map((subj) => (
+                  <button
+                    key={subj}
+                    type="button"
+                    onClick={() => setTeacherGroupSubjectFilter(subj)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                      activeSubjectGroupCode === subj
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
+                    {subj}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Legenda da Hierarquia Numérica */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+              <span className="font-bold text-amber-300 uppercase tracking-wider">Regra Numérica:</span>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold">
+                01 → assume 01, 02, 03, 04
+              </span>
+              <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono font-bold">
+                02 → assume 02, 03, 04
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono font-bold">
+                03 → assume 03, 04
+              </span>
+              <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono font-bold">
+                04 → assume 04
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-400">
+              {canEditTeacherLevel
+                ? 'Você tem permissão (MEAF) para definir a numérica de cada professor.'
+                : 'Somente Armeiro ou Administrador vinculado ao setor MEAF pode alterar a numérica.'}
+            </span>
+          </div>
+
+          {/* Filtros do Grupo de Professores */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 absolute left-3 top-3 text-slate-500" />
+              <input
+                type="text"
+                value={teacherGroupSearch}
+                onChange={(e) => setTeacherGroupSearch(e.target.value)}
+                placeholder="Buscar professor por nome, MASP, sigla ou unidade..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <select
+              value={teacherGroupLevelFilter}
+              onChange={(e) => setTeacherGroupLevelFilter(e.target.value as '' | TeacherLevel)}
+              className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+            >
+              <option value="">Todas as Numéricas</option>
+              {TEACHER_LEVELS.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  Professor {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Tabela de Professores da Matéria */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+            {filteredSubjectTeachers.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <GraduationCap className="w-10 h-10 text-slate-600 mx-auto" />
+                <p className="text-sm font-semibold text-slate-300">
+                  Nenhum professor vinculado à matéria {activeSubjectGroupCode} encontrado.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4">Professor</th>
+                      <th className="py-3 px-4">MASP / Cargo</th>
+                      <th className="py-3 px-4">Lotação (Depto / Unidade)</th>
+                      <th className="py-3 px-4 text-center">Postos Habilitados</th>
+                      <th className="py-3 px-4 text-right">Numérica (01 / 02 / 03 / 04)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {filteredSubjectTeachers.map((prof) => {
+                      const pUnit = allTeacherGroupUnits.find((un) => un.id === prof.unitId);
+                      const pDept = allTeacherGroupDepts.find((dp) => dp.id === (prof.departmentId || pUnit?.departmentId));
+                      const currentLvl = normalizeTeacherLevel(prof.teacherLevel);
+                      const allowedPosts = getAllowedPostsForTeacherLevel(currentLvl);
+                      const isSavingThis = savingTeacherLevelId === prof.id;
+
+                      return (
+                        <tr key={prof.id} className="hover:bg-slate-800/40 transition">
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-100">{prof.name}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                                {prof.teacherSubject || activeSubjectGroupCode}
+                              </span>
+                              {prof.professorSigla && (
+                                <span className="text-[10px] font-mono font-bold text-slate-300 bg-slate-950 border border-slate-700 px-1.5 py-0.5 rounded">
+                                  [{prof.professorSigla}]
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-mono text-slate-200">{formatMasp(prof.masp)}</div>
+                            <div className="text-[11px] text-slate-400">{prof.cargo}</div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-300">
+                            <div className="font-medium text-slate-200">{pUnit?.name || 'Sem unidade'}</div>
+                            {pDept && <div className="text-[10px] text-slate-500">{pDept.name}</div>}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300">
+                              {allowedPosts.join(', ')}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {canEditTeacherLevel ? (
+                              <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                                {TEACHER_LEVELS.map((lvl) => {
+                                  const active = currentLvl === lvl;
+                                  return (
+                                    <button
+                                      key={lvl}
+                                      type="button"
+                                      disabled={isSavingThis}
+                                      onClick={() => handleQuickUpdateTeacherLevel(prof, lvl)}
+                                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-black transition ${
+                                        active
+                                          ? lvl === '01'
+                                            ? 'bg-emerald-500 text-slate-950 shadow'
+                                            : lvl === '02'
+                                            ? 'bg-sky-500 text-slate-950 shadow'
+                                            : lvl === '03'
+                                            ? 'bg-amber-500 text-slate-950 shadow'
+                                            : 'bg-slate-600 text-white shadow'
+                                          : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                      } disabled:opacity-50`}
+                                      title={`Definir ${prof.name} como Professor ${lvl}`}
+                                    >
+                                      {lvl}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span
+                                className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs font-black text-amber-300"
+                                title="Apenas Armeiro ou Administrador vinculado ao setor MEAF pode alterar a numérica"
+                              >
+                                Professor {currentLvl}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         /* ETAPA 2: CADASTRADOS DA UNIDADE SELECIONADA + FILTROS (CARGO, PERFIL E ACESSO) */
@@ -1500,7 +1859,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             {usr.isTeacher && (
                               <div className="mt-1 flex flex-wrap items-center gap-1">
                                 <span className="bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold">
-                                  Prof ({usr.teacherSubject || 'MEAF'})
+                                  Prof ({usr.teacherSubject || 'MEAF'}) • {normalizeTeacherLevel(usr.teacherLevel)}
                                 </span>
                                 {usr.professorSigla && (
                                   <span className="bg-slate-950 text-amber-300 border border-slate-700 px-1.5 py-0.5 rounded text-[10px] font-mono font-black">
@@ -2227,6 +2586,27 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             placeholder="Ex: SILVA / MEAF"
                             className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-semibold uppercase"
                           />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1">
+                            Numérica do Professor (01, 02, 03, 04)
+                          </label>
+                          <select
+                            value={teacherLevel}
+                            onChange={(e) => setTeacherLevel(e.target.value as TeacherLevel)}
+                            disabled={!canEditTeacherLevel}
+                            className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                          >
+                            <option value="01">01 — Pode assumir postos 01, 02, 03 e 04</option>
+                            <option value="02">02 — Pode assumir postos 02, 03 e 04</option>
+                            <option value="03">03 — Pode assumir postos 03 e 04 (Padrão)</option>
+                            <option value="04">04 — Pode assumir posto 04</option>
+                          </select>
+                          {!canEditTeacherLevel && (
+                            <p className="text-[10px] text-slate-400 mt-1">
+                              Definido apenas por Armeiro ou Administrador vinculado ao setor MEAF.
+                            </p>
+                          )}
                         </div>
                       </>
                     )}

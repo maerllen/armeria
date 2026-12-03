@@ -43,6 +43,33 @@ export type UserCargo =
 
 export type TeacherSubject = 'MEAF' | 'TAP' | 'DP';
 
+export type TeacherLevel = '01' | '02' | '03' | '04';
+
+export const TEACHER_LEVELS: readonly TeacherLevel[] = ['01', '02', '03', '04'];
+
+export function normalizeTeacherLevel(level?: string | null): TeacherLevel {
+  const clean = String(level || '').trim().padStart(2, '0');
+  if (clean === '01' || clean === '02' || clean === '03' || clean === '04') {
+    return clean;
+  }
+  return '03';
+}
+
+export function canTeacherLevelAssumePost(
+  candidateLevel?: string | null,
+  targetPost?: string | null
+): boolean {
+  const cand = Number(normalizeTeacherLevel(candidateLevel));
+  const target = Number(normalizeTeacherLevel(targetPost));
+  return cand <= target;
+}
+
+export function getAllowedPostsForTeacherLevel(level?: string | null): TeacherLevel[] {
+  const norm = normalizeTeacherLevel(level);
+  const num = Number(norm);
+  return TEACHER_LEVELS.filter((p) => Number(p) >= num);
+}
+
 export interface UserCourse {
   courseId: string;
   completionDate: string; // YYYY-MM-DD or DD/MM/YYYY
@@ -69,6 +96,7 @@ export interface User {
   courses: UserCourse[];
   isTeacher?: boolean;
   teacherSubject?: TeacherSubject;
+  teacherLevel?: TeacherLevel;
   professorSigla?: string;
   professor_sigla?: string;
   isCourseCoordinator?: boolean;
@@ -2994,9 +3022,14 @@ export interface GestaoCursosPermuta {
   solicitanteUserId?: string | null;
   solicitanteNome: string;
   solicitanteMasp?: string | null;
+  postoSolicitante?: TeacherLevel | null;
+  modoSubstituicao01?: 'SUBSTITUIR_01' | 'PROMOVER_02' | null;
+  professor02PromovidoUserId?: string | null;
+  professor02PromovidoNome?: string | null;
   substitutoUserId?: string | null;
   substitutoNome: string;
   substitutoMasp?: string | null;
+  postoSubstituto?: TeacherLevel | null;
   motivo?: string | null;
   assinaturaSolicitanteHash?: string | null;
   assinaturaSolicitanteEm?: string | null;

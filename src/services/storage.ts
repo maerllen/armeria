@@ -1495,6 +1495,34 @@ class StorageService {
     return true;
   }
 
+  public async updateTeacherLevel(
+    userId: string,
+    teacherLevel: '01' | '02' | '03' | '04'
+  ): Promise<{ success: boolean; teacherLevel?: '01' | '02' | '03' | '04'; error?: string }> {
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/teacher-level`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ teacherLevel, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Erro ao atualizar numérica do professor.' };
+      }
+      const nextLevel = (data.teacherLevel || teacherLevel) as '01' | '02' | '03' | '04';
+      this.state.users = this.state.users.map((u) =>
+        u.id === userId ? { ...u, teacherLevel: nextLevel } : u
+      );
+      if (this.state.currentUser && this.state.currentUser.id === userId) {
+        this.state.currentUser = { ...this.state.currentUser, teacherLevel: nextLevel };
+      }
+      this.notifyListeners();
+      return { success: true, teacherLevel: nextLevel };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de conexão ao atualizar numérica.' };
+    }
+  }
+
   public async updateMyProfilePhoto(
     fotoUrl: string | null
   ): Promise<{ success: boolean; fotoUrl?: string | null; error?: string }> {
@@ -7630,6 +7658,11 @@ class StorageService {
   public async criarPermutaAula(payload: {
     password: string;
     substitutoUserId: string;
+    postoSolicitante?: '01' | '02' | '03' | '04';
+    modoSubstituicao01?: 'SUBSTITUIR_01' | 'PROMOVER_02';
+    professor02PromovidoUserId?: string;
+    professor02PromovidoNome?: string;
+    postoSubstituto?: '01' | '02' | '03' | '04';
     cursoId?: string;
     cursoNome?: string;
     cursoModulo?: string;

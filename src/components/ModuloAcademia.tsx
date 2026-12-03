@@ -24,7 +24,10 @@ import {
   TurmaCftp,
   AlunoTurmaCftp,
   DesignacaoEquipeTurmaCftp,
-  formatCaliberDisplay
+  formatCaliberDisplay,
+  TeacherLevel,
+  normalizeTeacherLevel,
+  canTeacherLevelAssumePost
 } from '../types';
 import { storage } from '../services/storage';
 import { formatTimestamp, formatMasp } from '../utils/masks';
@@ -3941,14 +3944,14 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                   {subjTeams.map(eq => {
-                                    const members = [
-                                      eq.equipe01,
-                                      eq.equipe02,
-                                      eq.equipe03,
-                                      eq.equipe04,
-                                      eq.equipe05,
-                                      eq.equipe06
-                                    ].filter(Boolean) as string[];
+                                    const memberEntries = [
+                                      { name: eq.equipe01, id: eq.equipe01Id, post: '01' },
+                                      { name: eq.equipe02, id: eq.equipe02Id, post: '02' },
+                                      { name: eq.equipe03, id: eq.equipe03Id, post: '03' },
+                                      { name: eq.equipe04, id: eq.equipe04Id, post: '04' },
+                                      { name: eq.equipe05, id: eq.equipe05Id, post: '05' },
+                                      { name: eq.equipe06, id: eq.equipe06Id, post: '06' }
+                                    ].filter((m) => Boolean(m.name));
 
                                     return (
                                       <tr key={eq.id} className="hover:bg-slate-900/50 transition">
@@ -3959,12 +3962,30 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                           {formatBrDate(eq.data1)} a {formatBrDate(eq.data2)}
                                         </td>
                                         <td className="py-2 px-3 text-slate-200">
-                                          {members.map((m, mIdx) => (
-                                            <span key={mIdx}>
-                                              {mIdx > 0 ? ' · ' : ''}
-                                              <strong className="text-slate-400 font-mono">0{mIdx + 1}:</strong> {m}
-                                            </span>
-                                          ))}
+                                          {(() => {
+                                            const profsPool = storage.getProfessorUsersUnscoped();
+                                            const normNm = (v?: string | null) =>
+                                              String(v || '')
+                                                .normalize('NFD')
+                                                .replace(/[\u0300-\u036f]/g, '')
+                                                .trim()
+                                                .toLowerCase();
+                                            return memberEntries.map((m, mIdx) => {
+                                              const matchedUser =
+                                                (m.id ? profsPool.find((u) => u.id === m.id) : undefined) ||
+                                                profsPool.find((u) => normNm(u.name) === normNm(m.name));
+                                              const tLvl = matchedUser ? normalizeTeacherLevel(matchedUser.teacherLevel) : '03';
+                                              return (
+                                                <span key={mIdx} className="inline-flex items-center gap-1 mr-2 mb-0.5">
+                                                  <strong className="text-amber-400 font-mono">{m.post}:</strong>
+                                                  <span>{m.name}</span>
+                                                  <span className="text-[10px] font-mono px-1 rounded bg-slate-950 border border-slate-700 text-slate-300" title={`Numérica cadastrada: ${tLvl}`}>
+                                                    [{tLvl}]
+                                                  </span>
+                                                </span>
+                                              );
+                                            });
+                                          })()}
                                         </td>
                                         {allowManageActions && (
                                           <td className="py-2 px-3 text-right whitespace-nowrap">
@@ -6072,28 +6093,46 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {teamSlots.map((slot, idx) => {
                           const slotNumber = String(idx + 1).padStart(2, '0');
+                          const requiredPostLevel = (idx < 4 ? slotNumber : '04') as TeacherLevel;
                           const otherSelectedIds = teamSlots
                             .filter((_, i) => i !== idx)
                             .map(s => s.userId)
                             .filter(Boolean);
 
                           const queryNorm = normalizeText(slot.searchText);
-                          const filteredTeachers = eligibleTeachers.filter(u => {
-                            if (otherSelectedIds.includes(u.id)) return false;
-                            if (!queryNorm) return true;
-                            const uUnit = allFormacaoUnits.find(un => un.id === u.unitId);
-                            const uDept = allFormacaoDepts.find(dp => dp.id === (u.departmentId || uUnit?.departmentId));
-                            return normalizeText(u.name).includes(queryNorm) ||
-                              normalizeText(u.professorSigla || '').includes(queryNorm) ||
-                              normalizeText(u.masp || '').includes(queryNorm) ||
-                              normalizeText(uUnit?.name || '').includes(queryNorm) ||
-                              normalizeText(uDept?.name || '').includes(queryNorm);
-                          });
+                          const filteredTeachers = eligibleTeachers
+                            .filter(u => {
+                              if (otherSelectedIds.includes(u.id)) return false;
+                              if (!queryNorm) return true;
+                              const uUnit = allFormacaoUnits.find(un => un.id === u.unitId);
+                              const uDept = allFormacaoDepts.find(dp => dp.id === (u.departmentId || uUnit?.departmentId));
+                              const tLevel = normalizeTeacherLevel(u.teacherLevel);
+                              return normalizeText(u.name).includes(queryNorm) ||
+                                normalizeText(u.professorSigla || '').includes(queryNorm) ||
+                                normalizeText(u.masp || '').includes(queryNorm) ||
+                                tLevel.includes(queryNorm) ||
+                                normalizeText(uUnit?.name || '').includes(queryNorm) ||
+                                normalizeText(uDept?.name || '').includes(queryNorm);
+                            })
+                            .sort((a, b) => {
+                              const aCompat = canTeacherLevelAssumePost(a.teacherLevel, requiredPostLevel) ? 0 : 1;
+                              const bCompat = canTeacherLevelAssumePost(b.teacherLevel, requiredPostLevel) ? 0 : 1;
+                              if (aCompat !== bCompat) return aCompat - bCompat;
+                              const lvlCmp = Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel));
+                              if (lvlCmp !== 0) return lvlCmp;
+                              return a.name.localeCompare(b.name, 'pt-BR');
+                            });
 
                           const isDropdownOpen = openTeacherDropdownIdx === idx;
                           const selectedTeacherObj = slot.userId
                             ? formacaoTeachersPool.find(us => us.id === slot.userId)
                             : undefined;
+                          const selectedTeacherLevel = selectedTeacherObj
+                            ? normalizeTeacherLevel(selectedTeacherObj.teacherLevel)
+                            : null;
+                          const selectedTeacherMatchesPost = selectedTeacherLevel
+                            ? canTeacherLevelAssumePost(selectedTeacherLevel, requiredPostLevel)
+                            : true;
                           const selectedTeacherUnitObj = selectedTeacherObj
                             ? allFormacaoUnits.find(un => un.id === selectedTeacherObj.unitId)
                             : undefined;
@@ -6106,10 +6145,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
 
                           return (
                             <div key={idx} className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-2 relative">
-                              <div className="flex items-center justify-between">
-                                <label className="text-xs font-bold text-slate-200">
-                                  Professor {slotNumber}
-                                </label>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <label className="text-xs font-bold text-slate-200">
+                                    Professor {slotNumber}
+                                  </label>
+                                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                                    Posto {slotNumber} (Numérica ≤ {requiredPostLevel})
+                                  </span>
+                                </div>
                                 {teamSlots.length > 1 && (
                                   <button
                                     type="button"
@@ -6126,7 +6170,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 <input
                                   type="text"
                                   value={slot.searchText}
-                                  placeholder={`Digite o nome do professor (${teamMateria})...`}
+                                  placeholder={`Digite nome ou numérica (${teamMateria})...`}
                                   onFocus={() => setOpenTeacherDropdownIdx(idx)}
                                   onBlur={() => {
                                     setTimeout(() => {
@@ -6169,7 +6213,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 )}
 
                                 {isDropdownOpen && (
-                                  <div className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-xl divide-y divide-slate-800">
+                                  <div className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-xl divide-y divide-slate-800">
                                     {filteredTeachers.length === 0 ? (
                                       <div className="px-3 py-3 text-xs text-slate-400 text-center">
                                         Nenhum professor de {teamMateria} encontrado para essa busca.
@@ -6180,6 +6224,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                         const tDeptObj = allFormacaoDepts.find(dp => dp.id === (teacher.departmentId || tUnitObj?.departmentId));
                                         const tUnit = tUnitObj?.name || 'Sem unidade';
                                         const tLocation = tDeptObj?.name ? `${tDeptObj.name} · ${tUnit}` : tUnit;
+                                        const tLevel = normalizeTeacherLevel(teacher.teacherLevel);
+                                        const isCompat = canTeacherLevelAssumePost(tLevel, requiredPostLevel);
                                         const isChosen = slot.userId === teacher.id;
                                         return (
                                           <button
@@ -6205,15 +6251,37 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                             }`}
                                           >
                                             <div className="min-w-0">
-                                              <div className="font-semibold truncate">{teacher.name}</div>
+                                              <div className="font-semibold truncate flex items-center gap-1.5">
+                                                <span>{teacher.name}</span>
+                                                <span
+                                                  className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded border ${
+                                                    tLevel === '01'
+                                                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                                      : tLevel === '02'
+                                                      ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                                                      : tLevel === '03'
+                                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                                                  }`}
+                                                >
+                                                  Prof {tLevel}
+                                                </span>
+                                              </div>
                                               <div className="text-[11px] text-slate-400 truncate">
                                                 {teacher.professorSigla ? `Sigla: ${teacher.professorSigla} · ` : ''}
                                                 {tLocation}
                                               </div>
                                             </div>
-                                            <span className="text-[11px] font-mono text-amber-400 shrink-0">
-                                              {teacher.teacherSubject}
-                                            </span>
+                                            <div className="flex flex-col items-end shrink-0">
+                                              <span className="text-[11px] font-mono text-amber-400">
+                                                {teacher.teacherSubject}
+                                              </span>
+                                              {!isCompat && (
+                                                <span className="text-[9px] font-bold text-rose-400">
+                                                  Requer ≤ {requiredPostLevel}
+                                                </span>
+                                              )}
+                                            </div>
                                           </button>
                                         );
                                       })
@@ -6223,15 +6291,29 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                               </div>
 
                               {slot.userId ? (
-                                <div className="text-[11px] text-emerald-400 font-medium flex items-center justify-between">
-                                  <span>Selecionado: {slot.userName}</span>
-                                  {selectedTeacherUnit && (
-                                    <span className="text-slate-400 truncate ml-2">{selectedTeacherUnit}</span>
+                                <div className="space-y-1">
+                                  <div className="text-[11px] text-emerald-400 font-medium flex items-center justify-between gap-2">
+                                    <span className="flex items-center gap-1.5 min-w-0">
+                                      <span className="truncate">Selecionado: {slot.userName}</span>
+                                      {selectedTeacherLevel && (
+                                        <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 shrink-0">
+                                          Prof {selectedTeacherLevel}
+                                        </span>
+                                      )}
+                                    </span>
+                                    {selectedTeacherUnit && (
+                                      <span className="text-slate-400 truncate">{selectedTeacherUnit}</span>
+                                    )}
+                                  </div>
+                                  {!selectedTeacherMatchesPost && selectedTeacherLevel && (
+                                    <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
+                                      Atenção: este professor possui numérica <strong>{selectedTeacherLevel}</strong> e o Posto {slotNumber} recomenda numérica <strong>≤ {requiredPostLevel}</strong>.
+                                    </div>
                                   )}
                                 </div>
                               ) : (
                                 <div className="text-[11px] text-slate-500">
-                                  Selecione um professor da lista filtrada acima.
+                                  Selecione um professor (habilitados para Posto {slotNumber}: numérica ≤ {requiredPostLevel}).
                                 </div>
                               )}
                             </div>

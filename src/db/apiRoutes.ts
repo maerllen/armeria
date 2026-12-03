@@ -218,11 +218,21 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
       FROM INFORMATION_SCHEMA.COLUMNS
       WHERE TABLE_SCHEMA = DATABASE()
         AND TABLE_NAME = 'USUARIOS'
-        AND COLUMN_NAME IN ('CAT_FUNCAO_USUARIOS', 'CAT_AERONAVES_JSON', 'CAT_HABILITACOES_JSON', 'FOTO_URL_USUARIOS')
+        AND COLUMN_NAME IN ('CAT_FUNCAO_USUARIOS', 'CAT_AERONAVES_JSON', 'CAT_HABILITACOES_JSON', 'FOTO_URL_USUARIOS', 'NIVEL_PROFESSOR_USUARIOS')
     `);
     const existing = new Set((cols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
     if (!existing.has('FOTO_URL_USUARIOS')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `FOTO_URL_USUARIOS` MEDIUMTEXT DEFAULT NULL AFTER `TELEFONE_USUARIOS`');
+    }
+    if (!existing.has('NIVEL_PROFESSOR_USUARIOS')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_PROFESSOR_USUARIOS` VARCHAR(4) NOT NULL DEFAULT \'03\' AFTER `DISCIPLINA_PROFESSOR_USUARIOS`');
+      try {
+        await pool.query(
+          "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '')"
+        );
+      } catch (migNivelErr) {
+        console.warn('Aviso ao definir padrão 03 para professores:', migNivelErr);
+      }
     }
     if (!existing.has('CAT_FUNCAO_USUARIOS')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_FUNCAO_USUARIOS` VARCHAR(64) DEFAULT NULL');
@@ -252,7 +262,58 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
     }
     usuariosCatColumnsEnsured = true;
   } catch (err) {
-    console.warn('Aviso ao verificar colunas CAT/FOTO em USUARIOS:', err);
+    console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL em USUARIOS:', err);
+  }
+}
+
+function normalizeTeacherLevelServer(v?: unknown): '01' | '02' | '03' | '04' {
+  const clean = String(v ?? '').trim().padStart(2, '0');
+  if (clean === '01' || clean === '02' || clean === '03' || clean === '04') {
+    return clean;
+  }
+  return '03';
+}
+
+function isMeafUnitNameOrIdApi(unitId?: string | null, unitName?: string | null): boolean {
+  const uid = String(unitId || '').trim().toLowerCase();
+  if (uid === 'unit-acad-meaf' || uid.includes('meaf')) return true;
+  const uname = String(unitName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return /\bMEAF\b/.test(uname) || uname.includes('MANEJO E EMPREGO DE ARMAS') || uname.includes('ARMAMENTO E TIRO');
+}
+
+async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ allowed: boolean; dbActor?: any }> {
+  const actorId = String(actor?.id || '').trim();
+  const actorMasp = String(actor?.masp || '').replace(/\D/g, '').trim();
+  if (!actorId && !actorMasp) return { allowed: false };
+  try {
+    const whereClause = actorId ? 'u.ID_USUARIOS = ?' : 'u.MASP_USUARIOS = ?';
+    const param = actorId || actorMasp;
+    const [rows]: any = await pool.query(
+      `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name,
+              u.PERFIL_USUARIOS as role, u.ROLES_USUARIOS as roles_json,
+              u.UNIDADE_ID_USUARIOS as unit_id, un.NOME_UNIDADES as unit_name
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       WHERE ${whereClause} LIMIT 1`,
+      [param]
+    );
+    if (!rows || rows.length === 0) return { allowed: false };
+    const dbActor = rows[0];
+    const roles = parseUserRoles(dbActor.roles_json, dbActor.role);
+    const isGeral = roles.includes('Geral') || dbActor.role === 'Geral';
+    if (isGeral) return { allowed: true, dbActor };
+    const isAdminOrArmeiro =
+      roles.includes('Administrador') ||
+      roles.includes('Armeiro') ||
+      dbActor.role === 'Administrador' ||
+      dbActor.role === 'Armeiro';
+    const isMeaf = isMeafUnitNameOrIdApi(dbActor.unit_id, dbActor.unit_name);
+    return { allowed: isAdminOrArmeiro && isMeaf, dbActor };
+  } catch {
+    return { allowed: false };
   }
 }
 
@@ -305,6 +366,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
             EH_PROFESSOR_USUARIOS as is_teacher,
             DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+            NIVEL_PROFESSOR_USUARIOS as teacher_level,
             SIGLA_PROFESSOR_USUARIOS as professor_sigla,
             COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
             MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
@@ -441,6 +503,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       mustChangePassword: Boolean(dbUser.must_change_password),
       isTeacher: Boolean(dbUser.is_teacher),
       teacherSubject: dbUser.teacher_subject || undefined,
+      teacherLevel: Boolean(dbUser.is_teacher) ? normalizeTeacherLevelServer(dbUser.teacher_level) : undefined,
       professorSigla: dbUser.professor_sigla || '',
       professor_sigla: dbUser.professor_sigla || '',
       isCourseCoordinator: Boolean(dbUser.is_course_coordinator),
@@ -702,6 +765,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
           EH_PROFESSOR_USUARIOS as is_teacher,
           DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+          NIVEL_PROFESSOR_USUARIOS as teacher_level,
           SIGLA_PROFESSOR_USUARIOS as professor_sigla,
           COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
           MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
@@ -797,6 +861,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         mustChangePassword: Boolean(u.must_change_password),
         isTeacher: Boolean(u.is_teacher),
         teacherSubject: u.teacher_subject || undefined,
+        teacherLevel: Boolean(u.is_teacher) ? normalizeTeacherLevelServer(u.teacher_level) : undefined,
         professorSigla: u.professor_sigla || '',
         professor_sigla: u.professor_sigla || '',
         isCourseCoordinator: Boolean(u.is_course_coordinator),
@@ -836,7 +901,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
   try {
     const {
       masp, name, phone, cargo, role, roles, departmentId, unitId, managementScope,
-      canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject,
+      canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
       professorSigla, professor_sigla,
       isCourseCoordinator, coordinatorSubject, canManageFormacaoCourses, canManageContinuadoCourses, canCreateAcademyCourses,
       canManageCanilAndAnimals, canRegisterCanilMeds, canAdministerCanilMeds, canViewAllCanilReports,
@@ -923,6 +988,15 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       ? JSON.stringify(finalCatHabs)
       : null;
 
+    let finalTeacherLevel: '01' | '02' | '03' | '04' = '03';
+    if (isTeacher && teacherLevel !== undefined && teacherLevel !== null && String(teacherLevel).trim() !== '') {
+      const requestedLevel = normalizeTeacherLevelServer(teacherLevel);
+      if (requestedLevel !== '03') {
+        const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
+        finalTeacherLevel = permCheck.allowed ? requestedLevel : '03';
+      }
+    }
+
     const id = `usr-${Date.now()}`;
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
@@ -931,14 +1005,14 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
           PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
-          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS,
+          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS,
           COORDENACAO_CURSO_USUARIOS, MATERIA_COORDENACAO_USUARIOS, PODE_GERIR_FORMACAO_USUARIOS,
           PODE_GERIR_CONTINUADO_USUARIOS, PODE_CRIAR_CURSOS_USUARIOS,
           PODE_CRIAR_BAIAS_ANIMAIS_USUARIOS, PODE_CADASTRAR_MED_CANIL_USUARIOS,
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -956,6 +1030,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           hasSystemAccess ? 1 : 0,
           isTeacher ? 1 : 0,
           teacherSubject || null,
+          finalTeacherLevel,
           siglaProf,
           finalIsCoordinator ? 1 : 0,
           finalCoordinatorSubject,
@@ -1308,6 +1383,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
           EH_PROFESSOR_USUARIOS as is_teacher,
           DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+          NIVEL_PROFESSOR_USUARIOS as teacher_level,
           SIGLA_PROFESSOR_USUARIOS as professor_sigla,
           COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
           MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
@@ -1472,6 +1548,21 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       nextCatHabilitacoesJson = nextCatHabs.length > 0 ? JSON.stringify(nextCatHabs) : null;
     }
 
+    const existingTeacherLevel = normalizeTeacherLevelServer(rows[0].teacher_level);
+    let nextTeacherLevel: '01' | '02' | '03' | '04' = existingTeacherLevel;
+    if (updates.teacherLevel !== undefined && updates.teacherLevel !== null && String(updates.teacherLevel).trim() !== '') {
+      const requestedLevel = normalizeTeacherLevelServer(updates.teacherLevel);
+      if (requestedLevel !== existingTeacherLevel) {
+        const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
+        if (!permCheck.allowed) {
+          return res.status(403).json({
+            error: 'Apenas Armeiro ou Administrador vinculado ao setor MEAF pode definir a numérica (01, 02, 03, 04) dos professores.'
+          });
+        }
+        nextTeacherLevel = requestedLevel;
+      }
+    }
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -1489,6 +1580,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           TEM_ACESSO_SISTEMA_USUARIOS = COALESCE(?, TEM_ACESSO_SISTEMA_USUARIOS),
           EH_PROFESSOR_USUARIOS = COALESCE(?, EH_PROFESSOR_USUARIOS),
           DISCIPLINA_PROFESSOR_USUARIOS = COALESCE(?, DISCIPLINA_PROFESSOR_USUARIOS),
+          NIVEL_PROFESSOR_USUARIOS = ?,
           SIGLA_PROFESSOR_USUARIOS = COALESCE(?, SIGLA_PROFESSOR_USUARIOS),
           COORDENACAO_CURSO_USUARIOS = ?,
           MATERIA_COORDENACAO_USUARIOS = ?,
@@ -1518,6 +1610,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.hasSystemAccess !== undefined ? (updates.hasSystemAccess ? 1 : 0) : null,
           updates.isTeacher !== undefined ? (updates.isTeacher ? 1 : 0) : null,
           updates.teacherSubject !== undefined ? updates.teacherSubject : null,
+          nextTeacherLevel,
           updates.professorSigla ?? updates.professor_sigla ?? null,
           nextIsCoordinator,
           nextCoordinatorSubject,
@@ -1589,6 +1682,57 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// Atualização da condição numérica do professor (01, 02, 03, 04) — exclusivo Armeiro/Admin do MEAF ou Geral
+apiRouter.patch('/users/:id/teacher-level', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { teacherLevel, actor } = req.body || {};
+
+    const cleanLevel = String(teacherLevel || '').trim().padStart(2, '0');
+    if (!['01', '02', '03', '04'].includes(cleanLevel)) {
+      return res.status(400).json({ error: 'Numérica inválida. Escolha entre 01, 02, 03 ou 04.' });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+
+    const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
+    if (!permCheck.allowed) {
+      return res.status(403).json({
+        error: 'Apenas Armeiro ou Administrador vinculado ao setor MEAF pode definir a numérica (01, 02, 03, 04) dos professores.'
+      });
+    }
+
+    const [targetRows]: any = await pool.query(
+      'SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp, EH_PROFESSOR_USUARIOS as is_teacher, DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+      [id]
+    );
+    if (!targetRows || targetRows.length === 0) {
+      return res.status(404).json({ error: 'Professor não encontrado.' });
+    }
+    if (!targetRows[0].is_teacher) {
+      return res.status(400).json({ error: 'Este usuário não está marcado como professor.' });
+    }
+
+    await pool.query(
+      'UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = ? WHERE ID_USUARIOS = ?',
+      [cleanLevel, id]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Numérica Professor',
+      `Numérica do professor ${targetRows[0].name} (MASP: ${targetRows[0].masp}, Matéria: ${targetRows[0].teacher_subject || 'N/I'}) atualizada para ${cleanLevel}.`,
+      permCheck.dbActor || actor,
+      req.ip
+    );
+
+    return res.json({ success: true, teacherLevel: cleanLevel });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao atualizar numérica do professor.' });
   }
 });
 
