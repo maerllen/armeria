@@ -116,19 +116,23 @@ function checkRateLimit(bucketMap: Map<string, number[]>, key: string, maxReques
   return { allowed: true, retryAfterSec: 0 };
 }
 
+const LEGACY_PUBLIC_HOST = 'maroon-moose-392087.hostingersite.com';
+const DEFAULT_PRODUCTION_PUBLIC_URL = 'https://efapp.com.br';
+
 function sanitizePublicBaseUrl(raw?: string | null): string {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.hostname.toLowerCase() === LEGACY_PUBLIC_HOST) {
+      return DEFAULT_PRODUCTION_PUBLIC_URL;
+    }
     return `${parsed.protocol}//${parsed.host}`;
   } catch {
     return '';
   }
 }
-
-const DEFAULT_PRODUCTION_PUBLIC_URL = 'https://maroon-moose-392087.hostingersite.com';
 
 function resolvePublicHttpsBaseUrl(req: Request, cfgCallbackUrl?: string | null): string {
   const fromConfig = sanitizePublicBaseUrl(

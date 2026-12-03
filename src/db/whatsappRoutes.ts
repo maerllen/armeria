@@ -108,6 +108,9 @@ function sanitizeTemplateName(val?: string | null): string {
     .slice(0, 128);
 }
 
+const LEGACY_WHATSAPP_PUBLIC_HOST = 'maroon-moose-392087.hostingersite.com';
+const DEFAULT_WHATSAPP_PUBLIC_URL = 'https://efapp.com.br';
+
 function sanitizeSafePublicUrl(val?: string | null): string {
   const raw = String(val || '').trim().slice(0, 255);
   if (!raw) return '';
@@ -117,6 +120,9 @@ function sanitizeSafePublicUrl(val?: string | null): string {
       const cleanPath = parsed.pathname
         .replace(/\/+$/, '')
         .replace(/\/api\/whatsapp\/webhook$/i, '');
+      if (parsed.hostname.toLowerCase() === LEGACY_WHATSAPP_PUBLIC_HOST) {
+        return DEFAULT_WHATSAPP_PUBLIC_URL + cleanPath;
+      }
       return parsed.origin + cleanPath;
     }
   } catch {
@@ -265,6 +271,17 @@ async function ensureWhatsappSchema(pool: any): Promise<void> {
       if (alterClauses.length > 0) {
         await pool.query(`ALTER TABLE WHATSAPP_CONFIGURACAO_API ${alterClauses.join(', ')}`);
       }
+      // Migração idempotente do domínio legado da Hostinger para o novo domínio efapp.com.br
+      await pool.query(
+        `UPDATE WHATSAPP_CONFIGURACAO_API
+         SET CALLBACK_URL_PUBLICA = REPLACE(CALLBACK_URL_PUBLICA, ?, ?)
+         WHERE CALLBACK_URL_PUBLICA LIKE ?`,
+        [
+          LEGACY_WHATSAPP_PUBLIC_HOST,
+          'efapp.com.br',
+          `%${LEGACY_WHATSAPP_PUBLIC_HOST}%`
+        ]
+      );
     } catch (migErr) {
       console.warn('Aviso ao migrar colunas Make em WHATSAPP_CONFIGURACAO_API:', migErr);
     }

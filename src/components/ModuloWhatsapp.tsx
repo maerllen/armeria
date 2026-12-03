@@ -338,8 +338,12 @@ export const ModuloWhatsapp: React.FC<ModuloWhatsappProps> = ({ currentUser, all
 
   const computedBasePublicUrl = useMemo(() => {
     const raw = formCallbackPublica.trim()
-      ? formCallbackPublica.trim().replace(/\/+$/, '').replace(/\/api\/whatsapp\/webhook$/i, '')
-      : 'https://maroon-moose-392087.hostingersite.com';
+      ? formCallbackPublica
+          .trim()
+          .replace(/\/+$/, '')
+          .replace(/\/api\/whatsapp\/webhook$/i, '')
+          .replace(/https?:\/\/maroon-moose-392087\.hostingersite\.com/i, 'https://efapp.com.br')
+      : 'https://efapp.com.br';
     return raw;
   }, [formCallbackPublica]);
 
@@ -1481,7 +1485,7 @@ export const ModuloWhatsapp: React.FC<ModuloWhatsappProps> = ({ currentUser, all
                     type="url"
                     value={formCallbackPublica}
                     onChange={e => setFormCallbackPublica(e.target.value)}
-                    placeholder={window.location.origin}
+                    placeholder="https://efapp.com.br"
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
                   />
                 </div>
