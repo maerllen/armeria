@@ -24,6 +24,7 @@ import {
   lookupCourseLessonSchedule,
   getLocalTodayIso,
   formatIsoToBrDate,
+  normalizeDateToIso,
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
@@ -60,7 +61,11 @@ import {
   Info,
   Calendar,
   Undo2,
-  Repeat
+  Repeat,
+  FolderArchive,
+  ChevronLeft,
+  ChevronRight,
+  Filter
 } from 'lucide-react';
 
 interface ModuloGestaoCursosProps {
@@ -95,6 +100,37 @@ function isCourseOngoing(course: AcademyCourse): boolean {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   return end >= today;
+}
+
+const PT_MONTH_NAMES: Record<string, string> = {
+  '01': 'Janeiro',
+  '02': 'Fevereiro',
+  '03': 'Março',
+  '04': 'Abril',
+  '05': 'Maio',
+  '06': 'Junho',
+  '07': 'Julho',
+  '08': 'Agosto',
+  '09': 'Setembro',
+  '10': 'Outubro',
+  '11': 'Novembro',
+  '12': 'Dezembro'
+};
+
+function formatMonthYearPt(monthYear: string): string {
+  const m = String(monthYear || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthYear || 'Sem data';
+  return `${PT_MONTH_NAMES[m[2]] || m[2]} / ${m[1]}`;
+}
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const base = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0)
+    : new Date();
+  base.setDate(base.getDate() + deltaDays);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
 }
 
 export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
@@ -496,8 +532,14 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const [remSenderPassword, setRemSenderPassword] = useState('');
   const [remSubmitting, setRemSubmitting] = useState(false);
 
-  // Filtro de remessas
+  // Filtro de remessas (por Data — padrão: Hoje — e Arquivo Mês/Ano/CFTP/Módulo)
   const [remessaStatusFilter, setRemessaStatusFilter] = useState<string>('ALL');
+  const [remessaViewMode, setRemessaViewMode] = useState<'DIA' | 'ARQUIVO'>('DIA');
+  const [remessaDateFilter, setRemessaDateFilter] = useState<string>(() => getLocalTodayIso());
+  const [remessaArchiveYear, setRemessaArchiveYear] = useState<string>('ALL');
+  const [remessaArchiveMonth, setRemessaArchiveMonth] = useState<string>('ALL');
+  const [remessaArchiveCftp, setRemessaArchiveCftp] = useState<string>('ALL');
+  const [remessaArchiveModulo, setRemessaArchiveModulo] = useState<string>('ALL');
 
   // Modal de 2ª Assinatura (Professor)
   const [signProfessorRemessa, setSignProfessorRemessa] = useState<GestaoCursosRemessa | null>(null);
@@ -846,6 +888,12 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
       );
       setRemessaFormOpen(false);
       setRemSenderPassword('');
+      setRemessaViewMode('DIA');
+      if (remDataAula) {
+        setRemessaDateFilter(remDataAula.slice(0, 10));
+      } else {
+        setRemessaDateFilter(getLocalTodayIso());
+      }
       await onRefresh();
     } finally {
       setRemSubmitting(false);
@@ -1053,18 +1101,258 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const currentCourseType: 'Formação' | 'Ensino Continuado' =
     topTab === 'FORMACAO' ? 'Formação' : 'Ensino Continuado';
 
-  const visibleRemessas = useMemo(() => {
-    return remessas.filter((r) => {
-      if (r.tipoCurso !== currentCourseType) return false;
-      if (remessaStatusFilter === 'ALL') return true;
-      if (remessaStatusFilter === 'RECIBO_PENDENTE') return Boolean(r.reciboPendente);
-      if (remessaStatusFilter === 'EM_AULA') {
-        return r.status === 'EM_AULA' || r.status === 'AULA_INICIADA';
+  const todayIso = getLocalTodayIso();
+  const currentMonthKey = todayIso.slice(0, 7);
+
+  // Enriquece cada movimentação com Data, Horário, Mês/Ano, CFTP e Módulo resolvidos
+  const enrichedRemessasForType = useMemo(() => {
+    return remessas
+      .filter((r) => r.tipoCurso === currentCourseType)
+      .map((rem) => {
+        const courseObj =
+          academyCourses.find((c) => c.id === rem.cursoId) ||
+          (rem.cursoNome
+            ? academyCourses.find((c) => normStr(c.name) === normStr(rem.cursoNome))
+            : undefined);
+
+        const fallbackSched =
+          !rem.dataAula || !rem.horarioInicio
+            ? lookupCourseLessonSchedule(
+                academyCourses,
+                rem.cursoId,
+                rem.turmaCodigo,
+                rem.numeroAula,
+                rem.siglaDisciplina || undefined
+              )
+            : null;
+
+        const resolvedDataIso =
+          normalizeDateToIso(rem.dataAula) ||
+          fallbackSched?.dataAula ||
+          normalizeDateToIso(rem.assinaturaRemetenteEm || rem.createdAt) ||
+          '';
+
+        const resolvedHoraIni = rem.horarioInicio || fallbackSched?.horarioInicio || '';
+        const resolvedHoraFim = rem.horarioFim || fallbackSched?.horarioFim || '';
+        const resolvedHorarioLabel = resolvedHoraIni
+          ? `${String(resolvedHoraIni).slice(0, 5)}${resolvedHoraFim ? ` às ${String(resolvedHoraFim).slice(0, 5)}` : ''}`
+          : 'Não informado';
+
+        const year = resolvedDataIso ? resolvedDataIso.slice(0, 4) : '';
+        const month = resolvedDataIso ? resolvedDataIso.slice(5, 7) : '';
+        const monthYear = resolvedDataIso ? resolvedDataIso.slice(0, 7) : '';
+
+        const matchedTurmaCftp = rem.cursoId
+          ? turmasCftp.find((t) => t.cursoId === rem.cursoId && t.cftp)?.cftp
+          : undefined;
+        const cftpLabel =
+          (courseObj?.code && courseObj.code.trim()) ||
+          (matchedTurmaCftp && matchedTurmaCftp.trim()) ||
+          (courseObj?.name && courseObj.name.trim()) ||
+          (rem.cursoNome && rem.cursoNome.trim()) ||
+          'Sem CFTP';
+
+        const extractedModuleFromName = (() => {
+          const nm = String(courseObj?.name || rem.cursoNome || '');
+          const m = nm.match(/M[óo]dulo\s+[IVX0-9]+/i);
+          return m ? m[0].trim() : '';
+        })();
+
+        const moduloLabel =
+          (courseObj?.module && courseObj.module.trim()) ||
+          (courseObj?.moduleNumber ? `Módulo ${courseObj.moduleNumber}` : '') ||
+          extractedModuleFromName ||
+          (currentCourseType === 'Ensino Continuado'
+            ? courseObj?.subject || rem.siglaDisciplina || 'Geral'
+            : 'Sem Módulo');
+
+        return {
+          rem,
+          resolvedDataIso,
+          resolvedHoraIni,
+          resolvedHoraFim,
+          resolvedHorarioLabel,
+          year,
+          month,
+          monthYear,
+          cftpLabel,
+          moduloLabel,
+          isCurrentMonth: monthYear === currentMonthKey,
+          isPreviousMonth: Boolean(monthYear && monthYear !== currentMonthKey)
+        };
+      });
+  }, [remessas, currentCourseType, academyCourses, turmasCftp, currentMonthKey]);
+
+  const matchesRemessaStatus = (rem: GestaoCursosRemessa) => {
+    if (remessaStatusFilter === 'ALL') return true;
+    if (remessaStatusFilter === 'RECIBO_PENDENTE') return Boolean(rem.reciboPendente);
+    if (remessaStatusFilter === 'EM_AULA') {
+      return rem.status === 'EM_AULA' || rem.status === 'AULA_INICIADA';
+    }
+    return rem.status === remessaStatusFilter;
+  };
+
+  // Datas do mês corrente que possuem movimentações (para navegação rápida na visão do dia)
+  const currentMonthDatesWithCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    enrichedRemessasForType.forEach((item) => {
+      if (!item.isCurrentMonth || !item.resolvedDataIso) return;
+      if (!matchesRemessaStatus(item.rem)) return;
+      map.set(item.resolvedDataIso, (map.get(item.resolvedDataIso) || 0) + 1);
+    });
+    return Array.from(map.entries())
+      .map(([dateIso, count]) => ({ dateIso, count }))
+      .sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+  }, [enrichedRemessasForType, remessaStatusFilter]);
+
+  const todayRemessasCount = useMemo(
+    () =>
+      enrichedRemessasForType.filter(
+        (item) => item.resolvedDataIso === todayIso && matchesRemessaStatus(item.rem)
+      ).length,
+    [enrichedRemessasForType, todayIso, remessaStatusFilter]
+  );
+
+  const previousMonthsCount = useMemo(
+    () => enrichedRemessasForType.filter((item) => item.isPreviousMonth).length,
+    [enrichedRemessasForType]
+  );
+
+  const otherDatesPendingCount = useMemo(
+    () =>
+      enrichedRemessasForType.filter(
+        (item) =>
+          item.resolvedDataIso !== remessaDateFilter &&
+          (Boolean(item.rem.reciboPendente) ||
+            item.rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' ||
+            item.rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF')
+      ).length,
+    [enrichedRemessasForType, remessaDateFilter]
+  );
+
+  // Opções e pastas agrupadas (Mês/Ano/CFTP/Módulo) para o modo Arquivo
+  const archiveFilterOptions = useMemo(() => {
+    const yearSet = new Set<string>();
+    const monthSet = new Set<string>();
+    const cftpSet = new Set<string>();
+    const moduloSet = new Set<string>();
+    const bucketMap = new Map<
+      string,
+      {
+        key: string;
+        monthYear: string;
+        year: string;
+        month: string;
+        cftpLabel: string;
+        moduloLabel: string;
+        count: number;
+        isPreviousMonth: boolean;
       }
-      if (r.status !== remessaStatusFilter) return false;
+    >();
+
+    enrichedRemessasForType.forEach((item) => {
+      if (item.year) yearSet.add(item.year);
+      if (item.month) monthSet.add(item.month);
+      if (item.cftpLabel) cftpSet.add(item.cftpLabel);
+      if (item.moduloLabel) moduloSet.add(item.moduloLabel);
+
+      if (matchesRemessaStatus(item.rem)) {
+        const key = `${item.monthYear || 'SEM-DATA'}||${item.cftpLabel}||${item.moduloLabel}`;
+        const existing = bucketMap.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          bucketMap.set(key, {
+            key,
+            monthYear: item.monthYear,
+            year: item.year,
+            month: item.month,
+            cftpLabel: item.cftpLabel,
+            moduloLabel: item.moduloLabel,
+            count: 1,
+            isPreviousMonth: item.isPreviousMonth
+          });
+        }
+      }
+    });
+
+    const buckets = Array.from(bucketMap.values()).sort(
+      (a, b) =>
+        b.monthYear.localeCompare(a.monthYear) ||
+        a.cftpLabel.localeCompare(b.cftpLabel, 'pt-BR', { numeric: true }) ||
+        a.moduloLabel.localeCompare(b.moduloLabel, 'pt-BR', { numeric: true })
+    );
+
+    return {
+      years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
+      months: Array.from(monthSet).sort((a, b) => a.localeCompare(b)),
+      cftps: Array.from(cftpSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true })),
+      modulos: Array.from(moduloSet).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true })),
+      buckets
+    };
+  }, [enrichedRemessasForType, remessaStatusFilter]);
+
+  const visibleRemessasEnriched = useMemo(() => {
+    const filtered = enrichedRemessasForType.filter((item) => {
+      if (!matchesRemessaStatus(item.rem)) return false;
+
+      if (remessaViewMode === 'DIA') {
+        if (remessaDateFilter) {
+          return item.resolvedDataIso === remessaDateFilter;
+        }
+        return item.resolvedDataIso === todayIso;
+      }
+
+      // Modo ARQUIVO (Mês / Ano / CFTP / Módulo)
+      if (remessaArchiveYear !== 'ALL' && item.year !== remessaArchiveYear) return false;
+      if (remessaArchiveMonth !== 'ALL' && item.month !== remessaArchiveMonth) return false;
+      if (remessaArchiveCftp !== 'ALL' && item.cftpLabel !== remessaArchiveCftp) return false;
+      if (remessaArchiveModulo !== 'ALL' && item.moduloLabel !== remessaArchiveModulo) return false;
       return true;
     });
-  }, [remessas, currentCourseType, remessaStatusFilter]);
+
+    if (remessaViewMode === 'DIA') {
+      return filtered.sort(
+        (a, b) =>
+          (a.resolvedHoraIni || '99:99').localeCompare(b.resolvedHoraIni || '99:99') ||
+          String(b.rem.createdAt || '').localeCompare(String(a.rem.createdAt || ''))
+      );
+    }
+
+    return filtered.sort(
+      (a, b) =>
+        (b.resolvedDataIso || '').localeCompare(a.resolvedDataIso || '') ||
+        (a.resolvedHoraIni || '99:99').localeCompare(b.resolvedHoraIni || '99:99') ||
+        String(b.rem.createdAt || '').localeCompare(String(a.rem.createdAt || ''))
+    );
+  }, [
+    enrichedRemessasForType,
+    remessaStatusFilter,
+    remessaViewMode,
+    remessaDateFilter,
+    todayIso,
+    remessaArchiveYear,
+    remessaArchiveMonth,
+    remessaArchiveCftp,
+    remessaArchiveModulo
+  ]);
+
+  const groupedArchiveByDate = useMemo(() => {
+    const groups: Array<{ dateIso: string; items: typeof visibleRemessasEnriched }> = [];
+    const byDate = new Map<string, typeof visibleRemessasEnriched>();
+    visibleRemessasEnriched.forEach((entry) => {
+      const k = entry.resolvedDataIso || 'SEM_DATA';
+      const arr = byDate.get(k);
+      if (arr) {
+        arr.push(entry);
+      } else {
+        const next = [entry];
+        byDate.set(k, next);
+        groups.push({ dateIso: k, items: next });
+      }
+    });
+    return groups;
+  }, [visibleRemessasEnriched]);
 
   const sortedUsersForProfessor = useMemo(() => {
     return [...users].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
@@ -1275,42 +1563,633 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   // Sub-componente reutilizável para Movimentações & Dupla Assinatura
   const renderMovimentacoesManager = () => {
     const coursesForType = currentCourseType === 'Formação' ? formacaoCourses : continuadoCourses;
+    const hasActiveArchiveFilter =
+      remessaArchiveYear !== 'ALL' ||
+      remessaArchiveMonth !== 'ALL' ||
+      remessaArchiveCftp !== 'ALL' ||
+      remessaArchiveModulo !== 'ALL';
+
+    const renderRemessaCard = (entry: (typeof enrichedRemessasForType)[number]) => {
+      const {
+        rem,
+        resolvedDataIso,
+        resolvedHorarioLabel,
+        cftpLabel,
+        moduloLabel
+      } = entry;
+      const isPending = rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR';
+      const isPendingMeaf = rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF';
+      const isEmAula = rem.status === 'EM_AULA' || rem.status === 'AULA_INICIADA';
+      const cleanCurrentMasp = String(currentUser.masp || '').replace(/\D/g, '').trim();
+      const cleanRemProfMasp = String(rem.professorMasp || '').replace(/\D/g, '').trim();
+      const isCurrentUserDesignatedProf =
+        currentUser.id === rem.professorUserId ||
+        (Boolean(cleanCurrentMasp) && cleanCurrentMasp === cleanRemProfMasp);
+      const totalArmas = (rem.caixas || []).reduce(
+        (acc, c) =>
+          acc +
+          (c.itensSnapshot || [])
+            .filter((i) => i.tipoItem === 'ARMA')
+            .reduce((s, i) => s + Number(i.quantidade || 1), 0),
+        0
+      );
+      const totalMateriais = (rem.caixas || []).reduce(
+        (acc, c) =>
+          acc +
+          (c.itensSnapshot || [])
+            .filter((i) => i.tipoItem === 'MATERIAL')
+            .reduce((s, i) => s + Number(i.quantidade || 1), 0),
+        0
+      );
+      const totalMun = (rem.municoes || []).reduce(
+        (acc, m) => acc + Number(m.quantidadeEnviada || 0),
+        0
+      );
+      const canSectorAct = rem.status !== 'DEVOLVIDA' && rem.status !== 'CANCELADA';
+
+      return (
+        <div
+          key={rem.id}
+          className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
+            rem.reciboPendente
+              ? 'border-red-500/55'
+              : isPending
+                ? 'border-amber-500/45'
+                : isPendingMeaf
+                  ? 'border-emerald-500/50'
+                  : isEmAula
+                    ? 'border-sky-500/45'
+                    : 'border-slate-800'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs font-black text-amber-400">
+                  {rem.protocolo}
+                </span>
+                {rem.reciboPendente && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/55 text-red-200 text-[10px] font-extrabold uppercase">
+                    <AlertTriangle className="w-3 h-3" /> Recibo Pendente
+                  </span>
+                )}
+                {isPending && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
+                    <Clock className="w-3 h-3" /> Aguardando Assinatura do Professor
+                  </span>
+                )}
+                {isPendingMeaf && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">
+                    <Clock className="w-3 h-3" /> Aguardando Recebimento MEAF
+                  </span>
+                )}
+                {isEmAula && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
+                    <CheckCircle2 className="w-3 h-3" /> Em Aula (Dupla Assinatura Confirmada)
+                  </span>
+                )}
+                {rem.status === 'DEVOLVIDA' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
+                    <CheckCircle2 className="w-3 h-3" /> Devolvida
+                  </span>
+                )}
+                {rem.status === 'AULA_ENCERRADA' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[10px] font-bold">
+                    <CheckCircle2 className="w-3 h-3" /> Aula Encerrada
+                  </span>
+                )}
+                {rem.status === 'CANCELADA' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[10px] font-bold">
+                    <Ban className="w-3 h-3" /> Cancelada
+                  </span>
+                )}
+              </div>
+
+              {/* Faixa de identificação explícita: DATA, HORÁRIO, AULA, TURMA e CFTP/MÓDULO */}
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                  <Calendar className="w-3 h-3 text-amber-400" />
+                  <span className="text-slate-400">DATA:</span>
+                  <strong className="text-slate-100">
+                    {resolvedDataIso ? formatIsoToBrDate(resolvedDataIso) : 'Não informada'}
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                  <Clock className="w-3 h-3 text-cyan-400" />
+                  <span className="text-slate-400">HORÁRIO:</span>
+                  <strong className="text-cyan-300">{resolvedHorarioLabel}</strong>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                  <span className="text-slate-400">AULA:</span>
+                  <strong className="text-amber-300">
+                    Aula {rem.numeroAula}
+                    {rem.siglaDisciplina ? ` (${rem.siglaDisciplina})` : ''}
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
+                  <span className="text-slate-400">TURMA:</span>
+                  <strong className="text-emerald-300">{rem.turmaCodigo}</strong>
+                </span>
+                {(cftpLabel !== 'Sem CFTP' || moduloLabel !== 'Sem Módulo') && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-300">
+                    <span className="text-slate-400">
+                      {currentCourseType === 'Formação' ? 'CFTP:' : 'CURSO:'}
+                    </span>
+                    <strong className="text-indigo-300">
+                      {cftpLabel}
+                      {moduloLabel && moduloLabel !== 'Sem Módulo' ? ` • ${moduloLabel}` : ''}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              <p className="text-sm font-bold text-slate-100">
+                {rem.cursoNome || rem.tipoCurso} ({rem.quantidadeAlunos} alunos)
+                {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
+              </p>
+              <p className="text-xs text-slate-400">
+                Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong> • Professor:{' '}
+                <strong className="text-slate-200">{rem.professorNome}</strong>
+                {rem.professoresEquipeNomes && rem.professoresEquipeNomes !== rem.professorNome
+                  ? ` (Equipe: ${rem.professoresEquipeNomes})`
+                  : ''}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isPending && (
+                <>
+                  {isCurrentUserDesignatedProf ? (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSignProfessor(rem)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Assinar Recebimento</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-amber-500/30 text-amber-300/90 text-[11px] font-semibold whitespace-nowrap">
+                      <Clock className="w-3 h-3" />
+                      <span>Aguardando login do professor</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCancelRemessa(rem)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-amber-300 text-xs font-semibold transition"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                </>
+              )}
+              {isPendingMeaf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmMeafReturnRemessa(rem);
+                    setConfirmMeafReturnPassword('');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Confirmar Recebimento (MEAF)</span>
+                </button>
+              )}
+              {canSectorAct && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openMeafDirectAction(rem, 'RECEBER')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/45 text-emerald-200 font-bold text-xs whitespace-nowrap transition"
+                    title="Receber materiais/armas/munições diretamente no setor MEAF sem depender da emissão do professor"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Receber</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openMeafDirectAction(rem, 'DEVOLVER')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/45 text-cyan-200 font-bold text-xs whitespace-nowrap transition"
+                    title="Devolver materiais/armas/munições ao cofre MEAF diretamente pelo setor"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    <span>Devolver</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openMeafDirectAction(rem, 'TRANSFERIR')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/45 text-indigo-200 font-bold text-xs whitespace-nowrap transition"
+                    title="Transferir materiais/armas/munições diretamente para outro professor/aula"
+                  >
+                    <Repeat className="w-3.5 h-3.5" />
+                    <span>Transferir</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setReceiptRemessa(rem)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-semibold text-xs whitespace-nowrap transition"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                <span>Gerar Recibo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmRemessa(rem)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-red-500/20 border border-slate-700 hover:border-red-500/40 text-red-400 hover:text-red-300 text-xs font-semibold whitespace-nowrap transition"
+                title="Excluir movimentação"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Resumo quantitativo */}
+          <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/80 text-xs text-slate-300">
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+              <Crosshair className="w-3.5 h-3.5 text-amber-400" />
+              {totalArmas} arma(s) em {(rem.caixas || []).filter((c) => c.tipoCaixa === 'ARMAS').length} caixa(s)
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+              <Package className="w-3.5 h-3.5 text-cyan-400" />
+              {totalMateriais} material(is)
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+              <Disc className="w-3.5 h-3.5 text-emerald-400" />
+              {totalMun} munição(ões)
+            </span>
+            <span className="ml-auto text-[11px] font-mono text-slate-500">
+              Criada em {formatTimestamp(rem.createdAt)}
+            </span>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <div className="space-y-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <ArrowRightLeft className="w-4 h-4 text-amber-400" />
-              <span>Movimentações de Aula — Dupla Assinatura (Remetente MEAF + Professor)</span>
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              A movimentação só é efetivada após assinatura eletrônica dos dois envolvidos. Ao assinar o professor, as munições são debitadas do Cofre Munições e armas/materiais entram em status &ldquo;Em Aula&rdquo;.
-            </p>
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-amber-400" />
+                <span>Movimentações de Aula — Dupla Assinatura (Remetente MEAF + Professor)</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Exibição limpa por data (padrão: movimentações do dia). Ao virar o mês, o histórico fica organizado no arquivo por Mês, Ano, CFTP e Módulo.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={remessaStatusFilter}
+                onChange={(e) => setRemessaStatusFilter(e.target.value)}
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:border-amber-500 outline-none"
+              >
+                <option value="ALL">Todos os Status</option>
+                <option value="RECIBO_PENDENTE">Recibo Pendente</option>
+                <option value="AGUARDANDO_ASSINATURA_PROFESSOR">Aguardando Assinatura</option>
+                <option value="EM_AULA">Em Aula</option>
+                <option value="AULA_ENCERRADA">Aula Encerrada</option>
+                <option value="AGUARDANDO_RECEBIMENTO_MEAF">Aguardando Recebimento MEAF</option>
+                <option value="DEVOLVIDA">Devolvidas</option>
+                <option value="CANCELADA">Canceladas</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => openBlankRemessa(currentCourseType)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition"
+              >
+                <Send className="w-4 h-4" />
+                <span>Nova Remessa de Aula</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <select
-              value={remessaStatusFilter}
-              onChange={(e) => setRemessaStatusFilter(e.target.value)}
-              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:border-amber-500 outline-none"
-            >
-              <option value="ALL">Todos os Status</option>
-              <option value="RECIBO_PENDENTE">Recibo Pendente</option>
-              <option value="AGUARDANDO_ASSINATURA_PROFESSOR">Aguardando Assinatura</option>
-              <option value="EM_AULA">Em Aula</option>
-              <option value="AULA_ENCERRADA">Aula Encerrada</option>
-              <option value="AGUARDANDO_RECEBIMENTO_MEAF">Aguardando Recebimento MEAF</option>
-              <option value="DEVOLVIDA">Devolvidas</option>
-              <option value="CANCELADA">Canceladas</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => openBlankRemessa(currentCourseType)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap shrink-0 transition"
-            >
-              <Send className="w-4 h-4" />
-              <span>Nova Remessa de Aula</span>
-            </button>
+
+          {/* Barra de alternância: Movimentações do Dia vs. Arquivo (Mês/Ano/CFTP/Módulo) */}
+          <div className="pt-3 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setRemessaViewMode('DIA');
+                  if (!remessaDateFilter) setRemessaDateFilter(todayIso);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  remessaViewMode === 'DIA'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-amber-300 hover:bg-slate-900'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>Movimentações do Dia</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                    remessaViewMode === 'DIA'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {remessaDateFilter === todayIso ? todayRemessasCount : visibleRemessasEnriched.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemessaViewMode('ARQUIVO')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                  remessaViewMode === 'ARQUIVO'
+                    ? 'bg-indigo-500 text-white'
+                    : 'text-slate-300 hover:text-indigo-300 hover:bg-slate-900'
+                }`}
+              >
+                <FolderArchive className="w-3.5 h-3.5" />
+                <span>Arquivo (Mês / Ano / CFTP / Módulo)</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                    remessaViewMode === 'ARQUIVO'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {enrichedRemessasForType.length}
+                </span>
+              </button>
+            </div>
+
+            {remessaViewMode === 'DIA' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRemessaDateFilter(shiftIsoDate(remessaDateFilter || todayIso, -1))}
+                  className="p-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-amber-500/60 text-slate-300 hover:text-amber-300 transition"
+                  title="Dia anterior"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <div className="relative">
+                  <input
+                    type="date"
+                    value={remessaDateFilter}
+                    onChange={(e) => setRemessaDateFilter(e.target.value || todayIso)}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100 focus:border-amber-500 outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRemessaDateFilter(shiftIsoDate(remessaDateFilter || todayIso, 1))}
+                  className="p-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-amber-500/60 text-slate-300 hover:text-amber-300 transition"
+                  title="Próximo dia"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                {remessaDateFilter !== todayIso && (
+                  <button
+                    type="button"
+                    onClick={() => setRemessaDateFilter(todayIso)}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500/25 text-amber-300 text-xs font-bold transition"
+                  >
+                    Hoje ({formatIsoToBrDate(todayIso)})
+                  </button>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Faixa auxiliar do modo DIA: dias com movimentação no mês atual + aviso de pendências em outras datas */}
+          {remessaViewMode === 'DIA' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-400 font-mono">
+                  {formatMonthYearPt(currentMonthKey)}:
+                </span>
+                {currentMonthDatesWithCounts.length === 0 ? (
+                  <span className="text-slate-500">Nenhuma movimentação registrada neste mês.</span>
+                ) : (
+                  currentMonthDatesWithCounts.slice(0, 10).map((d) => {
+                    const isSelected = remessaDateFilter === d.dateIso;
+                    const isToday = d.dateIso === todayIso;
+                    return (
+                      <button
+                        key={d.dateIso}
+                        type="button"
+                        onClick={() => setRemessaDateFilter(d.dateIso)}
+                        className={`px-2 py-0.5 rounded-lg font-mono border transition ${
+                          isSelected
+                            ? 'bg-amber-500/20 border-amber-500 text-amber-200 font-bold'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        {isToday ? `Hoje (${d.dateIso.slice(8, 10)}/${d.dateIso.slice(5, 7)})` : `${d.dateIso.slice(8, 10)}/${d.dateIso.slice(5, 7)}`} • {d.count}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {otherDatesPendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemessaViewMode('ARQUIVO');
+                      setRemessaArchiveYear('ALL');
+                      setRemessaArchiveMonth('ALL');
+                      setRemessaArchiveCftp('ALL');
+                      setRemessaArchiveModulo('ALL');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/35 text-amber-300 hover:bg-amber-500/20 font-semibold transition"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>{otherDatesPendingCount} pendente(s) em outras datas</span>
+                  </button>
+                )}
+                {previousMonthsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRemessaViewMode('ARQUIVO')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/12 border border-indigo-500/35 text-indigo-300 hover:bg-indigo-500/20 font-semibold transition"
+                  >
+                    <FolderArchive className="w-3 h-3" />
+                    <span>{previousMonthsCount} arquivada(s) de outros meses</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Filtros do modo ARQUIVO (Mês / Ano / CFTP / Módulo) + Pastas rápidas */}
+          {remessaViewMode === 'ARQUIVO' && (
+            <div className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    Mês
+                  </label>
+                  <select
+                    value={remessaArchiveMonth}
+                    onChange={(e) => setRemessaArchiveMonth(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-indigo-400 outline-none"
+                  >
+                    <option value="ALL">Todos os Meses</option>
+                    {archiveFilterOptions.months.map((m) => (
+                      <option key={m} value={m}>
+                        {m} — {PT_MONTH_NAMES[m] || m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    Ano
+                  </label>
+                  <select
+                    value={remessaArchiveYear}
+                    onChange={(e) => setRemessaArchiveYear(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 focus:border-indigo-400 outline-none"
+                  >
+                    <option value="ALL">Todos os Anos</option>
+                    {archiveFilterOptions.years.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    {currentCourseType === 'Formação' ? 'CFTP' : 'Curso / CFTP'}
+                  </label>
+                  <select
+                    value={remessaArchiveCftp}
+                    onChange={(e) => setRemessaArchiveCftp(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-indigo-400 outline-none"
+                  >
+                    <option value="ALL">Todos</option>
+                    {archiveFilterOptions.cftps.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-400 mb-1">
+                    {currentCourseType === 'Formação' ? 'Módulo' : 'Módulo / Disciplina'}
+                  </label>
+                  <select
+                    value={remessaArchiveModulo}
+                    onChange={(e) => setRemessaArchiveModulo(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-indigo-400 outline-none"
+                  >
+                    <option value="ALL">Todos os Módulos</option>
+                    {archiveFilterOptions.modulos.map((mod) => (
+                      <option key={mod} value={mod}>
+                        {mod}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {hasActiveArchiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRemessaArchiveYear('ALL');
+                        setRemessaArchiveMonth('ALL');
+                        setRemessaArchiveCftp('ALL');
+                        setRemessaArchiveModulo('ALL');
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Limpar Filtros</span>
+                    </button>
+                  )}
+                  {!hasActiveArchiveFilter && (
+                    <div className="w-full flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-400">
+                      <Filter className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <span>{visibleRemessasEnriched.length} registro(s)</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Pastas rápidas agrupadas por Mês/Ano • CFTP • Módulo */}
+              {archiveFilterOptions.buckets.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                    Pastas Arquivadas (Mês / Ano / CFTP / Módulo) — clique para filtrar rapidamente:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {archiveFilterOptions.buckets.map((b) => {
+                      const isActiveBucket =
+                        remessaArchiveYear === b.year &&
+                        remessaArchiveMonth === b.month &&
+                        remessaArchiveCftp === b.cftpLabel &&
+                        remessaArchiveModulo === b.moduloLabel;
+                      return (
+                        <button
+                          key={b.key}
+                          type="button"
+                          onClick={() => {
+                            if (isActiveBucket) {
+                              setRemessaArchiveYear('ALL');
+                              setRemessaArchiveMonth('ALL');
+                              setRemessaArchiveCftp('ALL');
+                              setRemessaArchiveModulo('ALL');
+                            } else {
+                              setRemessaArchiveYear(b.year || 'ALL');
+                              setRemessaArchiveMonth(b.month || 'ALL');
+                              setRemessaArchiveCftp(b.cftpLabel || 'ALL');
+                              setRemessaArchiveModulo(b.moduloLabel || 'ALL');
+                            }
+                          }}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition ${
+                            isActiveBucket
+                              ? 'bg-indigo-500/20 border-indigo-400 text-indigo-100 font-bold'
+                              : b.isPreviousMonth
+                                ? 'bg-slate-950 border-slate-700 hover:border-indigo-400/60 text-slate-200'
+                                : 'bg-slate-950/70 border-slate-800 hover:border-amber-500/50 text-slate-300'
+                          }`}
+                        >
+                          <FolderArchive
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isActiveBucket
+                                ? 'text-indigo-300'
+                                : b.isPreviousMonth
+                                  ? 'text-indigo-400'
+                                  : 'text-amber-400'
+                            }`}
+                          />
+                          <span className="font-mono font-bold">
+                            {b.month && b.year ? `${b.month}/${b.year}` : 'Sem data'}
+                          </span>
+                          <span className="text-slate-500">•</span>
+                          <span>{b.cftpLabel}</span>
+                          {b.moduloLabel && b.moduloLabel !== 'Sem Módulo' && (
+                            <>
+                              <span className="text-slate-500">•</span>
+                              <span className="text-cyan-300">{b.moduloLabel}</span>
+                            </>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-amber-300">
+                            {b.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Formulário inline de Nova Remessa */}
@@ -1746,276 +2625,76 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
         )}
 
         {/* Listagem das Remessas */}
-        {visibleRemessas.length === 0 ? (
-          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
-            Nenhuma remessa registrada para {currentCourseType} com este filtro.
+        {visibleRemessasEnriched.length === 0 ? (
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-10 text-center space-y-2.5">
+            <p className="text-xs text-slate-300 font-semibold">
+              {remessaViewMode === 'DIA'
+                ? `Nenhuma movimentação registrada para ${formatIsoToBrDate(remessaDateFilter || todayIso)} em ${currentCourseType}.`
+                : `Nenhuma movimentação encontrada em ${currentCourseType} para os filtros de Mês/Ano/CFTP/Módulo selecionados.`}
+            </p>
+            {remessaViewMode === 'DIA' && enrichedRemessasForType.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {remessaDateFilter !== todayIso && (
+                  <button
+                    type="button"
+                    onClick={() => setRemessaDateFilter(todayIso)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold hover:bg-amber-500/25 transition"
+                  >
+                    Voltar para Hoje ({formatIsoToBrDate(todayIso)})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRemessaViewMode('ARQUIVO')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/40 text-indigo-300 text-xs font-bold hover:bg-indigo-500/25 transition"
+                >
+                  <FolderArchive className="w-3.5 h-3.5" />
+                  <span>Abrir Arquivo (Mês / Ano / CFTP / Módulo)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : remessaViewMode === 'DIA' ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between px-1 text-[11px] font-mono text-slate-400">
+              <span>
+                Movimentações de{' '}
+                <strong className="text-amber-300">
+                  {formatIsoToBrDate(remessaDateFilter || todayIso)}
+                </strong>
+                {remessaDateFilter === todayIso ? ' (Hoje)' : ''}
+              </span>
+              <span>{visibleRemessasEnriched.length} movimentação(ões)</span>
+            </div>
+            {visibleRemessasEnriched.map((entry) => renderRemessaCard(entry))}
           </div>
         ) : (
-          <div className="space-y-3">
-            {visibleRemessas.map((rem) => {
-              const isPending = rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR';
-              const isPendingMeaf = rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF';
-              const isEmAula = rem.status === 'EM_AULA' || rem.status === 'AULA_INICIADA';
-              const cleanCurrentMasp = String(currentUser.masp || '').replace(/\D/g, '').trim();
-              const cleanRemProfMasp = String(rem.professorMasp || '').replace(/\D/g, '').trim();
-              const isCurrentUserDesignatedProf =
-                currentUser.id === rem.professorUserId ||
-                (Boolean(cleanCurrentMasp) && cleanCurrentMasp === cleanRemProfMasp);
-              const totalArmas = (rem.caixas || []).reduce(
-                (acc, c) =>
-                  acc +
-                  (c.itensSnapshot || [])
-                    .filter((i) => i.tipoItem === 'ARMA')
-                    .reduce((s, i) => s + Number(i.quantidade || 1), 0),
-                0
-              );
-              const totalMateriais = (rem.caixas || []).reduce(
-                (acc, c) =>
-                  acc +
-                  (c.itensSnapshot || [])
-                    .filter((i) => i.tipoItem === 'MATERIAL')
-                    .reduce((s, i) => s + Number(i.quantidade || 1), 0),
-                0
-              );
-              const totalMun = (rem.municoes || []).reduce(
-                (acc, m) => acc + Number(m.quantidadeEnviada || 0),
-                0
-              );
-
-              const fallbackSched =
-                !rem.dataAula || !rem.horarioInicio
-                  ? lookupCourseLessonSchedule(
-                      academyCourses,
-                      rem.cursoId,
-                      rem.turmaCodigo,
-                      rem.numeroAula,
-                      rem.siglaDisciplina || undefined
-                    )
-                  : null;
-              const resolvedDataIso = rem.dataAula
-                ? String(rem.dataAula).slice(0, 10)
-                : fallbackSched?.dataAula || '';
-              const resolvedHoraIni =
-                rem.horarioInicio || fallbackSched?.horarioInicio || '';
-              const resolvedHoraFim =
-                rem.horarioFim || fallbackSched?.horarioFim || '';
-              const resolvedHorarioLabel = resolvedHoraIni
-                ? `${String(resolvedHoraIni).slice(0, 5)}${resolvedHoraFim ? ` às ${String(resolvedHoraFim).slice(0, 5)}` : ''}`
-                : 'Não informado';
-              const canSectorAct =
-                rem.status !== 'DEVOLVIDA' && rem.status !== 'CANCELADA';
-
-              return (
-                <div
-                  key={rem.id}
-                  className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
-                    rem.reciboPendente
-                      ? 'border-red-500/55'
-                      : isPending
-                        ? 'border-amber-500/45'
-                        : isPendingMeaf
-                          ? 'border-emerald-500/50'
-                          : isEmAula
-                            ? 'border-sky-500/45'
-                            : 'border-slate-800'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-black text-amber-400">
-                          {rem.protocolo}
-                        </span>
-                        {rem.reciboPendente && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/55 text-red-200 text-[10px] font-extrabold uppercase">
-                            <AlertTriangle className="w-3 h-3" /> Recibo Pendente
-                          </span>
-                        )}
-                        {isPending && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
-                            <Clock className="w-3 h-3" /> Aguardando Assinatura do Professor
-                          </span>
-                        )}
-                        {isPendingMeaf && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">
-                            <Clock className="w-3 h-3" /> Aguardando Recebimento MEAF
-                          </span>
-                        )}
-                        {isEmAula && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
-                            <CheckCircle2 className="w-3 h-3" /> Em Aula (Dupla Assinatura Confirmada)
-                          </span>
-                        )}
-                        {rem.status === 'DEVOLVIDA' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
-                            <CheckCircle2 className="w-3 h-3" /> Devolvida
-                          </span>
-                        )}
-                        {rem.status === 'AULA_ENCERRADA' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 text-[10px] font-bold">
-                            <CheckCircle2 className="w-3 h-3" /> Aula Encerrada
-                          </span>
-                        )}
-                        {rem.status === 'CANCELADA' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[10px] font-bold">
-                            <Ban className="w-3 h-3" /> Cancelada
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Faixa de identificação explícita: DATA, HORÁRIO, AULA e TURMA */}
-                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
-                          <Calendar className="w-3 h-3 text-amber-400" />
-                          <span className="text-slate-400">DATA:</span>
-                          <strong className="text-slate-100">
-                            {resolvedDataIso ? formatIsoToBrDate(resolvedDataIso) : 'Não informada'}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
-                          <Clock className="w-3 h-3 text-cyan-400" />
-                          <span className="text-slate-400">HORÁRIO:</span>
-                          <strong className="text-cyan-300">{resolvedHorarioLabel}</strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
-                          <span className="text-slate-400">AULA:</span>
-                          <strong className="text-amber-300">
-                            Aula {rem.numeroAula}
-                            {rem.siglaDisciplina ? ` (${rem.siglaDisciplina})` : ''}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
-                          <span className="text-slate-400">TURMA:</span>
-                          <strong className="text-emerald-300">{rem.turmaCodigo}</strong>
-                        </span>
-                      </div>
-
-                      <p className="text-sm font-bold text-slate-100">
-                        {rem.cursoNome || rem.tipoCurso} ({rem.quantidadeAlunos} alunos)
-                        {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong> • Professor:{' '}
-                        <strong className="text-slate-200">{rem.professorNome}</strong>
-                        {rem.professoresEquipeNomes && rem.professoresEquipeNomes !== rem.professorNome
-                          ? ` (Equipe: ${rem.professoresEquipeNomes})`
-                          : ''}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {isPending && (
-                        <>
-                          {isCurrentUserDesignatedProf ? (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenSignProfessor(rem)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                            >
-                              <KeyRound className="w-3.5 h-3.5" />
-                              <span>Assinar Recebimento</span>
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-amber-500/30 text-amber-300/90 text-[11px] font-semibold whitespace-nowrap">
-                              <Clock className="w-3 h-3" />
-                              <span>Aguardando login do professor</span>
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleCancelRemessa(rem)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-amber-300 text-xs font-semibold transition"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            <span>Cancelar</span>
-                          </button>
-                        </>
-                      )}
-                      {isPendingMeaf && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmMeafReturnRemessa(rem);
-                            setConfirmMeafReturnPassword('');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>Confirmar Recebimento (MEAF)</span>
-                        </button>
-                      )}
-                      {canSectorAct && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openMeafDirectAction(rem, 'RECEBER')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/45 text-emerald-200 font-bold text-xs whitespace-nowrap transition"
-                            title="Receber materiais/armas/munições diretamente no setor MEAF sem depender da emissão do professor"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Receber</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMeafDirectAction(rem, 'DEVOLVER')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/45 text-cyan-200 font-bold text-xs whitespace-nowrap transition"
-                            title="Devolver materiais/armas/munições ao cofre MEAF diretamente pelo setor"
-                          >
-                            <Undo2 className="w-3.5 h-3.5" />
-                            <span>Devolver</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMeafDirectAction(rem, 'TRANSFERIR')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/45 text-indigo-200 font-bold text-xs whitespace-nowrap transition"
-                            title="Transferir materiais/armas/munições diretamente para outro professor/aula"
-                          >
-                            <Repeat className="w-3.5 h-3.5" />
-                            <span>Transferir</span>
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setReceiptRemessa(rem)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-semibold text-xs whitespace-nowrap transition"
-                      >
-                        <FileCheck2 className="w-3.5 h-3.5" />
-                        <span>Gerar Recibo</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteConfirmRemessa(rem)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-red-500/20 border border-slate-700 hover:border-red-500/40 text-red-400 hover:text-red-300 text-xs font-semibold whitespace-nowrap transition"
-                        title="Excluir movimentação"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Excluir</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Resumo quantitativo */}
-                  <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/80 text-xs text-slate-300">
-                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                      <Crosshair className="w-3.5 h-3.5 text-amber-400" />
-                      {totalArmas} arma(s) em {(rem.caixas || []).filter((c) => c.tipoCaixa === 'ARMAS').length} caixa(s)
+          <div className="space-y-5">
+            {groupedArchiveByDate.map((group) => (
+              <div key={group.dateIso} className="space-y-2.5">
+                <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                  <span className="inline-flex items-center gap-2 text-xs font-mono font-bold text-slate-200">
+                    <Calendar className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>
+                      {group.dateIso === 'SEM_DATA'
+                        ? 'Data não informada'
+                        : formatIsoToBrDate(group.dateIso)}
                     </span>
-                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                      <Package className="w-3.5 h-3.5 text-cyan-400" />
-                      {totalMateriais} material(is)
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                      <Disc className="w-3.5 h-3.5 text-emerald-400" />
-                      {totalMun} munição(ões)
-                    </span>
-                    <span className="ml-auto text-[11px] font-mono text-slate-500">
-                      Criada em {formatTimestamp(rem.createdAt)}
-                    </span>
-                  </div>
+                    {group.dateIso === todayIso && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                        Hoje
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {group.items.length} movimentação(ões)
+                  </span>
                 </div>
-              );
-            })}
+                <div className="space-y-3">
+                  {group.items.map((entry) => renderRemessaCard(entry))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
