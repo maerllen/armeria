@@ -1,9 +1,10 @@
 import React from 'react';
-import { ModuleType, Unit, User as UserType, getAllowedModulesForUser } from '../types';
+import { Department, ModuleType, Unit, User as UserType, getAllowedModulesForUser } from '../types';
 import { User, Crosshair, ArrowRightLeft, Smartphone, Menu, Bomb, Disc, Package, BookOpen } from 'lucide-react';
 
 interface MobileBottomNavProps {
   currentUser?: UserType | null;
+  departments?: Department[];
   units?: Unit[];
   activeModule: ModuleType;
   onSelectModule: (module: ModuleType) => void;
@@ -16,6 +17,7 @@ interface MobileBottomNavProps {
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   currentUser,
+  departments = [],
   units = [],
   activeModule,
   onSelectModule,
@@ -25,7 +27,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   pendingAmmoCautelasCount = 0,
   pendingMaterialCautelasCount = 0
 }) => {
-  const allowedModules = getAllowedModulesForUser(currentUser, units);
+  const allowedModules = getAllowedModulesForUser(currentUser, units, departments);
 
   const allQuickTabs: { id: ModuleType; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
     {

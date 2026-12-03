@@ -215,13 +215,18 @@ export default function App() {
     return all.length > 0 ? all : units;
   }, [units, dataSyncTick]);
 
+  const allDepartmentsForAccess = useMemo(() => {
+    const all = storage.getAllDepartments();
+    return all.length > 0 ? all : departments;
+  }, [departments, dataSyncTick]);
+
   useEffect(() => {
     if (!currentUser) return;
-    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess);
+    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess);
     if (!allowed.includes(activeModule)) {
       setActiveModule(allowed[0] || 'meu-perfil');
     }
-  }, [currentUser, activeModule, allUnitsForAccess]);
+  }, [currentUser, activeModule, allUnitsForAccess, allDepartmentsForAccess]);
 
   // "O usuário administrador não poderá movimentar armas, munições ou materiais, apenas cadastrar e visualizar."
   const effectiveUser = useMemo(() => {
@@ -758,7 +763,7 @@ export default function App() {
         {/* Sidebar Navigation (Desktop & Mobile Drawer) */}
         <Sidebar
           currentUser={effectiveUser}
-          departments={departments}
+          departments={allDepartmentsForAccess}
           units={allUnitsForAccess}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}
@@ -1125,7 +1130,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'qr-code' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess).includes('qr-code') && (
+          {activeModule === 'qr-code' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess, allDepartmentsForAccess).includes('qr-code') && (
             <ModuloQrCodeAulas logoUrl={currentLogo} />
           )}
 
@@ -1164,6 +1169,7 @@ export default function App() {
       {deviceInfo.isMobile && effectiveUser && (
         <MobileBottomNav
           currentUser={effectiveUser}
+          departments={allDepartmentsForAccess}
           units={allUnitsForAccess}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}

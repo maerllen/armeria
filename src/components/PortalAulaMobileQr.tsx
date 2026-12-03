@@ -1044,6 +1044,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
     const lessonRems = getRemessasForLesson(lesson);
     const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+    const receivedRems = lessonRems.filter((r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA');
     const claimableRems = getClaimablePreviousRemessas(lesson);
 
     if (pendingRems.length > 0 || claimableRems.length > 0) {
@@ -1053,7 +1054,16 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
       return;
     }
 
-    await openSessionDirect(lesson, lessonRems);
+    if (receivedRems.length === 0) {
+      await storage.refreshLessonPortalFast();
+      showTopAlert(
+        'A aula só pode ser iniciada após o recebimento (recibo eletrônico) do material, arma e munição destinado à aula.',
+        'warning'
+      );
+      return;
+    }
+
+    await openSessionDirect(lesson, receivedRems);
   };
 
   const openSessionDirect = async (lesson: MobileLessonItem, lessonRems: GestaoCursosRemessa[]) => {
@@ -1469,6 +1479,15 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
           showTopAlert('Digite sua senha para assinar o recibo de devolução.', 'warning');
           return;
         }
+        const hasBoxes = openedRemessas.some((r) => (r.caixas || []).length > 0);
+        if (hasBoxes && returnDestinoArmas !== 'SETOR_MEAF' && returnDestinoArmas !== 'PROXIMO_PROFESSOR') {
+          showTopAlert('Escolha se o material/armamento será devolvido ao Setor MEAF ou transferido para outro professor.', 'warning');
+          return;
+        }
+        if (hasBoxes && returnDestinoArmas === 'PROXIMO_PROFESSOR' && !returnNextProfId) {
+          showTopAlert('Selecione o professor que irá receber o material e armamento.', 'warning');
+          return;
+        }
         const sobrasPayload: Array<{
           remessaMunicaoId: string;
           quantidadeUtilizada: number;
@@ -1489,7 +1508,11 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         }
         const effDestinoSobra = totalReturnSobra > 0 ? returnDestinoSobra : 'SEM_SOBRA';
         if (totalReturnSobra > 0 && effDestinoSobra === 'SEM_SOBRA') {
-          showTopAlert('Escolha o destino da sobra de munição.', 'warning');
+          showTopAlert('Escolha o destino da sobra de munição (Setor MEAF ou outro professor).', 'warning');
+          return;
+        }
+        if (totalReturnSobra > 0 && effDestinoSobra === 'PROXIMO_PROFESSOR' && !returnNextProfSobraId) {
+          showTopAlert('Selecione o professor que receberá a sobra de munição em mãos.', 'warning');
           return;
         }
 
@@ -1498,7 +1521,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
           tirosNaAulaPorArma: Math.max(0, Math.trunc(Number(openedLesson.tirosPorAluno || 0))),
           weaponRemessaId: activeWeaponRemessa?.id,
           ammoRemessaIds: activeAmmoRemessas.map((r) => r.id),
-          destinoArmas: returnDestinoArmas,
+          destinoArmas: hasBoxes ? returnDestinoArmas : 'NENHUM',
           localEntregaArmas: returnLocalArmas,
           proximoProfessorArmasId: returnNextProfId || undefined,
           proximaAulaInfo: openedLesson.nextLesson
@@ -1525,7 +1548,15 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         }
 
         if (openedSession && openedSession.status === 'ABERTA') {
-          await storage.encerrarAulaSessao(openedSession.id);
+          const closeSessRes = await storage.encerrarAulaSessao(openedSession.id);
+          if (!closeSessRes.success) {
+            await storage.refreshLessonPortalFast();
+            showTopAlert(
+              closeSessRes.error || 'Ainda há material pendente de devolução antes de encerrar a aula.',
+              'warning'
+            );
+            return;
+          }
         }
 
         const updatedRems = storage.getGestaoCursosRemessas();
@@ -1533,7 +1564,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
         const fallback = updatedRems.find((r) => r.id === primaryRem.id);
         setShowReturnSheet(false);
         setOpenedLessonKey(null);
-        showTopAlert('Material devolvido e aula encerrada com sucesso!', 'success');
+        showTopAlert('Material devolvido com lastro registrado e aula encerrada!', 'success');
         if (generated.length > 0) {
           setReceiptViewRemessas(generated);
         } else if (fallback) {
@@ -1542,7 +1573,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
       } else if (openedSession) {
         const res = await storage.encerrarAulaSessao(openedSession.id);
         if (!res.success) {
-          showTopAlert(res.error || 'Erro ao encerrar aula.', 'error');
+          await storage.refreshLessonPortalFast();
+          showTopAlert(res.error || 'A aula só pode ser encerrada após a devolução do material.', 'error');
           return;
         }
         setShowReturnSheet(false);
@@ -1759,6 +1791,59 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
             )}
           </div>
         </header>
+
+        {/* Prioridade #1: Lastro de Materiais, Armas e Munições da Aula */}
+        {(() => {
+          const totalBoxesOpen = openedRemessas.reduce((a, r) => a + (r.caixas?.length || 0), 0);
+          const totalWeaponsOpen = openedRemessas.reduce(
+            (a, r) =>
+              a +
+              (r.caixas || []).reduce(
+                (cAcc, cx) =>
+                  cAcc +
+                  (cx.itensSnapshot || []).filter(
+                    (it) => it.tipoItem === 'ARMA' && !(it as { retiradaPane?: boolean }).retiradaPane
+                  ).length,
+                0
+              ),
+            0
+          );
+          const totalAmmoOpen = openedRemessas.reduce(
+            (a, r) => a + (r.municoes || []).reduce((mAcc, m) => mAcc + Number(m.quantidadeEnviada || 0), 0),
+            0
+          );
+          const custodianName = openedRemessas[0]?.professorNome || user.name;
+          return (
+            <section className="px-4 py-2.5 border-b border-emerald-500/20 bg-emerald-950/25 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Package className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 truncate">
+                    Carga sob custódia · {[
+                      totalBoxesOpen > 0 ? `${totalBoxesOpen} cx` : '',
+                      totalWeaponsOpen > 0 ? `${totalWeaponsOpen} arma(s)` : '',
+                      totalAmmoOpen > 0 ? `${totalAmmoOpen} mun.` : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Recebida'}
+                  </p>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    Responsável: {shortName(custodianName)} · Devolva para fechar a aula
+                  </p>
+                </div>
+              </div>
+              {openedRemessas.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setReceiptViewRemessas(openedRemessas)}
+                  className="text-xs font-semibold text-amber-400 hover:underline shrink-0"
+                >
+                  Recibo
+                </button>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Topo da Aula: Professores Presentes (começa com previstos; usuário logado fixo) */}
         {(() => {
@@ -2279,7 +2364,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                               : 'bg-slate-950 border-slate-800 text-slate-400'
                           }`}
                         >
-                          Devolver ao MEAF
+                          Devolver ao Setor MEAF
                         </button>
                         <button
                           type="button"
@@ -2290,7 +2375,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                               : 'bg-slate-950 border-slate-800 text-slate-400'
                           }`}
                         >
-                          Próximo Professor
+                          Outro Professor
                         </button>
                       </div>
 
@@ -2301,12 +2386,14 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                             onChange={(e) => setReturnNextProfId(e.target.value)}
                             className="w-full min-h-[44px] px-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-100"
                           >
-                            <option value="">Selecione o próximo professor</option>
-                            {allUsers.map((u) => (
-                              <option key={u.id} value={u.id}>
-                                {u.name} ({formatMasp(u.masp)})
-                              </option>
-                            ))}
+                            <option value="">Selecione o professor recebedor</option>
+                            {[...allUsers]
+                              .sort((a, b) => Number(Boolean(b.isTeacher)) - Number(Boolean(a.isTeacher)) || a.name.localeCompare(b.name))
+                              .map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name} ({formatMasp(u.masp)}){u.isTeacher ? ' · Prof.' : ''}
+                                </option>
+                              ))}
                           </select>
                           <div className="grid grid-cols-2 gap-2">
                             <button
@@ -2431,6 +2518,10 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                     />
                   </div>
 
+                  <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                    Garantia de lastro: a responsabilidade pelo material permanece vinculada até a confirmação eletrônica do Setor MEAF ou do professor destinatário.
+                  </p>
+
                   <div className="space-y-1.5">
                     <label className="text-xs text-slate-400 block">
                       Sua senha (assinatura eletrônica do recibo)
@@ -2446,7 +2537,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                 </>
               ) : (
                 <p className="text-sm text-slate-300">
-                  Confirma o encerramento desta aula? Frequência, comentários e notas já estão salvos.
+                  Todo o material da aula já possui destino registrado. Confirma o encerramento da sessão?
                 </p>
               )}
 
@@ -2658,13 +2749,30 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
               const sess = getSessionForLesson(lesson);
               const lessonRems = getRemessasForLesson(lesson);
               const pendingRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR');
+              const receivedRems = lessonRems.filter((r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA');
+              const returningMeafRems = lessonRems.filter((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
               const claimableRems = getClaimablePreviousRemessas(lesson);
               const isOpen = sess?.status === 'ABERTA';
               const blockedByOtherOpen = Boolean(
                 !isOpen && activeOpenLesson && activeOpenLesson.key !== lesson.key
               );
               const needsReceipt = !isOpen && (pendingRems.length > 0 || claimableRems.length > 0);
+              const hasReceivedMaterial = receivedRems.length > 0;
+              const blockedByNoMaterial = !isOpen && !needsReceipt && !hasReceivedMaterial;
               const totalBoxes = lessonRems.reduce((a, r) => a + (r.caixas?.length || 0), 0);
+              const totalWeapons = lessonRems.reduce(
+                (a, r) =>
+                  a +
+                  (r.caixas || []).reduce(
+                    (cAcc, cx) =>
+                      cAcc +
+                      (cx.itensSnapshot || []).filter(
+                        (it) => it.tipoItem === 'ARMA' && !(it as { retiradaPane?: boolean }).retiradaPane
+                      ).length,
+                    0
+                  ),
+                0
+              );
               const totalAmmo = lessonRems.reduce(
                 (a, r) => a + (r.municoes || []).reduce((mAcc, m) => mAcc + Number(m.quantidadeEnviada || 0), 0),
                 0
@@ -2699,6 +2807,83 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                     <p className="text-xs text-slate-400 tabular-nums pt-0.5">
                       {lesson.brDate} · {lesson.horarioInicio}–{lesson.horarioFim}
                       {lesson.sala ? ` · ${lesson.sala}` : ''}
+                    </p>
+                  </div>
+
+                  {/* PRIORIDADE #1: Material, Arma e Munição (Lastro Obrigatório) */}
+                  <div
+                    className={`rounded-xl border p-3 space-y-1.5 ${
+                      hasReceivedMaterial
+                        ? 'bg-emerald-500/10 border-emerald-500/30'
+                        : needsReceipt
+                          ? 'bg-amber-500/10 border-amber-500/35'
+                          : returningMeafRems.length > 0
+                            ? 'bg-sky-500/10 border-sky-500/30'
+                            : 'bg-rose-500/10 border-rose-500/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                          hasReceivedMaterial
+                            ? 'text-emerald-300'
+                            : needsReceipt
+                              ? 'text-amber-300'
+                              : returningMeafRems.length > 0
+                                ? 'text-sky-300'
+                                : 'text-rose-300'
+                        }`}
+                      >
+                        <Package className="w-3.5 h-3.5 shrink-0" />
+                        {hasReceivedMaterial
+                          ? 'Material Recebido (Custódia Ativa)'
+                          : needsReceipt
+                            ? 'Recibo Eletrônico Pendente'
+                            : returningMeafRems.length > 0
+                              ? 'Devolução Aguardando Conferência MEAF'
+                              : 'Aguardando Material / Arma / Munição'}
+                      </span>
+                      {hasReceivedMaterial && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptViewRemessas(receivedRems)}
+                          className="text-xs font-semibold text-amber-400 hover:underline shrink-0"
+                        >
+                          Ver recibo
+                        </button>
+                      )}
+                      {blockedByNoMaterial && (
+                        <button
+                          type="button"
+                          onClick={handleManualRefresh}
+                          disabled={refreshing}
+                          className="text-xs font-semibold text-amber-300 hover:underline shrink-0 flex items-center gap-1"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
+                          Atualizar
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      {hasReceivedMaterial
+                        ? `${[
+                            totalBoxes > 0 ? `${totalBoxes} caixa(s)` : '',
+                            totalWeapons > 0 ? `${totalWeapons} arma(s)` : '',
+                            totalAmmo > 0 ? `${totalAmmo} munições` : ''
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || 'Carga recebida'} · Responsável: ${shortName(
+                            receivedRems[0]?.professorNome || user.name
+                          )}`
+                        : needsReceipt
+                          ? pendingRems.length > 0
+                            ? `Assine o recibo eletrônico (${pendingRems.length} remessa(s)) para assumir o lastro e iniciar a aula.`
+                            : 'Receba o material repassado da aula anterior mediante recibo eletrônico para iniciar.'
+                          : returningMeafRems.length > 0
+                            ? `Material devolvido por ${shortName(
+                                returningMeafRems[0]?.devolvidoPorNome || ''
+                              )} aguardando conferência do Setor MEAF.`
+                            : 'A aula só pode ser iniciada após o recebimento (recibo eletrônico) do material, arma e munição destinado à aula.'}
                     </p>
                   </div>
 
@@ -2774,35 +2959,6 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                     );
                   })()}
 
-                  {(lessonRems.length > 0 || claimableRems.length > 0) && (
-                    <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-300">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Package className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span className="truncate">
-                          {needsReceipt
-                            ? pendingRems.length > 0
-                              ? 'Material aguardando recibo eletrônico'
-                              : 'Material da aula anterior disponível para recebimento'
-                            : [
-                                totalBoxes > 0 ? `${totalBoxes} caixa(s)` : '',
-                                totalAmmo > 0 ? `${totalAmmo} munições` : ''
-                              ]
-                                .filter(Boolean)
-                                .join(' · ') || 'Material recebido'}
-                        </span>
-                      </div>
-                      {lessonRems.length > 0 && !needsReceipt && (
-                        <button
-                          type="button"
-                          onClick={() => setReceiptViewRemessas(lessonRems)}
-                          className="text-amber-400 font-semibold shrink-0 hover:underline"
-                        >
-                          Ver recibo
-                        </button>
-                      )}
-                    </div>
-                  )}
-
                   {blockedByOtherOpen && activeOpenLesson && (
                     <p className="text-xs text-amber-300/90 flex items-center gap-1.5">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -2814,19 +2970,19 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
                   <button
                     type="button"
-                    disabled={openingLessonBusy || blockedByOtherOpen}
+                    disabled={openingLessonBusy || blockedByOtherOpen || blockedByNoMaterial}
                     onClick={() => void handleStartOrEnterLesson(lesson)}
                     className={`w-full min-h-[50px] rounded-xl font-bold text-base flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-50 ${
-                      blockedByOtherOpen
+                      blockedByOtherOpen || blockedByNoMaterial
                         ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
-                        : role === 'ATUAL' || isOpen
+                        : role === 'ATUAL' || isOpen || needsReceipt
                           ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                           : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
                     }`}
                   >
                     {openingLessonBusy ? (
                       <Loader2 className="w-5 h-5 animate-spin" />
-                    ) : blockedByOtherOpen ? (
+                    ) : blockedByOtherOpen || blockedByNoMaterial ? (
                       <Lock className="w-4 h-4" />
                     ) : needsReceipt ? (
                       <FileCheck2 className="w-5 h-5" />
@@ -2838,9 +2994,11 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                         ? 'Entrar na Aula'
                         : blockedByOtherOpen
                           ? 'Finalize a aula atual primeiro'
-                          : needsReceipt
-                            ? 'Dar Recibo e Abrir Aula'
-                            : 'Abrir Aula'}
+                          : blockedByNoMaterial
+                            ? 'Aguardando Material para Iniciar'
+                            : needsReceipt
+                              ? 'Dar Recibo e Abrir Aula'
+                              : 'Abrir Aula'}
                     </span>
                   </button>
                 </section>

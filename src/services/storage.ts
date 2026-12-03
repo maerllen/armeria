@@ -7586,7 +7586,13 @@ class StorageService {
 
   public async encerrarAulaSessao(
     sessaoId: string
-  ): Promise<{ success: boolean; sessao?: GestaoCursosAulaSessao; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    sessao?: GestaoCursosAulaSessao;
+    code?: string;
+    unreturnedRemessaIds?: string[];
+    error?: string;
+  }> {
     try {
       const res = await fetch(`/api/gestao-cursos/aulas-sessoes/${encodeURIComponent(sessaoId)}/encerrar`, {
         method: 'POST',
@@ -7596,7 +7602,14 @@ class StorageService {
         })
       });
       const data = await res.json();
-      if (!res.ok) return { success: false, error: data.error || 'Erro ao encerrar aula.' };
+      if (!res.ok) {
+        return {
+          success: false,
+          code: data.code,
+          unreturnedRemessaIds: data.unreturnedRemessaIds,
+          error: data.error || 'Erro ao encerrar aula.'
+        };
+      }
       if (data.sessao) this.upsertLocalAulaSessao(data.sessao);
       return { success: true, sessao: data.sessao };
     } catch (err: any) {

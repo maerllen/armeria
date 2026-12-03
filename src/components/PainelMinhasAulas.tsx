@@ -1033,6 +1033,9 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
     );
     const claimableRems = activeClaimablePreviousRemessas;
+    const receivedRems = activeLessonRemessas.filter(
+      (r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA'
+    );
 
     // Se houver material/armamento/munição pendente de recebimento ou disponível de aula anterior encerrada,
     // abre o Recibo para conferência e assinatura obrigatória do professor antes de iniciar a aula!
@@ -1040,6 +1043,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       setSelectedClaimRemIds(claimableRems.map((r) => r.id));
       setReceiptModalPassword(startSignPassword || '');
       setShowStartReceiptModal(true);
+      return;
+    }
+
+    // PRIORIDADE MÁXIMA (LASTRO): Nenhuma aula pode iniciar sem recebimento (recibo eletrônico) do material/arma/munição
+    if ((!activeSession || activeSession.status !== 'ABERTA') && receivedRems.length === 0) {
+      showTopAlert(
+        'Esta aula só pode ser iniciada após o recebimento (recibo eletrônico assinado) do material, arma e munição destinado à aula.',
+        'warning'
+      );
       return;
     }
 
@@ -1671,11 +1683,27 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     }
 
     const effectiveDestinoSobra = totalSobraInformada > 0 ? closeDestinoSobra : 'SEM_SOBRA';
-    if (totalSobraInformada > 0 && effectiveDestinoSobra === 'SEM_SOBRA') {
+    const hasBoxesToReturn = activeLessonRemessas.some((r) => (r.caixas || []).length > 0);
+    if (hasBoxesToReturn && closeDestinoArmas !== 'SETOR_MEAF' && closeDestinoArmas !== 'PROXIMO_PROFESSOR') {
       showTopAlert(
-        'Você informou sobra de munições! Escolha se a sobra será entregue EM MÃOS ao próximo professor ou devolvida ao Setor MEAF (Provisório CFTP).',
+        'Armas e materiais da aula devem obrigatoriamente ser devolvidos ao Setor MEAF ou transferidos para outro professor.',
         'warning'
       );
+      return;
+    }
+    if (hasBoxesToReturn && closeDestinoArmas === 'PROXIMO_PROFESSOR' && !closeNextProfArmasId) {
+      showTopAlert('Selecione o professor que receberá as armas e materiais.', 'warning');
+      return;
+    }
+    if (totalSobraInformada > 0 && effectiveDestinoSobra === 'SEM_SOBRA') {
+      showTopAlert(
+        'Você informou sobra de munições! Escolha se a sobra será entregue EM MÃOS a outro professor ou devolvida ao Setor MEAF (Provisório CFTP).',
+        'warning'
+      );
+      return;
+    }
+    if (totalSobraInformada > 0 && effectiveDestinoSobra === 'PROXIMO_PROFESSOR' && !closeNextProfSobraId) {
+      showTopAlert('Selecione o professor que receberá a sobra de munições em mãos.', 'warning');
       return;
     }
 
@@ -1686,7 +1714,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         tirosNaAulaPorArma: Math.max(0, Math.trunc(Number(closeTirosPorArma || 0))),
         weaponRemessaId: activeWeaponRemessa?.id,
         ammoRemessaIds: activeAmmoRemessas.map((r) => r.id),
-        destinoArmas: closeDestinoArmas,
+        destinoArmas: hasBoxesToReturn ? closeDestinoArmas : 'NENHUM',
         localEntregaArmas: closeLocalArmas,
         proximoProfessorArmasId: closeNextProfArmasId || undefined,
         proximaAulaInfo: activeLesson.nextLesson
@@ -1715,7 +1743,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
       // Também encerra a sessão compartilhada de chamada/notas, se estiver aberta
       if (activeSession && activeSession.status === 'ABERTA') {
-        await storage.encerrarAulaSessao(activeSession.id);
+        const closeSessRes = await storage.encerrarAulaSessao(activeSession.id);
+        if (!closeSessRes.success) {
+          await onRefresh();
+          showTopAlert(
+            closeSessRes.error || 'Ainda há material pendente de devolução antes de encerrar a aula.',
+            'warning'
+          );
+          return;
+        }
       }
 
       await onRefresh();
@@ -2161,12 +2197,12 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               );
             })()}
 
-            {/* 2. Materiais, Armas e Munições Adquiridos para esta Aula */}
-            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+            {/* PRIORIDADE #1: Materiais, Armas e Munições Adquiridos para esta Aula (Lastro Obrigatório) */}
+            <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
-                  <Package className="w-4 h-4 text-cyan-400" />
-                  <span>2. Materiais, Armamento e Munições da Aula</span>
+                  <Package className="w-4 h-4 text-amber-400" />
+                  <span>Prioridade — Materiais, Armamento e Munições da Aula (Lastro Obrigatório)</span>
                 </div>
                 {activeLessonRemessas.length > 0 && (
                   <button
@@ -2180,16 +2216,21 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               </div>
 
               {activeLessonRemessas.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  {activeLesson.municaoSugerida10Pct > 0 ? (
-                    <>
-                      Nenhum material ou munição foi despachado ainda para esta aula (sugestão de munição com +10%:{' '}
-                      <strong className="font-mono text-emerald-400">{activeLesson.municaoSugerida10Pct} un.</strong>).
-                    </>
-                  ) : (
-                    'Nenhum material ou munição vinculado a esta aula.'
-                  )}
-                </p>
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200 space-y-1">
+                  <p className="font-bold flex items-center gap-1.5 text-rose-300">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    Aguardando envio e recebimento de material, arma e munição pelo Setor
+                  </p>
+                  <p className="text-slate-300">
+                    A aula só pode ser iniciada após o professor receber (mediante recibo eletrônico assinado) o material, arma e munição destinado para esta aula.
+                    {activeLesson.municaoSugerida10Pct > 0 && (
+                      <>
+                        {' '}Sugestão de munição (+10%):{' '}
+                        <strong className="font-mono text-emerald-400">{activeLesson.municaoSugerida10Pct} un.</strong>
+                      </>
+                    )}
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-2.5">
                   {activeLessonRemessas.map((rem) => {
@@ -2286,68 +2327,87 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               )}
 
               {/* Assinatura / Confirmação de Início */}
-              {!isClosed && (
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={startingClass}
-                      onClick={handleConfirmStartClass}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs whitespace-nowrap transition"
-                    >
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>
-                        {startingClass
-                          ? 'Confirmando...'
-                          : pendingSignRems.length > 0 || (!isStarted && activeClaimablePreviousRemessas.length > 0)
-                            ? 'Abrir Recibo de Material, Assinar e Iniciar Aula'
-                            : isStarted
-                              ? 'Atualizar Professores da Aula'
-                              : 'Confirmar Professores e Iniciar Aula'}
-                      </span>
-                    </button>
-                  </div>
+              {!isClosed && (() => {
+                const hasReceivedMaterial = activeLessonRemessas.some(
+                  (r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA'
+                );
+                const needsReceiptToStart =
+                  pendingSignRems.length > 0 || (!isStarted && activeClaimablePreviousRemessas.length > 0);
+                const blockedByNoMaterial = !isStarted && !needsReceiptToStart && !hasReceivedMaterial;
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {activeWeaponSerials.length > 0 && (
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPaneSerial('');
-                          setPaneDefeito('Ejeção');
-                          setPaneDesc('');
-                          setPaneTirosAula(0);
-                          setShowPaneModal(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 font-bold text-xs whitespace-nowrap transition"
+                        disabled={startingClass || blockedByNoMaterial}
+                        onClick={handleConfirmStartClass}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs whitespace-nowrap transition ${
+                          blockedByNoMaterial
+                            ? 'bg-slate-800 text-slate-400 cursor-not-allowed opacity-70'
+                            : 'bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white'
+                        }`}
                       >
-                        <AlertTriangle className="w-3.5 h-3.5" />
-                        <span>Reportar Pane / Defeito</span>
+                        {blockedByNoMaterial ? (
+                          <Lock className="w-4 h-4" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4" />
+                        )}
+                        <span>
+                          {startingClass
+                            ? 'Confirmando...'
+                            : blockedByNoMaterial
+                              ? 'Aguardando Material para Iniciar Aula'
+                              : needsReceiptToStart
+                                ? 'Abrir Recibo de Material, Assinar e Iniciar Aula'
+                                : isStarted
+                                  ? 'Atualizar Professores da Aula'
+                                  : 'Confirmar Professores e Iniciar Aula'}
+                        </span>
                       </button>
-                    )}
+                    </div>
 
-                    {activeLessonRemessas.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={openCloseClassModal}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>Fechar Aula</span>
-                      </button>
-                    ) : activeSession?.status === 'ABERTA' ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowCloseSessionOnlyModal(true)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>Encerrar Aula</span>
-                      </button>
-                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeWeaponSerials.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaneSerial('');
+                            setPaneDefeito('Ejeção');
+                            setPaneDesc('');
+                            setPaneTirosAula(0);
+                            setShowPaneModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 font-bold text-xs whitespace-nowrap transition"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>Reportar Pane / Defeito</span>
+                        </button>
+                      )}
+
+                      {activeLessonRemessas.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={openCloseClassModal}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          <span>Devolver Material e Fechar Aula</span>
+                        </button>
+                      ) : activeSession?.status === 'ABERTA' ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowCloseSessionOnlyModal(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          <span>Encerrar Aula</span>
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* 3. CHAMADA DE ALUNOS (PRESENÇA PADRÃO / FALTOSOS) + NOTAS DA PROVA (PROVA DE TIRO / RECUPERAÇÃO) */}

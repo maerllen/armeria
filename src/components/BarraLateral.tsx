@@ -59,7 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile = false,
   onCloseMobile
 }) => {
-  const allowedModules = getAllowedModulesForUser(currentUser, units);
+  const allowedModules = getAllowedModulesForUser(currentUser, units, departments);
 
   // Lista dos módulos do sistema na ordem exata solicitada
   const navItems: { 

@@ -4324,12 +4324,56 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       const newAccumulatedShots = Number(wRem.TIROS_ACUMULADOS_LINHA || 0) + cleanTirosAula;
 
+      // Garantia de lastro: se há caixas de armas/materiais, o destino OBRIGATORIAMENTE deve ser Setor MEAF ou Outro Professor
+      if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas !== 'SETOR_MEAF' && cleanDestinoArmas !== 'PROXIMO_PROFESSOR') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error:
+            'Armas e materiais da aula devem obrigatoriamente ser devolvidos ao Setor MEAF ou transferidos mediante recibo eletrônico para outro professor antes de fechar a aula.'
+        });
+      }
+
+      // Garantia de lastro: se há sobra de munição, o destino OBRIGATORIAMENTE deve ser Setor MEAF ou Outro Professor
+      if (totalSobraInformada > 0 && cleanDestinoSobra !== 'SETOR_MEAF' && cleanDestinoSobra !== 'PROXIMO_PROFESSOR') {
+        await connection.rollback();
+        connection.release();
+        return res.status(400).json({
+          error:
+            'As sobras de munição devem obrigatoriamente ser devolvidas ao Setor MEAF ou entregues em mãos mediante recibo para outro professor.'
+        });
+      }
+
+      // Helper interno para atualizar rastreabilidade (lastro) nas tabelas ARMAS e MATERIAIS durante devolução/repasse
+      const updateBoxesCustodyNotes = async (weaponNotePrefix: string, materialNotePrefix: string) => {
+        for (const rc of wRcRows || []) {
+          const items = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []).filter((it: any) => !it.retiradaPane);
+          for (const it of items) {
+            if (it.tipoItem === 'ARMA' && it.armaId) {
+              const note = `${weaponNotePrefix} | Caixa: ${rc.CAIXA_NOME}`.slice(0, 250);
+              await connection.query(
+                `UPDATE ARMAS SET OBSERVACAO_LOCALIZACAO_ARMAS = ? WHERE ID_ARMAS = ?`,
+                [note, it.armaId]
+              );
+            } else if (it.tipoItem === 'MATERIAL' && it.materialId) {
+              const qty = Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+              const note = `${materialNotePrefix} | Caixa: ${rc.CAIXA_NOME} (${qty} un.)`.slice(0, 495);
+              await connection.query(
+                `UPDATE MATERIAIS SET OBSERVACAO_AULA_MATERIAIS = ? WHERE ID_MATERIAIS = ?`,
+                [note, it.materialId]
+              );
+            }
+          }
+        }
+      };
+
       if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'SETOR_MEAF') {
         // Devolução solicitada ao Setor MEAF — aguarda login e assinatura do usuário MEAF para efetivar retorno ao cofre!
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
            SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
                LOCAL_ENTREGA = 'SETOR_MEAF',
+               RECIBO_PENDENTE = 0,
                TIROS_AULA_ATUAL = ?,
                TIROS_ACUMULADOS_LINHA = ?,
                AULA_FECHADA_EM = NOW(),
@@ -4353,6 +4397,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             cleanObsDev,
             targetWeaponRemId
           ]
+        );
+        await updateBoxesCustodyNotes(
+          `Aguardando Conferência Setor MEAF | Devolvido por ${outgoingProf.name} (MASP ${outgoingProf.masp}) | Prot.: ${wRem.PROTOCOLO}`,
+          `Aguardando Conferência Setor MEAF | Devolvido por ${outgoingProf.name} | Prot.: ${wRem.PROTOCOLO}`
         );
         pendingMeafReceipt = true;
       } else if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'PROXIMO_PROFESSOR' && nextProfArmas) {
@@ -4446,10 +4494,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           );
         }
 
-        // Remessa anterior fica AULA_ENCERRADA até o próximo professor logar e assinar o recebimento
+        // Remessa anterior fica AULA_ENCERRADA vinculada ao recibo filho até o próximo professor logar e assinar o recebimento
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
            SET STATUS_REMESSA = 'AULA_ENCERRADA',
+               RECIBO_PENDENTE = 0,
                TIROS_AULA_ATUAL = ?,
                TIROS_ACUMULADOS_LINHA = ?,
                AULA_FECHADA_EM = NOW(),
@@ -4473,27 +4522,32 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           ]
         );
 
+        const handoverPlaceLabel = cleanLocalEntregaArmas === 'COFRE_ESTANDE' ? 'Cofre Estande' : 'Em Mãos';
+        await updateBoxesCustodyNotes(
+          `Em Repasse (${handoverPlaceLabel}) | Custódia: ${outgoingProf.name} → Aguardando assinatura: ${nextProfArmas.name} | Prot.: ${protocolo}`,
+          `Em Repasse (${handoverPlaceLabel}) | Custódia: ${outgoingProf.name} → Destino: ${nextProfArmas.name} | Prot.: ${protocolo}`
+        );
+
         generatedRemessaIds.push(handoverRemId);
         pendingNextProfReceipt = true;
-      } else {
-        // Sem armas para devolver (ex.: aula teórica ou apenas fechamento da remessa principal)
-        await connection.query(
-          `UPDATE GESTAO_CURSOS_REMESSAS
-           SET STATUS_REMESSA = 'AULA_ENCERRADA',
-               TIROS_AULA_ATUAL = ?,
-               AULA_FECHADA_EM = NOW(),
-               AULA_FECHADA_POR_ID = ?,
-               OBSERVACOES_DEVOLUCAO = ?
-           WHERE ID_REMESSA = ?`,
-          [cleanTirosAula, outgoingProf.id, cleanObsDev, targetWeaponRemId]
-        );
       }
 
-      // 2) Processar Munições e Sobras das remessas de munição desta aula
+      // 2) Processar Munições e Sobras de TODAS as remessas de munição ativas desta aula (evita deixar remessa irmã aberta)
+      const [siblingAmmoRows]: any = await connection.query(
+        `SELECT ID_REMESSA FROM GESTAO_CURSOS_REMESSAS
+         WHERE DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?
+           AND STATUS_REMESSA IN ('EM_AULA', 'AULA_INICIADA')
+           AND TIPO_RECIBO IN ('MUNICOES', 'SOBRA_MUNICOES')
+           AND (? IS NULL OR ? = '' OR CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)
+         FOR UPDATE`,
+        [wRem.DATA_AULA, wRem.TURMA_CODIGO, wRem.NUMERO_AULA, wRem.CURSO_ID, wRem.CURSO_ID, wRem.CURSO_ID]
+      );
+
       const ammoIdsToClose = Array.from(
         new Set(
           [
             ...(Array.isArray(ammoRemessaIds) ? ammoRemessaIds : []),
+            ...((siblingAmmoRows || []).map((r: any) => String(r.ID_REMESSA))),
             ...(wRem.TIPO_RECIBO !== 'ARMAS_MATERIAIS' ? [targetWeaponRemId] : [])
           ]
             .map((x) => String(x || '').trim())
@@ -4559,12 +4613,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           }
         }
 
-        if (ammoRemId !== targetWeaponRemId) {
+        if (ammoRemId !== targetWeaponRemId || !wRcRows || wRcRows.length === 0) {
           if (thisRemHasMeafSobra) {
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSAS
                SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
                    LOCAL_ENTREGA = 'SETOR_MEAF',
+                   RECIBO_PENDENTE = 0,
+                   TIROS_AULA_ATUAL = COALESCE(TIROS_AULA_ATUAL, ?),
                    AULA_FECHADA_EM = NOW(),
                    AULA_FECHADA_POR_ID = ?,
                    DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
@@ -4576,6 +4632,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                    OBSERVACOES_DEVOLUCAO = ?
                WHERE ID_REMESSA = ?`,
               [
+                cleanTirosAula,
                 outgoingProf.id,
                 outgoingProf.id,
                 outgoingProf.name,
@@ -4589,6 +4646,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSAS
                SET STATUS_REMESSA = 'AULA_ENCERRADA',
+                   RECIBO_PENDENTE = 0,
+                   TIROS_AULA_ATUAL = COALESCE(TIROS_AULA_ATUAL, ?),
                    AULA_FECHADA_EM = NOW(),
                    AULA_FECHADA_POR_ID = ?,
                    DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
@@ -4600,6 +4659,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                    OBSERVACOES_DEVOLUCAO = ?
                WHERE ID_REMESSA = ?`,
               [
+                cleanTirosAula,
                 outgoingProf.id,
                 outgoingProf.id,
                 outgoingProf.name,
@@ -4611,6 +4671,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSAS
                SET STATUS_REMESSA = 'DEVOLVIDA',
+                   RECIBO_PENDENTE = 0,
+                   TIROS_AULA_ATUAL = COALESCE(TIROS_AULA_ATUAL, ?),
                    AULA_FECHADA_EM = NOW(),
                    AULA_FECHADA_POR_ID = ?,
                    DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
@@ -4622,6 +4684,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                    OBSERVACOES_DEVOLUCAO = ?
                WHERE ID_REMESSA = ?`,
               [
+                cleanTirosAula,
                 outgoingProf.id,
                 outgoingProf.id,
                 outgoingProf.name,
@@ -4637,6 +4700,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           await connection.query(
             `UPDATE GESTAO_CURSOS_REMESSAS
              SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
+                 RECIBO_PENDENTE = 0,
                  DEVOLUCAO_ASSINADA_PROFESSOR_EM = NOW(),
                  DEVOLUCAO_ASSINADA_COFRE_EM = NULL,
                  DEVOLVIDO_POR_USER_ID = ?,
@@ -7020,32 +7084,62 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           });
         }
 
-        // Bloqueio obrigatório: se houver armamento, material ou munição destinado a esta aula
-        // aguardando assinatura de recebimento pelo professor, a aula NÃO pode ser iniciada antes do recebimento!
-        const pendingParams: any[] = [cleanDataAula, cleanTurmaCodigo, cleanNumAula];
-        let pendingWhere = `STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
+        // PRIORIDADE MÁXIMA (LASTRO DE MATERIAIS, ARMAS E MUNIÇÕES):
+        // Toda aula SÓ pode ser iniciada quando o professor recebeu (assinou recibo eletrônico)
+        // o material, arma e munição destinado à aula. Nenhuma pendência de recebimento pode existir.
+        const lessonRemParams: any[] = [cleanDataAula, cleanTurmaCodigo, cleanNumAula];
+        let lessonRemWhere = `STATUS_REMESSA <> 'CANCELADA' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
         if (cleanCursoId) {
-          pendingWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
-          pendingParams.push(cleanCursoId);
+          lessonRemWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
+          lessonRemParams.push(cleanCursoId);
         }
         if (cleanSigla) {
-          pendingWhere += ` AND (SIGLA_DISCIPLINA IS NULL OR SIGLA_DISCIPLINA = '' OR UPPER(SIGLA_DISCIPLINA) = UPPER(?))`;
-          pendingParams.push(cleanSigla);
+          lessonRemWhere += ` AND (SIGLA_DISCIPLINA IS NULL OR SIGLA_DISCIPLINA = '' OR UPPER(SIGLA_DISCIPLINA) = UPPER(?))`;
+          lessonRemParams.push(cleanSigla);
         }
-        const [pendingRemRows]: any = await connection.query(
-          `SELECT ID_REMESSA, PROTOCOLO FROM GESTAO_CURSOS_REMESSAS WHERE ${pendingWhere} FOR UPDATE`,
-          pendingParams
+        const [allLessonRemRows]: any = await connection.query(
+          `SELECT ID_REMESSA, PROTOCOLO, STATUS_REMESSA FROM GESTAO_CURSOS_REMESSAS WHERE ${lessonRemWhere} FOR UPDATE`,
+          lessonRemParams
         );
-        if (pendingRemRows && pendingRemRows.length > 0) {
+
+        const pendingRemRows = (allLessonRemRows || []).filter(
+          (r: any) => String(r.STATUS_REMESSA) === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+        );
+        if (pendingRemRows.length > 0) {
           await connection.rollback();
           connection.release();
           return res.status(409).json({
             error:
-              'Esta aula possui armamentos, materiais ou munições destinados aguardando recebimento. O professor precisa assinar o recibo de recebimento antes de iniciar a aula.',
+              'Esta aula possui armamentos, materiais ou munições destinados aguardando recebimento. O professor precisa assinar o recibo eletrônico antes de iniciar a aula.',
             code: 'MATERIAL_PENDENTE_RECEBIMENTO',
             pendingRemessaIds: pendingRemRows.map((r: any) => String(r.ID_REMESSA))
           });
         }
+
+        const receivedRemRows = (allLessonRemRows || []).filter(
+          (r: any) => String(r.STATUS_REMESSA) === 'EM_AULA' || String(r.STATUS_REMESSA) === 'AULA_INICIADA'
+        );
+        if (receivedRemRows.length === 0) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error:
+              'A aula só pode ser iniciada após o recebimento (recibo eletrônico assinado) do material, arma e munição destinado para esta aula.',
+            code: 'SEM_MATERIAL_RECEBIDO'
+          });
+        }
+
+        // Vincula explicitamente as remessas recebidas ao estado AULA_INICIADA para manter lastro íntegro
+        const receivedIds = receivedRemRows.map((r: any) => String(r.ID_REMESSA));
+        const placeholders = receivedIds.map(() => '?').join(', ');
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_REMESSAS
+           SET STATUS_REMESSA = 'AULA_INICIADA',
+               AULA_INICIADA_EM = COALESCE(AULA_INICIADA_EM, NOW()),
+               AULA_INICIADA_POR_ID = COALESCE(AULA_INICIADA_POR_ID, ?)
+           WHERE ID_REMESSA IN (${placeholders}) AND STATUS_REMESSA = 'EM_AULA'`,
+          [actorUser.id, ...receivedIds]
+        );
       }
 
       let sessaoId: string;
@@ -7739,6 +7833,56 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           error: 'Apenas professores vinculados a esta aula (ou coordenação) podem encerrar a aula.'
         });
       }
+      // PRIORIDADE MÁXIMA (LASTRO DE MATERIAIS, ARMAS E MUNIÇÕES):
+      // A aula SÓ pode ser encerrada se todo o material, arma e munição vinculado tiver sido
+      // devolvido ao Setor MEAF ou transferido mediante recibo eletrônico para outro professor.
+      const sessaoDataIso = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
+      if (sessaoDataIso && sessaoRow.TURMA_CODIGO) {
+        const checkParams: any[] = [sessaoDataIso, String(sessaoRow.TURMA_CODIGO), Number(sessaoRow.NUMERO_AULA || 1)];
+        let checkWhere = `r.STATUS_REMESSA <> 'CANCELADA' AND r.DATA_AULA = ? AND r.TURMA_CODIGO = ? AND r.NUMERO_AULA = ?`;
+        if (sessaoRow.CURSO_ID) {
+          checkWhere += ` AND (r.CURSO_ID IS NULL OR r.CURSO_ID = '' OR r.CURSO_ID = ?)`;
+          checkParams.push(String(sessaoRow.CURSO_ID));
+        }
+        if (sessaoRow.SIGLA_DISCIPLINA) {
+          checkWhere += ` AND (r.SIGLA_DISCIPLINA IS NULL OR r.SIGLA_DISCIPLINA = '' OR UPPER(r.SIGLA_DISCIPLINA) = UPPER(?))`;
+          checkParams.push(String(sessaoRow.SIGLA_DISCIPLINA));
+        }
+        const [lessonRems]: any = await connection.query(
+          `SELECT r.ID_REMESSA, r.PROTOCOLO, r.STATUS_REMESSA, r.RECIBO_PENDENTE, r.DEVOLUCAO_ASSINADA_PROFESSOR_EM,
+                  (SELECT COUNT(*) FROM GESTAO_CURSOS_REMESSAS c
+                    WHERE c.REMESSA_ORIGEM_ID = r.ID_REMESSA AND c.STATUS_REMESSA <> 'CANCELADA') AS CHILD_HANDOVER_COUNT
+           FROM GESTAO_CURSOS_REMESSAS r
+           WHERE ${checkWhere}
+           FOR UPDATE`,
+          checkParams
+        );
+
+        const unreturnedRems = (lessonRems || []).filter((r: any) => {
+          const st = String(r.STATUS_REMESSA || '');
+          if (st === 'EM_AULA' || st === 'AULA_INICIADA' || st === 'AGUARDANDO_ASSINATURA_PROFESSOR') {
+            return true;
+          }
+          if (st === 'AULA_ENCERRADA') {
+            const hasHandover = Number(r.CHILD_HANDOVER_COUNT || 0) > 0;
+            const hasReturnSign = Boolean(r.DEVOLUCAO_ASSINADA_PROFESSOR_EM);
+            return !hasHandover && !hasReturnSign;
+          }
+          return false;
+        });
+
+        if (unreturnedRems.length > 0) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error:
+              'A aula só pode ser fechada após devolver todo o material, arma e munição para o Setor MEAF ou transferir mediante recibo eletrônico para outro professor.',
+            code: 'MATERIAL_NAO_DEVOLVIDO',
+            unreturnedRemessaIds: unreturnedRems.map((r: any) => String(r.ID_REMESSA))
+          });
+        }
+      }
+
       if (String(sessaoRow.STATUS_SESSAO) !== 'ENCERRADA') {
         await connection.query(
           `UPDATE GESTAO_CURSOS_AULA_SESSOES
@@ -7748,27 +7892,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                ENCERRADA_POR_NOME = ?
            WHERE ID_SESSAO = ?`,
           [actorUser.id, actorUser.name, sessaoId]
-        );
-      }
-
-      // Ao encerrar a aula, libera armas/materiais ainda vinculados para recebimento pelo próximo professor
-      // (marcando a remessa desta aula como AULA_ENCERRADA com RECIBO_PENDENTE = 1 caso o recibo não tenha sido emitido)
-      const sessaoDataIso = normalizeIsoDateOnly(sessaoRow.DATA_AULA);
-      if (sessaoDataIso && sessaoRow.TURMA_CODIGO) {
-        const releaseParams: any[] = [actorUser.id, sessaoDataIso, String(sessaoRow.TURMA_CODIGO), Number(sessaoRow.NUMERO_AULA || 1)];
-        let releaseWhere = `STATUS_REMESSA IN ('EM_AULA', 'AULA_INICIADA') AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
-        if (sessaoRow.CURSO_ID) {
-          releaseWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
-          releaseParams.push(String(sessaoRow.CURSO_ID));
-        }
-        await connection.query(
-          `UPDATE GESTAO_CURSOS_REMESSAS
-           SET STATUS_REMESSA = 'AULA_ENCERRADA',
-               RECIBO_PENDENTE = 1,
-               AULA_FECHADA_EM = COALESCE(AULA_FECHADA_EM, NOW()),
-               AULA_FECHADA_POR_ID = COALESCE(AULA_FECHADA_POR_ID, ?)
-           WHERE ${releaseWhere}`,
-          releaseParams
         );
       }
 

@@ -54,6 +54,7 @@ import {
   FileCheck2,
   X,
   Search,
+  Shield,
   ShieldAlert,
   Clock,
   Send,
@@ -1832,8 +1833,158 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
       );
     };
 
+    const liveCustodyEntries = enrichedRemessasForType.filter((e) => {
+      const st = e.rem.status;
+      return (
+        st === 'AGUARDANDO_ASSINATURA_PROFESSOR' ||
+        st === 'EM_AULA' ||
+        st === 'AULA_INICIADA' ||
+        st === 'AGUARDANDO_RECEBIMENTO_MEAF' ||
+        Boolean(e.rem.reciboPendente)
+      );
+    });
+    const countAguardandoRetirada = liveCustodyEntries.filter(
+      (e) => e.rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' && !e.rem.remessaOrigemId
+    ).length;
+    const countEmAula = liveCustodyEntries.filter(
+      (e) => e.rem.status === 'EM_AULA' || e.rem.status === 'AULA_INICIADA'
+    ).length;
+    const countEmRepasse = liveCustodyEntries.filter(
+      (e) => e.rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' && Boolean(e.rem.remessaOrigemId)
+    ).length;
+    const countAguardandoMeaf = liveCustodyEntries.filter(
+      (e) => e.rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+    ).length;
+
     return (
       <div className="space-y-4">
+        {/* PRIORIDADE #1: Painel de Lastro em Tempo Real (Materiais, Armas e Munições em Circulação) */}
+        <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Lastro Ativo — Materiais, Armas e Munições em Circulação ({liveCustodyEntries.length})
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Rastreabilidade contínua entre retirada, aula, repasse entre professores e conferência no Setor MEAF.
+                </p>
+              </div>
+            </div>
+            {liveCustodyEntries.length === 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Todo acervo conferido no setor (zero pendências)
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setRemessaViewMode('ARQUIVO');
+                setRemessaStatusFilter('AGUARDANDO_ASSINATURA_PROFESSOR');
+              }}
+              className="text-left rounded-xl bg-slate-950/80 border border-amber-500/30 hover:border-amber-400 p-2.5 transition"
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Aguardando Retirada</p>
+              <p className="text-lg font-black text-slate-100 tabular-nums mt-0.5">{countAguardandoRetirada}</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRemessaViewMode('ARQUIVO');
+                setRemessaStatusFilter('EM_AULA');
+              }}
+              className="text-left rounded-xl bg-slate-950/80 border border-sky-500/30 hover:border-sky-400 p-2.5 transition"
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wider text-sky-300">Em Aula c/ Professor</p>
+              <p className="text-lg font-black text-slate-100 tabular-nums mt-0.5">{countEmAula}</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRemessaViewMode('ARQUIVO');
+                setRemessaStatusFilter('AGUARDANDO_ASSINATURA_PROFESSOR');
+              }}
+              className="text-left rounded-xl bg-slate-950/80 border border-indigo-500/30 hover:border-indigo-400 p-2.5 transition"
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">Em Repasse (Prof → Prof)</p>
+              <p className="text-lg font-black text-slate-100 tabular-nums mt-0.5">{countEmRepasse}</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRemessaViewMode('ARQUIVO');
+                setRemessaStatusFilter('AGUARDANDO_RECEBIMENTO_MEAF');
+              }}
+              className="text-left rounded-xl bg-slate-950/80 border border-emerald-500/30 hover:border-emerald-400 p-2.5 transition"
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">Aguard. Conferência MEAF</p>
+              <p className="text-lg font-black text-slate-100 tabular-nums mt-0.5">{countAguardandoMeaf}</p>
+            </button>
+          </div>
+
+          {liveCustodyEntries.length > 0 && (
+            <div className="divide-y divide-slate-800/80 rounded-xl bg-slate-950/70 border border-slate-800 max-h-44 overflow-y-auto">
+              {liveCustodyEntries.slice(0, 12).map(({ rem, resolvedDataIso }) => {
+                const isRepasse = rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' && Boolean(rem.remessaOrigemId);
+                const isMeafWait = rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF';
+                const custodianLabel = isMeafWait
+                  ? `Devolvido por ${rem.devolvidoPorNome || rem.professorNome} → Aguard. MEAF`
+                  : isRepasse
+                    ? `Custódia: ${rem.professorAnteriorNome || rem.remetenteNome} → Aguard. ${rem.professorNome}`
+                    : rem.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+                      ? `Enviado por ${rem.remetenteNome} → Aguard. ${rem.professorNome}`
+                      : `Em aula sob custódia de ${rem.professorNome}`;
+                return (
+                  <div
+                    key={`custody-${rem.id}`}
+                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-amber-400">{rem.protocolo}</span>
+                      <span className="text-slate-300 font-semibold">
+                        Turma {rem.turmaCodigo} · Aula {rem.numeroAula}
+                      </span>
+                      <span className="text-slate-400 truncate">{custodianLabel}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isMeafWait && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmMeafReturnRemessa(rem);
+                            setConfirmMeafReturnPassword('');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px] transition"
+                        >
+                          Conferir &amp; Receber
+                        </button>
+                      )}
+                      {resolvedDataIso && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemessaViewMode('DIA');
+                            setRemessaDateFilter(resolvedDataIso);
+                            setRemessaStatusFilter('ALL');
+                          }}
+                          className="text-amber-400 hover:underline font-semibold text-[11px]"
+                        >
+                          {formatIsoToBrDate(resolvedDataIso)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

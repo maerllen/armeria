@@ -2265,7 +2265,44 @@ export const canAccessGestaoCursos = (user?: User | null, units?: Unit[]): boole
   return isMeafUnitObj(userUnit, user.unitId);
 };
 
-export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): ModuleType[] => {
+export const isAcadepolDepartmentObj = (dept?: Department | null, departmentId?: string | null): boolean => {
+  const normId = String(departmentId || dept?.id || '').trim().toUpperCase();
+  if (normId === 'DEPT-ACAD' || normId.includes('ACADEPOL')) return true;
+  if (!dept) return false;
+  const normCode = String(dept.code || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (normCode === 'ACADEPOL' || normCode.includes('ACADEPOL')) return true;
+  const normName = String(dept.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!normName) return false;
+  return normName.includes('ACADEPOL') || normName.includes('ACADEMIA DE POLICIA');
+};
+
+export const canAccessQrCodeModule = (user?: User | null, departments?: Department[]): boolean => {
+  if (!user) return false;
+  const role = user.activeRole || user.role;
+  const isAllowedRole =
+    role === 'Armeiro' ||
+    role === 'Administrador' ||
+    (role as string) === 'Administrativo';
+  if (!isAllowedRole) return false;
+  const userDept = Array.isArray(departments)
+    ? departments.find(d => d.id === user.departmentId)
+    : undefined;
+  return isAcadepolDepartmentObj(userDept, user.departmentId);
+};
+
+export const getAllowedModulesForUser = (
+  user?: User | null,
+  units?: Unit[],
+  departments?: Department[]
+): ModuleType[] => {
   if (!user) return ['meu-perfil'];
 
   const role = user.activeRole || user.role;
@@ -2297,6 +2334,14 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
     if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
       merged.push('permutas-aulas');
     }
+    if (canAccessQrCodeModule(user, departments) && !merged.includes('qr-code')) {
+      const manualIdx = merged.indexOf('manual');
+      if (manualIdx >= 0) {
+        merged.splice(manualIdx, 0, 'qr-code');
+      } else {
+        merged.push('qr-code');
+      }
+    }
     return merged;
   };
 
@@ -2322,7 +2367,6 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'veterinario',
       'relatorio',
       'whatsapp',
-      'qr-code',
       'manual'
     ]);
   }
@@ -2344,7 +2388,6 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'materiais',
       'permutas-aulas',
       'relatorio',
-      'qr-code',
       'manual'
     ]);
   }
@@ -2366,7 +2409,6 @@ export const getAllowedModulesForUser = (user?: User | null, units?: Unit[]): Mo
       'permutas-aulas',
       'relatorio',
       'whatsapp',
-      'qr-code',
       'manual'
     ]);
   }
