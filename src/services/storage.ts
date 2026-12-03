@@ -7686,6 +7686,18 @@ class StorageService {
     }
   }
 
+  private async parsePermutaResponseJson(res: Response): Promise<any> {
+    const rawText = await res.text();
+    if (!rawText) return {};
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return {
+        error: `Resposta inválida do servidor (HTTP ${res.status}). Tente novamente.`
+      };
+    }
+  }
+
   public async criarPermutaAula(payload: {
     password: string;
     substitutoUserId: string;
@@ -7724,7 +7736,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao solicitar permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };
@@ -7744,7 +7756,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar ciência da permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };
@@ -7769,7 +7781,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao processar recusa da permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };
@@ -7800,7 +7812,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao corrigir permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };
@@ -7825,7 +7837,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };
@@ -7851,7 +7863,7 @@ class StorageService {
           actor: this.state.currentUser
         })
       });
-      const data = await res.json();
+      const data = await this.parsePermutaResponseJson(res);
       if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar assinatura na permuta.' };
       if (data.permuta) this.upsertLocalPermuta(data.permuta);
       return { success: true, permuta: data.permuta };

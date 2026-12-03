@@ -8132,149 +8132,515 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     }
   });
 
-  apiRouter.post('/gestao-cursos/permutas', async (req: Request, res: Response) => {
-    const pool = getPool();
-    if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
-    await ensureGestaoCursosSchema(pool);
+  // Helper server-side para verificar se um professor substituto já está na mesma aula
+  // ou em outra aula no mesmo horário (CFTP, Curso Itinerante ou Permutas ativas)
+  const parseTimeToMinutesServer = (raw?: string | null): number | null => {
+    const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
 
-    const {
-      actor,
-      password,
-      substitutoUserId,
-      tipoCurso,
-      departamentoId,
-      departamentoNome,
-      periodoAula,
-      postoSolicitante,
-      modoSubstituicao01,
-      professor02PromovidoUserId,
-      professor02PromovidoNome,
-      postoSubstituto,
-      cursoId,
-      cursoNome,
-      cursoModulo,
-      cursoAno,
-      turmaId,
-      turmaCodigo,
-      siglaDisciplina,
-      disciplinaNome,
-      numeroAula,
-      dataAula,
-      slotId,
-      horarioInicio,
-      horarioFim,
-      salaAula,
-      aulaChave,
-      motivo
-    } = req.body || {};
-
-    const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
-    if (!actorUser) {
-      return res.status(401).json({ error: 'Usuário solicitante não encontrado.' });
+  const resolveSlotTimesServer = (rawHorario?: string | null): { start: string; end: string; slotId: string } => {
+    const t = String(rawHorario || '').toLowerCase().replace(/\s+/g, '');
+    if (t.includes('08:00') || t.includes('08h') || t === 'slot1' || t.includes('1º')) {
+      return { start: '08:00', end: '09:40', slotId: 'slot1' };
     }
-
-    if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
-      return res.status(401).json({ error: 'Senha eletrônica incorreta. Confirme sua senha para solicitar a permuta.' });
+    if (t.includes('10:00') || t.includes('10h') || t === 'slot2' || t.includes('2º')) {
+      return { start: '10:00', end: '11:40', slotId: 'slot2' };
     }
-
-    const cleanSubId = String(substitutoUserId || '').trim();
-    if (!cleanSubId) {
-      return res.status(400).json({ error: 'Selecione o professor substituto que assumirá a aula.' });
+    if (t.includes('13:30') || t.includes('13h') || t === 'slot3' || t.includes('3º')) {
+      return { start: '13:30', end: '15:10', slotId: 'slot3' };
     }
-    if (cleanSubId === actorUser.id) {
-      return res.status(400).json({ error: 'Você não pode solicitar permuta consigo mesmo.' });
+    if (t.includes('15:30') || t.includes('15h') || t === 'slot4' || t.includes('4º')) {
+      return { start: '15:30', end: '17:10', slotId: 'slot4' };
     }
-
-    const subUser = await fetchDbUser(pool, { id: cleanSubId });
-    if (!subUser) {
-      return res.status(404).json({ error: 'Professor substituto não encontrado no sistema.' });
+    const rangeMatch = String(rawHorario || '').match(/(\d{1,2}:\d{2})\s*[-–aAà]\s*(\d{1,2}:\d{2})/);
+    if (rangeMatch) {
+      return { start: rangeMatch[1].padStart(5, '0'), end: rangeMatch[2].padStart(5, '0'), slotId: 'custom' };
     }
-    if (!subUser.isTeacher) {
-      return res.status(400).json({ error: `${subUser.name} não está cadastrado como professor da academia de polícia.` });
+    return { start: '08:00', end: '09:40', slotId: 'slot1' };
+  };
+
+  const timeRangesOverlapServer = (
+    startA?: string | null,
+    endA?: string | null,
+    startB?: string | null,
+    endB?: string | null,
+    slotA?: string | null,
+    slotB?: string | null
+  ): boolean => {
+    const sA = parseTimeToMinutesServer(startA);
+    const eA = parseTimeToMinutesServer(endA);
+    const sB = parseTimeToMinutesServer(startB);
+    const eB = parseTimeToMinutesServer(endB);
+    if (sA !== null && eA !== null && sB !== null && eB !== null) {
+      return sA < eB && sB < eA;
     }
-
-    const requesterSubj =
-      normalizeSubjectCodeServer(actorUser.teacherSubject) || normalizeSubjectCodeServer(siglaDisciplina);
-    const subSubj = normalizeSubjectCodeServer(subUser.teacherSubject);
-    if (requesterSubj && subSubj !== requesterSubj) {
-      return res.status(400).json({
-        error: `${subUser.name} não está vinculado à matéria ${requesterSubj} do professor solicitante.`
-      });
+    if (sA !== null && sB !== null) {
+      return Math.abs(sA - sB) < 90;
     }
-
-    // Validação da hierarquia numérica de professores (01, 02, 03, 04)
-    const cleanPostoSolicitante = normalizeTeacherLevelGc(postoSolicitante || actorUser.teacherLevel || '03');
-    let cleanModo01: 'SUBSTITUIR_01' | 'PROMOVER_02' | null = null;
-    let cleanProf02Id: string | null = null;
-    let cleanProf02Nome: string | null = null;
-    let requiredPostForSub: '01' | '02' | '03' | '04' = cleanPostoSolicitante;
-
-    if (cleanPostoSolicitante === '01') {
-      cleanModo01 = modoSubstituicao01 === 'PROMOVER_02' ? 'PROMOVER_02' : 'SUBSTITUIR_01';
-      if (cleanModo01 === 'PROMOVER_02') {
-        cleanProf02Nome = String(professor02PromovidoNome || '').trim().slice(0, 255) || null;
-        cleanProf02Id = professor02PromovidoUserId ? String(professor02PromovidoUserId).trim().slice(0, 64) : null;
-        if (!cleanProf02Nome) {
-          return res.status(400).json({
-            error: 'Informe qual professor 02 da aula assumirá como 01 para liberar a vaga de 02.'
-          });
-        }
-        requiredPostForSub = '02';
-      } else {
-        requiredPostForSub = '01';
-      }
-    } else if (postoSubstituto) {
-      requiredPostForSub = normalizeTeacherLevelGc(postoSubstituto);
+    if (slotA && slotB) {
+      return String(slotA).toLowerCase() === String(slotB).toLowerCase();
     }
+    return true;
+  };
 
-    if (!canLevelAssumePostGc(subUser.teacherLevel, requiredPostForSub)) {
-      return res.status(400).json({
-        error: `O professor ${subUser.name} possui numérica ${subUser.teacherLevel} e não pode assumir o posto ${requiredPostForSub}. Regra: 01 assume 01–04; 02 assume 02–04; 03 assume 03–04; 04 assume 04.`
-      });
-    }
+  const normNameServer = (v?: string | null): string =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ')
+      .trim();
 
-    const cleanTipoCurso: 'FORMACAO' | 'ITINERANTE' =
-      String(tipoCurso || '').trim().toUpperCase() === 'ITINERANTE' ? 'ITINERANTE' : 'FORMACAO';
-    const cleanDataAula = normalizeIsoDateOnly(dataAula);
-    const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
-    const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
-    const cleanSigla = String(siglaDisciplina || requesterSubj || '').trim().slice(0, 64);
-    const cleanAulaChave = String(aulaChave || '').trim().slice(0, 255);
-    const cleanHorarioInicio = horarioInicio ? String(horarioInicio).trim().slice(0, 16) : null;
-    const cleanHorarioFim = horarioFim ? String(horarioFim).trim().slice(0, 16) : null;
-    const cleanPeriodo = derivePeriodoAulaServer(cleanHorarioInicio, periodoAula);
+  const normTurmaKeyServer = (v?: string | null): string =>
+    String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
 
-    if (!cleanDataAula || !cleanTurmaCodigo || !cleanAulaChave) {
-      return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes para solicitação de permuta.' });
-    }
+  const checkSubstituteLessonConflicts = async (
+    connection: any,
+    subUser: VerifiedDbUser,
+    target: {
+      aulaChave: string;
+      dataAula: string;
+      horarioInicio?: string | null;
+      horarioFim?: string | null;
+      slotId?: string | null;
+      cursoId?: string | null;
+      turmaCodigo?: string | null;
+      siglaDisciplina?: string | null;
+    },
+    excludePermutaId?: string | null
+  ): Promise<{ conflict: 'SAME_LESSON' | 'SAME_TIME' | null; message?: string }> => {
+    const subId = String(subUser.id || '').trim();
+    const subNorm = normNameServer(subUser.name);
+    const matchesSub = (uid?: string | null, nome?: string | null): boolean => {
+      if (uid && String(uid).trim() === subId) return true;
+      if (nome && subNorm && normNameServer(nome) === subNorm) return true;
+      return false;
+    };
 
-    // Impedir permuta em aulas que já começaram ou foram encerradas (horário de Brasília)
-    const nowBr = getBrazilNowDateTimeKey();
-    const todayBr = nowBr.slice(0, 10);
-    if (cleanDataAula < todayBr) {
-      return res.status(400).json({ error: 'Não é possível solicitar permuta para uma aula cuja data já passou.' });
-    }
-    if (cleanHorarioInicio) {
-      const hMatch = cleanHorarioInicio.match(/^(\d{1,2}):(\d{2})/);
-      if (hMatch) {
-        const lessonStartKey = `${cleanDataAula} ${hMatch[1].padStart(2, '0')}:${hMatch[2]}`;
-        if (lessonStartKey <= nowBr) {
-          return res.status(400).json({ error: 'Esta aula já iniciou e não aceita novas solicitações de permuta.' });
-        }
-      }
-    }
+    const targetStart = target.horarioInicio || (target.slotId ? resolveSlotTimesServer(target.slotId).start : null);
+    const targetEnd = target.horarioFim || (target.slotId ? resolveSlotTimesServer(target.slotId).end : null);
 
-    const [closedSess]: any = await pool.query(
-      `SELECT STATUS_SESSAO FROM GESTAO_CURSOS_AULAS_SESSOES WHERE AULA_CHAVE = ? AND STATUS_SESSAO = 'ENCERRADA' LIMIT 1`,
-      [cleanAulaChave]
+    // 1) Carregar permutas ativas/deferidas nesta data para considerar trocas efetivadas e reservas pendentes
+    const [dayPermutas]: any = await connection.query(
+      `SELECT ID_PERMUTA, AULA_CHAVE, STATUS_PERMUTA, DATA_AULA, SLOT_ID, HORARIO_INICIO, HORARIO_FIM,
+              SOLICITANTE_USER_ID, SOLICITANTE_NOME, SUBSTITUTO_USER_ID, SUBSTITUTO_NOME, TURMA_CODIGO, NUMERO_AULA
+       FROM GESTAO_CURSOS_PERMUTAS
+       WHERE DATA_AULA = ? AND STATUS_PERMUTA IN ('PENDENTE', 'DEFERIDA')`,
+      [target.dataAula]
     );
-    if (closedSess && closedSess.length > 0) {
-      return res.status(400).json({ error: 'Esta aula já foi encerrada e não aceita solicitações de permuta.' });
+
+    const activeDayPermutas = (dayPermutas || []).filter(
+      (p: any) => !excludePermutaId || String(p.ID_PERMUTA) !== String(excludePermutaId)
+    );
+
+    // 1A) Verificar se o substituto já assumiu (ou tem permuta pendente para assumir) a MESMA aula ou OUTRA aula no mesmo horário
+    for (const p of activeDayPermutas) {
+      if (matchesSub(p.SUBSTITUTO_USER_ID, p.SUBSTITUTO_NOME)) {
+        if (String(p.AULA_CHAVE) === target.aulaChave) {
+          return {
+            conflict: 'SAME_LESSON',
+            message: `${subUser.name} está na mesma aula.`
+          };
+        }
+        if (
+          timeRangesOverlapServer(
+            targetStart,
+            targetEnd,
+            p.HORARIO_INICIO,
+            p.HORARIO_FIM,
+            target.slotId,
+            p.SLOT_ID
+          )
+        ) {
+          return {
+            conflict: 'SAME_TIME',
+            message: `${subUser.name} está em outra aula no mesmo horário (Turma ${p.TURMA_CODIGO}, Aula ${p.NUMERO_AULA}).`
+          };
+        }
+      }
     }
 
-    const connection = await pool.getConnection();
+    // Set de aulaChaves que o subUser JÁ cedeu via permuta DEFERIDA (não está mais naquela aula)
+    const cededBySubKeys = new Set<string>();
+    for (const p of activeDayPermutas) {
+      if (String(p.STATUS_PERMUTA) === 'DEFERIDA' && matchesSub(p.SOLICITANTE_USER_ID, p.SOLICITANTE_NOME)) {
+        cededBySubKeys.add(String(p.AULA_CHAVE));
+      }
+    }
+
+    // 2) Verificar todas as aulas CFTP nesta data via CURSOS_ACADEMIA + HORARIO_MODULO_CFTP + DESIGNACAO + EQUIPE
     try {
+      const [cftpCourses]: any = await connection.query(
+        `SELECT ID_CURSOS_ACADEMIA, HORARIO_MODULO_CURSOS_ACADEMIA
+         FROM CURSOS_ACADEMIA
+         WHERE TIPO_CURSOS_ACADEMIA = 'Formação'`
+      );
+      const [desigsRows]: any = await connection.query(
+        `SELECT d.CURSO_ID_DESIGNACAO_EQUIPE_CFTP AS CURSO_ID, d.TURMA, d.MATERIA,
+                d.PRIMEIRA_AULA, d.ULTIMA_AULA, d.PRIMEIRA_AULA_TURMA, d.ULTIMA_AULA_TURMA,
+                e.EQUIPE_01, e.EQUIPE_02, e.EQUIPE_03, e.EQUIPE_04, e.EQUIPE_05, e.EQUIPE_06,
+                e.EQUIPE_01_ID, e.EQUIPE_02_ID, e.EQUIPE_03_ID, e.EQUIPE_04_ID, e.EQUIPE_05_ID, e.EQUIPE_06_ID
+         FROM DESIGNACAO_EQUIPE_TURMA_CFTP d
+         JOIN EQUIPE_PROFESSORES_CURSO_FORMACAO e ON e.ID_EQUIPE_PROFESSORES_CFTP = d.EQUIPE_ID`
+      );
+      const [hmcRows]: any = await connection.query(
+        `SELECT CURSO_ID_HORARIO_MODULO_CFTP AS CURSO_ID, DATA_HORARIO_MODULO_CFTP AS DATA_VAL,
+                HORARIO_HORARIO_MODULO_CFTP AS HORARIO_VAL, TURMA_HORARIO_MODULO_CFTP AS TURMA_VAL,
+                SIGLA_HORARIO_MODULO_CFTP AS SIGLA_VAL, DISCIPLINA_HORARIO_MODULO_CFTP AS DISC_VAL
+         FROM HORARIO_MODULO_CFTP`
+      );
+
+      const hmcByCourse = new Map<string, any[]>();
+      for (const r of hmcRows || []) {
+        const cid = String(r.CURSO_ID || '');
+        if (!hmcByCourse.has(cid)) hmcByCourse.set(cid, []);
+        hmcByCourse.get(cid)!.push({
+          data: r.DATA_VAL,
+          horario: r.HORARIO_VAL,
+          turma: r.TURMA_VAL,
+          sigla: r.SIGLA_VAL,
+          disciplina: r.DISC_VAL
+        });
+      }
+
+      const targetTurmaKey = normTurmaKeyServer(target.turmaCodigo);
+      const targetSigla = normalizeSubjectCodeServer(target.siglaDisciplina);
+
+      for (const course of cftpCourses || []) {
+        const cid = String(course.ID_CURSOS_ACADEMIA || '');
+        let sched = hmcByCourse.get(cid) || [];
+        if (sched.length === 0 && course.HORARIO_MODULO_CURSOS_ACADEMIA) {
+          sched = safeJsonParse<any[]>(course.HORARIO_MODULO_CURSOS_ACADEMIA, []);
+        }
+        if (!Array.isArray(sched) || sched.length === 0) continue;
+
+        const courseDesigs = (desigsRows || []).filter((d: any) => String(d.CURSO_ID) === cid);
+
+        for (const row of sched) {
+          const iso = normalizeIsoDateOnly(row.data);
+          if (iso !== target.dataAula) continue;
+
+          const rowTurma = String(row.turma || '').trim();
+          const rowTurmaKey = normTurmaKeyServer(rowTurma);
+          const rowSigla = normalizeSubjectCodeServer(row.sigla || row.disciplina || '');
+          if (!rowTurmaKey || !rowSigla) continue;
+
+          const slotTimes = resolveSlotTimesServer(row.horario);
+
+          const matchingDesig = courseDesigs.find((d: any) => {
+            if (normTurmaKeyServer(d.TURMA) !== rowTurmaKey) return false;
+            if (normalizeSubjectCodeServer(d.MATERIA) !== rowSigla) return false;
+            const p1 = normalizeIsoDateOnly(d.PRIMEIRA_AULA || d.PRIMEIRA_AULA_TURMA);
+            const p2 = normalizeIsoDateOnly(d.ULTIMA_AULA || d.ULTIMA_AULA_TURMA);
+            if (p1 && iso < p1) return false;
+            if (p2 && iso > p2) return false;
+            return true;
+          });
+          if (!matchingDesig) continue;
+
+          const subInTeam =
+            matchesSub(matchingDesig.EQUIPE_01_ID, matchingDesig.EQUIPE_01) ||
+            matchesSub(matchingDesig.EQUIPE_02_ID, matchingDesig.EQUIPE_02) ||
+            matchesSub(matchingDesig.EQUIPE_03_ID, matchingDesig.EQUIPE_03) ||
+            matchesSub(matchingDesig.EQUIPE_04_ID, matchingDesig.EQUIPE_04) ||
+            matchesSub(matchingDesig.EQUIPE_05_ID, matchingDesig.EQUIPE_05) ||
+            matchesSub(matchingDesig.EQUIPE_06_ID, matchingDesig.EQUIPE_06);
+
+          if (!subInTeam) continue;
+
+          // Checar se o subUser já cedeu esta aula específica via permuta DEFERIDA
+          const rowKeyPrefix = `${cid}::${rowTurmaKey}::${rowSigla}::${iso}::${slotTimes.slotId}::`;
+          let cededThisRow = false;
+          cededBySubKeys.forEach((ck) => {
+            if (ck.startsWith(rowKeyPrefix)) cededThisRow = true;
+          });
+          if (cededThisRow) continue;
+
+          const isSameLesson =
+            target.aulaChave.startsWith(rowKeyPrefix) ||
+            ((!target.cursoId || cid === String(target.cursoId)) &&
+              rowTurmaKey === targetTurmaKey &&
+              (!targetSigla || rowSigla === targetSigla) &&
+              timeRangesOverlapServer(
+                targetStart,
+                targetEnd,
+                slotTimes.start,
+                slotTimes.end,
+                target.slotId,
+                slotTimes.slotId
+              ));
+
+          if (isSameLesson) {
+            return {
+              conflict: 'SAME_LESSON',
+              message: `${subUser.name} está na mesma aula.`
+            };
+          }
+
+          if (
+            timeRangesOverlapServer(
+              targetStart,
+              targetEnd,
+              slotTimes.start,
+              slotTimes.end,
+              target.slotId,
+              slotTimes.slotId
+            )
+          ) {
+            return {
+              conflict: 'SAME_TIME',
+              message: `${subUser.name} está em outra aula no mesmo horário (Turma ${rowTurma}, ${slotTimes.start}–${slotTimes.end}).`
+            };
+          }
+        }
+      }
+    } catch (cftpCheckErr) {
+      console.warn('[permutas] Aviso ao verificar conflitos CFTP:', cftpCheckErr);
+    }
+
+    // 3) Verificar aulas de Cursos Itinerantes (TURMAS_CURSO + CURSOS_ACADEMIA) nesta data
+    try {
+      const [itinRows]: any = await connection.query(
+        `SELECT tc.ID_TURMAS_CURSO, tc.CURSO_ID_TURMAS_CURSO, tc.NOME_CURSO_TURMAS_CURSO,
+                tc.CODIGO_TURMAS_CURSO, tc.NUMERO_TURMA_TURMAS_CURSO,
+                tc.IDS_PROFESSORES_TURMAS_CURSO, tc.PROFESSORES_IDS_TURMAS_CURSO, tc.NOME_PROFESSOR_TURMAS_CURSO,
+                tc.PRIMEIRA_DATA_AULA_TURMAS_CURSO, tc.ULTIMA_DATA_AULA_TURMAS_CURSO,
+                tc.DATA_PRIMEIRA_AULA_TURMAS_CURSO, tc.DATA_ULTIMA_AULA_TURMAS_CURSO,
+                ca.DATAS_CURSOS_ACADEMIA, ca.DATA_INICIO_CURSOS_ACADEMIA, ca.DATA_FIM_CURSOS_ACADEMIA
+         FROM TURMAS_CURSO tc
+         LEFT JOIN CURSOS_ACADEMIA ca ON ca.ID_CURSOS_ACADEMIA = tc.CURSO_ID_TURMAS_CURSO`
+      );
+
+      for (const tc of itinRows || []) {
+        const idsA = safeJsonParse<string[]>(tc.IDS_PROFESSORES_TURMAS_CURSO, []);
+        const idsB = safeJsonParse<string[]>(tc.PROFESSORES_IDS_TURMAS_CURSO, []);
+        const allTIds = [...(Array.isArray(idsA) ? idsA : []), ...(Array.isArray(idsB) ? idsB : [])].map(String);
+        const subInItin =
+          allTIds.includes(subId) || matchesSub(null, tc.NOME_PROFESSOR_TURMAS_CURSO);
+        if (!subInItin) continue;
+
+        const explicitDates = safeJsonParse<string[]>(tc.DATAS_CURSOS_ACADEMIA, [])
+          .map((d) => normalizeIsoDateOnly(d))
+          .filter(Boolean);
+        const d1 = normalizeIsoDateOnly(
+          tc.PRIMEIRA_DATA_AULA_TURMAS_CURSO ||
+            tc.DATA_PRIMEIRA_AULA_TURMAS_CURSO ||
+            tc.DATA_INICIO_CURSOS_ACADEMIA
+        );
+        const d2 = normalizeIsoDateOnly(
+          tc.ULTIMA_DATA_AULA_TURMAS_CURSO ||
+            tc.DATA_ULTIMA_AULA_TURMAS_CURSO ||
+            tc.DATA_FIM_CURSOS_ACADEMIA
+        );
+
+        const activeOnDate =
+          explicitDates.length > 0
+            ? explicitDates.includes(target.dataAula)
+            : Boolean(d1 && d2 && target.dataAula >= d1 && target.dataAula <= d2);
+        if (!activeOnDate) continue;
+
+        const itinKeyPrefix = `ITIN::${tc.CURSO_ID_TURMAS_CURSO || ''}::${tc.ID_TURMAS_CURSO}::`;
+        let cededItin = false;
+        cededBySubKeys.forEach((ck) => {
+          if (ck.startsWith(itinKeyPrefix) && ck.includes(`::${target.dataAula}::`)) cededItin = true;
+        });
+        if (cededItin) continue;
+
+        if (target.aulaChave.startsWith(itinKeyPrefix)) {
+          return {
+            conflict: 'SAME_LESSON',
+            message: `${subUser.name} está na mesma aula.`
+          };
+        }
+        if (timeRangesOverlapServer(targetStart, targetEnd, '08:00', '17:00', target.slotId, 'slot1')) {
+          return {
+            conflict: 'SAME_TIME',
+            message: `${subUser.name} está em outra aula no mesmo horário (${tc.NOME_CURSO_TURMAS_CURSO || 'Curso Itinerante'}).`
+          };
+        }
+      }
+    } catch (itinCheckErr) {
+      console.warn('[permutas] Aviso ao verificar conflitos Curso Itinerante:', itinCheckErr);
+    }
+
+    return { conflict: null };
+  };
+
+  apiRouter.post('/gestao-cursos/permutas', async (req: Request, res: Response) => {
+    let connection: any = null;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(503).json({ error: 'Banco de dados indisponível.' });
+      await ensureGestaoCursosSchema(pool);
+
+      const {
+        actor,
+        password,
+        substitutoUserId,
+        tipoCurso,
+        departamentoId,
+        departamentoNome,
+        periodoAula,
+        postoSolicitante,
+        modoSubstituicao01,
+        professor02PromovidoUserId,
+        professor02PromovidoNome,
+        postoSubstituto,
+        cursoId,
+        cursoNome,
+        cursoModulo,
+        cursoAno,
+        turmaId,
+        turmaCodigo,
+        siglaDisciplina,
+        disciplinaNome,
+        numeroAula,
+        dataAula,
+        slotId,
+        horarioInicio,
+        horarioFim,
+        salaAula,
+        aulaChave,
+        motivo
+      } = req.body || {};
+
+      const actorUser = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
+      if (!actorUser) {
+        return res.status(401).json({ error: 'Usuário solicitante não encontrado.' });
+      }
+
+      if (!checkUserPassword(actorUser, String(password || ''), hashPassword)) {
+        return res.status(401).json({ error: 'Senha eletrônica incorreta. Confirme sua senha para solicitar a permuta.' });
+      }
+
+      const cleanSubId = String(substitutoUserId || '').trim();
+      if (!cleanSubId) {
+        return res.status(400).json({ error: 'Selecione o professor substituto que assumirá a aula.' });
+      }
+      if (cleanSubId === actorUser.id) {
+        return res.status(400).json({ error: 'Você não pode solicitar permuta consigo mesmo.' });
+      }
+
+      const subUser = await fetchDbUser(pool, { id: cleanSubId });
+      if (!subUser) {
+        return res.status(404).json({ error: 'Professor substituto não encontrado no sistema.' });
+      }
+      if (!subUser.isTeacher) {
+        return res.status(400).json({ error: `${subUser.name} não está cadastrado como professor da academia de polícia.` });
+      }
+
+      const requesterSubj =
+        normalizeSubjectCodeServer(actorUser.teacherSubject) || normalizeSubjectCodeServer(siglaDisciplina);
+      const subSubj = normalizeSubjectCodeServer(subUser.teacherSubject);
+      if (requesterSubj && subSubj !== requesterSubj) {
+        return res.status(400).json({
+          error: `${subUser.name} não está vinculado à matéria ${requesterSubj} do professor solicitante.`
+        });
+      }
+
+      // Validação da hierarquia numérica de professores (01, 02, 03, 04)
+      const cleanPostoSolicitante = normalizeTeacherLevelGc(postoSolicitante || actorUser.teacherLevel || '03');
+      let cleanModo01: 'SUBSTITUIR_01' | 'PROMOVER_02' | null = null;
+      let cleanProf02Id: string | null = null;
+      let cleanProf02Nome: string | null = null;
+      let requiredPostForSub: '01' | '02' | '03' | '04' = cleanPostoSolicitante;
+
+      if (cleanPostoSolicitante === '01') {
+        cleanModo01 = modoSubstituicao01 === 'PROMOVER_02' ? 'PROMOVER_02' : 'SUBSTITUIR_01';
+        if (cleanModo01 === 'PROMOVER_02') {
+          cleanProf02Nome = String(professor02PromovidoNome || '').trim().slice(0, 255) || null;
+          cleanProf02Id = professor02PromovidoUserId ? String(professor02PromovidoUserId).trim().slice(0, 64) : null;
+          if (!cleanProf02Nome) {
+            return res.status(400).json({
+              error: 'Informe qual professor 02 da aula assumirá como 01 para liberar a vaga de 02.'
+            });
+          }
+          requiredPostForSub = '02';
+        } else {
+          requiredPostForSub = '01';
+        }
+      } else if (postoSubstituto) {
+        requiredPostForSub = normalizeTeacherLevelGc(postoSubstituto);
+      }
+
+      if (!canLevelAssumePostGc(subUser.teacherLevel, requiredPostForSub)) {
+        return res.status(400).json({
+          error: `O professor ${subUser.name} possui numérica ${subUser.teacherLevel} e não pode assumir o posto ${requiredPostForSub}. Regra: 01 assume 01–04; 02 assume 02–04; 03 assume 03–04; 04 assume 04.`
+        });
+      }
+
+      const cleanTipoCurso: 'FORMACAO' | 'ITINERANTE' =
+        String(tipoCurso || '').trim().toUpperCase() === 'ITINERANTE' ? 'ITINERANTE' : 'FORMACAO';
+      const cleanDataAula = normalizeIsoDateOnly(dataAula);
+      const cleanTurmaCodigo = String(turmaCodigo || '').trim().slice(0, 128);
+      const cleanNumAula = Math.max(1, Math.trunc(Number(numeroAula || 1)));
+      const cleanSigla = String(siglaDisciplina || requesterSubj || '').trim().slice(0, 64);
+      const cleanAulaChave = String(aulaChave || '').trim().slice(0, 255);
+      const cleanHorarioInicio = horarioInicio ? String(horarioInicio).trim().slice(0, 16) : null;
+      const cleanHorarioFim = horarioFim ? String(horarioFim).trim().slice(0, 16) : null;
+      const cleanPeriodo = derivePeriodoAulaServer(cleanHorarioInicio, periodoAula);
+
+      if (!cleanDataAula || !cleanTurmaCodigo || !cleanAulaChave) {
+        return res.status(400).json({ error: 'Dados obrigatórios da aula ausentes para solicitação de permuta.' });
+      }
+
+      // Impedir permuta em aulas que já começaram ou foram encerradas (horário de Brasília)
+      const nowBr = getBrazilNowDateTimeKey();
+      const todayBr = nowBr.slice(0, 10);
+      if (cleanDataAula < todayBr) {
+        return res.status(400).json({ error: 'Não é possível solicitar permuta para uma aula cuja data já passou.' });
+      }
+      if (cleanHorarioInicio) {
+        const hMatch = cleanHorarioInicio.match(/^(\d{1,2}):(\d{2})/);
+        if (hMatch) {
+          const lessonStartKey = `${cleanDataAula} ${hMatch[1].padStart(2, '0')}:${hMatch[2]}`;
+          if (lessonStartKey <= nowBr) {
+            return res.status(400).json({ error: 'Esta aula já iniciou e não aceita novas solicitações de permuta.' });
+          }
+        }
+      }
+
+      const [closedSess]: any = await pool.query(
+        `SELECT STATUS_SESSAO FROM GESTAO_CURSOS_AULA_SESSOES WHERE AULA_CHAVE = ? AND STATUS_SESSAO = 'ENCERRADA' LIMIT 1`,
+        [cleanAulaChave]
+      );
+      if (closedSess && closedSess.length > 0) {
+        return res.status(400).json({ error: 'Esta aula já foi encerrada e não aceita solicitações de permuta.' });
+      }
+
+      connection = await pool.getConnection();
       await connection.beginTransaction();
+
+      // Impede permuta com professor que já está na mesma aula OU em outra aula no mesmo horário
+      const conflictCheck = await checkSubstituteLessonConflicts(connection, subUser, {
+        aulaChave: cleanAulaChave,
+        dataAula: cleanDataAula,
+        horarioInicio: cleanHorarioInicio,
+        horarioFim: cleanHorarioFim,
+        slotId: slotId ? String(slotId).trim() : null,
+        cursoId: cursoId ? String(cursoId).trim() : null,
+        turmaCodigo: cleanTurmaCodigo,
+        siglaDisciplina: cleanSigla
+      });
+      if (conflictCheck.conflict) {
+        await connection.rollback();
+        connection.release();
+        connection = null;
+        return res.status(409).json({
+          error:
+            conflictCheck.message ||
+            (conflictCheck.conflict === 'SAME_LESSON'
+              ? `${subUser.name} está na mesma aula.`
+              : `${subUser.name} está em outra aula no mesmo horário.`),
+          code: conflictCheck.conflict === 'SAME_LESSON' ? 'MESMA_AULA' : 'MESMO_HORARIO'
+        });
+      }
 
       // Impede permuta duplicada pendente ou devolvida do mesmo solicitante na mesma aula
       const [dupRows]: any = await connection.query(
@@ -8286,6 +8652,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       if (dupRows && dupRows.length > 0) {
         await connection.rollback();
         connection.release();
+        connection = null;
         return res.status(409).json({
           error: `Já existe uma solicitação de permuta em aberto (${dupRows[0].PROTOCOLO}) para você nesta aula.`
         });
@@ -8367,6 +8734,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       );
       await connection.commit();
       connection.release();
+      connection = null;
 
       const permuta = hydratePermutaRow(savedRows[0]);
       const extraDesc =
@@ -8383,10 +8751,14 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       return res.json({ success: true, permuta });
     } catch (err: any) {
-      try {
-        await connection.rollback();
-      } catch {}
-      connection.release();
+      if (connection) {
+        try {
+          await connection.rollback();
+        } catch {}
+        try {
+          connection.release();
+        } catch {}
+      }
       console.error('Erro em POST /gestao-cursos/permutas:', err);
       return res.status(500).json({ error: err.message || 'Erro ao registrar solicitação de permuta.' });
     }
@@ -8719,6 +9091,35 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         connection.release();
         return res.status(400).json({
           error: `O professor ${subUser.name} possui numérica ${subUser.teacherLevel} e não pode assumir o posto ${requiredPostSub}.`
+        });
+      }
+
+      // Impede indicar professor que já está na mesma aula ou em outra aula no mesmo horário
+      const conflictCheck = await checkSubstituteLessonConflicts(
+        connection,
+        subUser,
+        {
+          aulaChave: String(perm.AULA_CHAVE || ''),
+          dataAula: normalizeIsoDateOnly(perm.DATA_AULA),
+          horarioInicio: perm.HORARIO_INICIO ? String(perm.HORARIO_INICIO) : null,
+          horarioFim: perm.HORARIO_FIM ? String(perm.HORARIO_FIM) : null,
+          slotId: perm.SLOT_ID ? String(perm.SLOT_ID) : null,
+          cursoId: perm.CURSO_ID ? String(perm.CURSO_ID) : null,
+          turmaCodigo: perm.TURMA_CODIGO ? String(perm.TURMA_CODIGO) : null,
+          siglaDisciplina: perm.SIGLA_DISCIPLINA ? String(perm.SIGLA_DISCIPLINA) : null
+        },
+        String(id)
+      );
+      if (conflictCheck.conflict) {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({
+          error:
+            conflictCheck.message ||
+            (conflictCheck.conflict === 'SAME_LESSON'
+              ? `${subUser.name} está na mesma aula.`
+              : `${subUser.name} está em outra aula no mesmo horário.`),
+          code: conflictCheck.conflict === 'SAME_LESSON' ? 'MESMA_AULA' : 'MESMO_HORARIO'
         });
       }
 

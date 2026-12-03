@@ -529,12 +529,22 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     return set;
   }, [aulasSessoes]);
 
-  // All upcoming lessons (BOTH CFTP + Curso Itinerante) + total scheduled count per teacher (for %)
-  const { upcomingLessons, allScheduledCountByTeacherNorm, presentTeachersByKey } = useMemo(() => {
+  // All upcoming lessons (BOTH CFTP + Curso Itinerante) + total scheduled count per teacher (for %) + global occupancy map for conflict checks
+  const { upcomingLessons, allScheduledCountByTeacherNorm, presentTeachersByKey, allScheduledOccupancy } = useMemo(() => {
     const nowBr = getBrazilNowDateTimeKeyClient(); // YYYY-MM-DD HH:mm
     const allItems: ScheduledSwappableLesson[] = [];
     const teacherCounts = new Map<string, { total: number; formacao: number; itinerante: number }>();
     const rosterByKey = new Map<string, LessonTeacherSlot[]>();
+    const occupancyList: Array<{
+      aulaChave: string;
+      isoDate: string;
+      horarioInicio: string;
+      horarioFim: string;
+      slotId: string;
+      turmaCodigo: string;
+      numeroAula: number;
+      teachers: LessonTeacherSlot[];
+    }> = [];
     const seenKeys = new Set<string>();
 
     const incTeacherCount = (nome: string, tipo: GestaoCursosPermutaTipoCurso) => {
@@ -648,6 +658,16 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
 
         teachersPresent.forEach((t) => incTeacherCount(t.nome, 'FORMACAO'));
         rosterByKey.set(aulaChave, teachersPresent);
+        occupancyList.push({
+          aulaChave,
+          isoDate: iso,
+          horarioInicio,
+          horarioFim,
+          slotId,
+          turmaCodigo,
+          numeroAula,
+          teachers: teachersPresent
+        });
 
         // Check if lesson has already started or closed (future-only rule!)
         const lessonStartKey = `${iso} ${horarioInicio}`;
@@ -830,6 +850,16 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
 
           teachersPresent.forEach((t) => incTeacherCount(t.nome, 'ITINERANTE'));
           rosterByKey.set(aulaChave, teachersPresent);
+          occupancyList.push({
+            aulaChave,
+            isoDate: iso,
+            horarioInicio,
+            horarioFim,
+            slotId: 'slot1',
+            turmaCodigo: cls.turmaCodigo,
+            numeroAula,
+            teachers: teachersPresent
+          });
 
           const lessonStartKey = `${iso} ${horarioInicio}`;
           if (lessonStartKey <= nowBr || closedAulaKeys.has(aulaChave)) return;
@@ -921,7 +951,8 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     return {
       upcomingLessons: allItems,
       allScheduledCountByTeacherNorm: teacherCounts,
-      presentTeachersByKey: rosterByKey
+      presentTeachersByKey: rosterByKey,
+      allScheduledOccupancy: occupancyList
     };
   }, [
     cftpCourses,
@@ -1407,6 +1438,14 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
       showTopAlert('Informe qual professor 02 da aula assumirá como 01.', 'warning');
       return;
     }
+    const chosenSub = userByIdMap.get(String(reqSubId));
+    if (chosenSub) {
+      const conflict = getSubstituteConflictStatus(chosenSub, requestModalLessons);
+      if (conflict.blocked) {
+        showTopAlert(`${chosenSub.name}: ${conflict.label}.`, 'warning');
+        return;
+      }
+    }
 
     setReqSaving(true);
     let okCount = 0;
@@ -1536,6 +1575,27 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     if (is01 && fixModo01 === 'PROMOVER_02' && !fixProf02Nome.trim()) {
       showTopAlert('Informe qual professor 02 assumirá a aula como 01.', 'warning');
       return;
+    }
+    const chosenFixSub = userByIdMap.get(String(fixSubId));
+    if (chosenFixSub && fixTarget) {
+      const fixConflict = getSubstituteConflictStatus(
+        chosenFixSub,
+        [
+          {
+            aulaChave: fixTarget.aulaChave,
+            isoDate: fixTarget.dataAula,
+            horarioInicio: fixTarget.horarioInicio,
+            horarioFim: fixTarget.horarioFim,
+            slotId: fixTarget.slotId,
+            teachersPresent: presentTeachersByKey.get(fixTarget.aulaChave) || []
+          }
+        ],
+        fixTarget.id
+      );
+      if (fixConflict.blocked) {
+        showTopAlert(`${chosenFixSub.name}: ${fixConflict.label}.`, 'warning');
+        return;
+      }
     }
 
     setFixSaving(true);
@@ -1959,6 +2019,122 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     const minNum = Math.min(...posts.map((p) => Number(p)));
     return String(minNum).padStart(2, '0') as TeacherLevel;
   }, [requestModalLessons, reqModo01]);
+
+  const parseTimeToMinutes = (raw?: string | null): number | null => {
+    const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+
+  const timesOverlapClient = (
+    startA?: string | null,
+    endA?: string | null,
+    startB?: string | null,
+    endB?: string | null,
+    slotA?: string | null,
+    slotB?: string | null
+  ): boolean => {
+    const sA = parseTimeToMinutes(startA);
+    const eA = parseTimeToMinutes(endA);
+    const sB = parseTimeToMinutes(startB);
+    const eB = parseTimeToMinutes(endB);
+    if (sA !== null && eA !== null && sB !== null && eB !== null) {
+      return sA < eB && sB < eA;
+    }
+    if (sA !== null && sB !== null) return Math.abs(sA - sB) < 90;
+    if (slotA && slotB) return String(slotA).toLowerCase() === String(slotB).toLowerCase();
+    return true;
+  };
+
+  const getSubstituteConflictStatus = (
+    candidate: User,
+    targetLessons: Array<{
+      aulaChave: string;
+      isoDate: string;
+      horarioInicio?: string;
+      horarioFim?: string;
+      slotId?: string;
+      teachersPresent?: LessonTeacherSlot[];
+    }>,
+    excludePermutaId?: string
+  ): { blocked: boolean; reason: 'SAME_LESSON' | 'SAME_TIME' | null; label: string } => {
+    const candId = String(candidate.id || '').trim();
+    const candNorm = normPersonName(candidate.name);
+    const isCand = (uid?: string | null, nome?: string | null) =>
+      (Boolean(uid) && String(uid).trim() === candId) ||
+      (Boolean(nome) && Boolean(candNorm) && normPersonName(nome) === candNorm);
+
+    const activePermutas = allPermutas.filter(
+      (p) =>
+        (p.status === 'PENDENTE' || p.status === 'DEFERIDA') &&
+        (!excludePermutaId || String(p.id) !== String(excludePermutaId))
+    );
+
+    const isEffectiveOnLesson = (aulaChave: string, baseTeachers: LessonTeacherSlot[]): boolean => {
+      const permsForKey = activePermutas.filter((p) => p.aulaChave === aulaChave);
+      // Já assumiu ou tem permuta pendente para assumir esta aula
+      if (permsForKey.some((p) => isCand(p.substitutoUserId, p.substitutoNome))) {
+        return true;
+      }
+      // Se estava na escala original, só sai se teve permuta DEFERIDA cedendo a aula
+      const inOriginal = baseTeachers.some((t) => isCand(t.userId, t.nome));
+      if (!inOriginal) return false;
+      const ceded = permsForKey.some(
+        (p) => p.status === 'DEFERIDA' && isCand(p.solicitanteUserId, p.solicitanteNome)
+      );
+      return !ceded;
+    };
+
+    // 1) Verifica primeiro se já está na MESMA aula
+    for (const target of targetLessons) {
+      const roster = target.teachersPresent || presentTeachersByKey.get(target.aulaChave) || [];
+      if (isEffectiveOnLesson(target.aulaChave, roster)) {
+        return { blocked: true, reason: 'SAME_LESSON', label: 'Está na mesma aula' };
+      }
+    }
+
+    // 2) Verifica se está em OUTRA aula no mesmo horário (qualquer curso/turma ou permuta ativa)
+    for (const target of targetLessons) {
+      const sameDayLessons = allScheduledOccupancy.filter(
+        (occ) => occ.isoDate === target.isoDate && occ.aulaChave !== target.aulaChave
+      );
+      for (const other of sameDayLessons) {
+        if (
+          timesOverlapClient(
+            target.horarioInicio,
+            target.horarioFim,
+            other.horarioInicio,
+            other.horarioFim,
+            target.slotId,
+            other.slotId
+          ) &&
+          isEffectiveOnLesson(other.aulaChave, other.teachers)
+        ) {
+          return { blocked: true, reason: 'SAME_TIME', label: 'Em outra aula no mesmo horário' };
+        }
+      }
+
+      const conflictPermuta = activePermutas.find(
+        (p) =>
+          p.dataAula === target.isoDate &&
+          p.aulaChave !== target.aulaChave &&
+          isCand(p.substitutoUserId, p.substitutoNome) &&
+          timesOverlapClient(
+            target.horarioInicio,
+            target.horarioFim,
+            p.horarioInicio,
+            p.horarioFim,
+            target.slotId,
+            p.slotId
+          )
+      );
+      if (conflictPermuta) {
+        return { blocked: true, reason: 'SAME_TIME', label: 'Em outra aula no mesmo horário' };
+      }
+    }
+
+    return { blocked: false, reason: null, label: '' };
+  };
 
   const requestEligibleSubs = useMemo(
     () => getEligibleSubstitutes(requestModalSubject, myUserId),
@@ -2985,24 +3161,63 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                   Professor Substituto ({requestModalSubject || 'Matéria vinculada'}) — Posto necessário:{' '}
                   <span className="text-amber-300 font-mono">{requestModalRequiredPost}</span>
                 </label>
-                <select
-                  required
-                  value={reqSubId}
-                  onChange={(e) => setReqSubId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                >
-                  <option value="">Selecione o professor substituto...</option>
-                  {requestEligibleSubs.map((u) => {
+                {(() => {
+                  const evaluatedSubs = requestEligibleSubs.map((u) => {
                     const lvl = normalizeTeacherLevel(u.teacherLevel);
-                    const allowed = canTeacherLevelAssumePost(lvl, requestModalRequiredPost);
-                    return (
-                      <option key={u.id} value={u.id} disabled={!allowed}>
-                        [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}{' '}
-                        {!allowed ? `— Incompatível c/ posto ${requestModalRequiredPost}` : ''}
-                      </option>
-                    );
-                  })}
-                </select>
+                    const levelOk = canTeacherLevelAssumePost(lvl, requestModalRequiredPost);
+                    const conflict = getSubstituteConflictStatus(u, requestModalLessons);
+                    const canPick = levelOk && !conflict.blocked;
+                    const suffix = conflict.blocked
+                      ? ` — ${conflict.label}`
+                      : !levelOk
+                        ? ` — Incompatível c/ posto ${requestModalRequiredPost}`
+                        : '';
+                    return { u, lvl, levelOk, conflict, canPick, suffix };
+                  });
+                  const conflictedSubs = evaluatedSubs.filter((x) => x.conflict.blocked);
+                  return (
+                    <>
+                      <select
+                        required
+                        value={reqSubId}
+                        onChange={(e) => setReqSubId(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="">Selecione o professor substituto...</option>
+                        {evaluatedSubs.map(({ u, lvl, canPick, suffix }) => (
+                          <option key={u.id} value={u.id} disabled={!canPick}>
+                            [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}
+                            {suffix}
+                          </option>
+                        ))}
+                      </select>
+                      {conflictedSubs.length > 0 && (
+                        <div className="mt-2 rounded-xl bg-slate-950/80 border border-slate-800 p-2.5 space-y-1.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Professores impedidos neste horário ({conflictedSubs.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {conflictedSubs.map(({ u, lvl, conflict }) => (
+                              <span
+                                key={`conf-${u.id}`}
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-semibold ${
+                                  conflict.reason === 'SAME_LESSON'
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                                    : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                }`}
+                              >
+                                <span className="font-mono text-[10px] opacity-80">[{lvl}]</span>
+                                <span>{u.name}</span>
+                                <span className="opacity-70">•</span>
+                                <span className="font-bold">{conflict.label}</span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 <p className="text-[11px] text-slate-400 mt-1">
                   Regra de numérica: 01 assume 01–04 • 02 assume 02–04 • 03 assume 03–04 • 04 assume 04.
                 </p>
@@ -3186,23 +3401,46 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                 <label className="block text-xs font-bold text-slate-200 mb-1">
                   Professor Substituto (Posto necessário: <span className="text-amber-300 font-mono">{fixModalRequiredPost}</span>)
                 </label>
-                <select
-                  required
-                  value={fixSubId}
-                  onChange={(e) => setFixSubId(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                >
-                  <option value="">Selecione o professor substituto...</option>
-                  {fixEligibleSubs.map((u) => {
+                {(() => {
+                  const fixLessonTarget = [
+                    {
+                      aulaChave: fixTarget.aulaChave,
+                      isoDate: fixTarget.dataAula,
+                      horarioInicio: fixTarget.horarioInicio,
+                      horarioFim: fixTarget.horarioFim,
+                      slotId: fixTarget.slotId,
+                      teachersPresent: presentTeachersByKey.get(fixTarget.aulaChave) || []
+                    }
+                  ];
+                  const evaluatedFixSubs = fixEligibleSubs.map((u) => {
                     const lvl = normalizeTeacherLevel(u.teacherLevel);
-                    const allowed = canTeacherLevelAssumePost(lvl, fixModalRequiredPost);
-                    return (
-                      <option key={u.id} value={u.id} disabled={!allowed}>
-                        [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}
-                      </option>
-                    );
-                  })}
-                </select>
+                    const levelOk = canTeacherLevelAssumePost(lvl, fixModalRequiredPost);
+                    const conflict = getSubstituteConflictStatus(u, fixLessonTarget, fixTarget.id);
+                    const canPick = levelOk && !conflict.blocked;
+                    const suffix = conflict.blocked
+                      ? ` — ${conflict.label}`
+                      : !levelOk
+                        ? ` — Incompatível c/ posto ${fixModalRequiredPost}`
+                        : '';
+                    return { u, lvl, canPick, conflict, suffix };
+                  });
+                  return (
+                    <select
+                      required
+                      value={fixSubId}
+                      onChange={(e) => setFixSubId(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    >
+                      <option value="">Selecione o professor substituto...</option>
+                      {evaluatedFixSubs.map(({ u, lvl, canPick, suffix }) => (
+                        <option key={u.id} value={u.id} disabled={!canPick}>
+                          [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}
+                          {suffix}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </div>
 
               <div>
