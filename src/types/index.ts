@@ -2495,19 +2495,18 @@ export const getAllowedModulesForUser = (
 
   const appendCoordinatorModules = (modules: ModuleType[]): ModuleType[] => {
     const merged = [...modules];
-    if (user.isCourseCoordinator || role === 'Administrador' || (role as string) === 'Administrativo') {
+    if (user.isCourseCoordinator) {
       const coordinatorModules: ModuleType[] = [
         'cursos',
-        'calendario',
-        'gestao-cursos',
-        'ensino-continuado',
-        'gerencia-cursos',
-        'certificados'
+        'calendario'
       ];
       for (const mod of coordinatorModules) {
         if (!merged.includes(mod)) {
           merged.push(mod);
         }
+      }
+      if (canAccessGestaoCursos(user, units) && !merged.includes('gestao-cursos')) {
+        merged.push('gestao-cursos');
       }
     }
     if (user.isTeacher) {
@@ -2518,7 +2517,7 @@ export const getAllowedModulesForUser = (
         merged.push('permutas-aulas');
       }
     }
-    if ((user.isCourseCoordinator || role === 'Administrador' || (role as string) === 'Administrativo') && !merged.includes('permutas-aulas')) {
+    if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
       merged.push('permutas-aulas');
     }
     if (canAccessQrCodeModule(user, departments) && !merged.includes('qr-code')) {

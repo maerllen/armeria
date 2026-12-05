@@ -759,6 +759,7 @@ interface VerifiedDbUser {
   name: string;
   masp: string;
   role: string;
+  roles?: string[];
   departmentId: string;
   unitId: string;
   unitName: string;
@@ -1196,6 +1197,7 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
          u.NOME_USUARIOS as name,
          u.MASP_USUARIOS as masp,
          u.PERFIL_USUARIOS as role,
+         u.ROLES_USUARIOS as rolesJson,
          u.DEPARTAMENTO_ID_USUARIOS as departmentId,
          u.UNIDADE_ID_USUARIOS as unitId,
          u.COORDENACAO_CURSO_USUARIOS as isCourseCoordinator,
@@ -1235,11 +1237,23 @@ async function fetchDbUser(pool: any, identifier: { id?: string; masp?: string }
 
   if (!rows || rows.length === 0) return null;
   const r = rows[0];
+  let parsedRoles: string[] = [];
+  if (r.rolesJson) {
+    try {
+      const parsed = typeof r.rolesJson === 'string' ? JSON.parse(r.rolesJson) : r.rolesJson;
+      if (Array.isArray(parsed)) {
+        parsedRoles = parsed.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {
+      parsedRoles = String(r.rolesJson).split(',').map((s: string) => s.trim()).filter(Boolean);
+    }
+  }
   return {
     id: String(r.id),
     name: String(r.name || ''),
     masp: String(r.masp || ''),
     role: String(r.role || 'Policial'),
+    roles: parsedRoles,
     departmentId: String(r.departmentId || ''),
     unitId: String(r.unitId || ''),
     unitName: String(r.unitName || ''),
@@ -1280,10 +1294,22 @@ function makeSignatureHash(protocolo: string, userId: string, masp: string, role
     .toUpperCase();
 }
 
+function isUnrestrictedAdminDbUser(dbUser: VerifiedDbUser): boolean {
+  const allRoles = [dbUser.role, ...(dbUser.roles || [])]
+    .map((r) => String(r || '').trim().toLowerCase());
+  return (
+    allRoles.includes('administrador') ||
+    allRoles.includes('administrativo') ||
+    allRoles.includes('super administrador') ||
+    allRoles.includes('geral')
+  );
+}
+
 async function verifyMeafCoordinator(pool: any, actor: any): Promise<VerifiedDbUser | null> {
   if (!actor) return null;
   const dbUser = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
   if (!dbUser) return null;
+  if (isUnrestrictedAdminDbUser(dbUser)) return dbUser;
   if (!dbUser.isCourseCoordinator) return null;
   if (!isMeafUnitNameOrId(dbUser.unitId, dbUser.unitName)) return null;
   return dbUser;
@@ -1293,6 +1319,7 @@ async function verifyMeafMember(pool: any, actor: any): Promise<VerifiedDbUser |
   if (!actor) return null;
   const dbUser = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
   if (!dbUser) return null;
+  if (isUnrestrictedAdminDbUser(dbUser)) return dbUser;
   if (!isMeafUnitNameOrId(dbUser.unitId, dbUser.unitName)) return null;
   return dbUser;
 }

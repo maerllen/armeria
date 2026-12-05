@@ -423,6 +423,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
 
   const isCurrentUserMeaf = useMemo(() => {
     if (!currentUser) return false;
+    const role = String(currentUser.activeRole || currentUser.role || '');
+    if (role === 'Administrador' || role === 'Administrativo' || role === 'Geral') return true;
     const uid = String(currentUser.unitId || '').toLowerCase().trim();
     if (uid === 'unit-acad-meaf') return true;
     const unitObj = storage.getAllUnits().find(u => u.id === currentUser.unitId);

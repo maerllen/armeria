@@ -156,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'iniciar-aula-mobile',
       label: 'Iniciar Aula',
       icon: Smartphone,
-      visible: false
+      visible: allowedModules.includes('iniciar-aula-mobile')
     },
     {
       id: 'cursos',
@@ -174,13 +174,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'ensino-continuado',
       label: 'Ensino Continuado',
       icon: Award,
-      visible: false
+      visible: allowedModules.includes('ensino-continuado')
     },
     {
       id: 'gerencia-cursos',
       label: 'Gerência de Cursos',
       icon: BookOpen,
-      visible: false
+      visible: allowedModules.includes('gerencia-cursos')
     },
     {
       id: 'calendario',

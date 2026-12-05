@@ -238,6 +238,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   } | null>(null);
 
   const userDept = departments.find(d => d.id === currentUser.departmentId);
+  const effectiveRole = String(currentUser.activeRole || currentUser.role || '');
+  const isAdminUser = effectiveRole === 'Administrador' || effectiveRole === 'Administrativo';
   const isAcademiaDept = (userDept?.name || '').toUpperCase().includes('ACADEMIA');
   const isProfessorAcadepol = Boolean(
     currentUser?.isTeacher ||
@@ -245,10 +247,12 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     currentUser?.professorSigla ||
     currentUser?.professor_sigla ||
     currentUser.role === 'Geral' ||
+    isAdminUser ||
     (isAcademiaDept && (currentUser.role === 'Administrador' || currentUser.role === 'Armeiro'))
   );
   const canManageCourses =
     currentUser.role === 'Geral' ||
+    isAdminUser ||
     Boolean(currentUser?.isCourseCoordinator) ||
     Boolean(currentUser?.canManageFormacaoCourses) ||
     Boolean(currentUser?.canManageContinuadoCourses) ||
