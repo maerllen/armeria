@@ -3022,9 +3022,131 @@ async function ensureHistoricoSaidasArmasSchema(pool: any) {
   historicoSaidasArmasEnsured = true;
 }
 
+let armasExtendedSchemaEnsured = false;
+async function ensureArmasExtendedSchema(pool: any) {
+  if (armasExtendedSchemaEnsured) return;
+  const ensureCol = async (colName: string, ddl: string) => {
+    try {
+      const [cRows]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ARMAS' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (Number(cRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(ddl);
+      }
+    } catch (_) {}
+  };
+  await ensureCol('PATRIMONIO_ARMAS', 'ALTER TABLE `ARMAS` ADD COLUMN `PATRIMONIO_ARMAS` VARCHAR(12) DEFAULT NULL AFTER `NUMERO_SERIE_ARMAS`');
+  await ensureCol('DETALHES_ARMAS', 'ALTER TABLE `ARMAS` ADD COLUMN `DETALHES_ARMAS` VARCHAR(200) DEFAULT NULL AFTER `PATRIMONIO_ARMAS`');
+  await ensureCol('POSSUI_ACESSORIOS_ARMAS', 'ALTER TABLE `ARMAS` ADD COLUMN `POSSUI_ACESSORIOS_ARMAS` TINYINT(1) NOT NULL DEFAULT 0 AFTER `DETALHES_ARMAS`');
+  await ensureCol('ACESSORIOS_ARMAS', 'ALTER TABLE `ARMAS` ADD COLUMN `ACESSORIOS_ARMAS` TEXT DEFAULT NULL AFTER `POSSUI_ACESSORIOS_ARMAS`');
+  armasExtendedSchemaEnsured = true;
+}
+
+const ALLOWED_WEAPON_ACCESSORIES_MAP: Record<string, string> = {
+  bandoleira: 'Bandoleira',
+  reddot: 'Reddot',
+  'red dot': 'Reddot',
+  lpvo: 'LPVO',
+  holografica: 'Holográfica',
+  supressor: 'Supressor',
+  bipe: 'Bipé'
+};
+
+function normalizeAccessoryCanonical(raw: string): string | null {
+  const key = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  return ALLOWED_WEAPON_ACCESSORIES_MAP[key] || null;
+}
+
+function parseWeaponAccessoriesJson(raw: any): string[] {
+  if (!raw) return [];
+  let arr: any[] = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {
+      arr = trimmed.split(',').map(s => s.trim()).filter(Boolean);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    const canonical = normalizeAccessoryCanonical(String(item || ''));
+    if (canonical && !seen.has(canonical)) {
+      seen.add(canonical);
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
+function validateAndSanitizeWeaponExtendedFields(body: any):
+  | { ok: true; patrimonio: string | null; detalhes: string | null; possuiAcessorios: boolean; acessorios: string[] }
+  | { ok: false; error: string } {
+  const rawPat = body?.patrimonio !== undefined && body?.patrimonio !== null ? String(body.patrimonio).trim().toUpperCase() : '';
+  if (rawPat) {
+    if (rawPat.length > 12 || !/^[A-Z0-9]{1,10}-[A-Z0-9]$/.test(rawPat)) {
+      return {
+        ok: false,
+        error: 'Patrimônio inválido: deve ter no máximo 12 caracteres, sendo o penúltimo caractere um traço (-) (ex.: 1234567890-1).'
+      };
+    }
+  }
+
+  const rawDet = body?.detalhes !== undefined && body?.detalhes !== null ? String(body.detalhes).trim() : '';
+  if (rawDet.length > 200) {
+    return { ok: false, error: 'O campo Detalhes deve ter no máximo 200 caracteres.' };
+  }
+
+  const possuiAcessorios = Boolean(body?.possuiAcessorios);
+  let acessorios: string[] = [];
+  if (possuiAcessorios) {
+    const rawList = Array.isArray(body?.acessorios) ? body.acessorios : [];
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      const canonical = normalizeAccessoryCanonical(String(item || ''));
+      if (!canonical) {
+        return {
+          ok: false,
+          error: `Acessório inválido "${String(item || '')}". Opções permitidas: Bandoleira, Reddot, LPVO, Holográfica, Supressor, Bipé.`
+        };
+      }
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        acessorios.push(canonical);
+      }
+    }
+    if (acessorios.length === 0) {
+      return {
+        ok: false,
+        error: 'Selecione ao menos um acessório (Bandoleira, Reddot, LPVO, Holográfica, Supressor ou Bipé) quando "Possui acessórios" estiver marcado como Sim.'
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    patrimonio: rawPat || null,
+    detalhes: rawDet || null,
+    possuiAcessorios,
+    acessorios
+  };
+}
+
 apiRouter.get('/weapons', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
+    await ensureArmasExtendedSchema(pool);
     let rows: any = [];
     try {
       [rows] = await pool.query(`
@@ -3032,6 +3154,10 @@ apiRouter.get('/weapons', async (req: Request, res: Response) => {
           ID_ARMAS as id, 
           TIPO_ARMAS as type, 
           NUMERO_SERIE_ARMAS as serialNumber, 
+          PATRIMONIO_ARMAS as patrimonio,
+          DETALHES_ARMAS as detalhes,
+          COALESCE(POSSUI_ACESSORIOS_ARMAS, 0) as possuiAcessorios,
+          ACESSORIOS_ARMAS as acessoriosRaw,
           FABRICANTE_ARMAS as manufacturer, 
           MODELO_ARMAS as model, 
           CALIBRE_ARMAS as caliber, 
@@ -3073,11 +3199,20 @@ apiRouter.get('/weapons', async (req: Request, res: Response) => {
       `);
     }
 
-    const mapped = (rows || []).map((w: any) => ({
-      ...w,
-      shotCount: Number(w.shotCount || 0),
-      lastMaintenanceDate: w.lastMaintenanceDate ? new Date(w.lastMaintenanceDate).toISOString().split('T')[0] : null
-    }));
+    const mapped = (rows || []).map((w: any) => {
+      const acessoriosList = parseWeaponAccessoriesJson(w.acessoriosRaw);
+      const possuiAcessorios = Boolean(Number(w.possuiAcessorios || 0)) || acessoriosList.length > 0;
+      const { acessoriosRaw: _ar, ...rest } = w;
+      return {
+        ...rest,
+        patrimonio: w.patrimonio || null,
+        detalhes: w.detalhes || null,
+        possuiAcessorios,
+        acessorios: possuiAcessorios ? acessoriosList : [],
+        shotCount: Number(w.shotCount || 0),
+        lastMaintenanceDate: w.lastMaintenanceDate ? new Date(w.lastMaintenanceDate).toISOString().split('T')[0] : null
+      };
+    });
 
     return res.json(mapped);
   } catch (err: any) {
@@ -3087,10 +3222,34 @@ apiRouter.get('/weapons', async (req: Request, res: Response) => {
 
 apiRouter.post('/weapons', async (req: Request, res: Response) => {
   try {
-    const { type, serialNumber, manufacturer, model, caliber, magazineQuantity, departmentId, unitId, vaultSpaceId, lastMaintenanceDate, lastMaintenanceResponsible, actor } = req.body;
+    const {
+      type,
+      serialNumber,
+      patrimonio,
+      detalhes,
+      possuiAcessorios,
+      acessorios,
+      manufacturer,
+      model,
+      caliber,
+      magazineQuantity,
+      departmentId,
+      unitId,
+      vaultSpaceId,
+      lastMaintenanceDate,
+      lastMaintenanceResponsible,
+      actor
+    } = req.body;
     const cleanSerial = (serialNumber || '').toUpperCase().trim();
 
+    const extVal = validateAndSanitizeWeaponExtendedFields({ patrimonio, detalhes, possuiAcessorios, acessorios });
+    if ('error' in extVal) {
+      return res.status(400).json({ error: extVal.error });
+    }
+
     const pool = getPool();
+    await ensureArmasExtendedSchema(pool);
+
     const [existing]: any = await pool.query(
       'SELECT ID_ARMAS as id FROM ARMAS WHERE UPPER(NUMERO_SERIE_ARMAS) = ?',
       [cleanSerial]
@@ -3102,23 +3261,48 @@ apiRouter.post('/weapons', async (req: Request, res: Response) => {
     const id = `weap-${Date.now()}`;
     await pool.query(
       `INSERT INTO ARMAS (
-        ID_ARMAS, TIPO_ARMAS, NUMERO_SERIE_ARMAS, FABRICANTE_ARMAS, MODELO_ARMAS, CALIBRE_ARMAS,
+        ID_ARMAS, TIPO_ARMAS, NUMERO_SERIE_ARMAS, PATRIMONIO_ARMAS, DETALHES_ARMAS,
+        POSSUI_ACESSORIOS_ARMAS, ACESSORIOS_ARMAS,
+        FABRICANTE_ARMAS, MODELO_ARMAS, CALIBRE_ARMAS,
         QUANTIDADE_CARREGADORES_ARMAS, STATUS_ARMAS, DEPARTAMENTO_ID_ARMAS, UNIDADE_ID_ARMAS,
         COFRE_ID_ARMAS, DATA_ULTIMA_MANUTENCAO_ARMAS, RESPONSAVEL_ULTIMA_MANUTENCAO_ARMAS, TIROS_DISPARADOS_ARMAS, DATA_CRIACAO_ARMAS
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'No Cofre', ?, ?, ?, ?, ?, 0, NOW())`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'No Cofre', ?, ?, ?, ?, ?, 0, NOW())`,
       [
-        id, type, cleanSerial, manufacturer, model, caliber, magazineQuantity || 1,
-        departmentId || null, unitId || null, vaultSpaceId || null,
-        lastMaintenanceDate || null, lastMaintenanceResponsible || null
+        id,
+        type,
+        cleanSerial,
+        extVal.patrimonio,
+        extVal.detalhes,
+        extVal.possuiAcessorios ? 1 : 0,
+        extVal.possuiAcessorios ? JSON.stringify(extVal.acessorios) : null,
+        manufacturer,
+        model,
+        caliber,
+        magazineQuantity || 1,
+        departmentId || null,
+        unitId || null,
+        vaultSpaceId || null,
+        lastMaintenanceDate || null,
+        lastMaintenanceResponsible || null
       ]
     );
 
-    await insertAuditLog('Armas', 'Criar', `Cadastrada arma ${type} modelo ${model} (Série: ${cleanSerial})`, actor, req.ip);
+    await insertAuditLog(
+      'Armas',
+      'Criar',
+      `Cadastrada arma ${type} modelo ${model} (Série: ${cleanSerial}${extVal.patrimonio ? `, Patrimônio: ${extVal.patrimonio}` : ''}${extVal.possuiAcessorios ? `, Acessórios: ${extVal.acessorios.join(', ')}` : ''})`,
+      actor,
+      req.ip
+    );
 
     return res.json({
       id,
       type,
       serialNumber: cleanSerial,
+      patrimonio: extVal.patrimonio,
+      detalhes: extVal.detalhes,
+      possuiAcessorios: extVal.possuiAcessorios,
+      acessorios: extVal.acessorios,
       manufacturer,
       model,
       caliber,
@@ -3144,9 +3328,46 @@ apiRouter.put('/weapons/:id', async (req: Request, res: Response) => {
     const actor = req.body.actor;
 
     const pool = getPool();
+    await ensureArmasExtendedSchema(pool);
+
+    const hasPatrimonioUpdate = updates.patrimonio !== undefined;
+    const hasDetalhesUpdate = updates.detalhes !== undefined;
+    const hasAcessoriosUpdate = updates.possuiAcessorios !== undefined || updates.acessorios !== undefined;
+
+    let validatedPat: string | null = null;
+    let validatedDet: string | null = null;
+    let validatedPossuiAc = false;
+    let validatedAc: string[] = [];
+
+    if (hasPatrimonioUpdate || hasDetalhesUpdate || hasAcessoriosUpdate) {
+      const extVal = validateAndSanitizeWeaponExtendedFields({
+        patrimonio: hasPatrimonioUpdate ? updates.patrimonio : '',
+        detalhes: hasDetalhesUpdate ? updates.detalhes : '',
+        possuiAcessorios: hasAcessoriosUpdate ? Boolean(updates.possuiAcessorios) : false,
+        acessorios: hasAcessoriosUpdate ? updates.acessorios : []
+      });
+      if ('error' in extVal) {
+        return res.status(400).json({ error: extVal.error });
+      }
+      validatedPat = extVal.patrimonio;
+      validatedDet = extVal.detalhes;
+      validatedPossuiAc = extVal.possuiAcessorios;
+      validatedAc = extVal.acessorios;
+    }
+
+    const cleanSerialUpdate =
+      updates.serialNumber !== undefined && String(updates.serialNumber).trim()
+        ? String(updates.serialNumber).toUpperCase().trim()
+        : null;
+
     await pool.query(
       `UPDATE ARMAS SET
         TIPO_ARMAS = COALESCE(?, TIPO_ARMAS),
+        NUMERO_SERIE_ARMAS = COALESCE(?, NUMERO_SERIE_ARMAS),
+        PATRIMONIO_ARMAS = CASE WHEN ? = 1 THEN ? ELSE PATRIMONIO_ARMAS END,
+        DETALHES_ARMAS = CASE WHEN ? = 1 THEN ? ELSE DETALHES_ARMAS END,
+        POSSUI_ACESSORIOS_ARMAS = CASE WHEN ? = 1 THEN ? ELSE POSSUI_ACESSORIOS_ARMAS END,
+        ACESSORIOS_ARMAS = CASE WHEN ? = 1 THEN ? ELSE ACESSORIOS_ARMAS END,
         FABRICANTE_ARMAS = COALESCE(?, FABRICANTE_ARMAS),
         MODELO_ARMAS = COALESCE(?, MODELO_ARMAS),
         CALIBRE_ARMAS = COALESCE(?, CALIBRE_ARMAS),
@@ -3162,6 +3383,15 @@ apiRouter.put('/weapons/:id', async (req: Request, res: Response) => {
        WHERE ID_ARMAS = ?`,
       [
         updates.type ?? null,
+        cleanSerialUpdate,
+        hasPatrimonioUpdate ? 1 : 0,
+        validatedPat,
+        hasDetalhesUpdate ? 1 : 0,
+        validatedDet,
+        hasAcessoriosUpdate ? 1 : 0,
+        validatedPossuiAc ? 1 : 0,
+        hasAcessoriosUpdate ? 1 : 0,
+        validatedPossuiAc ? JSON.stringify(validatedAc) : null,
         updates.manufacturer ?? null,
         updates.model ?? null,
         updates.caliber ?? null,
@@ -17655,10 +17885,292 @@ async function ensureCautelaReturnSchema(pool: any) {
     'REQUERENTE_UNIDADE_EXTERNA_ACAUTELAR_ARMAS',
     'ALTER TABLE `ACAUTELAR_ARMAS` ADD COLUMN `REQUERENTE_UNIDADE_EXTERNA_ACAUTELAR_ARMAS` VARCHAR(180) DEFAULT NULL AFTER `REQUERENTE_DEPARTAMENTO_EXTERNO_ACAUTELAR_ARMAS`'
   );
+  await ensureAcautelaCol(
+    'ACESSORIOS_CAUTELA_JSON',
+    'ALTER TABLE `ACAUTELAR_ARMAS` ADD COLUMN `ACESSORIOS_CAUTELA_JSON` TEXT DEFAULT NULL AFTER `MUNICAO_DEVOLVIDA_ACAUTELAR_ARMAS`'
+  );
   try {
     await pool.query('ALTER TABLE `ACAUTELAR_ARMAS` MODIFY COLUMN `REQUERENTE_CARGO_ACAUTELAR_ARMAS` VARCHAR(100) DEFAULT NULL');
   } catch (_) {}
+  await ensureArmasExtendedSchema(pool);
   cautelaReturnSchemaEnsured = true;
+}
+
+function parseCautelaAccessoriesJson(raw: any): {
+  originaisArma: string[];
+  mantidosArma: string[];
+  retiradosArma: string[];
+  adicionadosCofre: Array<{
+    materialId: string;
+    materialNome: string;
+    tipoAcessorio?: string;
+    vaultSpaceId?: string | null;
+    localGuarda?: string | null;
+    numeroSerie?: string | null;
+    quantidade: number;
+    devolvido?: boolean;
+  }>;
+} | null {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      originaisArma: Array.isArray(parsed.originaisArma) ? parsed.originaisArma.map(String) : [],
+      mantidosArma: Array.isArray(parsed.mantidosArma) ? parsed.mantidosArma.map(String) : [],
+      retiradosArma: Array.isArray(parsed.retiradosArma) ? parsed.retiradosArma.map(String) : [],
+      adicionadosCofre: Array.isArray(parsed.adicionadosCofre)
+        ? parsed.adicionadosCofre
+            .filter((x: any) => x && x.materialId)
+            .map((x: any) => ({
+              materialId: String(x.materialId),
+              materialNome: String(x.materialNome || ''),
+              tipoAcessorio: x.tipoAcessorio ? String(x.tipoAcessorio) : undefined,
+              vaultSpaceId: x.vaultSpaceId ? String(x.vaultSpaceId) : null,
+              localGuarda: x.localGuarda ? String(x.localGuarda) : null,
+              numeroSerie: x.numeroSerie ? String(x.numeroSerie) : null,
+              quantidade: Math.max(1, Math.trunc(Number(x.quantidade || 1))),
+              devolvido: Boolean(x.devolvido)
+            }))
+        : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyActorIsArmorerOrAdmin(pool: any, actorId?: string | null): Promise<boolean> {
+  const cleanId = String(actorId || '').trim();
+  if (!cleanId) return false;
+  try {
+    const [rows]: any = await pool.query(
+      'SELECT PERFIL_USUARIOS, ROLES_USUARIOS FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+      [cleanId]
+    );
+    if (!rows || rows.length === 0) return false;
+    const u = rows[0];
+    const roles: string[] = [];
+    if (u.PERFIL_USUARIOS) roles.push(String(u.PERFIL_USUARIOS).trim().toLowerCase());
+    if (u.ROLES_USUARIOS) {
+      try {
+        const parsed = typeof u.ROLES_USUARIOS === 'string' ? JSON.parse(u.ROLES_USUARIOS) : u.ROLES_USUARIOS;
+        if (Array.isArray(parsed)) roles.push(...parsed.map((r: any) => String(r || '').trim().toLowerCase()));
+      } catch {
+        roles.push(...String(u.ROLES_USUARIOS).split(',').map(s => s.trim().toLowerCase()));
+      }
+    }
+    return roles.some(r => r === 'armeiro' || r === 'administrador' || r === 'geral');
+  } catch {
+    return false;
+  }
+}
+
+async function processCautelaAccessoriesCheckout(
+  pool: any,
+  weaponId: string,
+  rawPayload: any,
+  actorId?: string | null
+): Promise<
+  | {
+      ok: true;
+      snapshot: ReturnType<typeof parseCautelaAccessoriesJson>;
+      auditSummary: string;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  await ensureArmasExtendedSchema(pool);
+  let originaisArma: string[] = [];
+  if (weaponId) {
+    try {
+      const [wRows]: any = await pool.query(
+        'SELECT POSSUI_ACESSORIOS_ARMAS, ACESSORIOS_ARMAS FROM ARMAS WHERE ID_ARMAS = ? LIMIT 1',
+        [weaponId]
+      );
+      if (wRows && wRows.length > 0) {
+        const parsed = parseWeaponAccessoriesJson(wRows[0].ACESSORIOS_ARMAS);
+        if (Number(wRows[0].POSSUI_ACESSORIOS_ARMAS || 0) === 1 || parsed.length > 0) {
+          originaisArma = parsed;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const hasCustomAdjustment =
+    rawPayload &&
+    typeof rawPayload === 'object' &&
+    ((Array.isArray(rawPayload.retiradosArma) && rawPayload.retiradosArma.length > 0) ||
+      (Array.isArray(rawPayload.adicionadosCofre) && rawPayload.adicionadosCofre.length > 0));
+
+  if (hasCustomAdjustment) {
+    const canAdjust = await verifyActorIsArmorerOrAdmin(pool, actorId);
+    if (!canAdjust) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Permissão negada: apenas usuários Armeiro, Administrador ou Geral podem retirar ou acrescentar acessórios do cofre de materiais na cautela.'
+      };
+    }
+  }
+
+  const retiradosSet = new Set<string>();
+  if (rawPayload && Array.isArray(rawPayload.retiradosArma)) {
+    for (const r of rawPayload.retiradosArma) {
+      const canon = normalizeAccessoryCanonical(String(r || ''));
+      if (canon && originaisArma.includes(canon)) {
+        retiradosSet.add(canon);
+      }
+    }
+  }
+  const retiradosArma = Array.from(retiradosSet);
+  const mantidosArma = originaisArma.filter(a => !retiradosSet.has(a));
+
+  const addedItemsInput: any[] =
+    rawPayload && Array.isArray(rawPayload.adicionadosCofre) ? rawPayload.adicionadosCofre : [];
+
+  const mergedByMat = new Map<string, { materialId: string; tipoAcessorio?: string; quantidade: number }>();
+  for (const rawItem of addedItemsInput) {
+    const matId = String(rawItem?.materialId || '').trim();
+    if (!matId) continue;
+    const qty = Math.trunc(Number(rawItem?.quantidade || 1));
+    if (!Number.isFinite(qty) || qty < 1 || qty > 50) {
+      return { ok: false, status: 400, error: 'Informe uma quantidade válida (1 a 50) para cada acessório acrescentado do cofre de materiais.' };
+    }
+    const rawTipo = rawItem?.tipoAcessorio ? normalizeAccessoryCanonical(String(rawItem.tipoAcessorio)) || String(rawItem.tipoAcessorio).trim().slice(0, 60) : undefined;
+    const prev = mergedByMat.get(matId);
+    if (prev) {
+      prev.quantidade += qty;
+    } else {
+      mergedByMat.set(matId, { materialId: matId, tipoAcessorio: rawTipo, quantidade: qty });
+    }
+  }
+
+  const deductedRollback: Array<{ materialId: string; quantidade: number }> = [];
+  const adicionadosCofre: Array<{
+    materialId: string;
+    materialNome: string;
+    tipoAcessorio?: string;
+    vaultSpaceId?: string | null;
+    localGuarda?: string | null;
+    numeroSerie?: string | null;
+    quantidade: number;
+    devolvido?: boolean;
+  }> = [];
+
+  for (const item of mergedByMat.values()) {
+    const [mRows]: any = await pool.query(
+      `SELECT ID_MATERIAIS, NOME_MATERIAIS, QUANTIDADE_DISPONIVEL_MATERIAIS, COFRE_ID_MATERIAIS, LOCAL_GUARDA_MATERIAIS, NUMERO_SERIE_MATERIAIS
+         FROM MATERIAIS
+        WHERE ID_MATERIAIS = ?
+        LIMIT 1`,
+      [item.materialId]
+    );
+    if (!mRows || mRows.length === 0) {
+      for (const rb of deductedRollback) {
+        await pool.query(
+          `UPDATE MATERIAIS
+              SET QUANTIDADE_DISPONIVEL_MATERIAIS = LEAST(QUANTIDADE_MATERIAIS, QUANTIDADE_DISPONIVEL_MATERIAIS + ?),
+                  QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?)
+            WHERE ID_MATERIAIS = ?`,
+          [rb.quantidade, rb.quantidade, rb.materialId]
+        ).catch(() => {});
+      }
+      return { ok: false, status: 404, error: 'Acessório selecionado no cofre de materiais não foi encontrado.' };
+    }
+    const m = mRows[0];
+    const [updRes]: any = await pool.query(
+      `UPDATE MATERIAIS
+          SET QUANTIDADE_DISPONIVEL_MATERIAIS = QUANTIDADE_DISPONIVEL_MATERIAIS - ?,
+              QUANTIDADE_EM_USO_MATERIAIS = QUANTIDADE_EM_USO_MATERIAIS + ?,
+              DATA_ATUALIZACAO_MATERIAIS = NOW()
+        WHERE ID_MATERIAIS = ? AND QUANTIDADE_DISPONIVEL_MATERIAIS >= ?`,
+      [item.quantidade, item.quantidade, item.materialId, item.quantidade]
+    );
+    if (!updRes || Number(updRes.affectedRows || 0) === 0) {
+      for (const rb of deductedRollback) {
+        await pool.query(
+          `UPDATE MATERIAIS
+              SET QUANTIDADE_DISPONIVEL_MATERIAIS = LEAST(QUANTIDADE_MATERIAIS, QUANTIDADE_DISPONIVEL_MATERIAIS + ?),
+                  QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?)
+            WHERE ID_MATERIAIS = ?`,
+          [rb.quantidade, rb.quantidade, rb.materialId]
+        ).catch(() => {});
+      }
+      return {
+        ok: false,
+        status: 409,
+        error: `Saldo insuficiente no cofre de materiais para "${m.NOME_MATERIAIS}" (disponível: ${Number(m.QUANTIDADE_DISPONIVEL_MATERIAIS || 0)} un.).`
+      };
+    }
+    deductedRollback.push({ materialId: item.materialId, quantidade: item.quantidade });
+    adicionadosCofre.push({
+      materialId: String(m.ID_MATERIAIS),
+      materialNome: String(m.NOME_MATERIAIS || 'Acessório'),
+      tipoAcessorio: item.tipoAcessorio,
+      vaultSpaceId: m.COFRE_ID_MATERIAIS ? String(m.COFRE_ID_MATERIAIS) : null,
+      localGuarda: m.LOCAL_GUARDA_MATERIAIS ? String(m.LOCAL_GUARDA_MATERIAIS) : null,
+      numeroSerie: m.NUMERO_SERIE_MATERIAIS ? String(m.NUMERO_SERIE_MATERIAIS) : null,
+      quantidade: item.quantidade,
+      devolvido: false
+    });
+  }
+
+  const hasAny = originaisArma.length > 0 || adicionadosCofre.length > 0;
+  const snapshot = hasAny
+    ? { originaisArma, mantidosArma, retiradosArma, adicionadosCofre }
+    : null;
+
+  const summaryParts: string[] = [];
+  if (retiradosArma.length > 0) summaryParts.push(`Retirados da arma: ${retiradosArma.join(', ')}`);
+  if (adicionadosCofre.length > 0) {
+    summaryParts.push(
+      `Acrescentados do cofre de materiais: ${adicionadosCofre
+        .map(a => `${a.quantidade}x ${a.materialNome}${a.tipoAcessorio ? ` (${a.tipoAcessorio})` : ''}${a.localGuarda ? ` [${a.localGuarda}]` : ''}`)
+        .join(', ')}`
+    );
+  }
+  return {
+    ok: true,
+    snapshot,
+    auditSummary: summaryParts.length > 0 ? ` • Acessórios: ${summaryParts.join(' | ')}` : ''
+  };
+}
+
+async function restoreCautelaVaultAccessoriesOnReturn(pool: any, cautelaRow: any): Promise<string> {
+  const snapshot = parseCautelaAccessoriesJson(cautelaRow?.ACESSORIOS_CAUTELA_JSON);
+  if (!snapshot || snapshot.adicionadosCofre.length === 0) return '';
+
+  const returnedLabels: string[] = [];
+  let changed = false;
+
+  for (const item of snapshot.adicionadosCofre) {
+    if (item.devolvido) continue;
+    try {
+      await pool.query(
+        `UPDATE MATERIAIS
+            SET QUANTIDADE_DISPONIVEL_MATERIAIS = LEAST(QUANTIDADE_MATERIAIS, QUANTIDADE_DISPONIVEL_MATERIAIS + ?),
+                QUANTIDADE_EM_USO_MATERIAIS = GREATEST(0, QUANTIDADE_EM_USO_MATERIAIS - ?),
+                DATA_ATUALIZACAO_MATERIAIS = NOW()
+          WHERE ID_MATERIAIS = ?`,
+        [item.quantidade, item.quantidade, item.materialId]
+      );
+      item.devolvido = true;
+      changed = true;
+      returnedLabels.push(`${item.quantidade}x ${item.materialNome}${item.localGuarda ? ` [${item.localGuarda}]` : ''}`);
+    } catch (_) {}
+  }
+
+  if (changed && cautelaRow?.ID_ACAUTELAR_ARMAS) {
+    try {
+      await pool.query(
+        'UPDATE ACAUTELAR_ARMAS SET ACESSORIOS_CAUTELA_JSON = ? WHERE ID_ACAUTELAR_ARMAS = ?',
+        [JSON.stringify(snapshot), cautelaRow.ID_ACAUTELAR_ARMAS]
+      );
+    } catch (_) {}
+  }
+
+  return returnedLabels.length > 0
+    ? ` • Acessórios do cofre de materiais devolvidos: ${returnedLabels.join(', ')}.`
+    : '';
 }
 
 apiRouter.get('/cautelas-armas', async (req: Request, res: Response) => {
@@ -17982,6 +18494,7 @@ apiRouter.get('/cautelas-armas', async (req: Request, res: Response) => {
         a.DESCRICAO_PANE_ACAUTELAR_ARMAS as malfunctionDescription,
         a.CARREGADORES_DEVOLVIDOS_ACAUTELAR_ARMAS as returnedMagazinesCount,
         COALESCE(a.MUNICAO_DEVOLVIDA_ACAUTELAR_ARMAS, m.QUANTIDADE_DEVOLVIDA_ACAUTELAR_MUNICOES) as returnedAmmoQuantity,
+        a.ACESSORIOS_CAUTELA_JSON as acessoriosCautelaRaw,
         a.OBSERVACOES_DEVOLUCAO_ACAUTELAR_ARMAS as returnObservations,
         a.DATA_CRIACAO_ACAUTELAR_ARMAS as createdAt,
         a.DATA_ATUALIZACAO_ACAUTELAR_ARMAS as updatedAt,
@@ -18168,10 +18681,11 @@ apiRouter.get('/cautelas-armas', async (req: Request, res: Response) => {
         ).catch(() => {});
       }
 
-      const { dbUserName: _duN, dbUserMasp: _duM, dbUserCargo: _duC, weaponLocationNote: _wln, ...cleanRow } = r;
+      const { dbUserName: _duN, dbUserMasp: _duM, dbUserCargo: _duC, weaponLocationNote: _wln, acessoriosCautelaRaw, ...cleanRow } = r;
 
       mapped.push({
         ...cleanRow,
+        acessoriosCautela: parseCautelaAccessoriesJson(acessoriosCautelaRaw),
         isExternal: isExtRow,
         externalDepartment: r.externalDepartment ? String(r.externalDepartment) : undefined,
         externalUnit: r.externalUnit ? String(r.externalUnit) : undefined,
@@ -18494,6 +19008,23 @@ apiRouter.post('/cautelas-armas', async (req: Request, res: Response) => {
       }
     }
 
+    // Processamento de acessórios (retirada da arma e acréscimo do cofre de materiais) quando cautela direta/externa
+    let cautelaAccessoriesSnapshot: ReturnType<typeof parseCautelaAccessoriesJson> = null;
+    let accessoriesAuditSummary = '';
+    if (isDirect) {
+      const accRes = await processCautelaAccessoriesCheckout(
+        pool,
+        weaponId,
+        req.body.acessoriosCautela,
+        armorer?.id || req.body.armorerId
+      );
+      if ('error' in accRes) {
+        return res.status(accRes.status).json({ error: accRes.error });
+      }
+      cautelaAccessoriesSnapshot = accRes.snapshot;
+      accessoriesAuditSummary = accRes.auditSummary;
+    }
+
     await pool.query(`
       INSERT INTO ACAUTELAR_ARMAS (
         ID_ACAUTELAR_ARMAS, ARMA_ID_ACAUTELAR_ARMAS, NUMERO_SERIE_ACAUTELAR_ARMAS,
@@ -18507,8 +19038,8 @@ apiRouter.post('/cautelas-armas', async (req: Request, res: Response) => {
         FINALIDADE_MOTIVO_ACAUTELAR_ARMAS,
         DATA_SOLICITACAO_ACAUTELAR_ARMAS, STATUS_ACAUTELAR_ARMAS,
         ARMEIRO_ID_ACAUTELAR_ARMAS, ARMEIRO_NOME_ACAUTELAR_ARMAS, ARMEIRO_MASP_ACAUTELAR_ARMAS, DATA_AUTORIZACAO_ACAUTELAR_ARMAS,
-        CAUTELA_MUNICAO_ID_ACAUTELAR_ARMAS, OBSERVACOES_AUTORIZACAO_ACAUTELAR_ARMAS, DATA_CRIACAO_ACAUTELAR_ARMAS
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ${isDirect ? 'NOW()' : 'NULL'}, ?, ?, NOW())
+        CAUTELA_MUNICAO_ID_ACAUTELAR_ARMAS, ACESSORIOS_CAUTELA_JSON, OBSERVACOES_AUTORIZACAO_ACAUTELAR_ARMAS, DATA_CRIACAO_ACAUTELAR_ARMAS
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ${isDirect ? 'NOW()' : 'NULL'}, ?, ?, ?, NOW())
     `, [
       id,
       weaponId,
@@ -18534,6 +19065,7 @@ apiRouter.post('/cautelas-armas', async (req: Request, res: Response) => {
       isDirect && armorer ? armorer.name : null,
       isDirect && armorer ? armorer.masp : null,
       ammoCautelaId,
+      cautelaAccessoriesSnapshot ? JSON.stringify(cautelaAccessoriesSnapshot) : null,
       req.body.authorizationNotes || req.body.notes || null
     ]);
 
@@ -18606,13 +19138,13 @@ apiRouter.post('/cautelas-armas', async (req: Request, res: Response) => {
       'Armas',
       isExternalFlag ? 'Acautelamento Externo' : (isDirect ? 'Acautelamento Direto' : 'Solicitar'),
       isExternalFlag
-        ? `Armeiro acautelou externamente arma ${weaponModel} Nº ${weaponSerialNumber} para ${requesterName} (MASP ${requesterMasp}, Cargo: ${requesterCargo}, ${externalUnit}/${externalDepartment})${ammoCautelaId ? ` com ${ammunition?.quantity} munições` : ''}`
-        : `${isDirect ? 'Armeiro acautelou diretamente' : 'Policial solicitou cautela da'} arma ${weaponModel} Nº ${weaponSerialNumber} para ${requesterName} (MASP ${requesterMasp})`,
+        ? `Armeiro acautelou externamente arma ${weaponModel} Nº ${weaponSerialNumber} para ${requesterName} (MASP ${requesterMasp}, Cargo: ${requesterCargo}, ${externalUnit}/${externalDepartment})${ammoCautelaId ? ` com ${ammunition?.quantity} munições` : ''}${accessoriesAuditSummary}`
+        : `${isDirect ? 'Armeiro acautelou diretamente' : 'Policial solicitou cautela da'} arma ${weaponModel} Nº ${weaponSerialNumber} para ${requesterName} (MASP ${requesterMasp})${accessoriesAuditSummary}`,
       armorer || { id: requesterId, name: requesterName, masp: requesterMasp, role: 'Policial' } as any,
       req.ip
     );
 
-    return res.json({ success: true, id, linkedAmmoCautelaId: ammoCautelaId, status: initialStatus });
+    return res.json({ success: true, id, linkedAmmoCautelaId: ammoCautelaId, status: initialStatus, acessoriosCautela: cautelaAccessoriesSnapshot });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -18879,6 +19411,19 @@ apiRouter.put('/cautelas-armas/:id/autorizar', async (req: Request, res: Respons
       cautela.COFRE_ORIGEM_ID_ACAUTELAR_ARMAS = finalOriginVaultId;
     }
 
+    // 0.5. Processar ajustes de acessórios feitos pelo armeiro na autorização (retirar da arma / acrescentar do cofre de materiais)
+    await ensureCautelaReturnSchema(pool);
+    const authAccRes = await processCautelaAccessoriesCheckout(
+      pool,
+      finalWeaponId,
+      req.body.acessoriosCautela,
+      armorer.id
+    );
+    if ('error' in authAccRes) {
+      return res.status(authAccRes.status).json({ error: authAccRes.error });
+    }
+    const authAccessoriesJson = authAccRes.snapshot ? JSON.stringify(authAccRes.snapshot) : null;
+
     // 1. Atualiza status da cautela para AUTORIZADA com Armeiro Autorizador, arma efetiva e dados resolvidos do solicitante
     await pool.query(`
       UPDATE ACAUTELAR_ARMAS SET
@@ -18897,6 +19442,7 @@ apiRouter.put('/cautelas-armas/:id/autorizar', async (req: Request, res: Respons
         ARMEIRO_NOME_ACAUTELAR_ARMAS = ?,
         ARMEIRO_MASP_ACAUTELAR_ARMAS = ?,
         DATA_AUTORIZACAO_ACAUTELAR_ARMAS = NOW(),
+        ACESSORIOS_CAUTELA_JSON = ?,
         OBSERVACOES_AUTORIZACAO_ACAUTELAR_ARMAS = COALESCE(NULLIF(?, ''), OBSERVACOES_AUTORIZACAO_ACAUTELAR_ARMAS),
         DATA_ATUALIZACAO_ACAUTELAR_ARMAS = NOW()
       WHERE ID_ACAUTELAR_ARMAS = ?
@@ -18914,6 +19460,7 @@ apiRouter.put('/cautelas-armas/:id/autorizar', async (req: Request, res: Respons
       armorer.id,
       armorer.name,
       armorer.masp,
+      authAccessoriesJson,
       notes || null,
       actualCautelaId
     ]);
@@ -19373,12 +19920,12 @@ apiRouter.put('/cautelas-armas/:id/autorizar', async (req: Request, res: Respons
     await insertAuditLog(
       'Armas',
       'Aprovar',
-      `Armeiro ${armorer.name} (MASP ${armorer.masp}) autorizou cautela da arma Nº ${cautela.NUMERO_SERIE_ACAUTELAR_ARMAS} para ${resolvedReqName}`,
+      `Armeiro ${armorer.name} (MASP ${armorer.masp}) autorizou cautela da arma Nº ${cautela.NUMERO_SERIE_ACAUTELAR_ARMAS} para ${resolvedReqName}${authAccRes.auditSummary}`,
       armorer,
       req.ip
     );
 
-    return res.json({ success: true, message: 'Cautela de arma autorizada com sucesso!' });
+    return res.json({ success: true, message: 'Cautela de arma autorizada com sucesso!', acessoriosCautela: authAccRes.snapshot });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -20842,6 +21389,8 @@ apiRouter.put('/cautelas-armas/:id/devolver', async (req: Request, res: Response
       }
     }
 
+    const vaultAccessoriesReturnedText = await restoreCautelaVaultAccessoriesOnReturn(pool, cautela);
+
     const shotsLogPart = shotsAddedToWeapon > 0
       ? ` Tiros somados em ARMAS (TIROS_DISPARADOS_ARMAS): +${shotsAddedToWeapon}${newWeaponTotalShots !== undefined ? ` (Total acumulado: ${newWeaponTotalShots})` : ''}.`
       : ` Tiros: ${shots}.`;
@@ -20849,7 +21398,7 @@ apiRouter.put('/cautelas-armas/:id/devolver', async (req: Request, res: Response
     await insertAuditLog(
       'Armas',
       'Confirmar Recibo',
-      `Recibo de devolução da arma Nº ${cautela.NUMERO_SERIE_ACAUTELAR_ARMAS} confirmado pelo armeiro ${armorer.name} (${cautela.REQUERENTE_NOME_ACAUTELAR_ARMAS}). Guardada no cofre: ${targetVaultCode || 'Padrão'}.${shotsLogPart} Condição: ${condicoes}. Panes: ${hadMalfunction ? 'Sim' : 'Não'}.${ammoReturnedText}`,
+      `Recibo de devolução da arma Nº ${cautela.NUMERO_SERIE_ACAUTELAR_ARMAS} confirmado pelo armeiro ${armorer.name} (${cautela.REQUERENTE_NOME_ACAUTELAR_ARMAS}). Guardada no cofre: ${targetVaultCode || 'Padrão'}.${shotsLogPart} Condição: ${condicoes}. Panes: ${hadMalfunction ? 'Sim' : 'Não'}.${ammoReturnedText}${vaultAccessoriesReturnedText}`,
       armorer,
       req.ip
     );
@@ -20860,7 +21409,7 @@ apiRouter.put('/cautelas-armas/:id/devolver', async (req: Request, res: Response
       status: 'DEVOLVIDA',
       shotsAdded: shotsAddedToWeapon,
       newWeaponTotalShots,
-      message: `Recibo de devolução confirmado com sucesso! Armamento guardado no cofre ${targetVaultCode || 'padrão'}.${ammoReturnedText}` 
+      message: `Recibo de devolução confirmado com sucesso! Armamento guardado no cofre ${targetVaultCode || 'padrão'}.${ammoReturnedText}${vaultAccessoriesReturnedText}` 
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -22248,10 +22797,12 @@ apiRouter.put('/cautelas-municoes/:id/devolver', async (req: Request, res: Respo
         } catch (_) {}
       }
 
+      const jointVaultAccText = await restoreCautelaVaultAccessoriesOnReturn(pool, linkedWeaponCautela);
+
       await insertAuditLog(
         'Armas',
         'Devolver',
-        `Armeiro ${armorer.name} confirmou recebimento conjunto da arma ${linkedWeaponCautela.MODELO_ACAUTELAR_ARMAS || ''} Nº ${linkedWeaponCautela.NUMERO_SERIE_ACAUTELAR_ARMAS || ''} ao cofre ${weaponVaultCode || targetWeaponVaultId || 'selecionado'}${shotsAddedToWeapon > 0 ? ` (+${shotsAddedToWeapon} tiros somados em TIROS_DISPARADOS_ARMAS)` : ''}.`,
+        `Armeiro ${armorer.name} confirmou recebimento conjunto da arma ${linkedWeaponCautela.MODELO_ACAUTELAR_ARMAS || ''} Nº ${linkedWeaponCautela.NUMERO_SERIE_ACAUTELAR_ARMAS || ''} ao cofre ${weaponVaultCode || targetWeaponVaultId || 'selecionado'}${shotsAddedToWeapon > 0 ? ` (+${shotsAddedToWeapon} tiros somados em TIROS_DISPARADOS_ARMAS)` : ''}.${jointVaultAccText}`,
         armorer,
         req.ip
       );

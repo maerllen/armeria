@@ -7,10 +7,11 @@ import {
   Shield, Crosshair, Disc, AlertCircle, Check, Clock, Search, 
   Printer, ArrowRightLeft, CheckCircle2, XCircle, FileText, 
   ChevronRight, Sparkles, Filter, AlertTriangle, RotateCcw, Eye, Lock, X, Trash2, Edit2,
-  ArrowUpRight, ArrowDownLeft, History, Plus, UserPlus
+  ArrowUpRight, ArrowDownLeft, History, Plus, UserPlus, Wrench, Package
 } from 'lucide-react';
 import { printDocumentInPage, buildStandardDocumentTitle, escapeHtmlText } from '../utils/printHelper';
 import { TopLayerAlert } from './TopLayerAlert';
+import { CautelaAcessoriosEditor, CautelaAddedVaultAccessoryDraft } from './CautelaAcessoriosEditor';
 
 interface ModuloCautelaArmasProps {
   currentUser: User;
@@ -316,6 +317,8 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
   const [targetOfficerId, setTargetOfficerId] = useState('');
   const [selectedAmmoStockId, setSelectedAmmoStockId] = useState('');
   const [novaCautelaUnitFilter, setNovaCautelaUnitFilter] = useState<string>('TODAS');
+  const [directRetiradosArma, setDirectRetiradosArma] = useState<string[]>([]);
+  const [directAdicionadosCofre, setDirectAdicionadosCofre] = useState<CautelaAddedVaultAccessoryDraft[]>([]);
 
   // Cautela Externa (Recebedor fora do sistema - exclusivo Armeiro/Admin/Geral)
   const [extMasp, setExtMasp] = useState('');
@@ -333,10 +336,14 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
   const [extAmmoQuantity, setExtAmmoQuantity] = useState<number>(30);
   const [extAmmoDestinacao, setExtAmmoDestinacao] = useState<'Defesa' | 'Treinamento'>('Defesa');
   const [extAmmoSeraDevolvida, setExtAmmoSeraDevolvida] = useState(true);
+  const [extRetiradosArma, setExtRetiradosArma] = useState<string[]>([]);
+  const [extAdicionadosCofre, setExtAdicionadosCofre] = useState<CautelaAddedVaultAccessoryDraft[]>([]);
 
   // Modal de Autorização pelo Armeiro (seleciona cofre/lote e permanente vs devolver depois)
   const [authorizingCautela, setAuthorizingCautela] = useState<CautelaArma | null>(null);
   const [authWeaponId, setAuthWeaponId] = useState('');
+  const [authRetiradosArma, setAuthRetiradosArma] = useState<string[]>([]);
+  const [authAdicionadosCofre, setAuthAdicionadosCofre] = useState<CautelaAddedVaultAccessoryDraft[]>([]);
   const [cancelPendingModal, setCancelPendingModal] = useState<CautelaArma | null>(null);
   const [editingCautela, setEditingCautela] = useState<CautelaArma | null>(null);
   const [editWeaponId, setEditWeaponId] = useState('');
@@ -638,6 +645,25 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
     void localSyncTick;
     return [...storage.getCautelasArmas()];
   }, [weapons, ammoStocks, localSyncTick]);
+
+  // Materiais disponíveis no Cofre de Materiais (para acréscimo de acessórios pelo Armeiro)
+  const vaultMaterials = useMemo(() => {
+    void localSyncTick;
+    return [...storage.getMateriais(currentUser)];
+  }, [currentUser, weapons, ammoStocks, localSyncTick]);
+
+  // Limpar lista de acessórios retirados ao trocar a arma selecionada em cada fluxo
+  useEffect(() => {
+    setDirectRetiradosArma([]);
+  }, [selectedWeaponId]);
+
+  useEffect(() => {
+    setExtRetiradosArma([]);
+  }, [extWeaponId]);
+
+  useEffect(() => {
+    setAuthRetiradosArma([]);
+  }, [authWeaponId]);
 
   // Função auxiliar para verificar status pendente de autorização inicial
   const isPendingStatus = (st: string) => {
@@ -3042,7 +3068,17 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         status: isDirect ? 'AUTORIZADA' : 'PENDENTE',
         armorerId: isDirect ? currentUser.id : undefined,
         armorerName: isDirect ? currentUser.name : undefined,
-        armorerMasp: isDirect ? currentUser.masp : undefined
+        armorerMasp: isDirect ? currentUser.masp : undefined,
+        acessoriosCautela: isDirect
+          ? {
+              retiradosArma: directRetiradosArma,
+              adicionadosCofre: directAdicionadosCofre.map(a => ({
+                materialId: a.materialId,
+                tipoAcessorio: a.tipoAcessorio,
+                quantidade: a.quantidade
+              }))
+            }
+          : undefined
       };
 
       if (!isPolicial && requestAmmoTogether && Number(ammoQuantity) > 0) {
@@ -3101,6 +3137,26 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         setErrorMsg(res.error || 'Erro ao registrar solicitação de cautela.');
       } else {
         if (isDirect) {
+          const fallbackAccessoriesSnapshot =
+            (weapon.acessorios && weapon.acessorios.length > 0) ||
+            directRetiradosArma.length > 0 ||
+            directAdicionadosCofre.length > 0
+              ? {
+                  originaisArma: weapon.acessorios || [],
+                  retiradosArma: directRetiradosArma,
+                  mantidosArma: (weapon.acessorios || []).filter(a => !directRetiradosArma.includes(a)),
+                  adicionadosCofre: directAdicionadosCofre.map(a => ({
+                    materialId: a.materialId,
+                    materialNome: a.materialNome,
+                    tipoAcessorio: a.tipoAcessorio,
+                    localGuarda: a.localGuarda || null,
+                    numeroSerie: a.numeroSerie || null,
+                    quantidade: a.quantidade,
+                    devolvido: false
+                  }))
+                }
+              : null;
+
           const newCautelaObj: CautelaArma = {
             id: res.id || `caut-${Date.now()}`,
             weaponId: weapon.id,
@@ -3130,6 +3186,7 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
             ammoTipo: payload.ammoTipo,
             ammoPeso: payload.ammoPeso,
             ammoLote: payload.ammoLote,
+            acessoriosCautela: res.acessoriosCautela ?? fallbackAccessoriesSnapshot,
             hadShots: false,
             shotsFired: 0,
             isWorking: true,
@@ -3160,6 +3217,8 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         setSelectedWeaponId('');
         setReason('');
         setPolicialWantsAmmo(false);
+        setDirectRetiradosArma([]);
+        setDirectAdicionadosCofre([]);
         setLocalSyncTick(t => t + 1);
         await onRefresh();
         setLocalSyncTick(t => t + 1);
@@ -3252,7 +3311,15 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         armorerId: currentUser.id,
         armorerName: currentUser.name,
         armorerMasp: currentUser.masp,
-        actor: currentUser
+        actor: currentUser,
+        acessoriosCautela: {
+          retiradosArma: extRetiradosArma,
+          adicionadosCofre: extAdicionadosCofre.map(a => ({
+            materialId: a.materialId,
+            tipoAcessorio: a.tipoAcessorio,
+            quantidade: a.quantidade
+          }))
+        }
       };
 
       if (extIncludeAmmo && selectedStock && extAmmoQuantity > 0) {
@@ -3288,6 +3355,25 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         setErrorMsg(res.error || 'Erro ao registrar cautela externa.');
       } else {
         const nowIso = new Date().toISOString();
+        const fallbackExtAccessories =
+          (weapon.acessorios && weapon.acessorios.length > 0) ||
+          extRetiradosArma.length > 0 ||
+          extAdicionadosCofre.length > 0
+            ? {
+                originaisArma: weapon.acessorios || [],
+                retiradosArma: extRetiradosArma,
+                mantidosArma: (weapon.acessorios || []).filter(a => !extRetiradosArma.includes(a)),
+                adicionadosCofre: extAdicionadosCofre.map(a => ({
+                  materialId: a.materialId,
+                  materialNome: a.materialNome,
+                  tipoAcessorio: a.tipoAcessorio,
+                  localGuarda: a.localGuarda || null,
+                  numeroSerie: a.numeroSerie || null,
+                  quantidade: a.quantidade,
+                  devolvido: false
+                }))
+              }
+            : null;
         const newCautelaObj: CautelaArma = {
           id: res.id || `caut-ext-${Date.now()}`,
           weaponId: weapon.id,
@@ -3319,6 +3405,7 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
           ammoTipo: payload.ammoTipo,
           ammoPeso: payload.ammoPeso,
           ammoLote: payload.ammoLote,
+          acessoriosCautela: res.acessoriosCautela ?? fallbackExtAccessories,
           hadShots: false,
           shotsFired: 0,
           isWorking: true,
@@ -3346,6 +3433,8 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         setExtAmmoQuantity(30);
         setExtAmmoDestinacao('Defesa');
         setExtAmmoSeraDevolvida(true);
+        setExtRetiradosArma([]);
+        setExtAdicionadosCofre([]);
 
         setTimeout(() => {
           handlePrintTermo(newCautelaObj);
@@ -3370,6 +3459,8 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
     setErrorMsg('');
     setAuthStockId('');
     setAuthWeaponId(cautela.weaponId || '');
+    setAuthRetiradosArma([]);
+    setAuthAdicionadosCofre([]);
     setAuthorizingCautela(cautela);
     // Inicia desmarcado: somente acautela munições caso o usuário Armeiro marque explicitamente a opção
     setAuthWithAmmo(false);
@@ -3493,7 +3584,15 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         requesterCargo: resolvedAuthReq.cargo || authorizingCautela.requesterCargo,
         armorerId: currentUser.id,
         armorerName: currentUser.name,
-        armorerMasp: currentUser.masp
+        armorerMasp: currentUser.masp,
+        acessoriosCautela: {
+          retiradosArma: authRetiradosArma,
+          adicionadosCofre: authAdicionadosCofre.map(a => ({
+            materialId: a.materialId,
+            tipoAcessorio: a.tipoAcessorio,
+            quantidade: a.quantidade
+          }))
+        }
       });
       if (!res.success) {
         setErrorMsg(res.error || 'Erro ao autorizar acautelamento.');
@@ -3509,6 +3608,8 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
         );
         setAuthorizingCautela(null);
         setAuthWeaponId('');
+        setAuthRetiradosArma([]);
+        setAuthAdicionadosCofre([]);
         setLocalSyncTick(t => t + 1);
         await onRefresh();
         setLocalSyncTick(t => t + 1);
@@ -4739,6 +4840,49 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
                 <span class="val">${returnDateFormatted}</span>
               </td>
             </tr>
+            ${weapon?.patrimonio || weapon?.detalhes ? `
+            <tr>
+              <td colspan="1">
+                <span class="lbl">Patrimônio da Arma</span>
+                <span class="val" style="font-family: monospace;">${escapeHtmlText(weapon?.patrimonio || 'Não informado')}</span>
+              </td>
+              <td colspan="3">
+                <span class="lbl">Detalhes do Armamento</span>
+                <span class="val">${escapeHtmlText(weapon?.detalhes || 'Sem observações cadastradas')}</span>
+              </td>
+            </tr>
+            ` : ''}
+            ${(() => {
+              const acc = cautela.acessoriosCautela;
+              const mantidos = acc?.mantidosArma || (weapon?.acessorios || []);
+              const retirados = acc?.retiradosArma || [];
+              const adicionados = acc?.adicionadosCofre || [];
+              if (mantidos.length === 0 && retirados.length === 0 && adicionados.length === 0) return '';
+              const parts: string[] = [];
+              if (mantidos.length > 0) {
+                parts.push(`<strong>Acessórios da Arma Conferidos:</strong> ${mantidos.map(a => escapeHtmlText(a)).join(', ')}`);
+              }
+              if (retirados.length > 0) {
+                parts.push(`<strong>Retirados na Saída (permaneceram na armaria):</strong> ${retirados.map(a => escapeHtmlText(a)).join(', ')}`);
+              }
+              if (adicionados.length > 0) {
+                parts.push(
+                  `<strong>Acessórios do Cofre de Materiais Devolvidos ao Estoque:</strong> ${adicionados
+                    .map(
+                      a =>
+                        `${Number(a.quantidade || 1)}x ${escapeHtmlText(a.materialNome)}${a.tipoAcessorio ? ` (${escapeHtmlText(a.tipoAcessorio)})` : ''}${a.localGuarda ? ` [Cofre: ${escapeHtmlText(a.localGuarda)}]` : ''}`
+                    )
+                    .join('; ')}`
+                );
+              }
+              return `
+            <tr>
+              <td colspan="4">
+                <span class="lbl">Acessórios do Armamento e Retorno ao Cofre de Materiais</span>
+                <span class="val" style="font-weight: normal; font-size: 10.5px;">${parts.join('<br/>')}</span>
+              </td>
+            </tr>`;
+            })()}
           </table>
           <div class="vault-highlight">
             <strong>LOCAL NO COFRE DE RETORNO DA ARMA (DETERMINADO PELO ARMEIRO):</strong> ${weaponVaultAddress}
@@ -5439,16 +5583,48 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
             </thead>
             <tbody>
               <tr>
-                <td>${cautela.weaponType || weapon?.type || 'Arma de Fogo'}</td>
-                <td>${(weapon as any)?.fabricante || (weapon as any)?.marca || (weapon as any)?.manufacturer || 'CBC / Taurus'}</td>
-                <td><strong>${cautela.weaponModel}</strong></td>
-                <td>${cautela.weaponCaliber || weapon?.caliber || 'N/A'}</td>
-                <td style="font-family: monospace;"><strong>${cautela.weaponSerialNumber}</strong></td>
+                <td>${escapeHtmlText(cautela.weaponType || weapon?.type || 'Arma de Fogo')}</td>
+                <td>${escapeHtmlText((weapon as any)?.fabricante || (weapon as any)?.marca || (weapon as any)?.manufacturer || 'CBC / Taurus')}</td>
+                <td><strong>${escapeHtmlText(cautela.weaponModel || '')}</strong></td>
+                <td>${escapeHtmlText(cautela.weaponCaliber || weapon?.caliber || 'N/A')}</td>
+                <td style="font-family: monospace;"><strong>${escapeHtmlText(cautela.weaponSerialNumber || '')}</strong>${weapon?.patrimonio ? `<div style="font-size: 9px; color: #334155;">Pat.: ${escapeHtmlText(weapon.patrimonio)}</div>` : ''}</td>
                 <td style="text-align: center; font-weight: bold;">${cautela.magazineQuantity} un.</td>
-                <td style="font-family: monospace; font-weight: 600;">${returnVaultAddress}</td>
+                <td style="font-family: monospace; font-weight: 600;">${escapeHtmlText(returnVaultAddress)}</td>
               </tr>
             </tbody>
           </table>
+          ${(() => {
+            const acc = cautela.acessoriosCautela;
+            const mantidos = acc ? acc.mantidosArma || [] : (weapon?.acessorios || []);
+            const retirados = acc?.retiradosArma || [];
+            const adicionados = acc?.adicionadosCofre || [];
+            const hasExtra = Boolean(weapon?.detalhes || mantidos.length > 0 || retirados.length > 0 || adicionados.length > 0);
+            if (!hasExtra) return '';
+            const lines: string[] = [];
+            if (weapon?.detalhes) {
+              lines.push(`<div><strong>Detalhes do Armamento:</strong> ${escapeHtmlText(weapon.detalhes)}</div>`);
+            }
+            if (mantidos.length > 0) {
+              lines.push(`<div><strong>Acessórios Acoplados à Arma:</strong> ${mantidos.map(a => escapeHtmlText(a)).join(', ')}</div>`);
+            }
+            if (retirados.length > 0) {
+              lines.push(`<div><strong>Acessórios Retirados pelo Armeiro nesta Cautela (permanecem na armaria):</strong> ${retirados.map(a => escapeHtmlText(a)).join(', ')}</div>`);
+            }
+            if (adicionados.length > 0) {
+              lines.push(
+                `<div><strong>Acessórios Acrescentados do Cofre de Materiais:</strong> ${adicionados
+                  .map(
+                    a =>
+                      `${Number(a.quantidade || 1)}x ${escapeHtmlText(a.materialNome)}${a.tipoAcessorio ? ` (${escapeHtmlText(a.tipoAcessorio)})` : ''}${a.localGuarda ? ` — Origem: ${escapeHtmlText(a.localGuarda)}` : ''}${a.numeroSerie ? ` [Série/Pat.: ${escapeHtmlText(a.numeroSerie)}]` : ''}`
+                  )
+                  .join('; ')}</div>`
+              );
+            }
+            return `
+          <div style="margin-top: 6px; padding: 7px 10px; background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 10px; color: #1e293b; line-height: 1.45;">
+            ${lines.join('')}
+          </div>`;
+          })()}
         </div>
 
         <div>
@@ -8219,6 +8395,19 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
                 </div>
               )}
 
+              {canAuthorize && isDirectCautela && selectedWeapon && (
+                <CautelaAcessoriosEditor
+                  weapon={selectedWeapon}
+                  materials={vaultMaterials}
+                  vaultSpaces={vaultSpaces}
+                  retiradosArma={directRetiradosArma}
+                  onChangeRetiradosArma={setDirectRetiradosArma}
+                  adicionadosCofre={directAdicionadosCofre}
+                  onChangeAdicionadosCofre={setDirectAdicionadosCofre}
+                  accent="amber"
+                />
+              )}
+
               {!isPolicial ? (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -8763,6 +8952,19 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
                       />
                     </div>
                   </div>
+                )}
+
+                {extSelectedWeapon && (
+                  <CautelaAcessoriosEditor
+                    weapon={extSelectedWeapon}
+                    materials={vaultMaterials}
+                    vaultSpaces={vaultSpaces}
+                    retiradosArma={extRetiradosArma}
+                    onChangeRetiradosArma={setExtRetiradosArma}
+                    adicionadosCofre={extAdicionadosCofre}
+                    onChangeAdicionadosCofre={setExtAdicionadosCofre}
+                    accent="cyan"
+                  />
                 )}
               </div>
 
@@ -11047,6 +11249,72 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
                 </div>
               ) : null}
 
+              {(() => {
+                const retWeapon = weapons.find(w => w.id === returningCautela.weaponId);
+                const acc = returningCautela.acessoriosCautela;
+                const mantidos = acc ? acc.mantidosArma || [] : (retWeapon?.acessorios || []);
+                const retirados = acc?.retiradosArma || [];
+                const adicionados = acc?.adicionadosCofre || [];
+                const hasAccInfo = mantidos.length > 0 || retirados.length > 0 || adicionados.length > 0 || Boolean(retWeapon?.patrimonio);
+                if (!hasAccInfo) return null;
+                return (
+                  <div className="bg-slate-950 p-3.5 rounded-xl border border-amber-500/35 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                      <span className="font-bold text-amber-300 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>Conferência de Acessórios da Cautela</span>
+                      </span>
+                      {retWeapon?.patrimonio && (
+                        <span className="text-[11px] font-mono text-slate-300 bg-slate-900 border border-slate-700 px-2 py-0.5 rounded">
+                          Patrimônio: <strong>{retWeapon.patrimonio}</strong>
+                        </span>
+                      )}
+                    </div>
+                    {mantidos.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">Acoplados à arma:</span>
+                        {mantidos.map(a => (
+                          <span key={a} className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold">
+                            {a}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {retirados.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">Retirados na saída (já na armaria):</span>
+                        {retirados.map(a => (
+                          <span key={a} className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[11px]">
+                            {a}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {adicionados.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-800/80">
+                        <span className="text-[11px] font-semibold text-cyan-300 flex items-center gap-1.5">
+                          <Package className="w-3.5 h-3.5" />
+                          <span>Acessórios do Cofre de Materiais (retornarão automaticamente ao estoque ao receber):</span>
+                        </span>
+                        <div className="space-y-1">
+                          {adicionados.map((item, idx) => (
+                            <div key={`${item.materialId}-${idx}`} className="flex items-center justify-between bg-slate-900/90 border border-cyan-500/30 rounded-lg px-2.5 py-1 text-[11px]">
+                              <span className="text-slate-100 font-semibold">
+                                {item.quantidade}x {item.materialNome}
+                                {item.tipoAcessorio ? <span className="ml-1 text-cyan-300 font-normal">({item.tipoAcessorio})</span> : null}
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {item.localGuarda || 'Cofre de Materiais'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <form onSubmit={handleConfirmReturn} className="space-y-4">
                 {/* 1. Tiros efetuados */}
                 <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2">
@@ -11618,6 +11886,26 @@ export const ModuloCautelaArmas: React.FC<ModuloCautelaArmasProps> = ({
                     })()}
                   </div>
                 );
+              })()}
+
+              {(() => {
+                const selectedAuthWeapon =
+                  matchingWeaponsForAuthorization.find(w => w.id === authWeaponId) ||
+                  matchingWeaponsForAuthorization[0] ||
+                  weapons.find(w => w.id === authorizingCautela.weaponId) ||
+                  null;
+                return selectedAuthWeapon ? (
+                  <CautelaAcessoriosEditor
+                    weapon={selectedAuthWeapon}
+                    materials={vaultMaterials}
+                    vaultSpaces={vaultSpaces}
+                    retiradosArma={authRetiradosArma}
+                    onChangeRetiradosArma={setAuthRetiradosArma}
+                    adicionadosCofre={authAdicionadosCofre}
+                    onChangeAdicionadosCofre={setAuthAdicionadosCofre}
+                    accent="amber"
+                  />
+                ) : null;
               })()}
 
               {/* Opção para o armeiro acautelar munições junto com a arma */}

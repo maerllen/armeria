@@ -332,10 +332,25 @@ export interface AmmunitionMovement {
 
 export type WeaponStatus = 'No Cofre' | 'Em Trânsito' | 'Pendente de Recibo' | 'EM MANUTENÇÃO' | 'Em Manutenção' | 'Manutenção' | 'Em Aula' | 'Acautelada' | 'Com o Policial' | 'Cautela Pendente';
 
+export const WEAPON_ACCESSORY_OPTIONS = [
+  'Bandoleira',
+  'Reddot',
+  'LPVO',
+  'Holográfica',
+  'Supressor',
+  'Bipé'
+] as const;
+
+export type WeaponAccessoryType = typeof WEAPON_ACCESSORY_OPTIONS[number];
+
 export interface Weapon {
   id: string;
   type: string; // Fuzil, Pistola, Submetralhadora, Espingarda
   serialNumber: string; // e.g. EKG-5486
+  patrimonio?: string | null; // Máx. 12 caracteres, penúltimo caractere '-'
+  detalhes?: string | null; // Máx. 200 caracteres
+  possuiAcessorios?: boolean;
+  acessorios?: WeaponAccessoryType[];
   manufacturer: string; // e.g. Taurus, Imbel
   model: string; // e.g. T4, PT92
   caliber: string; // e.g. 5,56x45mm
@@ -2254,6 +2269,24 @@ export interface RelatorioOperacaoCat {
 export type CautelaArmaStatus = 'PENDENTE' | 'AUTORIZADA' | 'DEVOLUCAO_PENDENTE' | 'DEVOLVIDA' | 'RECUSADA';
 export type CautelaMunicaoStatus = 'PENDENTE' | 'AUTORIZADA' | 'DEVOLUCAO_PENDENTE' | 'DEVOLVIDA' | 'CONSUMIDA' | 'RECUSADA' | 'CONSOLIDADA';
 
+export interface CautelaArmaAddedVaultAccessory {
+  materialId: string;
+  materialNome: string;
+  tipoAcessorio?: string;
+  vaultSpaceId?: string | null;
+  localGuarda?: string | null;
+  numeroSerie?: string | null;
+  quantidade: number;
+  devolvido?: boolean;
+}
+
+export interface CautelaArmaAccessoriesSnapshot {
+  originaisArma: string[];
+  mantidosArma: string[];
+  retiradosArma: string[];
+  adicionadosCofre: CautelaArmaAddedVaultAccessory[];
+}
+
 export interface CautelaArma {
   id: string;
   weaponId: string;
@@ -2290,6 +2323,7 @@ export interface CautelaArma {
   ammoLote?: string;
   ammoCaliberName?: string;
   ammoSeraDevolvida?: boolean;
+  acessoriosCautela?: CautelaArmaAccessoriesSnapshot | null;
   
   // Devolução
   returnDate?: string;

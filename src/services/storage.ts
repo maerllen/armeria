@@ -5435,7 +5435,7 @@ class StorageService {
     return this.state.cautelasArmas || [];
   }
 
-  public async requestCautelaArma(payload: any): Promise<{ success: boolean; error?: string; id?: string }> {
+  public async requestCautelaArma(payload: any): Promise<{ success: boolean; error?: string; id?: string; acessoriosCautela?: CautelaArma['acessoriosCautela'] }> {
     const tempId = `caut-arma-${Date.now()}`;
     const newCautela: CautelaArma = {
       id: tempId,
@@ -5553,7 +5553,7 @@ class StorageService {
         }
       }
       await this.refreshFromServer();
-      return { success: true, id: data.id || tempId };
+      return { success: true, id: data.id || tempId, acessoriosCautela: data.acessoriosCautela || null };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
@@ -5592,6 +5592,14 @@ class StorageService {
       armorerId?: string;
       armorerName?: string;
       armorerMasp?: string;
+      acessoriosCautela?: {
+        retiradosArma?: string[];
+        adicionadosCofre?: Array<{
+          materialId: string;
+          tipoAcessorio?: string;
+          quantidade: number;
+        }>;
+      };
     }
   ): Promise<{ success: boolean; error?: string }> {
     const opts = typeof options === 'string' ? { notes: options } : (options || {});
@@ -5806,6 +5814,7 @@ class StorageService {
           armorerId: opts.armorerId || this.state.currentUser?.id,
           armorerName: opts.armorerName || this.state.currentUser?.name,
           armorerMasp: opts.armorerMasp || this.state.currentUser?.masp,
+          acessoriosCautela: opts.acessoriosCautela,
           actor: this.state.currentUser
         })
       });

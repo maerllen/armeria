@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { User, Weapon, Caliber, VaultSpace, Department, Unit, Movement, WeaponTransfer, WeaponCustodyMovement, isUserExplosivista } from '../types';
-import { formatTimestamp } from '../utils/masks';
+import { User, Weapon, Caliber, VaultSpace, Department, Unit, Movement, WeaponTransfer, WeaponCustodyMovement, isUserExplosivista, WEAPON_ACCESSORY_OPTIONS, WeaponAccessoryType } from '../types';
+import { formatTimestamp, formatPatrimonio, isValidPatrimonio } from '../utils/masks';
 import { storage } from '../services/storage';
 import { Crosshair, Plus, Edit2, Trash2, History, AlertCircle, AlertTriangle, Check, Wrench, Shield, Search, Info, Layers, X, Building, ChevronRight, Eye, Filter, ArrowRightLeft, FileText, Inbox, Clock, SlidersHorizontal, RotateCcw, Printer, CheckCircle2, ArrowUpRight, ArrowDownLeft, UserPlus } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
@@ -143,6 +143,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
   const [editingWeapon, setEditingWeapon] = useState<Weapon | null>(null);
   const [type, setType] = useState('Fuzil');
   const [serialNumber, setSerialNumber] = useState('');
+  const [patrimonio, setPatrimonio] = useState('');
+  const [detalhes, setDetalhes] = useState('');
+  const [possuiAcessorios, setPossuiAcessorios] = useState(false);
+  const [acessorios, setAcessorios] = useState<WeaponAccessoryType[]>([]);
   const [manufacturer, setManufacturer] = useState('Taurus');
   const [model, setModel] = useState('');
   const [caliber, setCaliber] = useState('');
@@ -288,6 +292,11 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
       setEditingWeapon(weap);
       setType(weap.type);
       setSerialNumber(weap.serialNumber);
+      setPatrimonio(weap.patrimonio || '');
+      setDetalhes(weap.detalhes || '');
+      const existingAcessorios = Array.isArray(weap.acessorios) ? weap.acessorios : [];
+      setPossuiAcessorios(Boolean(weap.possuiAcessorios || existingAcessorios.length > 0));
+      setAcessorios([...existingAcessorios]);
       setManufacturer(weap.manufacturer);
       setModel(weap.model);
       const matchedUniqueName = uniqueWeaponCalibers.find(
@@ -302,6 +311,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
       setEditingWeapon(null);
       setType('Fuzil');
       setSerialNumber('');
+      setPatrimonio('');
+      setDetalhes('');
+      setPossuiAcessorios(false);
+      setAcessorios([]);
       setManufacturer('Taurus');
       setModel('T4');
       setCaliber(uniqueWeaponCalibers[0] || calibers[0]?.name || '5,56x45mm');
@@ -325,6 +338,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
     setShowWeaponModal(true);
   };
 
+  const toggleWeaponAccessory = (acc: WeaponAccessoryType) => {
+    setAcessorios(prev => (prev.includes(acc) ? prev.filter(a => a !== acc) : [...prev, acc]));
+  };
+
   const handleSaveWeapon = async (e: React.FormEvent | React.MouseEvent, keepOpen: boolean = false) => {
     if (e) e.preventDefault();
     setErrorMsg('');
@@ -338,6 +355,23 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
     }
     if (!vaultSpaceId) {
       setModalError('Selecione um local do cofre para guardar a arma.');
+      return;
+    }
+
+    const cleanPatrimonio = patrimonio.trim().toUpperCase();
+    if (cleanPatrimonio && !isValidPatrimonio(cleanPatrimonio)) {
+      setModalError('Patrimônio inválido: informe no máximo 12 caracteres, sendo o penúltimo caractere um traço (-) (ex.: 1234567890-1).');
+      return;
+    }
+
+    const cleanDetalhes = detalhes.trim();
+    if (cleanDetalhes.length > 200) {
+      setModalError('O campo Detalhes deve ter no máximo 200 caracteres.');
+      return;
+    }
+
+    if (possuiAcessorios && acessorios.length === 0) {
+      setModalError('Selecione ao menos um acessório (Bandoleira, Reddot, LPVO, Holográfica, Supressor ou Bipé).');
       return;
     }
 
@@ -356,6 +390,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
         await storage.updateWeapon(editingWeapon.id, {
           type,
           serialNumber: serials[0],
+          patrimonio: cleanPatrimonio || null,
+          detalhes: cleanDetalhes || null,
+          possuiAcessorios,
+          acessorios: possuiAcessorios ? acessorios : [],
           manufacturer: manufacturer.trim(),
           model: model.trim(),
           caliber,
@@ -375,6 +413,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
             await storage.addWeapon({
               type,
               serialNumber: s,
+              patrimonio: cleanPatrimonio || null,
+              detalhes: cleanDetalhes || null,
+              possuiAcessorios,
+              acessorios: possuiAcessorios ? acessorios : [],
               manufacturer: manufacturer.trim(),
               model: model.trim(),
               caliber,
@@ -410,6 +452,7 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
         }
 
         setSerialNumber('');
+        setPatrimonio('');
       }
       onRefresh();
     } catch (err: any) {
@@ -692,12 +735,26 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
       const matchesModel = (w.model || '').toLowerCase().includes(term);
       const matchesManufacturer = (w.manufacturer || '').toLowerCase().includes(term);
       const matchesSerial = (w.serialNumber || '').toLowerCase().includes(term);
+      const matchesPatrimonio = (w.patrimonio || '').toLowerCase().includes(term);
+      const matchesDetalhes = (w.detalhes || '').toLowerCase().includes(term);
+      const matchesAcessorios = (w.acessorios || []).some(a => a.toLowerCase().includes(term));
       const matchesCaliber = (w.caliber || '').toLowerCase().includes(term);
       const matchesType = (w.type || '').toLowerCase().includes(term);
       const matchesUnit = unitObj ? unitObj.name.toLowerCase().includes(term) : false;
       const matchesVault = vaultObj ? vaultObj.code.toLowerCase().includes(term) : false;
 
-      return matchesModel || matchesManufacturer || matchesSerial || matchesCaliber || matchesType || matchesUnit || matchesVault;
+      return (
+        matchesModel ||
+        matchesManufacturer ||
+        matchesSerial ||
+        matchesPatrimonio ||
+        matchesDetalhes ||
+        matchesAcessorios ||
+        matchesCaliber ||
+        matchesType ||
+        matchesUnit ||
+        matchesVault
+      );
     }
 
     return true;
@@ -1467,7 +1524,21 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
 
                       <p className="text-xs font-mono font-bold text-amber-400 mt-0.5">
                         Série: {w.serialNumber}
+                        {w.patrimonio ? <span className="text-slate-300 font-normal"> • Pat.: {w.patrimonio}</span> : null}
                       </p>
+
+                      {w.possuiAcessorios && (w.acessorios || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5">
+                          {(w.acessorios || []).map((acc) => (
+                            <span
+                              key={acc}
+                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300"
+                            >
+                              {acc}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="text-[11px] text-slate-400 mt-2 space-y-0.5 font-mono">
                         {(selectedUnitId === 'ALL' || !selectedUnitId) && (
@@ -1608,6 +1679,10 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                   <span className="font-bold text-slate-100">{selectedWeaponDetail.magazineQuantity} un</span>
                 </div>
                 <div>
+                  <span className="text-slate-400 text-[10px] block">PATRIMÔNIO:</span>
+                  <span className="font-bold text-slate-100">{selectedWeaponDetail.patrimonio || 'Não informado'}</span>
+                </div>
+                <div>
                   <span className="text-slate-400 text-[10px] block">STATUS ATUAL:</span>
                   <span className={`font-bold ${
                     selectedWeaponDetail.status === 'No Cofre'
@@ -1628,6 +1703,33 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                       : selectedWeaponDetail.status}
                   </span>
                 </div>
+              </div>
+
+              {/* Acessórios e Detalhes */}
+              <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">
+                <div>
+                  <span className="text-slate-400 text-[10px] block font-mono mb-1">ACESSÓRIOS DA ARMA:</span>
+                  {selectedWeaponDetail.possuiAcessorios && (selectedWeaponDetail.acessorios || []).length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(selectedWeaponDetail.acessorios || []).map((acc) => (
+                        <span
+                          key={acc}
+                          className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold text-[11px]"
+                        >
+                          {acc}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-slate-500 font-mono">Não possui acessórios cadastrados</span>
+                  )}
+                </div>
+                {selectedWeaponDetail.detalhes && (
+                  <div>
+                    <span className="text-slate-400 text-[10px] block font-mono">DETALHES:</span>
+                    <p className="text-slate-200 mt-0.5 whitespace-pre-wrap break-words">{selectedWeaponDetail.detalhes}</p>
+                  </div>
+                )}
               </div>
 
               {(selectedWeaponDetail.status === 'Acautelada' || selectedWeaponDetail.status === 'Com o Policial') && (() => {
@@ -2206,6 +2308,110 @@ export const WeaponModule: React.FC<WeaponModuleProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Patrimônio e Detalhes */}
+              <div className="pt-2 border-t border-slate-800 space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1 flex items-center justify-between">
+                    <span>Patrimônio</span>
+                    <span className="text-[10px] font-normal text-slate-400">
+                      Máx. 12 caracteres (penúltimo caractere "-")
+                    </span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={patrimonio}
+                    onChange={(e) => setPatrimonio(formatPatrimonio(e.target.value))}
+                    placeholder="Ex: 1234567890-1"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1 flex items-center justify-between">
+                    <span>Detalhes</span>
+                    <span className={`text-[10px] font-mono ${detalhes.length >= 200 ? 'text-amber-400 font-bold' : 'text-slate-400'}`}>
+                      {detalhes.length}/200
+                    </span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={200}
+                    value={detalhes}
+                    onChange={(e) => setDetalhes(e.target.value.slice(0, 200))}
+                    placeholder="Detalhes adicionais da arma (até 200 caracteres)..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 resize-none focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Possui Acessórios */}
+                <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
+                      Possui acessórios?
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPossuiAcessorios(false);
+                          setAcessorios([]);
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                          !possuiAcessorios
+                            ? 'bg-slate-700 text-slate-100 border-slate-500'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        Não
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPossuiAcessorios(true)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                          possuiAcessorios
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/60'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        Sim
+                      </button>
+                    </div>
+                  </div>
+
+                  {possuiAcessorios && (
+                    <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                      <p className="text-[11px] text-amber-300/90">
+                        Selecione um ou mais acessórios acoplados à arma:
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {WEAPON_ACCESSORY_OPTIONS.map((acc) => {
+                          const checked = acessorios.includes(acc);
+                          return (
+                            <label
+                              key={acc}
+                              className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition ${
+                                checked
+                                  ? 'bg-amber-500/15 border-amber-500/60 text-amber-200'
+                                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleWeaponAccessory(acc)}
+                                className="w-3.5 h-3.5 rounded text-amber-500 focus:ring-amber-500 bg-slate-950 border-slate-700"
+                              />
+                              <span>{acc}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-end gap-2">

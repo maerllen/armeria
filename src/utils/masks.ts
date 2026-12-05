@@ -178,3 +178,31 @@ export function isValidPlacaViatura(placa: string): boolean {
   return /^[A-Z]{3}-[0-9][A-Z][0-9]{2}$/.test(placa.trim());
 }
 
+/**
+ * Formats weapon Patrimônio with max 12 characters where the penultimate character is always a hyphen "-".
+ * Accepts up to 11 alphanumeric characters (A-Z, 0-9) and automatically places "-" before the last character.
+ * Example: "12345678901" -> "1234567890-1" (12 chars)
+ */
+export function formatPatrimonio(raw: string): string {
+  if (!raw) return '';
+  const cleaned = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 11);
+
+  if (cleaned.length <= 1) return cleaned;
+  return `${cleaned.slice(0, -1)}-${cleaned.slice(-1)}`;
+}
+
+/**
+ * Validates whether Patrimônio has at most 12 characters and has "-" strictly as the penultimate character.
+ */
+export function isValidPatrimonio(val: string): boolean {
+  const s = String(val || '').trim().toUpperCase();
+  if (!s) return true; // opcional quando vazio
+  return s.length >= 3 && s.length <= 12 && /^[A-Z0-9]{1,10}-[A-Z0-9]$/.test(s);
+}
+
+
