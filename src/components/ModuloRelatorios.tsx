@@ -41,6 +41,8 @@ import { RelatorioTreinamentoCanilPanel } from './RelatorioTreinamentoCanilPanel
 import { RelatorioPolicialUnidadePanel } from './RelatorioPolicialUnidadePanel';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
 import { RelatorioDesempenhoUnidadePanel } from './RelatorioDesempenhoUnidadePanel';
+import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
+import { normalizeSubjectCode } from '../utils/cftpScheduleFormat';
 
 interface ReportModuleProps {
   currentUser: User;
@@ -64,7 +66,8 @@ type ReportTab =
   | 'EXPLOSIVOS'
   | 'CANIL'
   | 'TREINAMENTO_CANIL'
-  | 'MEUS_INDICES';
+  | 'MEUS_INDICES'
+  | 'DESEMPENHO_CFTP';
 
 interface SectionSelection {
   cofres: boolean;
@@ -2312,6 +2315,14 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     setActionModalMode(null);
   };
 
+  const lockedTeacherSubject = useMemo(() => {
+    if (!currentUser) return '';
+    if (effectiveRole !== 'Policial') return '';
+    if (!currentUser.isTeacher) return '';
+    const rawSubj = String(currentUser.teacherSubject || '').trim();
+    return rawSubj ? normalizeSubjectCode(rawSubj, rawSubj) : '';
+  }, [currentUser, effectiveRole]);
+
   const tabsConfig = useMemo(() => {
     const hideInventoryTabs = isArmeiroRole || isAdministradorRole;
     const allTabs: { id: ReportTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
@@ -2362,6 +2373,12 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       {
         id: 'MEUS_INDICES',
         label: 'Meus Índices de Desempenho',
+        icon: <BarChart3 className="w-4 h-4" />,
+        visible: !hideInventoryTabs
+      },
+      {
+        id: 'DESEMPENHO_CFTP',
+        label: 'Desempenho CFTP',
         icon: <BarChart3 className="w-4 h-4" />,
         visible: !hideInventoryTabs
       }
@@ -3281,7 +3298,18 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           </div>
         )}
 
-        {/* SECTION 6: CANIL */}
+        {activeTab === 'DESEMPENHO_CFTP' && (
+          <div className="space-y-5 pt-4 border-t border-slate-800">
+            <PainelAcompanharDesempenhoCftp
+              currentUser={currentUser}
+              cftpCourses={storage.getAcademyCourses()}
+              equipesCftpList={storage.getEquipesProfessoresCftp()}
+              designacoesCftpList={storage.getDesignacoesEquipeCftp()}
+              turmasCftpList={storage.getTurmasCftp()}
+              lockedSubject={lockedTeacherSubject || undefined}
+            />
+          </div>
+        )}
         {canRenderCanilSection && (activeTab === 'CANIL' || isCocAcervoView) && (
           <div className="space-y-5 pt-4 border-t border-slate-800">
             <h3 className="text-xs font-bold text-amber-400 uppercase tracking-wider font-mono flex items-center space-x-1.5">

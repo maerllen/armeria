@@ -973,7 +973,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
   ]);
 
   // ========== CIÊNCIA DE PERMUTA (SOMENTE PENDENTES) ==========
-  const [cienciaTipoFilter, setCienciaTipoFilter] = useState<'TODOS' | 'FORMACAO' | 'ITINERANTE'>('TODOS');
+  const [cienciaTipoFilter, setCienciaTipoFilter] = useState<'FORMACAO' | 'ITINERANTE'>('FORMACAO');
   const [cienciaSearch, setCienciaSearch] = useState('');
   const [cienteBusyId, setCienteBusyId] = useState<string | null>(null);
 
@@ -1013,7 +1013,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
 
   // ========== MINHAS PERMUTAS / SOLICITAR / CORREÇÕES ==========
   const [selectedLessonKeys, setSelectedLessonKeys] = useState<string[]>([]);
-  const [solicitarTipoFilter, setSolicitarTipoFilter] = useState<'TODOS' | 'FORMACAO' | 'ITINERANTE'>('TODOS');
+  const [solicitarTipoFilter, setSolicitarTipoFilter] = useState<'FORMACAO' | 'ITINERANTE'>('FORMACAO');
   const [solicitarSearch, setSolicitarSearch] = useState('');
 
   // Modal Solicitar Permuta
@@ -1081,7 +1081,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
   const filteredUpcomingLessons = useMemo(() => {
     const q = solicitarSearch.trim().toLowerCase();
     return upcomingLessons.filter((l) => {
-      if (solicitarTipoFilter !== 'TODOS' && l.tipoCurso !== solicitarTipoFilter) return false;
+      if (l.tipoCurso !== solicitarTipoFilter) return false;
       if (!q) return true;
       return (
         l.cursoNome.toLowerCase().includes(q) ||
@@ -1093,9 +1093,188 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     });
   }, [upcomingLessons, solicitarTipoFilter, solicitarSearch]);
 
-  // Professores elegíveis para substituição (todos da matéria vinculada)
-  const getEligibleSubstitutes = (subjectCode: string, excludeUserId: string) => {
+  const teacherTaughtHoursMap = useMemo(() => {
+    const map = new Map<string, number>();
+    const teachers = allUsers.filter((u) => Boolean(u.isTeacher));
+    if (teachers.length === 0) return map;
+
+    const idByNormName = new Map<string, string>();
+    const taughtLessonKeysByUserId = new Map<string, Set<string>>();
+    for (const t of teachers) {
+      taughtLessonKeysByUserId.set(t.id, new Set<string>());
+      const nn = normPersonName(t.name);
+      if (nn && !idByNormName.has(nn)) idByNormName.set(nn, t.id);
+    }
+
+    const addTaughtKey = (userId?: string | null, rawName?: string | null, lessonKey?: string) => {
+      if (!lessonKey) return;
+      let targetId = userId && taughtLessonKeysByUserId.has(String(userId)) ? String(userId) : '';
+      if (!targetId && rawName) {
+        const nn = normPersonName(rawName);
+        if (nn && idByNormName.has(nn)) {
+          targetId = idByNormName.get(nn)!;
+        }
+      }
+      if (targetId) {
+        taughtLessonKeysByUserId.get(targetId)!.add(lessonKey);
+      }
+    };
+
+    const todayIso = getBrazilNowDateTimeKeyClient().slice(0, 10);
+    const sessionByCanonicalKey = new Map<string, any>();
+    for (const sess of aulasSessoes || []) {
+      const iso = normalizeIso(sess.dataAula);
+      const turmaKey = normCftpTurmaKey(sess.turmaCodigo);
+      const sigla = String(sess.siglaDisciplina || '').trim().toUpperCase();
+      const aulaNum = Number(sess.numeroAula || 0);
+      const canonical = `${sess.cursoId || ''}|${iso}|${turmaKey}|${sigla}|${aulaNum}`;
+      sessionByCanonicalKey.set(canonical, sess);
+
+      if (sess.status === 'ENCERRADA' || (iso && iso <= todayIso)) {
+        const confirmedNames = String(sess.professoresConfirmados || '')
+          .split(/[,;]+/)
+          .map((n) => n.trim())
+          .filter(Boolean);
+        if (confirmedNames.length > 0) {
+          for (const cn of confirmedNames) {
+            addTaughtKey(null, cn, canonical);
+          }
+        } else if (sess.abertaPorUserId || sess.abertaPorNome) {
+          addTaughtKey(sess.abertaPorUserId, sess.abertaPorNome, canonical);
+        }
+      }
+    }
+
+    const formacaoCourses = (cftpCourses || []).filter((c) => c.type === 'Formação');
+    for (const crs of formacaoCourses) {
+      const rawRows = Array.isArray(crs.moduleSchedule) ? crs.moduleSchedule : [];
+      const sortedRows = rawRows
+        .map((r) => ({
+          r,
+          iso: normalizeIso(r.data),
+          slotOrder: normalizeSlotId(r.horario),
+          turmaKey: normCftpTurmaKey(r.turma),
+          sigla: String(r.sigla || '').trim().toUpperCase()
+        }))
+        .filter((x) => x.iso && x.turmaKey && x.sigla)
+        .sort((a, b) => a.iso.localeCompare(b.iso) || a.order - b.order);
+
+      const seqCounter = new Map<string, number>();
+      for (const item of sortedRows) {
+        const seqKey = `${item.turmaKey}|${item.sigla}`;
+        const seqNum = (seqCounter.get(seqKey) || 0) + 1;
+        seqCounter.set(seqKey, seqNum);
+        const aulaNum = Number(item.r.aulaEfetivaNum || 0) > 0 ? Number(item.r.aulaEfetivaNum) : seqNum;
+
+        if (item.iso > todayIso) continue;
+
+        const canonical = `${crs.id}|${item.iso}|${item.turmaKey}|${item.sigla}|${aulaNum}`;
+        if (sessionByCanonicalKey.has(canonical)) continue;
+
+        const matchedDesigs = (designacoesCftpList || []).filter((d) => {
+          if (d.cursoId !== crs.id) return false;
+          if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
+          if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
+          const p = normalizeIso(d.primeiraAula);
+          const u = normalizeIso(d.ultimaAula);
+          if (p && item.iso < p) return false;
+          if (u && item.iso > u) return false;
+          return true;
+        });
+
+        const assigned: Array<{ id?: string; nome: string }> = [];
+        for (const d of matchedDesigs) {
+          const eq = (equipesCftpList || []).find((e) => e.id === d.equipeId);
+          const slots = [
+            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
+            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
+            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
+            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
+            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
+            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
+          ];
+          for (const s of slots) {
+            const nm = String(s.nome || '').trim();
+            if (!nm && !s.id) continue;
+            if (!assigned.some((x) => (s.id && x.id === s.id) || (nm && normPersonName(x.nome) === normPersonName(nm)))) {
+              assigned.push({ id: s.id, nome: nm });
+            }
+          }
+        }
+
+        const approvedPerms = (allPermutas || []).filter((perm) => {
+          if (perm.status !== 'DEFERIDA') return false;
+          return (
+            perm.dataAula === item.iso &&
+            normCftpTurmaKey(perm.turmaCodigo) === item.turmaKey &&
+            Number(perm.numeroAula) === aulaNum &&
+            (!perm.siglaDisciplina || String(perm.siglaDisciplina).trim().toUpperCase() === item.sigla) &&
+            (!perm.cursoId || perm.cursoId === crs.id)
+          );
+        });
+        for (const perm of approvedPerms) {
+          const solId = String(perm.solicitanteUserId || '').trim();
+          const solNorm = normPersonName(perm.solicitanteNome);
+          for (let i = assigned.length - 1; i >= 0; i--) {
+            if (
+              (solId && assigned[i].id === solId) ||
+              (solNorm && normPersonName(assigned[i].nome) === solNorm)
+            ) {
+              assigned.splice(i, 1);
+            }
+          }
+          if (perm.substitutoUserId || perm.substitutoNome) {
+            assigned.push({ id: perm.substitutoUserId, nome: perm.substitutoNome || '' });
+          }
+        }
+
+        for (const prof of assigned) {
+          addTaughtKey(prof.id, prof.nome, canonical);
+        }
+      }
+    }
+
+    for (const [tId, setObj] of taughtLessonKeysByUserId.entries()) {
+      const aulasCount = setObj.size;
+      const totalHoras = aulasCount * 2;
+      map.set(tId, totalHoras);
+    }
+    return map;
+  }, [allUsers, aulasSessoes, cftpCourses, designacoesCftpList, equipesCftpList, allPermutas]);
+
+  // Professores elegíveis para substituição (CFTP restrito à portaria ordenados por horas ministradas)
+  const getEligibleSubstitutes = (
+    subjectCode: string,
+    excludeUserId: string,
+    lessonTipoCurso?: GestaoCursosPermutaTipoCurso | string,
+    cursoId?: string
+  ) => {
     const normSubj = normalizeSubjectCode(subjectCode || mySubjectCode);
+
+    if (lessonTipoCurso === 'FORMACAO' && cursoId) {
+      const crs = cftpCourses.find((c) => c.id === cursoId);
+      const portariaList = Array.isArray(crs?.portariaProfessores) ? crs!.portariaProfessores : [];
+      if (portariaList.length > 0) {
+        const portariaUserIds = new Set(portariaList.map((p) => String(p.userId)));
+        const portariaNames = new Set(portariaList.map((p) => normPersonName(p.nome)));
+
+        return allUsers
+          .filter((u) => {
+            if (!u.isTeacher) return false;
+            if (String(u.id) === String(excludeUserId)) return false;
+            const uIdStr = String(u.id);
+            const uNormName = normPersonName(u.name);
+            return portariaUserIds.has(uIdStr) || portariaNames.has(uNormName);
+          })
+          .sort((a, b) => {
+            const aHours = teacherTaughtHoursMap.get(String(a.id)) || 0;
+            const bHours = teacherTaughtHoursMap.get(String(b.id)) || 0;
+            if (aHours !== bHours) return aHours - bHours;
+            return a.name.localeCompare(b.name, 'pt-BR');
+          });
+      }
+    }
+
     return allUsers
       .filter((u) => {
         if (!u.isTeacher) return false;
@@ -1106,6 +1285,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         return true;
       })
       .sort((a, b) => {
+        const aHours = teacherTaughtHoursMap.get(String(a.id)) || 0;
+        const bHours = teacherTaughtHoursMap.get(String(b.id)) || 0;
+        if (aHours !== bHours) return aHours - bHours;
         const lvlDiff = Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel));
         if (lvlDiff !== 0) return lvlDiff;
         return a.name.localeCompare(b.name, 'pt-BR');
@@ -1113,7 +1295,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
   };
 
   // ========== HISTÓRICO DE PERMUTAS (ARMEIRO & ADMIN) ==========
-  const [histTipoCurso, setHistTipoCurso] = useState<'TODOS' | 'FORMACAO' | 'ITINERANTE'>('TODOS');
+  const [histTipoCurso, setHistTipoCurso] = useState<'FORMACAO' | 'ITINERANTE'>('FORMACAO');
   const [histFormacaoCurso, setHistFormacaoCurso] = useState('TODOS');
   const [histFormacaoTurma, setHistFormacaoTurma] = useState('TODAS');
   const [histItineranteCurso, setHistItineranteCurso] = useState('TODOS');
@@ -1215,8 +1397,20 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
 
   const filteredHistorico = useMemo(() => {
     const q = histSearch.trim().toLowerCase();
+    const isPolicialTeacher = currentUser.role === 'Policial' && currentUser.isTeacher;
     return allPermutas.filter((p) => {
-      if (histTipoCurso !== 'TODOS' && p.tipoCurso !== histTipoCurso) return false;
+      if (p.tipoCurso !== histTipoCurso) return false;
+
+      if (isPolicialTeacher && !isManager) {
+        if (
+          String(p.solicitanteUserId || '').trim() !== String(myUserId) &&
+          String(p.substitutoUserId || '').trim() !== String(myUserId) &&
+          normPersonName(p.solicitanteNome) !== myNormName &&
+          normPersonName(p.substitutoNome) !== myNormName
+        ) {
+          return false;
+        }
+      }
 
       const cName = String(p.cursoNome || p.cursoModulo || '').trim();
       if (histTipoCurso === 'FORMACAO' || (histTipoCurso === 'TODOS' && p.tipoCurso !== 'ITINERANTE')) {
@@ -2138,8 +2332,14 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
   };
 
   const requestEligibleSubs = useMemo(
-    () => getEligibleSubstitutes(requestModalSubject, myUserId),
-    [requestModalSubject, myUserId, allUsers]
+    () =>
+      getEligibleSubstitutes(
+        requestModalSubject,
+        myUserId,
+        requestModalLessons[0]?.tipoCurso,
+        requestModalLessons[0]?.cursoId
+      ),
+    [requestModalSubject, myUserId, requestModalLessons, allUsers, teacherTaughtHoursMap, cftpCourses]
   );
 
   const fixModalRequiredPost: TeacherLevel = useMemo(() => {
@@ -2154,10 +2354,12 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
       fixTarget
         ? getEligibleSubstitutes(
             fixTarget.siglaDisciplina || mySubjectCode,
-            String(fixTarget.solicitanteUserId || '')
+            String(fixTarget.solicitanteUserId || ''),
+            fixTarget.tipoCurso,
+            fixTarget.cursoId
           )
         : [],
-    [fixTarget, mySubjectCode, allUsers]
+    [fixTarget, mySubjectCode, allUsers, teacherTaughtHoursMap, cftpCourses]
   );
 
   return (
@@ -2246,17 +2448,6 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
           {/* Info bar + Filters */}
           <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCienciaTipoFilter('TODOS')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  cienciaTipoFilter === 'TODOS'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                Todos Separados ({pendingCienciaPermutas.length})
-              </button>
               <button
                 type="button"
                 onClick={() => setCienciaTipoFilter('FORMACAO')}
@@ -2429,7 +2620,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
             {/* Filter controls for upcoming lessons */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                {(['TODOS', 'FORMACAO', 'ITINERANTE'] as const).map((t) => (
+                {(['FORMACAO', 'ITINERANTE'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -2440,7 +2631,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                         : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                     }`}
                   >
-                    {t === 'TODOS' ? 'Todos' : t === 'FORMACAO' ? 'CFTP' : 'Curso Itinerante'}
+                    {t === 'FORMACAO' ? 'CFTP' : 'Curso Itinerante'}
                   </button>
                 ))}
               </div>
@@ -2663,7 +2854,6 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
             {/* Modalidade Selector */}
             <div className="flex flex-wrap gap-2">
               {([
-                { id: 'TODOS', label: 'Todos (Separado Formação e Itinerante)' },
                 { id: 'FORMACAO', label: 'Curso de Formação (CFTP)' },
                 { id: 'ITINERANTE', label: 'Curso Itinerante' }
               ] as const).map((opt) => (
@@ -2675,9 +2865,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                     histTipoCurso === opt.id
                       ? opt.id === 'ITINERANTE'
                         ? 'bg-cyan-600 text-white'
-                        : opt.id === 'FORMACAO'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-emerald-600 text-white'
+                        : 'bg-indigo-600 text-white'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
                   }`}
                 >
@@ -3185,12 +3373,15 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                         className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                       >
                         <option value="">Selecione o professor substituto...</option>
-                        {evaluatedSubs.map(({ u, lvl, canPick, suffix }) => (
-                          <option key={u.id} value={u.id} disabled={!canPick}>
-                            [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}
-                            {suffix}
-                          </option>
-                        ))}
+                        {evaluatedSubs.map(({ u, lvl, canPick, suffix }) => {
+                          const taughtHours = teacherTaughtHoursMap.get(String(u.id)) || 0;
+                          return (
+                            <option key={u.id} value={u.id} disabled={!canPick}>
+                              [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''} — {taughtHours}H ministradas
+                              {suffix}
+                            </option>
+                          );
+                        })}
                       </select>
                       {conflictedSubs.length > 0 && (
                         <div className="mt-2 rounded-xl bg-slate-950/80 border border-slate-800 p-2.5 space-y-1.5">
@@ -3433,12 +3624,15 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                       className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                     >
                       <option value="">Selecione o professor substituto...</option>
-                      {evaluatedFixSubs.map(({ u, lvl, canPick, suffix }) => (
-                        <option key={u.id} value={u.id} disabled={!canPick}>
-                          [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''}
-                          {suffix}
-                        </option>
-                      ))}
+                      {evaluatedFixSubs.map(({ u, lvl, canPick, suffix }) => {
+                        const taughtHours = teacherTaughtHoursMap.get(String(u.id)) || 0;
+                        return (
+                          <option key={u.id} value={u.id} disabled={!canPick}>
+                            [{lvl}] {u.name} {u.masp ? `(${formatMasp(u.masp)})` : ''} — {taughtHours}H ministradas
+                            {suffix}
+                          </option>
+                        );
+                      })}
                     </select>
                   );
                 })()}

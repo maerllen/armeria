@@ -389,11 +389,49 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
         equipeProfessores
       };
     }).filter((item) => {
+      const isPolicialTeacherScope = Boolean(normalizedLockedSubject || (currentUser?.role === 'Policial' && currentUser?.isTeacher));
+      if (isPolicialTeacherScope) {
+        const s = item.sessao;
+        const uid = String(currentUser?.id || '').trim();
+        const uNameNorm = normPersonName(currentUser?.name || '');
+        let isTeamMember = false;
+        if (uid && s.abertaPorUserId === uid) isTeamMember = true;
+        if (uNameNorm && normPersonName(s.abertaPorNome || '') === uNameNorm) isTeamMember = true;
+        const profsConf = String(s.professoresConfirmados || '').toLowerCase();
+        if (uNameNorm && profsConf.includes(uNameNorm)) isTeamMember = true;
+        const eqProfs = String(item.equipeProfessores || '').toLowerCase();
+        if (uNameNorm && eqProfs.includes(uNameNorm)) isTeamMember = true;
+        
+        if (!isTeamMember) {
+          const matchedDesig = designacoesCftpList.find(d => {
+            if (s.cursoId && d.cursoId !== s.cursoId) return false;
+            if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
+            if (String(d.materia || '').trim().toUpperCase() !== item.sigla && item.sigla !== 'GERAL') return false;
+            return true;
+          });
+          if (matchedDesig) {
+            const eqObj = equipesCftpList.find(e => e.id === matchedDesig.equipeId);
+            const slots = [
+              matchedDesig.equipe01, matchedDesig.equipe02, matchedDesig.equipe03,
+              matchedDesig.equipe04, matchedDesig.equipe05, matchedDesig.equipe06,
+              eqObj?.equipe01, eqObj?.equipe02, eqObj?.equipe03, eqObj?.equipe04
+            ];
+            for (const slotName of slots) {
+              if (slotName && normPersonName(slotName) === uNameNorm) {
+                isTeamMember = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!isTeamMember) return false;
+      }
+
       if (!normalizedLockedSubject) return true;
       const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
       return normItemSig === normalizedLockedSubject || item.sigla === normalizedLockedSubject;
     });
-  }, [aulasSessoes, courseById, turmasCftpList, designacoesCftpList, equipesCftpList, normalizedLockedSubject]);
+  }, [aulasSessoes, courseById, turmasCftpList, designacoesCftpList, equipesCftpList, normalizedLockedSubject, currentUser]);
 
   // Lista de disciplinas disponíveis para filtro
   const availableSubjects = useMemo(() => {

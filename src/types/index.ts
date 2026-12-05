@@ -2505,7 +2505,11 @@ export const getAllowedModulesForUser = (
         merged.push('qr-code');
       }
     }
-    return merged;
+    let finalModules = merged;
+    if (user.isTeacher && String(user.teacherSubject || '').trim()) {
+      finalModules = finalModules.filter(m => m !== 'cursos' && m !== 'gestao-cursos');
+    }
+    return finalModules;
   };
 
   // 1. Geral

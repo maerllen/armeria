@@ -2801,18 +2801,20 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 <span>Meu Relatório</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setCalendarViewMode('desempenho')}
-              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                calendarViewMode === 'desempenho'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>{isPolicialTeacherRestricted ? 'Desempenho' : 'Acompanhar desempenho'}</span>
-            </button>
+            {!isPolicialTeacherRestricted && (
+              <button
+                type="button"
+                onClick={() => setCalendarViewMode('desempenho')}
+                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                  calendarViewMode === 'desempenho'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>Acompanhar desempenho</span>
+              </button>
+            )}
             {isCurrentUserMeaf && !isPolicialTeacherRestricted && (
               <button
                 type="button"
