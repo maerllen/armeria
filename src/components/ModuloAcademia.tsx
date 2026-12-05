@@ -66,7 +66,8 @@ import {
   UserCheck,
   Lock,
   Filter,
-  Crosshair
+  Crosshair,
+  Shuffle
 } from 'lucide-react';
 import { printDocumentInPage, buildStandardDocumentTitle, escapeHtmlText } from '../utils/printHelper';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
@@ -1210,6 +1211,60 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
 
     setTeamSlots(populated.length > 0 ? populated : [{ userId: '', userName: '', searchText: '' }]);
     setOpenTeacherDropdownIdx(null);
+  };
+
+  const handleEquipeRandomica = () => {
+    if (!teamSlots[0] || !teamSlots[0].userId) {
+      setErrorMsg('Selecione primeiro o Professor 01 para que o sistema possa sugerir os postos 02 e 03 com base nas preferências.');
+      return;
+    }
+    const prof01Id = teamSlots[0].userId;
+    let notToWorkIds: string[] = [];
+    try {
+      const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${prof01Id}`);
+      notToWorkIds = raw ? JSON.parse(raw) : [];
+    } catch {
+      notToWorkIds = [];
+    }
+
+    const formacaoTeachersPool = (() => {
+      const map = new Map<string, User>();
+      users.filter(u => Boolean(u.isTeacher)).forEach(u => map.set(u.id, u));
+      storage.getProfessorUsersUnscoped().forEach(u => map.set(u.id, u));
+      return Array.from(map.values());
+    })();
+
+    const eligibleTeachers = formacaoTeachersPool
+      .filter(u => Boolean(u.isTeacher) && (u.teacherSubject || '').toUpperCase().trim() === teamMateria)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+    const alreadySelected = [prof01Id];
+    const candidateTeachers = eligibleTeachers.filter(u => !alreadySelected.includes(u.id));
+
+    const sortedCandidates = [...candidateTeachers].sort((a, b) => {
+      const aFlagged = notToWorkIds.includes(a.id) ? 1 : 0;
+      const bFlagged = notToWorkIds.includes(b.id) ? 1 : 0;
+      if (aFlagged !== bFlagged) return aFlagged - bFlagged;
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+
+    const newSlots = [...teamSlots];
+    while (newSlots.length < 3) {
+      newSlots.push({ userId: '', userName: '', searchText: '' });
+    }
+    let candIdx = 0;
+    for (let i = 1; i <= 2; i++) {
+      if (candIdx < sortedCandidates.length) {
+        const c = sortedCandidates[candIdx++];
+        newSlots[i] = {
+          userId: c.id,
+          userName: c.name,
+          searchText: c.name
+        };
+      }
+    }
+    setTeamSlots(newSlots);
+    setSuccessMsg('Equipe preenchida aleatoriamente com sucesso (respeitando restrições e preferências)!');
   };
 
   const handleSaveTeam = async (e: React.FormEvent, selectedCourse: AcademyCourse) => {
@@ -6238,16 +6293,27 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           </p>
                         </div>
 
-                        {teamSlots.length < 6 && (
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={handleAddTeamSlot}
-                            className="px-3.5 py-2 rounded-lg border border-amber-500/50 bg-slate-950 hover:bg-amber-500 hover:text-slate-950 text-amber-300 font-bold text-xs transition flex items-center space-x-1.5 whitespace-nowrap self-start sm:self-auto"
+                            onClick={handleEquipeRandomica}
+                            className="px-3.5 py-2 rounded-lg border border-cyan-500/50 bg-slate-950 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 font-bold text-xs transition flex items-center space-x-1.5 whitespace-nowrap"
+                            title="Sugerir automaticamente professores para 02 e 03 priorizando restrições e evitando restrições de preferências"
                           >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Adicionar Professor</span>
+                            <Shuffle className="w-3.5 h-3.5" />
+                            <span>Equipe Randômica</span>
                           </button>
-                        )}
+                          {teamSlots.length < 6 && (
+                            <button
+                              type="button"
+                              onClick={handleAddTeamSlot}
+                              className="px-3.5 py-2 rounded-lg border border-amber-500/50 bg-slate-950 hover:bg-amber-500 hover:text-slate-950 text-amber-300 font-bold text-xs transition flex items-center space-x-1.5 whitespace-nowrap"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Adicionar Professor</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
