@@ -2442,7 +2442,10 @@ export const isMeafUnitObj = (unit?: Pick<Unit, 'id' | 'name'> | null, unitId?: 
 };
 
 export const canAccessGestaoCursos = (user?: User | null, units?: Unit[]): boolean => {
-  if (!user || !user.isCourseCoordinator) return false;
+  if (!user) return false;
+  const role = String(user.activeRole || user.role || '');
+  if (role === 'Administrador' || role === 'Administrativo' || role === 'Geral') return true;
+  if (!user.isCourseCoordinator) return false;
   const userUnit = Array.isArray(units) ? units.find(u => u.id === user.unitId) : undefined;
   return isMeafUnitObj(userUnit, user.unitId);
 };
@@ -2468,11 +2471,12 @@ export const isAcadepolDepartmentObj = (dept?: Department | null, departmentId?:
 
 export const canAccessQrCodeModule = (user?: User | null, departments?: Department[]): boolean => {
   if (!user) return false;
-  const role = user.activeRole || user.role;
+  const role = String(user.activeRole || user.role || '');
+  if (role === 'Administrador' || role === 'Administrativo' || role === 'Geral') return true;
   const isAllowedRole =
     role === 'Armeiro' ||
     role === 'Administrador' ||
-    (role as string) === 'Administrativo';
+    role === 'Administrativo';
   if (!isAllowedRole) return false;
   const userDept = Array.isArray(departments)
     ? departments.find(d => d.id === user.departmentId)
@@ -2491,18 +2495,19 @@ export const getAllowedModulesForUser = (
 
   const appendCoordinatorModules = (modules: ModuleType[]): ModuleType[] => {
     const merged = [...modules];
-    if (user.isCourseCoordinator) {
+    if (user.isCourseCoordinator || role === 'Administrador' || (role as string) === 'Administrativo') {
       const coordinatorModules: ModuleType[] = [
         'cursos',
-        'calendario'
+        'calendario',
+        'gestao-cursos',
+        'ensino-continuado',
+        'gerencia-cursos',
+        'certificados'
       ];
       for (const mod of coordinatorModules) {
         if (!merged.includes(mod)) {
           merged.push(mod);
         }
-      }
-      if (canAccessGestaoCursos(user, units) && !merged.includes('gestao-cursos')) {
-        merged.push('gestao-cursos');
       }
     }
     if (user.isTeacher) {
@@ -2513,7 +2518,7 @@ export const getAllowedModulesForUser = (
         merged.push('permutas-aulas');
       }
     }
-    if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
+    if ((user.isCourseCoordinator || role === 'Administrador' || (role as string) === 'Administrativo') && !merged.includes('permutas-aulas')) {
       merged.push('permutas-aulas');
     }
     if (canAccessQrCodeModule(user, departments) && !merged.includes('qr-code')) {
@@ -2525,7 +2530,7 @@ export const getAllowedModulesForUser = (
       }
     }
     let finalModules = merged;
-    if (user.isTeacher && String(user.teacherSubject || '').trim()) {
+    if (role !== 'Administrador' && (role as string) !== 'Administrativo' && user.isTeacher && String(user.teacherSubject || '').trim()) {
       finalModules = finalModules.filter(m => m !== 'cursos' && m !== 'gestao-cursos');
     }
     return finalModules;
@@ -2591,10 +2596,20 @@ export const getAllowedModulesForUser = (
       'unidade',
       'usuarios',
       'cofre',
+      'movimentacoes',
       'materiais',
-      'permutas-aulas',
+      'cursos',
+      'ensino-continuado',
+      'gerencia-cursos',
+      'gestao-cursos',
+      'iniciar-aula-mobile',
+      'calendario',
+      'certificados',
+      'veterinario',
       'relatorio',
       'whatsapp',
+      'qr-code',
+      'permutas-aulas',
       'manual'
     ]);
   }

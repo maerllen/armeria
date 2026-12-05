@@ -381,7 +381,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     const rawSubj = String(currentUser.teacherSubject || '').trim();
     return rawSubj ? normalizeSubjectCode(rawSubj, rawSubj) : '';
   }, [currentUser, effectiveRole]);
-  const isPolicialTeacherRestricted = Boolean(lockedTeacherSubject);
+  const isPolicialTeacherRestricted = useMemo(() => {
+    const role = currentUser?.activeRole || currentUser?.role;
+    if (role === 'Administrador' || (role as string) === 'Administrativo' || role === 'Geral') return false;
+    return Boolean(lockedTeacherSubject);
+  }, [currentUser, lockedTeacherSubject]);
 
   // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
   const [calendarViewMode, setCalendarViewMode] = useState<
@@ -434,9 +438,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     const rolesList = [currentUser.activeRole, currentUser.role, ...(currentUser.roles || [])]
       .filter(Boolean)
       .map(r => String(r).trim().toLowerCase());
-    if (rolesList.includes('geral')) return true;
-    const isAdmin = rolesList.includes('administrador') || rolesList.includes('administrativo');
-    if (!isAdmin) return false;
+    if (rolesList.includes('geral') || rolesList.includes('administrador') || rolesList.includes('administrativo')) return true;
     const deptObj = storage.getDepartments().find(d => d.id === currentUser.departmentId);
     const deptNorm = `${deptObj?.name || ''} ${deptObj?.code || ''} ${currentUser.departmentId || ''}`
       .normalize('NFD')
