@@ -3304,3 +3304,34 @@ export interface GestaoCursosPermuta {
   atualizadoEm?: string | null;
 }
 
+export interface GestaoCursosHoraAula {
+  id: string;
+  professorId: string;
+  professorNome: string;
+  professorMasp?: string | null;
+  materia: string;
+  origem: 'CFTP' | 'ITINERANTE';
+  descricaoAula?: string | null;
+  turma?: string | null;
+  dataAula: string;
+  horario?: string | null;
+  departamento?: string | null;
+  cursoId?: string | null;
+  cursoNome?: string | null;
+  horas: number;
+  anoFolha: number;
+  mesFolha: number;
+  criadoEm?: string | null;
+}
+
+export interface GestaoCursosFolhaConfig {
+  id: string;
+  ano: number;
+  mes: number;
+  diaFechamento: number;
+  dataInicio: string;
+  dataFim: string;
+  criadoEm?: string | null;
+  atualizadoEm?: string | null;
+}
+

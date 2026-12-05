@@ -10025,4 +10025,84 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       return res.status(500).json({ error: err.message || 'Erro ao assinar permuta.' });
     }
   });
+
+  apiRouter.get('/gestao-cursos/horas-aula', async (_req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      const [rows]: any = await pool.query('SELECT * FROM GESTAO_CURSOS_HORAS_AULA ORDER BY DATA_AULA_GESTAO_CURSOS_HORAS_AULA DESC');
+      const mapped = rows.map((r: any) => ({
+        id: r.ID_GESTAO_CURSOS_HORAS_AULA,
+        professorId: r.PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA,
+        professorNome: r.PROFESSOR_NOME_GESTAO_CURSOS_HORAS_AULA,
+        professorMasp: r.PROFESSOR_MASP_GESTAO_CURSOS_HORAS_AULA,
+        materia: r.MATERIA_GESTAO_CURSOS_HORAS_AULA,
+        origem: r.ORIGEM_GESTAO_CURSOS_HORAS_AULA,
+        descricaoAula: r.DESCRICAO_AULA_GESTAO_CURSOS_HORAS_AULA,
+        turma: r.TURMA_GESTAO_CURSOS_HORAS_AULA,
+        dataAula: r.DATA_AULA_GESTAO_CURSOS_HORAS_AULA ? String(r.DATA_AULA_GESTAO_CURSOS_HORAS_AULA).slice(0, 10) : '',
+        horario: r.HORARIO_GESTAO_CURSOS_HORAS_AULA,
+        departamento: r.DEPARTAMENTO_GESTAO_CURSOS_HORAS_AULA,
+        cursoId: r.CURSO_ID_GESTAO_CURSOS_HORAS_AULA,
+        cursoNome: r.CURSO_NOME_GESTAO_CURSOS_HORAS_AULA,
+        horas: Number(r.HORAS_GESTAO_CURSOS_HORAS_AULA || 2),
+        anoFolha: Number(r.ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA || new Date().getFullYear()),
+        mesFolha: Number(r.MES_FOLHA_GESTAO_CURSOS_HORAS_AULA || (new Date().getMonth() + 1)),
+        criadoEm: r.CRIADO_EM_GESTAO_CURSOS_HORAS_AULA
+      }));
+      return res.json(mapped);
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/horas-aula:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar horas-aula.' });
+    }
+  });
+
+  apiRouter.get('/gestao-cursos/folha-config', async (_req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      const [rows]: any = await pool.query('SELECT * FROM GESTAO_CURSOS_FOLHA_CONFIG ORDER BY ANO_GESTAO_CURSOS_FOLHA_CONFIG DESC, MES_GESTAO_CURSOS_FOLHA_CONFIG DESC');
+      const mapped = rows.map((r: any) => ({
+        id: r.ID_GESTAO_CURSOS_FOLHA_CONFIG,
+        ano: Number(r.ANO_GESTAO_CURSOS_FOLHA_CONFIG),
+        mes: Number(r.MES_GESTAO_CURSOS_FOLHA_CONFIG),
+        diaFechamento: Number(r.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || 25),
+        dataInicio: r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG ? String(r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG).slice(0, 10) : '',
+        dataFim: r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG ? String(r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG).slice(0, 10) : '',
+        criadoEm: r.CRIADO_EM_GESTAO_CURSOS_FOLHA_CONFIG,
+        atualizadoEm: r.ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
+      }));
+      return res.json(mapped);
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/folha-config:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar configuração de folha.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/folha-config', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      const { id, ano, mes, diaFechamento, dataInicio, dataFim } = req.body;
+      const cfgId = id || `folha_${ano}_${mes}_${Date.now()}`;
+      const fAno = Number(ano || new Date().getFullYear());
+      const fMes = Number(mes || 1);
+      const fDia = Number(diaFechamento || 25);
+      const fInicio = String(dataInicio || '').trim();
+      const fFim = String(dataFim || '').trim();
+
+      await pool.query(
+        `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG (
+           ID_GESTAO_CURSOS_FOLHA_CONFIG, ANO_GESTAO_CURSOS_FOLHA_CONFIG, MES_GESTAO_CURSOS_FOLHA_CONFIG,
+           DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG),
+           DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
+           DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG)`,
+        [cfgId, fAno, fMes, fDia, fInicio, fFim]
+      );
+      return res.json({ success: true, id: cfgId });
+    } catch (err: any) {
+      console.error('Erro em POST /gestao-cursos/folha-config:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao salvar configuração de folha.' });
+    }
+  });
 }

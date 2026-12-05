@@ -76,6 +76,8 @@ import {
   GestaoCursosDefeitoTipo,
   GestaoCursosAulaSessao,
   GestaoCursosPermuta,
+  GestaoCursosHoraAula,
+  GestaoCursosFolhaConfig,
   LessonExamType,
   LessonExamShotSpec,
   LessonExamTimeRule
@@ -142,6 +144,8 @@ export interface AppState {
   gestaoCursosPanes: GestaoCursosPaneArma[];
   gestaoCursosAulasSessoes: GestaoCursosAulaSessao[];
   gestaoCursosPermutas: GestaoCursosPermuta[];
+  gestaoCursosHorasAula: GestaoCursosHoraAula[];
+  gestaoCursosFolhaConfig: GestaoCursosFolhaConfig[];
 }
 
 class StorageService {
@@ -204,7 +208,9 @@ class StorageService {
     gestaoCursosRemessas: [],
     gestaoCursosPanes: [],
     gestaoCursosAulasSessoes: [],
-    gestaoCursosPermutas: []
+    gestaoCursosPermutas: [],
+    gestaoCursosHorasAula: [],
+    gestaoCursosFolhaConfig: []
   };
 
   private realtimeClientId: string =

@@ -2305,7 +2305,8 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
           ) &&
           isEffectiveOnLesson(other.aulaChave, other.teachers)
         ) {
-          return { blocked: true, reason: 'SAME_TIME', label: 'Em outra aula no mesmo horário' };
+          const tName = other.turmaCodigo || 'Turma';
+          return { blocked: true, reason: 'SAME_TIME', label: `Estará na aula: ${tName}` };
         }
       }
 
@@ -2324,7 +2325,8 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
           )
       );
       if (conflictPermuta) {
-        return { blocked: true, reason: 'SAME_TIME', label: 'Em outra aula no mesmo horário' };
+        const tName = conflictPermuta.turmaCodigo || 'Turma';
+        return { blocked: true, reason: 'SAME_TIME', label: `Estará na aula: ${tName}` };
       }
     }
 
