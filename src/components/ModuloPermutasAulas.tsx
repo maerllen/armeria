@@ -13,7 +13,8 @@ import {
   normalizeTeacherLevel,
   canTeacherLevelAssumePost,
   getUserTeacherSubjects,
-  getAnnualHourColorClass
+  getAnnualHourColorClass,
+  isProfessorEffectivelyActiveForSubject
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp, formatTimestamp } from '../utils/masks';
@@ -1264,7 +1265,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         return allUsers
           .filter((u) => {
             if (!u.isTeacher) return false;
-            if (u.professorAtivoCftp === false) return false;
+            if (!isProfessorEffectivelyActiveForSubject(u, normSubj || u.teacherSubject, 'cftp')) return false;
             if (String(u.id) === String(excludeUserId)) return false;
             const uIdStr = String(u.id);
             const uNormName = normPersonName(u.name);
@@ -1282,8 +1283,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     return allUsers
       .filter((u) => {
         if (!u.isTeacher) return false;
-        if (lessonTipoCurso === 'ITINERANTE' && u.professorAtivoItinerante === false) return false;
-        if (lessonTipoCurso === 'FORMACAO' && u.professorAtivoCftp === false) return false;
+        const targetSubj = normSubj || u.teacherSubject;
+        if (lessonTipoCurso === 'ITINERANTE' && !isProfessorEffectivelyActiveForSubject(u, targetSubj, 'itinerante')) return false;
+        if (lessonTipoCurso === 'FORMACAO' && !isProfessorEffectivelyActiveForSubject(u, targetSubj, 'cftp')) return false;
         if (String(u.id) === String(excludeUserId)) return false;
         if (normSubj) {
           const uSubjs = getUserTeacherSubjects(u);

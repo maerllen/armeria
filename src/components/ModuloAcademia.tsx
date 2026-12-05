@@ -31,7 +31,9 @@ import {
   normalizeTeacherLevel,
   canTeacherLevelAssumePost,
   getUserTeacherSubjects,
-  getAnnualHourColorClass
+  getAnnualHourColorClass,
+  isProfessorEffectivelyActiveForSubject,
+  getProfessorPrefiroNaoTrabalharForSubject
 } from '../types';
 import { storage } from '../services/storage';
 import { formatTimestamp, formatMasp } from '../utils/masks';
@@ -1254,9 +1256,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     })();
 
     const prof01User = formacaoTeachersPool.find((u) => u.id === prof01Id);
-    let notToWorkIds: string[] = Array.isArray(prof01User?.prefiroNaoTrabalharCom)
-      ? [...prof01User!.prefiroNaoTrabalharCom!]
-      : [];
+    let notToWorkIds: string[] = [...getProfessorPrefiroNaoTrabalharForSubject(prof01User, teamMateria)];
     try {
       const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${prof01Id}`);
       const localArr: string[] = raw ? JSON.parse(raw) : [];
@@ -1268,7 +1268,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     const eligibleTeachers = formacaoTeachersPool
       .filter((u) => {
         if (!u.isTeacher) return false;
-        if (u.professorAtivoCftp === false) return false;
+        if (!isProfessorEffectivelyActiveForSubject(u, teamMateria, 'cftp')) return false;
         const subjs = getUserTeacherSubjects(u);
         return subjs.includes(teamMateria as any) || (u.teacherSubject || '').toUpperCase().trim() === teamMateria;
       })
@@ -1448,7 +1448,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         const alts = allProfsPool
           .filter((cand) => {
             if (cand.id === profObj.id || selectedIdsSet.has(cand.id)) return false;
-            if (cand.professorAtivoCftp === false) return false;
+            if (!isProfessorEffectivelyActiveForSubject(cand, teamMateria, 'cftp')) return false;
             if (portariaIds.size > 0 && !portariaIds.has(cand.id)) return false;
             if (!canTeacherLevelAssumePost(cand.teacherLevel, targetPost)) return false;
             return getAnnualHoursForTeacher(cand) <= 220;
@@ -6255,7 +6255,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
             const eligibleTeachers = formacaoTeachersPool
               .filter((u) => {
                 if (!u.isTeacher) return false;
-                if (u.professorAtivoCftp === false) return false;
+                if (!isProfessorEffectivelyActiveForSubject(u, teamMateria, 'cftp')) return false;
                 const subjs = getUserTeacherSubjects(u);
                 return subjs.includes(teamMateria as any) || (u.teacherSubject || '').toUpperCase().trim() === teamMateria;
               })

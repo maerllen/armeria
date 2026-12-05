@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { User, UserCargo, Department, Unit, Course, getSystemLogo, DEFAULT_SYSTEM_LOGO, getUserTeacherSubjects } from '../types';
+import {
+  User,
+  UserCargo,
+  Department,
+  Unit,
+  Course,
+  TeacherSubject,
+  ProfessorSubjectConfigMap,
+  getSystemLogo,
+  DEFAULT_SYSTEM_LOGO,
+  getUserTeacherSubjects,
+  getProfessorSubjectConfig
+} from '../types';
 import { formatMasp, formatPhone, formatDisplayDate, isCourseExpired, cleanPhone } from '../utils/masks';
 import { storage } from '../services/storage';
 import { getSafeProfilePhotoUrl, cropImageFileTo3x4DataUrl } from '../utils/profilePhoto';
@@ -123,39 +135,82 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
     return () => clearTimeout(timer);
   }, [totalAutorizadas, handleDismissAll]);
 
-  const [dispCftp, setDispCftp] = useState<boolean>(activeUser.professorDisponivelCftp !== false);
-  const [dispItinerante, setDispItinerante] = useState<boolean>(activeUser.professorDisponivelItinerante !== false);
-  const [prefiroNaoTrabalharCom, setPrefiroNaoTrabalharCom] = useState<string[]>(
-    Array.isArray(activeUser.prefiroNaoTrabalharCom) ? activeUser.prefiroNaoTrabalharCom : []
+  const myTeacherSubjects = useMemo<TeacherSubject[]>(() => {
+    const list = getUserTeacherSubjects(activeUser);
+    return list.length > 0 ? list : ['MEAF'];
+  }, [activeUser]);
+
+  const buildInitialSubjectPrefs = useCallback(
+    (u: User, subjs: TeacherSubject[]): ProfessorSubjectConfigMap => {
+      const map: ProfessorSubjectConfigMap = {};
+      for (const s of subjs) {
+        const cfg = getProfessorSubjectConfig(u, s);
+        map[s] = {
+          disponivelCftp: cfg.disponivelCftp,
+          disponivelItinerante: cfg.disponivelItinerante,
+          disponivelCta: cfg.disponivelCta,
+          prefiroNaoTrabalharCom: [...cfg.prefiroNaoTrabalharCom]
+        };
+      }
+      return map;
+    },
+    []
+  );
+
+  const [selectedPrefSubject, setSelectedPrefSubject] = useState<TeacherSubject>(() => myTeacherSubjects[0] || 'MEAF');
+  const [subjectPrefsMap, setSubjectPrefsMap] = useState<ProfessorSubjectConfigMap>(() =>
+    buildInitialSubjectPrefs(activeUser, myTeacherSubjects)
   );
   const [avoidSearch, setAvoidSearch] = useState('');
   const [savingTeacherPrefs, setSavingTeacherPrefs] = useState(false);
 
-  const myTeacherSubjects = useMemo(() => getUserTeacherSubjects(activeUser), [activeUser]);
   const isLevel01Teacher = Boolean(activeUser.isTeacher) && String(activeUser.teacherLevel || '03').padStart(2, '0') === '01';
 
+  const activePrefSubject: TeacherSubject = myTeacherSubjects.includes(selectedPrefSubject)
+    ? selectedPrefSubject
+    : myTeacherSubjects[0] || 'MEAF';
+
+  const currentSubjPref = subjectPrefsMap[activePrefSubject] || getProfessorSubjectConfig(activeUser, activePrefSubject);
+  const dispCftp = currentSubjPref.disponivelCftp !== false;
+  const dispItinerante = currentSubjPref.disponivelItinerante !== false;
+  const dispCta = currentSubjPref.disponivelCta !== false;
+  const currentAvoidList = Array.isArray(currentSubjPref.prefiroNaoTrabalharCom)
+    ? currentSubjPref.prefiroNaoTrabalharCom
+    : [];
+
+  const allSystemUnitsMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of storage.getUnits()) {
+      if (u.id && u.name) map.set(u.id, u.name);
+    }
+    for (const u of units) {
+      if (u.id && u.name) map.set(u.id, u.name);
+    }
+    return map;
+  }, [units]);
+
+  // Todos os professores do sistema vinculados à matéria selecionada (independentemente da unidade)
   const sameSubjectPeers = useMemo(() => {
     if (!activeUser.isTeacher || !isLevel01Teacher) return [];
-    const allUsers = storage.getUsers();
-    const mySet = new Set(myTeacherSubjects);
+    const allUsers = storage.getAllUsersUnfiltered();
     return allUsers
       .filter((u) => {
         if (!u.isTeacher || u.id === activeUser.id) return false;
         const uSubjs = getUserTeacherSubjects(u);
-        if (mySet.size === 0) return true;
-        return uSubjs.some((s) => mySet.has(s));
+        return uSubjs.includes(activePrefSubject);
       })
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
-  }, [activeUser.id, activeUser.isTeacher, isLevel01Teacher, myTeacherSubjects]);
+  }, [activeUser.id, activeUser.isTeacher, isLevel01Teacher, activePrefSubject]);
 
   const filteredAvoidPeers = useMemo(() => {
     const q = avoidSearch.trim().toLowerCase();
     if (!q) return sameSubjectPeers;
     return sameSubjectPeers.filter((p) => {
-      const text = `${p.name} ${p.masp} ${p.professorSigla || ''} ${p.teacherLevel || ''}`.toLowerCase();
+      const unitLabel = p.unitId ? allSystemUnitsMap.get(p.unitId) || '' : '';
+      const text = `${p.name} ${p.masp} ${p.professorSigla || ''} ${p.teacherLevel || ''} ${unitLabel}`.toLowerCase();
       return text.includes(q);
     });
-  }, [sameSubjectPeers, avoidSearch]);
+  }, [sameSubjectPeers, avoidSearch, allSystemUnitsMap]);
 
   useEffect(() => {
     if (activeUser) {
@@ -163,16 +218,41 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       setPhone(activeUser.phone || '');
       setCargo(activeUser.cargo || 'Investigador');
       setPhotoUrl(activeUser.fotoUrl || null);
-      setDispCftp(activeUser.professorDisponivelCftp !== false);
-      setDispItinerante(activeUser.professorDisponivelItinerante !== false);
-      setPrefiroNaoTrabalharCom(Array.isArray(activeUser.prefiroNaoTrabalharCom) ? activeUser.prefiroNaoTrabalharCom : []);
+      const subjs = getUserTeacherSubjects(activeUser);
+      const normalized = subjs.length > 0 ? subjs : (['MEAF'] as TeacherSubject[]);
+      setSubjectPrefsMap(buildInitialSubjectPrefs(activeUser, normalized));
+      setSelectedPrefSubject((prev) => (normalized.includes(prev) ? prev : normalized[0]));
     }
-  }, [activeUser]);
+  }, [activeUser, buildInitialSubjectPrefs]);
+
+  const setActiveSubjectField = (
+    field: 'disponivelCftp' | 'disponivelItinerante' | 'disponivelCta',
+    val: boolean
+  ) => {
+    setSubjectPrefsMap((prev) => ({
+      ...prev,
+      [activePrefSubject]: {
+        ...(prev[activePrefSubject] || getProfessorSubjectConfig(activeUser, activePrefSubject)),
+        [field]: val
+      }
+    }));
+  };
 
   const handleToggleAvoidPeer = (peerId: string) => {
-    setPrefiroNaoTrabalharCom((prev) =>
-      prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [...prev, peerId]
-    );
+    setSubjectPrefsMap((prev) => {
+      const cur = prev[activePrefSubject] || getProfessorSubjectConfig(activeUser, activePrefSubject);
+      const curList = Array.isArray(cur.prefiroNaoTrabalharCom) ? cur.prefiroNaoTrabalharCom : [];
+      const nextList = curList.includes(peerId)
+        ? curList.filter((id) => id !== peerId)
+        : [...curList, peerId];
+      return {
+        ...prev,
+        [activePrefSubject]: {
+          ...cur,
+          prefiroNaoTrabalharCom: nextList
+        }
+      };
+    });
   };
 
   const handleSaveTeacherPrefs = async () => {
@@ -180,15 +260,24 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
     setErrorMsg('');
     setSavingTeacherPrefs(true);
     try {
+      const primarySubj = myTeacherSubjects[0] || 'MEAF';
+      const primaryCfg = subjectPrefsMap[primarySubj] || getProfessorSubjectConfig(activeUser, primarySubj);
+      const unionAvoid: string[] = Array.from(
+        new Set<string>(
+          myTeacherSubjects.flatMap((s) => subjectPrefsMap[s]?.prefiroNaoTrabalharCom || [])
+        )
+      );
       const res = await storage.updateProfessorSelfPreferences({
-        professorDisponivelCftp: dispCftp,
-        professorDisponivelItinerante: dispItinerante,
-        ...(isLevel01Teacher ? { prefiroNaoTrabalharCom } : {})
+        professorDisponivelCftp: primaryCfg.disponivelCftp !== false,
+        professorDisponivelItinerante: primaryCfg.disponivelItinerante !== false,
+        professorDisponivelCta: primaryCfg.disponivelCta !== false,
+        ...(isLevel01Teacher ? { prefiroNaoTrabalharCom: unionAvoid } : {}),
+        professorConfigPorMateria: subjectPrefsMap
       });
       if (!res.success) {
         setErrorMsg(res.error || 'Erro ao salvar preferências de professor.');
       } else {
-        setSuccessMsg('Disponibilidade e preferências de docência salvas com sucesso!');
+        setSuccessMsg('Disponibilidade e preferências de docência por matéria salvas com sucesso!');
         if (onUserUpdated) onUserUpdated();
         if (onRefresh) onRefresh();
       }
@@ -663,17 +752,17 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
             )}
           </form>
 
-          {/* Preferências Exclusivas de Docência (Visível apenas para Professores) */}
+          {/* Preferências Exclusivas de Docência (Visível apenas para Professores — por Matéria) */}
           {activeUser.isTeacher && (
             <div className="pt-5 border-t border-slate-800 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-amber-400 flex items-center gap-2">
                     <GraduationCap className="w-4 h-4" />
-                    <span>Disponibilidade e Preferências de Professor (Acadepol)</span>
+                    <span>Disponibilidade e Preferências de Professor (Por Matéria)</span>
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Matéria(s): <span className="font-semibold text-slate-200">{myTeacherSubjects.join(', ') || activeUser.teacherSubject || 'Não definida'}</span>
+                    Matéria(s): <span className="font-semibold text-slate-200">{myTeacherSubjects.join(', ')}</span>
                     {' • '}Numérica: <span className="font-mono font-bold text-amber-300">{String(activeUser.teacherLevel || '03').padStart(2, '0')}</span>
                   </p>
                 </div>
@@ -688,51 +777,113 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+              {/* Abas por matéria (quando vinculado a 1 ou mais matérias) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  {myTeacherSubjects.length > 1
+                    ? 'Selecione a matéria para configurar disponibilidade e preferências individuais:'
+                    : 'Configurações individuais da matéria:'}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {myTeacherSubjects.map((subj) => {
+                    const isSelectedTab = subj === activePrefSubject;
+                    return (
+                      <button
+                        key={subj}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPrefSubject(subj);
+                          setAvoidSearch('');
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-mono font-bold border transition ${
+                          isSelectedTab
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50'
+                        }`}
+                      >
+                        {subj}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between gap-3">
                   <div>
-                    <span className="text-xs font-bold text-slate-100 block">Disponível para CFTP</span>
+                    <span className="text-xs font-bold text-slate-100 block">
+                      Disponível para CFTP ({activePrefSubject})
+                    </span>
                     <span className="text-[11px] text-slate-400 block mt-0.5">
-                      Informa à Acadepol se você pode ministrar aulas no Curso de Formação.
+                      Se marcar <strong>Não</strong>, você ficará inativo para CFTP em {activePrefSubject} e não poderá ser selecionado na portaria.
                     </span>
                   </div>
-                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 shrink-0">
+                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
                     <button
                       type="button"
-                      onClick={() => setDispCftp(true)}
-                      className={`px-3 py-1.5 text-xs font-bold transition ${dispCftp ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      onClick={() => setActiveSubjectField('disponivelCftp', true)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${dispCftp ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
                     >
                       Sim
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDispCftp(false)}
-                      className={`px-3 py-1.5 text-xs font-bold transition ${!dispCftp ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      onClick={() => setActiveSubjectField('disponivelCftp', false)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${!dispCftp ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
                     >
                       Não
                     </button>
                   </div>
                 </div>
 
-                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between gap-3">
                   <div>
-                    <span className="text-xs font-bold text-slate-100 block">Disponível para Viajar (Itinerante)</span>
+                    <span className="text-xs font-bold text-slate-100 block">
+                      Disponível para Viajar (Itinerante) ({activePrefSubject})
+                    </span>
                     <span className="text-[11px] text-slate-400 block mt-0.5">
-                      Informa à Acadepol se você está disponível para cursos itinerantes.
+                      Se marcar <strong>Não</strong>, você ficará inativo para cursos itinerantes em {activePrefSubject}.
                     </span>
                   </div>
-                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 shrink-0">
+                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
                     <button
                       type="button"
-                      onClick={() => setDispItinerante(true)}
-                      className={`px-3 py-1.5 text-xs font-bold transition ${dispItinerante ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      onClick={() => setActiveSubjectField('disponivelItinerante', true)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${dispItinerante ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
                     >
                       Sim
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDispItinerante(false)}
-                      className={`px-3 py-1.5 text-xs font-bold transition ${!dispItinerante ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      onClick={() => setActiveSubjectField('disponivelItinerante', false)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${!dispItinerante ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Não
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-bold text-slate-100 block">
+                      Disponível para CTA ({activePrefSubject})
+                    </span>
+                    <span className="text-[11px] text-slate-400 block mt-0.5">
+                      Informa se você está disponível para atuar em CTA na matéria {activePrefSubject}.
+                    </span>
+                  </div>
+                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubjectField('disponivelCta', true)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${dispCta ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubjectField('disponivelCta', false)}
+                      className={`px-3.5 py-1.5 text-xs font-bold transition ${!dispCta ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
                     >
                       Não
                     </button>
@@ -740,21 +891,21 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                 </div>
               </div>
 
-              {/* Exclusivo para Professor Numérica 01: Prefiro não trabalhar com (Privado) */}
+              {/* Exclusivo para Professor Numérica 01: Prefiro não trabalhar com (Privado, por matéria, todos os professores do sistema daquela matéria) */}
               {isLevel01Teacher && (
                 <div className="bg-slate-950 p-4 rounded-xl border border-amber-500/30 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5" />
-                        <span>Prefiro não trabalhar com:</span>
+                        <span>Prefiro não trabalhar com ({activePrefSubject}):</span>
                       </h4>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Lista sigilosa visível <strong>apenas para você</strong>. Ao gerar a <em>Equipe Randômica</em>, o sistema evitará escalar os professores selecionados abaixo junto à sua equipe como (02) ou (03), salvo indisponibilidade absoluta de outros docentes.
+                        Lista sigilosa visível <strong>apenas para você</strong>, configurada individualmente para a matéria <strong>{activePrefSubject}</strong> com todos os professores do sistema vinculados a esta matéria (independentemente da unidade). Ao gerar a <em>Equipe Randômica</em>, o sistema evitará escalar os docentes marcados como (02) ou (03) em sua equipe.
                       </p>
                     </div>
                     <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-300 border border-amber-500/30">
-                      {prefiroNaoTrabalharCom.length} selecionado(s)
+                      {currentAvoidList.length} selecionado(s) em {activePrefSubject}
                     </span>
                   </div>
 
@@ -764,19 +915,20 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                       type="text"
                       value={avoidSearch}
                       onChange={(e) => setAvoidSearch(e.target.value)}
-                      placeholder="Filtrar professor da mesma matéria por nome, sigla ou MASP..."
+                      placeholder={`Filtrar professores de ${activePrefSubject} por nome, sigla, MASP ou unidade...`}
                       className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
                     />
                   </div>
 
                   {filteredAvoidPeers.length === 0 ? (
                     <div className="text-xs text-slate-500 text-center py-3">
-                      Nenhum outro professor encontrado para a(s) sua(s) matéria(s).
+                      Nenhum outro professor encontrado vinculado à matéria {activePrefSubject}.
                     </div>
                   ) : (
-                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/50">
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/50">
                       {filteredAvoidPeers.map((peer) => {
-                        const checked = prefiroNaoTrabalharCom.includes(peer.id);
+                        const checked = currentAvoidList.includes(peer.id);
+                        const peerUnitName = peer.unitId ? allSystemUnitsMap.get(peer.unitId) : '';
                         return (
                           <label
                             key={peer.id}
@@ -795,8 +947,9 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                                 <span className="font-semibold block truncate">
                                   {peer.name} {peer.professorSigla ? `(${peer.professorSigla})` : ''}
                                 </span>
-                                <span className="text-[10px] text-slate-400 font-mono">
+                                <span className="text-[10px] text-slate-400 font-mono block truncate">
                                   MASP: {formatMasp(peer.masp)} • Numérica: {String(peer.teacherLevel || '03').padStart(2, '0')}
+                                  {peerUnitName ? ` • ${peerUnitName}` : ''}
                                 </span>
                               </div>
                             </div>

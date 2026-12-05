@@ -1579,10 +1579,12 @@ class StorageService {
   public async updateProfessorAcadepolConfig(
     userId: string,
     payload: {
+      subject?: 'MEAF' | 'TAP' | 'DP';
       teacherLevel?: '01' | '02' | '03';
       professorSigla?: string;
       professorAtivoCftp?: boolean;
       professorAtivoItinerante?: boolean;
+      professorAtivoCta?: boolean;
       teacherSubjects?: ('MEAF' | 'TAP' | 'DP')[];
     }
   ): Promise<{ success: boolean; error?: string }> {
@@ -1603,6 +1605,8 @@ class StorageService {
               professor_sigla: data.professorSigla ?? u.professor_sigla,
               professorAtivoCftp: data.professorAtivoCftp ?? u.professorAtivoCftp,
               professorAtivoItinerante: data.professorAtivoItinerante ?? u.professorAtivoItinerante,
+              professorAtivoCta: data.professorAtivoCta ?? u.professorAtivoCta,
+              professorConfigPorMateria: data.professorConfigPorMateria ?? u.professorConfigPorMateria,
               teacherSubjects: data.teacherSubjects ?? u.teacherSubjects,
               teacherSubject: data.teacherSubject ?? u.teacherSubject
             }
@@ -1622,7 +1626,19 @@ class StorageService {
   public async updateProfessorSelfPreferences(payload: {
     professorDisponivelCftp?: boolean;
     professorDisponivelItinerante?: boolean;
+    professorDisponivelCta?: boolean;
     prefiroNaoTrabalharCom?: string[];
+    professorConfigPorMateria?: Partial<
+      Record<
+        'MEAF' | 'TAP' | 'DP',
+        {
+          disponivelCftp?: boolean;
+          disponivelItinerante?: boolean;
+          disponivelCta?: boolean;
+          prefiroNaoTrabalharCom?: string[];
+        }
+      >
+    >;
   }): Promise<{ success: boolean; error?: string }> {
     const current = this.state.currentUser;
     if (!current?.id) return { success: false, error: 'Sessão de usuário não identificada.' };
@@ -1637,7 +1653,9 @@ class StorageService {
       const patch = {
         professorDisponivelCftp: data.professorDisponivelCftp ?? current.professorDisponivelCftp,
         professorDisponivelItinerante: data.professorDisponivelItinerante ?? current.professorDisponivelItinerante,
-        prefiroNaoTrabalharCom: data.prefiroNaoTrabalharCom ?? current.prefiroNaoTrabalharCom
+        professorDisponivelCta: data.professorDisponivelCta ?? current.professorDisponivelCta,
+        prefiroNaoTrabalharCom: data.prefiroNaoTrabalharCom ?? current.prefiroNaoTrabalharCom,
+        professorConfigPorMateria: data.professorConfigPorMateria ?? current.professorConfigPorMateria
       };
       this.state.currentUser = { ...current, ...patch };
       this.state.users = this.state.users.map((u) => (u.id === current.id ? { ...u, ...patch } : u));

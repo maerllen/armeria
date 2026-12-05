@@ -135,9 +135,12 @@ export interface User {
   professor_sigla?: string;
   professorAtivoCftp?: boolean;
   professorAtivoItinerante?: boolean;
+  professorAtivoCta?: boolean;
   professorDisponivelCftp?: boolean;
   professorDisponivelItinerante?: boolean;
+  professorDisponivelCta?: boolean;
   prefiroNaoTrabalharCom?: string[];
+  professorConfigPorMateria?: ProfessorSubjectConfigMap;
   horaAulaTotal?: number;
   isCourseCoordinator?: boolean;
   coordinatorSubject?: TeacherSubject;
@@ -153,6 +156,20 @@ export interface User {
   catHabilitacoes?: CatHabilitacaoUsuario[];
   createdAt: string;
 }
+
+export type ProfessorModality = 'cftp' | 'itinerante' | 'cta';
+
+export interface ProfessorSubjectConfig {
+  ativoCftp?: boolean;
+  ativoItinerante?: boolean;
+  ativoCta?: boolean;
+  disponivelCftp?: boolean;
+  disponivelItinerante?: boolean;
+  disponivelCta?: boolean;
+  prefiroNaoTrabalharCom?: string[];
+}
+
+export type ProfessorSubjectConfigMap = Partial<Record<TeacherSubject, ProfessorSubjectConfig>>;
 
 export function getUserTeacherSubjects(user?: Pick<User, 'teacherSubject' | 'teacherSubjects'> | null): TeacherSubject[] {
   if (!user) return [];
@@ -170,6 +187,102 @@ export function getUserTeacherSubjects(user?: Pick<User, 'teacherSubject' | 'tea
     valid.add(primary as TeacherSubject);
   }
   return Array.from(valid);
+}
+
+export function getProfessorSubjectConfig(
+  user?: Pick<
+    User,
+    | 'professorConfigPorMateria'
+    | 'professorAtivoCftp'
+    | 'professorAtivoItinerante'
+    | 'professorAtivoCta'
+    | 'professorDisponivelCftp'
+    | 'professorDisponivelItinerante'
+    | 'professorDisponivelCta'
+    | 'prefiroNaoTrabalharCom'
+  > | null,
+  subject?: TeacherSubject | string | null
+): Required<ProfessorSubjectConfig> {
+  const normSubj = String(subject || '').trim().toUpperCase() as TeacherSubject;
+  const subCfg =
+    normSubj && (normSubj === 'MEAF' || normSubj === 'TAP' || normSubj === 'DP')
+      ? user?.professorConfigPorMateria?.[normSubj]
+      : undefined;
+
+  return {
+    ativoCftp: subCfg?.ativoCftp !== undefined ? Boolean(subCfg.ativoCftp) : user?.professorAtivoCftp !== false,
+    ativoItinerante:
+      subCfg?.ativoItinerante !== undefined ? Boolean(subCfg.ativoItinerante) : user?.professorAtivoItinerante !== false,
+    ativoCta: subCfg?.ativoCta !== undefined ? Boolean(subCfg.ativoCta) : user?.professorAtivoCta !== false,
+    disponivelCftp:
+      subCfg?.disponivelCftp !== undefined ? Boolean(subCfg.disponivelCftp) : user?.professorDisponivelCftp !== false,
+    disponivelItinerante:
+      subCfg?.disponivelItinerante !== undefined
+        ? Boolean(subCfg.disponivelItinerante)
+        : user?.professorDisponivelItinerante !== false,
+    disponivelCta:
+      subCfg?.disponivelCta !== undefined ? Boolean(subCfg.disponivelCta) : user?.professorDisponivelCta !== false,
+    prefiroNaoTrabalharCom: Array.isArray(subCfg?.prefiroNaoTrabalharCom)
+      ? subCfg!.prefiroNaoTrabalharCom!
+      : Array.isArray(user?.prefiroNaoTrabalharCom)
+      ? user!.prefiroNaoTrabalharCom!
+      : []
+  };
+}
+
+export function isProfessorAvailableForSubject(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined,
+  modality: ProfessorModality
+): boolean {
+  const cfg = getProfessorSubjectConfig(user, subject);
+  if (modality === 'cftp') return cfg.disponivelCftp;
+  if (modality === 'itinerante') return cfg.disponivelItinerante;
+  return cfg.disponivelCta;
+}
+
+export function isProfessorAdminActiveForSubject(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined,
+  modality: ProfessorModality
+): boolean {
+  const cfg = getProfessorSubjectConfig(user, subject);
+  if (modality === 'cftp') return cfg.ativoCftp;
+  if (modality === 'itinerante') return cfg.ativoItinerante;
+  return cfg.ativoCta;
+}
+
+export function isProfessorEffectivelyActiveForSubject(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined,
+  modality: ProfessorModality
+): boolean {
+  return (
+    isProfessorAdminActiveForSubject(user, subject, modality) &&
+    isProfessorAvailableForSubject(user, subject, modality)
+  );
+}
+
+export function getProfessorInactiveReasonForSubject(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined,
+  modality: ProfessorModality
+): string | null {
+  const modLabel = modality === 'cftp' ? 'CFTP' : modality === 'itinerante' ? 'Itinerante' : 'CTA';
+  if (!isProfessorAvailableForSubject(user, subject, modality)) {
+    return `Inativo (Indisponível p/ ${modLabel})`;
+  }
+  if (!isProfessorAdminActiveForSubject(user, subject, modality)) {
+    return `Inativo em ${String(subject || modLabel).toUpperCase()} (Acadepol)`;
+  }
+  return null;
+}
+
+export function getProfessorPrefiroNaoTrabalharForSubject(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined
+): string[] {
+  return getProfessorSubjectConfig(user, subject).prefiroNaoTrabalharCom;
 }
 
 export type CatFuncaoUsuario = 'Piloto' | 'Copiloto' | 'Operador Aerotático';

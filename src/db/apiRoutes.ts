@@ -265,14 +265,23 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
     if (!existing.has('PROFESSOR_ATIVO_ITINERANTE')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
     }
+    if (!existing.has('PROFESSOR_ATIVO_CTA')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CTA` TINYINT(1) NOT NULL DEFAULT 1');
+    }
     if (!existing.has('PROFESSOR_DISPONIVEL_CFTP')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
     }
     if (!existing.has('PROFESSOR_DISPONIVEL_ITINERANTE')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
     }
+    if (!existing.has('PROFESSOR_DISPONIVEL_CTA')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CTA` TINYINT(1) NOT NULL DEFAULT 1');
+    }
     if (!existing.has('PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON` TEXT DEFAULT NULL');
+    }
+    if (!existing.has('PROFESSOR_CONFIG_POR_MATERIA_JSON')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_CONFIG_POR_MATERIA_JSON` MEDIUMTEXT DEFAULT NULL');
     }
     if (!existing.has('HORA_AULA_TOTAL_USUARIOS')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `HORA_AULA_TOTAL_USUARIOS` INT NOT NULL DEFAULT 0');
@@ -344,6 +353,46 @@ function parseTeacherSubjectsServer(rawJson: any, legacySubject?: any): Array<'M
   }
   if (legacySubject) {
     pushVal(legacySubject);
+  }
+  return out;
+}
+
+type SubjectConfigServer = {
+  ativoCftp?: boolean;
+  ativoItinerante?: boolean;
+  ativoCta?: boolean;
+  disponivelCftp?: boolean;
+  disponivelItinerante?: boolean;
+  disponivelCta?: boolean;
+  prefiroNaoTrabalharCom?: string[];
+};
+
+function parseProfessorConfigPorMateriaServer(raw: any): Partial<Record<'MEAF' | 'TAP' | 'DP', SubjectConfigServer>> {
+  const out: Partial<Record<'MEAF' | 'TAP' | 'DP', SubjectConfigServer>> = {};
+  if (!raw) return out;
+  let obj: any = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return out;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+  for (const subj of ['MEAF', 'TAP', 'DP'] as const) {
+    const entry = obj[subj] || obj[subj.toLowerCase()];
+    if (!entry || typeof entry !== 'object') continue;
+    const clean: SubjectConfigServer = {};
+    if (entry.ativoCftp !== undefined) clean.ativoCftp = Boolean(entry.ativoCftp);
+    if (entry.ativoItinerante !== undefined) clean.ativoItinerante = Boolean(entry.ativoItinerante);
+    if (entry.ativoCta !== undefined) clean.ativoCta = Boolean(entry.ativoCta);
+    if (entry.disponivelCftp !== undefined) clean.disponivelCftp = Boolean(entry.disponivelCftp);
+    if (entry.disponivelItinerante !== undefined) clean.disponivelItinerante = Boolean(entry.disponivelItinerante);
+    if (entry.disponivelCta !== undefined) clean.disponivelCta = Boolean(entry.disponivelCta);
+    if (entry.prefiroNaoTrabalharCom !== undefined) {
+      clean.prefiroNaoTrabalharCom = parseJsonStringArrayServer(entry.prefiroNaoTrabalharCom);
+    }
+    out[subj] = clean;
   }
   return out;
 }
@@ -466,9 +515,12 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             SIGLA_PROFESSOR_USUARIOS as professor_sigla,
             PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
             PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
+            PROFESSOR_ATIVO_CTA as professor_ativo_cta,
             PROFESSOR_DISPONIVEL_CFTP as professor_disponivel_cftp,
             PROFESSOR_DISPONIVEL_ITINERANTE as professor_disponivel_itinerante,
+            PROFESSOR_DISPONIVEL_CTA as professor_disponivel_cta,
             PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as prefiro_nao_trabalhar_json,
+            PROFESSOR_CONFIG_POR_MATERIA_JSON as professor_config_por_materia_json,
             HORA_AULA_TOTAL_USUARIOS as hora_aula_total,
             COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
             MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
@@ -611,9 +663,12 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       professor_sigla: dbUser.professor_sigla || '',
       professorAtivoCftp: dbUser.professor_ativo_cftp === undefined || dbUser.professor_ativo_cftp === null ? true : Boolean(dbUser.professor_ativo_cftp),
       professorAtivoItinerante: dbUser.professor_ativo_itinerante === undefined || dbUser.professor_ativo_itinerante === null ? true : Boolean(dbUser.professor_ativo_itinerante),
+      professorAtivoCta: dbUser.professor_ativo_cta === undefined || dbUser.professor_ativo_cta === null ? true : Boolean(dbUser.professor_ativo_cta),
       professorDisponivelCftp: dbUser.professor_disponivel_cftp === undefined || dbUser.professor_disponivel_cftp === null ? true : Boolean(dbUser.professor_disponivel_cftp),
       professorDisponivelItinerante: dbUser.professor_disponivel_itinerante === undefined || dbUser.professor_disponivel_itinerante === null ? true : Boolean(dbUser.professor_disponivel_itinerante),
+      professorDisponivelCta: dbUser.professor_disponivel_cta === undefined || dbUser.professor_disponivel_cta === null ? true : Boolean(dbUser.professor_disponivel_cta),
       prefiroNaoTrabalharCom: parseJsonStringArrayServer(dbUser.prefiro_nao_trabalhar_json),
+      professorConfigPorMateria: parseProfessorConfigPorMateriaServer(dbUser.professor_config_por_materia_json),
       horaAulaTotal: Number(dbUser.hora_aula_total || 0),
       isCourseCoordinator: Boolean(dbUser.is_course_coordinator),
       coordinatorSubject: dbUser.coordinator_subject || undefined,
@@ -879,9 +934,12 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           SIGLA_PROFESSOR_USUARIOS as professor_sigla,
           PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
           PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
+          PROFESSOR_ATIVO_CTA as professor_ativo_cta,
           PROFESSOR_DISPONIVEL_CFTP as professor_disponivel_cftp,
           PROFESSOR_DISPONIVEL_ITINERANTE as professor_disponivel_itinerante,
+          PROFESSOR_DISPONIVEL_CTA as professor_disponivel_cta,
           PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as prefiro_nao_trabalhar_json,
+          PROFESSOR_CONFIG_POR_MATERIA_JSON as professor_config_por_materia_json,
           HORA_AULA_TOTAL_USUARIOS as hora_aula_total,
           COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
           MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
@@ -983,9 +1041,12 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         professor_sigla: u.professor_sigla || '',
         professorAtivoCftp: u.professor_ativo_cftp === undefined || u.professor_ativo_cftp === null ? true : Boolean(u.professor_ativo_cftp),
         professorAtivoItinerante: u.professor_ativo_itinerante === undefined || u.professor_ativo_itinerante === null ? true : Boolean(u.professor_ativo_itinerante),
+        professorAtivoCta: u.professor_ativo_cta === undefined || u.professor_ativo_cta === null ? true : Boolean(u.professor_ativo_cta),
         professorDisponivelCftp: u.professor_disponivel_cftp === undefined || u.professor_disponivel_cftp === null ? true : Boolean(u.professor_disponivel_cftp),
         professorDisponivelItinerante: u.professor_disponivel_itinerante === undefined || u.professor_disponivel_itinerante === null ? true : Boolean(u.professor_disponivel_itinerante),
+        professorDisponivelCta: u.professor_disponivel_cta === undefined || u.professor_disponivel_cta === null ? true : Boolean(u.professor_disponivel_cta),
         prefiroNaoTrabalharCom: parseJsonStringArrayServer(u.prefiro_nao_trabalhar_json),
+        professorConfigPorMateria: parseProfessorConfigPorMateriaServer(u.professor_config_por_materia_json),
         horaAulaTotal: Number(u.hora_aula_total || 0),
         isCourseCoordinator: Boolean(u.is_course_coordinator),
         coordinatorSubject: u.coordinator_subject || undefined,
@@ -1923,7 +1984,12 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
 
     const [rows]: any = await pool.query(
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
-              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject, PROFESSOR_MATERIAS_JSON as teacher_subjects_json
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+              PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
+              PROFESSOR_CONFIG_POR_MATERIA_JSON as config_por_materia_json,
+              PROFESSOR_ATIVO_CFTP as ativo_cftp,
+              PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante,
+              PROFESSOR_ATIVO_CTA as ativo_cta
        FROM USUARIOS WHERE MASP_USUARIOS = ? LIMIT 1`,
       [cleanMasp]
     );
@@ -1932,10 +1998,29 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
     }
     const target = rows[0];
     const currentSubjs = parseTeacherSubjectsServer(target.teacher_subjects_json, target.teacher_subject);
-    if (!currentSubjs.includes(cleanSubj as any)) {
-      currentSubjs.push(cleanSubj as any);
+    const subjKey = cleanSubj as 'MEAF' | 'TAP' | 'DP';
+    if (!currentSubjs.includes(subjKey)) {
+      currentSubjs.push(subjKey);
     }
     const primarySubj = target.teacher_subject || cleanSubj;
+
+    const configMap = parseProfessorConfigPorMateriaServer(target.config_por_materia_json);
+    const existingSubjCfg = configMap[subjKey] || {};
+    configMap[subjKey] = {
+      ...existingSubjCfg,
+      ativoCftp: false,
+      ativoItinerante: false,
+      ativoCta: false,
+      disponivelCftp: existingSubjCfg.disponivelCftp !== undefined ? existingSubjCfg.disponivelCftp : true,
+      disponivelItinerante: existingSubjCfg.disponivelItinerante !== undefined ? existingSubjCfg.disponivelItinerante : true,
+      disponivelCta: existingSubjCfg.disponivelCta !== undefined ? existingSubjCfg.disponivelCta : true,
+      prefiroNaoTrabalharCom: existingSubjCfg.prefiroNaoTrabalharCom || []
+    };
+
+    const isPrimaryBeingAdded = String(primarySubj).toUpperCase() === subjKey;
+    const nextLegacyCftp = isPrimaryBeingAdded ? 0 : (target.ativo_cftp === null || target.ativo_cftp === undefined ? 0 : Number(target.ativo_cftp));
+    const nextLegacyItin = isPrimaryBeingAdded ? 0 : (target.ativo_itinerante === null || target.ativo_itinerante === undefined ? 0 : Number(target.ativo_itinerante));
+    const nextLegacyCta = isPrimaryBeingAdded ? 0 : (target.ativo_cta === null || target.ativo_cta === undefined ? 0 : Number(target.ativo_cta));
 
     await pool.query(
       `UPDATE USUARIOS
@@ -1944,16 +2029,28 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
            PROFESSOR_MATERIAS_JSON = ?,
            NIVEL_PROFESSOR_USUARIOS = ?,
            SIGLA_PROFESSOR_USUARIOS = ?,
-           PROFESSOR_ATIVO_CFTP = 0,
-           PROFESSOR_ATIVO_ITINERANTE = 0
+           PROFESSOR_ATIVO_CFTP = ?,
+           PROFESSOR_ATIVO_ITINERANTE = ?,
+           PROFESSOR_ATIVO_CTA = ?,
+           PROFESSOR_CONFIG_POR_MATERIA_JSON = ?
        WHERE ID_USUARIOS = ?`,
-      [primarySubj, JSON.stringify(currentSubjs), cleanLevel, cleanSigla, target.id]
+      [
+        primarySubj,
+        JSON.stringify(currentSubjs),
+        cleanLevel,
+        cleanSigla,
+        nextLegacyCftp,
+        nextLegacyItin,
+        nextLegacyCta,
+        JSON.stringify(configMap),
+        target.id
+      ]
     );
 
     await insertAuditLog(
       'Usuários',
       'Adicionar Professor Acadepol',
-      `Professor ${target.name} (MASP: ${target.masp}) vinculado à matéria ${cleanSubj} • Numérica ${cleanLevel} • Sigla ${cleanSigla} (Inativo inicial em CFTP e Itinerante).`,
+      `Professor ${target.name} (MASP: ${target.masp}) vinculado à matéria ${cleanSubj} • Numérica ${cleanLevel} • Sigla ${cleanSigla} (Inativo inicial em CFTP, Itinerante e CTA nesta matéria).`,
       perm.dbActor || actor,
       req.ip
     );
@@ -1965,19 +2062,30 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
       teacherSubjects: currentSubjs,
       teacherLevel: cleanLevel,
       professorSigla: cleanSigla,
-      professorAtivoCftp: false,
-      professorAtivoItinerante: false
+      professorAtivoCftp: Boolean(nextLegacyCftp),
+      professorAtivoItinerante: Boolean(nextLegacyItin),
+      professorAtivoCta: Boolean(nextLegacyCta),
+      professorConfigPorMateria: configMap
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Erro ao vincular professor.' });
   }
 });
 
-// Configuração exclusiva da Acadepol: Sigla, Numérica (01/02/03), Ativo CFTP, Ativo Itinerante, Matérias
+// Configuração exclusiva da Acadepol: Sigla, Numérica (01/02/03), Ativo CFTP/Itinerante/CTA (por matéria), Matérias
 apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { teacherLevel, professorSigla, professorAtivoCftp, professorAtivoItinerante, teacherSubjects, actor } = req.body || {};
+    const {
+      subject,
+      teacherLevel,
+      professorSigla,
+      professorAtivoCftp,
+      professorAtivoItinerante,
+      professorAtivoCta,
+      teacherSubjects,
+      actor
+    } = req.body || {};
 
     const pool = getPool();
     await ensureUsuariosCatColumns(pool);
@@ -1993,7 +2101,12 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
               DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject, PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
               NIVEL_PROFESSOR_USUARIOS as teacher_level, SIGLA_PROFESSOR_USUARIOS as professor_sigla,
-              PROFESSOR_ATIVO_CFTP as ativo_cftp, PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante
+              PROFESSOR_ATIVO_CFTP as ativo_cftp, PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante,
+              PROFESSOR_ATIVO_CTA as ativo_cta,
+              PROFESSOR_DISPONIVEL_CFTP as disp_cftp, PROFESSOR_DISPONIVEL_ITINERANTE as disp_itin,
+              PROFESSOR_DISPONIVEL_CTA as disp_cta,
+              PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as pref_json,
+              PROFESSOR_CONFIG_POR_MATERIA_JSON as config_por_materia_json
        FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
       [id]
     );
@@ -2015,10 +2128,6 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       professorSigla !== undefined
         ? String(professorSigla || '').trim().toUpperCase().slice(0, 64)
         : String(cur.professor_sigla || '').trim().toUpperCase();
-    const nextAtivoCftp =
-      professorAtivoCftp !== undefined ? (professorAtivoCftp ? 1 : 0) : (cur.ativo_cftp === null || cur.ativo_cftp === undefined ? 1 : Number(cur.ativo_cftp));
-    const nextAtivoItin =
-      professorAtivoItinerante !== undefined ? (professorAtivoItinerante ? 1 : 0) : (cur.ativo_itinerante === null || cur.ativo_itinerante === undefined ? 1 : Number(cur.ativo_itinerante));
 
     let nextSubjects = parseTeacherSubjectsServer(cur.teacher_subjects_json, cur.teacher_subject);
     if (Array.isArray(teacherSubjects)) {
@@ -2026,12 +2135,64 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
     }
     const nextPrimarySubject = nextSubjects[0] || cur.teacher_subject || null;
 
+    const cleanSubj = String(subject || '').trim().toUpperCase();
+    const targetSubj: 'MEAF' | 'TAP' | 'DP' | null =
+      cleanSubj === 'MEAF' || cleanSubj === 'TAP' || cleanSubj === 'DP' ? (cleanSubj as 'MEAF' | 'TAP' | 'DP') : null;
+
+    const configMap = parseProfessorConfigPorMateriaServer(cur.config_por_materia_json);
+
+    let nextAtivoCftp =
+      cur.ativo_cftp === null || cur.ativo_cftp === undefined ? 1 : Number(cur.ativo_cftp);
+    let nextAtivoItin =
+      cur.ativo_itinerante === null || cur.ativo_itinerante === undefined ? 1 : Number(cur.ativo_itinerante);
+    let nextAtivoCta =
+      cur.ativo_cta === null || cur.ativo_cta === undefined ? 1 : Number(cur.ativo_cta);
+
+    if (targetSubj) {
+      const existingSub = configMap[targetSubj] || {};
+      const updatedSub: SubjectConfigServer = {
+        ...existingSub,
+        ativoCftp:
+          professorAtivoCftp !== undefined
+            ? Boolean(professorAtivoCftp)
+            : existingSub.ativoCftp !== undefined
+            ? Boolean(existingSub.ativoCftp)
+            : Boolean(nextAtivoCftp),
+        ativoItinerante:
+          professorAtivoItinerante !== undefined
+            ? Boolean(professorAtivoItinerante)
+            : existingSub.ativoItinerante !== undefined
+            ? Boolean(existingSub.ativoItinerante)
+            : Boolean(nextAtivoItin),
+        ativoCta:
+          professorAtivoCta !== undefined
+            ? Boolean(professorAtivoCta)
+            : existingSub.ativoCta !== undefined
+            ? Boolean(existingSub.ativoCta)
+            : Boolean(nextAtivoCta)
+      };
+      configMap[targetSubj] = updatedSub;
+
+      // Sincroniza colunas legadas se a matéria alterada for a principal (ou única)
+      if (!nextPrimarySubject || String(nextPrimarySubject).toUpperCase() === targetSubj || nextSubjects.length <= 1) {
+        nextAtivoCftp = updatedSub.ativoCftp ? 1 : 0;
+        nextAtivoItin = updatedSub.ativoItinerante ? 1 : 0;
+        nextAtivoCta = updatedSub.ativoCta ? 1 : 0;
+      }
+    } else {
+      if (professorAtivoCftp !== undefined) nextAtivoCftp = professorAtivoCftp ? 1 : 0;
+      if (professorAtivoItinerante !== undefined) nextAtivoItin = professorAtivoItinerante ? 1 : 0;
+      if (professorAtivoCta !== undefined) nextAtivoCta = professorAtivoCta ? 1 : 0;
+    }
+
     await pool.query(
       `UPDATE USUARIOS
        SET NIVEL_PROFESSOR_USUARIOS = ?,
            SIGLA_PROFESSOR_USUARIOS = ?,
            PROFESSOR_ATIVO_CFTP = ?,
            PROFESSOR_ATIVO_ITINERANTE = ?,
+           PROFESSOR_ATIVO_CTA = ?,
+           PROFESSOR_CONFIG_POR_MATERIA_JSON = ?,
            PROFESSOR_MATERIAS_JSON = ?,
            DISCIPLINA_PROFESSOR_USUARIOS = ?
        WHERE ID_USUARIOS = ?`,
@@ -2040,6 +2201,8 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
         nextSigla || null,
         nextAtivoCftp,
         nextAtivoItin,
+        nextAtivoCta,
+        JSON.stringify(configMap),
         nextSubjects.length > 0 ? JSON.stringify(nextSubjects) : null,
         nextPrimarySubject,
         id
@@ -2049,7 +2212,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
     await insertAuditLog(
       'Usuários',
       'Configurar Professor Acadepol',
-      `Professor ${cur.name} (MASP: ${cur.masp}) atualizado: Numérica=${nextLevel}, Sigla=${nextSigla || 'N/I'}, AtivoCFTP=${Boolean(nextAtivoCftp)}, AtivoItinerante=${Boolean(nextAtivoItin)}.`,
+      `Professor ${cur.name} (MASP: ${cur.masp}) atualizado${targetSubj ? ` [${targetSubj}]` : ''}: Numérica=${nextLevel}, Sigla=${nextSigla || 'N/I'}, AtivoCFTP=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCftp : nextAtivoCftp)}, AtivoItinerante=${Boolean(targetSubj ? configMap[targetSubj]?.ativoItinerante : nextAtivoItin)}, AtivoCTA=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCta : nextAtivoCta)}.`,
       perm.dbActor || actor,
       req.ip
     );
@@ -2060,6 +2223,8 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       professorSigla: nextSigla,
       professorAtivoCftp: Boolean(nextAtivoCftp),
       professorAtivoItinerante: Boolean(nextAtivoItin),
+      professorAtivoCta: Boolean(nextAtivoCta),
+      professorConfigPorMateria: configMap,
       teacherSubjects: nextSubjects,
       teacherSubject: nextPrimarySubject || undefined
     });
@@ -2068,11 +2233,18 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
   }
 });
 
-// Preferências do próprio professor em "Meu Perfil" (Disponibilidade CFTP/Itinerante e "Prefiro não trabalhar com")
+// Preferências do próprio professor em "Meu Perfil" (Disponibilidade CFTP/Itinerante/CTA e "Prefiro não trabalhar com" por matéria)
 apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { professorDisponivelCftp, professorDisponivelItinerante, prefiroNaoTrabalharCom, actor } = req.body || {};
+    const {
+      professorDisponivelCftp,
+      professorDisponivelItinerante,
+      professorDisponivelCta,
+      prefiroNaoTrabalharCom,
+      professorConfigPorMateria,
+      actor
+    } = req.body || {};
 
     if (!actor || String(actor.id || '') !== String(id)) {
       return res.status(403).json({
@@ -2086,8 +2258,13 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
     const [rows]: any = await pool.query(
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
               EH_PROFESSOR_USUARIOS as is_teacher, NIVEL_PROFESSOR_USUARIOS as teacher_level,
-              PROFESSOR_DISPONIVEL_CFTP as disp_cftp, PROFESSOR_DISPONIVEL_ITINERANTE as disp_itin,
-              PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as pref_json
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+              PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
+              PROFESSOR_DISPONIVEL_CFTP as disp_cftp,
+              PROFESSOR_DISPONIVEL_ITINERANTE as disp_itin,
+              PROFESSOR_DISPONIVEL_CTA as disp_cta,
+              PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as pref_json,
+              PROFESSOR_CONFIG_POR_MATERIA_JSON as config_por_materia_json
        FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
       [id]
     );
@@ -2099,35 +2276,87 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
       return res.status(400).json({ error: 'Usuário não está cadastrado como professor.' });
     }
 
+    const curLvl = String(cur.teacher_level || '03').trim().padStart(2, '0');
+    const teacherSubjects = parseTeacherSubjectsServer(cur.teacher_subjects_json, cur.teacher_subject);
+    const primarySubj = teacherSubjects[0] || (cur.teacher_subject ? String(cur.teacher_subject).toUpperCase() : null);
+
+    const existingConfigMap = parseProfessorConfigPorMateriaServer(cur.config_por_materia_json);
+    const incomingConfigMap = parseProfessorConfigPorMateriaServer(professorConfigPorMateria);
+
+    // Mescla SOMENTE os campos que pertencem ao próprio professor (disponivel* e prefiroNaoTrabalharCom se 01), preservando ativo* da Acadepol
+    for (const subj of ['MEAF', 'TAP', 'DP'] as const) {
+      const inc = incomingConfigMap[subj];
+      if (!inc) continue;
+      const prev = existingConfigMap[subj] || {};
+      existingConfigMap[subj] = {
+        ...prev,
+        ...(inc.disponivelCftp !== undefined ? { disponivelCftp: Boolean(inc.disponivelCftp) } : {}),
+        ...(inc.disponivelItinerante !== undefined ? { disponivelItinerante: Boolean(inc.disponivelItinerante) } : {}),
+        ...(inc.disponivelCta !== undefined ? { disponivelCta: Boolean(inc.disponivelCta) } : {}),
+        ...(inc.prefiroNaoTrabalharCom !== undefined && curLvl === '01'
+          ? { prefiroNaoTrabalharCom: inc.prefiroNaoTrabalharCom.filter((uid) => uid !== String(id)) }
+          : {})
+      };
+    }
+
+    const primaryCfg = primarySubj && (primarySubj === 'MEAF' || primarySubj === 'TAP' || primarySubj === 'DP')
+      ? existingConfigMap[primarySubj]
+      : undefined;
+
     const nextDispCftp =
-      professorDisponivelCftp !== undefined
+      primaryCfg?.disponivelCftp !== undefined
+        ? (primaryCfg.disponivelCftp ? 1 : 0)
+        : professorDisponivelCftp !== undefined
         ? (professorDisponivelCftp ? 1 : 0)
         : (cur.disp_cftp === null || cur.disp_cftp === undefined ? 1 : Number(cur.disp_cftp));
+
     const nextDispItin =
-      professorDisponivelItinerante !== undefined
+      primaryCfg?.disponivelItinerante !== undefined
+        ? (primaryCfg.disponivelItinerante ? 1 : 0)
+        : professorDisponivelItinerante !== undefined
         ? (professorDisponivelItinerante ? 1 : 0)
         : (cur.disp_itin === null || cur.disp_itin === undefined ? 1 : Number(cur.disp_itin));
 
-    const curLvl = String(cur.teacher_level || '03').trim().padStart(2, '0');
+    const nextDispCta =
+      primaryCfg?.disponivelCta !== undefined
+        ? (primaryCfg.disponivelCta ? 1 : 0)
+        : professorDisponivelCta !== undefined
+        ? (professorDisponivelCta ? 1 : 0)
+        : (cur.disp_cta === null || cur.disp_cta === undefined ? 1 : Number(cur.disp_cta));
+
     let nextPref = parseJsonStringArrayServer(cur.pref_json);
-    if (prefiroNaoTrabalharCom !== undefined && curLvl === '01') {
-      nextPref = parseJsonStringArrayServer(prefiroNaoTrabalharCom).filter((uid) => uid !== String(id));
+    if (curLvl === '01') {
+      const unionAvoid = new Set<string>();
+      for (const subj of ['MEAF', 'TAP', 'DP'] as const) {
+        for (const uid of existingConfigMap[subj]?.prefiroNaoTrabalharCom || []) {
+          if (uid !== String(id)) unionAvoid.add(uid);
+        }
+      }
+      if (unionAvoid.size > 0 || Object.keys(incomingConfigMap).length > 0) {
+        nextPref = Array.from(unionAvoid);
+      } else if (prefiroNaoTrabalharCom !== undefined) {
+        nextPref = parseJsonStringArrayServer(prefiroNaoTrabalharCom).filter((uid) => uid !== String(id));
+      }
     }
 
     await pool.query(
       `UPDATE USUARIOS
        SET PROFESSOR_DISPONIVEL_CFTP = ?,
            PROFESSOR_DISPONIVEL_ITINERANTE = ?,
-           PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?
+           PROFESSOR_DISPONIVEL_CTA = ?,
+           PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?,
+           PROFESSOR_CONFIG_POR_MATERIA_JSON = ?
        WHERE ID_USUARIOS = ?`,
-      [nextDispCftp, nextDispItin, JSON.stringify(nextPref), id]
+      [nextDispCftp, nextDispItin, nextDispCta, JSON.stringify(nextPref), JSON.stringify(existingConfigMap), id]
     );
 
     return res.json({
       success: true,
       professorDisponivelCftp: Boolean(nextDispCftp),
       professorDisponivelItinerante: Boolean(nextDispItin),
-      prefiroNaoTrabalharCom: nextPref
+      professorDisponivelCta: Boolean(nextDispCta),
+      prefiroNaoTrabalharCom: nextPref,
+      professorConfigPorMateria: existingConfigMap
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Erro ao salvar preferências do professor.' });

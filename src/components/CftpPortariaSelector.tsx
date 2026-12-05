@@ -15,7 +15,9 @@ import {
   normalizeTeacherLevel,
   getUserTeacherSubjects,
   getAnnualHourColorClass,
-  isAcadepolDepartmentObj
+  isAcadepolDepartmentObj,
+  isProfessorEffectivelyActiveForSubject,
+  getProfessorInactiveReasonForSubject
 } from '../types';
 import {
   getLocalTodayIso,
@@ -200,11 +202,10 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
     return map;
   }, [units]);
 
-  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor do sistema (somente ativos em CFTP e da mesma matéria quando usuário for da Acadepol)
+  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor do sistema (mantendo inativos/indisponíveis visíveis, porém bloqueados para seleção)
   const candidates = useMemo<CandidateTeacherStats[]>(() => {
     const teachers = allUsers.filter((u) => {
       if (!u.isTeacher) return false;
-      if (u.professorAtivoCftp === false) return false;
       if (restrictedSubjects && restrictedSubjects.length > 0) {
         const uSubjs = getUserTeacherSubjects(u);
         if (!restrictedSubjects.some((s) => uSubjs.includes(s))) return false;
@@ -500,13 +501,39 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
     });
   }, [candidates, searchQuery, effectiveSubjectFilter, levelFilter, onlyWithoutPortaria]);
 
+  const evaluateCandidateCftpStatus = (cand: CandidateTeacherStats): { selectable: boolean; reason: string | null } => {
+    const relevantSubjects: TeacherSubject[] =
+      effectiveSubjectFilter !== 'TODAS'
+        ? [effectiveSubjectFilter as TeacherSubject]
+        : restrictedSubjects && restrictedSubjects.length > 0
+        ? cand.subjects.filter((s) => restrictedSubjects.includes(s))
+        : cand.subjects;
+
+    const subjectsToCheck: TeacherSubject[] =
+      relevantSubjects.length > 0
+        ? relevantSubjects
+        : [((cand.user.teacherSubject || 'MEAF').toUpperCase() as TeacherSubject)];
+
+    const activeInAny = subjectsToCheck.some((s) => isProfessorEffectivelyActiveForSubject(cand.user, s, 'cftp'));
+    if (activeInAny) {
+      return { selectable: true, reason: null };
+    }
+    const primaryReason =
+      getProfessorInactiveReasonForSubject(cand.user, subjectsToCheck[0], 'cftp') || 'Inativo p/ CFTP';
+    return { selectable: false, reason: primaryReason };
+  };
+
   const toggleProfessor = (cand: CandidateTeacherStats) => {
     if (selectedIdsSet.has(cand.user.id)) {
       onChangeSelectedProfessors(selectedProfessors.filter((p) => p.userId !== cand.user.id));
     } else {
+      const status = evaluateCandidateCftpStatus(cand);
+      if (!status.selectable) return;
       const resolvedSubject =
         restrictedSubjects && restrictedSubjects.length === 1
           ? restrictedSubjects[0]
+          : effectiveSubjectFilter !== 'TODAS'
+          ? (effectiveSubjectFilter as TeacherSubject)
           : (cand.user.teacherSubject || cand.subjects[0]);
       const next: CftpPortariaProfessor[] = [
         ...selectedProfessors,
@@ -572,8 +599,8 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             </div>
             <p className="text-[11px] text-slate-400">
               {restrictedSubjects && restrictedSubjects.length > 0
-                ? `Exibindo todos os professores do sistema vinculados à matéria ${restrictedSubjects.join(' / ')} (ativos em CFTP), ordenados de 01 a 03 por menor carga horária ministrada.`
-                : 'Selecione livremente os professores que comporão a portaria deste CFTP (sem limite de quantidade). Lista ordenada de 01 a 03, priorizando menor carga horária ministrada e docentes sem outra portaria.'}
+                ? `Exibindo todos os professores do sistema vinculados à matéria ${restrictedSubjects.join(' / ')}, ordenados de 01 a 03 por menor carga horária ministrada. Professores inativos ou indisponíveis para CFTP permanecem visíveis, porém bloqueados para seleção.`
+                : 'Selecione livremente os professores que comporão a portaria deste CFTP (sem limite de quantidade). Lista ordenada de 01 a 03, priorizando menor carga horária ministrada. Docentes inativos ou indisponíveis para CFTP ficam visíveis, mas bloqueados para seleção.'}
             </p>
           </div>
         </div>
@@ -777,13 +804,21 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/80">
                 {filteredCandidates.map((cand) => {
                   const isSelected = selectedIdsSet.has(cand.user.id);
+                  const cftpStatus = evaluateCandidateCftpStatus(cand);
+                  const isBlocked = !cftpStatus.selectable && !isSelected;
                   return (
                     <button
                       key={cand.user.id}
                       type="button"
-                      onClick={() => toggleProfessor(cand)}
+                      disabled={isBlocked}
+                      onClick={() => {
+                        if (!isBlocked) toggleProfessor(cand);
+                      }}
+                      title={isBlocked ? (cftpStatus.reason || 'Professor inativo para CFTP nesta matéria') : undefined}
                       className={`w-full text-left px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${
-                        isSelected
+                        isBlocked
+                          ? 'bg-slate-950/75 opacity-60 cursor-not-allowed'
+                          : isSelected
                           ? 'bg-emerald-950/40 hover:bg-emerald-950/60'
                           : 'hover:bg-slate-800/50'
                       }`}
@@ -791,12 +826,14 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span
                           className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
-                            isSelected
+                            isBlocked
+                              ? 'bg-rose-950/60 border-rose-500/40 text-rose-400'
+                              : isSelected
                               ? 'bg-emerald-500 border-emerald-400 text-slate-950'
                               : 'bg-slate-950 border-slate-700 text-transparent'
                           }`}
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          {isBlocked ? <X className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
                         </span>
 
                         <span
@@ -809,7 +846,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
                         <span className="text-slate-500 font-mono">–</span>
 
-                        <span className="font-bold text-slate-100 text-xs truncate">
+                        <span className={`font-bold text-xs truncate ${isBlocked ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
                           {cand.user.name}
                         </span>
 
@@ -822,6 +859,12 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                         {cand.unitName && (
                           <span className="text-[10px] text-slate-400 truncate max-w-[180px]" title={cand.unitName}>
                             ({cand.unitName})
+                          </span>
+                        )}
+
+                        {!cftpStatus.selectable && cftpStatus.reason && (
+                          <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-[10px] font-bold text-rose-300 shrink-0">
+                            {cftpStatus.reason}
                           </span>
                         )}
 
@@ -850,10 +893,14 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
                       <span
                         className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${
-                          isSelected ? 'text-emerald-300' : 'text-slate-500'
+                          isBlocked
+                            ? 'text-rose-400'
+                            : isSelected
+                            ? 'text-emerald-300'
+                            : 'text-slate-500'
                         }`}
                       >
-                        {isSelected ? 'Na portaria' : 'Selecionar'}
+                        {isBlocked ? 'Indisponível / Inativo' : isSelected ? 'Na portaria' : 'Selecionar'}
                       </span>
                     </button>
                   );

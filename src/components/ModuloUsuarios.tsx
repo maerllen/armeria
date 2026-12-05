@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -344,7 +344,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   const handleUpdateProfAcadepolField = async (
     targetUser: User,
-    payload: { professorSigla?: string; professorAtivoCftp?: boolean; professorAtivoItinerante?: boolean },
+    payload: {
+      subject?: 'MEAF' | 'TAP' | 'DP';
+      professorSigla?: string;
+      professorAtivoCftp?: boolean;
+      professorAtivoItinerante?: boolean;
+      professorAtivoCta?: boolean;
+    },
     successLabel: string
   ) => {
     if (!canEditTeacherLevel) return;
@@ -352,7 +358,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setSuccessMsg('');
     setSavingTeacherLevelId(targetUser.id);
     try {
-      const res = await storage.updateProfessorAcadepolConfig(targetUser.id, payload);
+      const res = await storage.updateProfessorAcadepolConfig(targetUser.id, {
+        subject: activeSubjectGroupCode,
+        ...payload
+      });
       if (!res.success) {
         setErrorMsg(res.error || 'Erro ao atualizar dados do professor.');
       } else {
@@ -1815,8 +1824,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       <th className="py-3 px-3">Professor / Matéria</th>
                       <th className="py-3 px-3">MASP / Lotação</th>
                       <th className="py-3 px-3">Sigla</th>
-                      <th className="py-3 px-3 text-center">Disp. Professor</th>
-                      <th className="py-3 px-3 text-center">Status Acadepol (CFTP / Itinerante)</th>
+                      <th className="py-3 px-3 text-center">Disp. Professor ({activeSubjectGroupCode})</th>
+                      <th className="py-3 px-3 text-center">Status {activeSubjectGroupCode} (CFTP / Itin. / CTA)</th>
                       <th className="py-3 px-3 text-center">Horas-Aula</th>
                       <th className="py-3 px-3 text-right">Numérica (01 / 02 / 03)</th>
                     </tr>
@@ -1830,10 +1839,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       const profSubjs = getUserTeacherSubjects(prof);
                       const draftSigla = editingSiglaMap[prof.id] !== undefined ? editingSiglaMap[prof.id] : (prof.professorSigla || '');
                       const siglaChanged = editingSiglaMap[prof.id] !== undefined && editingSiglaMap[prof.id].trim().toUpperCase() !== (prof.professorSigla || '').trim().toUpperCase();
-                      const dispCftp = prof.professorDisponivelCftp !== false;
-                      const dispItin = prof.professorDisponivelItinerante !== false;
-                      const ativoCftp = prof.professorAtivoCftp !== false;
-                      const ativoItin = prof.professorAtivoItinerante !== false;
+                      const subjCfg = getProfessorSubjectConfig(prof, activeSubjectGroupCode);
+                      const dispCftp = subjCfg.disponivelCftp;
+                      const dispItin = subjCfg.disponivelItinerante;
+                      const dispCta = subjCfg.disponivelCta;
+                      const ativoCftp = subjCfg.ativoCftp;
+                      const ativoItin = subjCfg.ativoItinerante;
+                      const ativoCta = subjCfg.ativoCta;
+                      const effCftp = ativoCftp && dispCftp;
+                      const effItin = ativoItin && dispItin;
+                      const effCta = ativoCta && dispCta;
                       const taughtHours = getProfessorTaughtHours(prof);
                       const hourColorCls = getAnnualHourColorClass(taughtHours);
 
@@ -1900,28 +1915,33 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${dispItin ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}`}>
                                 Itin.: {dispItin ? 'Sim' : 'Não'}
                               </span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${dispCta ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}`}>
+                                CTA: {dispCta ? 'Sim' : 'Não'}
+                              </span>
                             </div>
                           </td>
                           <td className="py-3 px-3 text-center">
-                            <div className="flex flex-col items-center gap-1.5">
+                            <div className="flex flex-col items-center gap-1">
                               <button
                                 type="button"
                                 disabled={!canEditTeacherLevel || isSavingThis}
                                 onClick={() =>
                                   handleUpdateProfAcadepolField(
                                     prof,
-                                    { professorAtivoCftp: !ativoCftp },
-                                    `${prof.name}: status CFTP alterado para ${!ativoCftp ? 'ATIVO' : 'INATIVO'}.`
+                                    { subject: activeSubjectGroupCode, professorAtivoCftp: !ativoCftp },
+                                    `${prof.name} (${activeSubjectGroupCode}): status CFTP alterado para ${!ativoCftp ? 'ATIVO' : 'INATIVO'}.`
                                   )
                                 }
                                 className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-60 ${
-                                  ativoCftp
+                                  effCftp
                                     ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 hover:bg-emerald-600/30'
+                                    : !dispCftp
+                                    ? 'bg-rose-950/50 text-rose-300 border-rose-500/40 hover:bg-rose-950/70'
                                     : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
                                 }`}
-                                title="Clique para alternar Ativo/Inativo em CFTP (exclusivo Acadepol)"
+                                title={`Alternar Ativo/Inativo em CFTP na matéria ${activeSubjectGroupCode}`}
                               >
-                                CFTP: {ativoCftp ? 'Ativo' : 'Inativo'}
+                                CFTP: {effCftp ? 'Ativo' : !dispCftp ? 'Inativo (Indisp.)' : 'Inativo'}
                               </button>
                               <button
                                 type="button"
@@ -1929,18 +1949,41 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                 onClick={() =>
                                   handleUpdateProfAcadepolField(
                                     prof,
-                                    { professorAtivoItinerante: !ativoItin },
-                                    `${prof.name}: status Itinerante alterado para ${!ativoItin ? 'ATIVO' : 'INATIVO'}.`
+                                    { subject: activeSubjectGroupCode, professorAtivoItinerante: !ativoItin },
+                                    `${prof.name} (${activeSubjectGroupCode}): status Itinerante alterado para ${!ativoItin ? 'ATIVO' : 'INATIVO'}.`
                                   )
                                 }
                                 className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-60 ${
-                                  ativoItin
+                                  effItin
                                     ? 'bg-sky-600/20 text-sky-300 border-sky-500/50 hover:bg-sky-600/30'
+                                    : !dispItin
+                                    ? 'bg-rose-950/50 text-rose-300 border-rose-500/40 hover:bg-rose-950/70'
                                     : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
                                 }`}
-                                title="Clique para alternar Ativo/Inativo em Cursos Itinerantes (exclusivo Acadepol)"
+                                title={`Alternar Ativo/Inativo em Itinerante na matéria ${activeSubjectGroupCode}`}
                               >
-                                Itin.: {ativoItin ? 'Ativo' : 'Inativo'}
+                                Itin.: {effItin ? 'Ativo' : !dispItin ? 'Inativo (Indisp.)' : 'Inativo'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditTeacherLevel || isSavingThis}
+                                onClick={() =>
+                                  handleUpdateProfAcadepolField(
+                                    prof,
+                                    { subject: activeSubjectGroupCode, professorAtivoCta: !ativoCta },
+                                    `${prof.name} (${activeSubjectGroupCode}): status CTA alterado para ${!ativoCta ? 'ATIVO' : 'INATIVO'}.`
+                                  )
+                                }
+                                className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-60 ${
+                                  effCta
+                                    ? 'bg-amber-600/20 text-amber-300 border-amber-500/50 hover:bg-amber-600/30'
+                                    : !dispCta
+                                    ? 'bg-rose-950/50 text-rose-300 border-rose-500/40 hover:bg-rose-950/70'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
+                                }`}
+                                title={`Alternar Ativo/Inativo em CTA na matéria ${activeSubjectGroupCode}`}
+                              >
+                                CTA: {effCta ? 'Ativo' : !dispCta ? 'Inativo (Indisp.)' : 'Inativo'}
                               </button>
                             </div>
                           </td>
