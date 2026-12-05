@@ -65,6 +65,25 @@ export function canTeacherLevelAssumePost(
   return cand <= target;
 }
 
+export function canTeacherReplacePost(
+  candidateLevel?: string | null,
+  targetPost?: string | null
+): boolean {
+  const cand = Number(normalizeTeacherLevel(candidateLevel));
+  const target = Number(normalizeTeacherLevel(targetPost));
+  if (cand === 1) return target >= 1 && target <= 4;
+  if (cand === 2) return target >= 2 && target <= 4;
+  if (cand === 3 || cand === 4) return target >= 3 && target <= 4;
+  return cand <= target;
+}
+
+export function getHourColorClass(hours: number): string {
+  if (hours <= 190) return 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30';
+  if (hours <= 230) return 'text-amber-400 bg-amber-500/15 border-amber-500/30';
+  if (hours <= 239) return 'text-orange-400 bg-orange-500/15 border-orange-500/30';
+  return 'text-rose-400 bg-rose-500/15 border-rose-500/30';
+}
+
 export function getAllowedPostsForTeacherLevel(level?: string | null): TeacherLevel[] {
   const norm = normalizeTeacherLevel(level);
   const num = Number(norm);
