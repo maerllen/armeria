@@ -78,6 +78,7 @@ import {
   GestaoCursosPermuta,
   GestaoCursosHoraAula,
   GestaoCursosFolhaConfig,
+  TeacherLevel,
   LessonExamType,
   LessonExamShotSpec,
   LessonExamTimeRule
@@ -1517,7 +1518,7 @@ class StorageService {
       if (!res.ok) {
         return { success: false, error: data.error || 'Erro ao atualizar numérica do professor.' };
       }
-      const nextLevel = (data.teacherLevel || teacherLevel) as '01' | '02' | '03' | '04';
+      const nextLevel = (data.teacherLevel || teacherLevel) as TeacherLevel;
       this.state.users = this.state.users.map((u) =>
         u.id === userId ? { ...u, teacherLevel: nextLevel } : u
       );

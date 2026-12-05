@@ -44,13 +44,13 @@ export type UserCargo =
 
 export type TeacherSubject = 'MEAF' | 'TAP' | 'DP';
 
-export type TeacherLevel = '01' | '02' | '03' | '04';
+export type TeacherLevel = '01' | '02' | '03';
 
-export const TEACHER_LEVELS: readonly TeacherLevel[] = ['01', '02', '03', '04'];
+export const TEACHER_LEVELS: readonly TeacherLevel[] = ['01', '02', '03'];
 
 export function normalizeTeacherLevel(level?: string | null): TeacherLevel {
   const clean = String(level || '').trim().padStart(2, '0');
-  if (clean === '01' || clean === '02' || clean === '03' || clean === '04') {
+  if (clean === '01' || clean === '02' || clean === '03') {
     return clean;
   }
   return '03';

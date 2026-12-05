@@ -644,9 +644,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
           { post: '01', name: matchingDesig?.equipe01 || eq?.equipe01, id: eq?.equipe01Id },
           { post: '02', name: matchingDesig?.equipe02 || eq?.equipe02, id: eq?.equipe02Id },
           { post: '03', name: matchingDesig?.equipe03 || eq?.equipe03, id: eq?.equipe03Id },
-          { post: '04', name: matchingDesig?.equipe04 || eq?.equipe04, id: eq?.equipe04Id },
-          { post: '04', name: matchingDesig?.equipe05 || eq?.equipe05, id: eq?.equipe05Id },
-          { post: '04', name: matchingDesig?.equipe06 || eq?.equipe06, id: eq?.equipe06Id }
+          { post: '03', name: matchingDesig?.equipe04 || eq?.equipe04, id: eq?.equipe04Id },
+          { post: '03', name: matchingDesig?.equipe05 || eq?.equipe05, id: eq?.equipe05Id },
+          { post: '03', name: matchingDesig?.equipe06 || eq?.equipe06, id: eq?.equipe06Id }
         ];
 
         const teachersPresent: LessonTeacherSlot[] = [];
@@ -828,9 +828,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
 
       effectiveClasses.forEach((cls) => {
         const teachersPresent: LessonTeacherSlot[] = [];
-        const postsOrder: TeacherLevel[] = ['01', '02', '03', '04'];
+        const postsOrder: TeacherLevel[] = ['01', '02', '03'];
         cls.teacherIds.forEach((uid, i) => {
-          const resolved = resolveTeacherSlot(undefined, uid, postsOrder[Math.min(i, 3)]);
+          const resolved = resolveTeacherSlot(undefined, uid, postsOrder[Math.min(i, 2)]);
           if (resolved && !teachersPresent.some((t) => normPersonName(t.nome) === normPersonName(resolved.nome))) {
             teachersPresent.push(resolved);
           }
