@@ -11,7 +11,9 @@ import {
   GestaoCursosPermutaTipoCurso,
   TeacherLevel,
   normalizeTeacherLevel,
-  canTeacherLevelAssumePost
+  canTeacherLevelAssumePost,
+  getUserTeacherSubjects,
+  getAnnualHourColorClass
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp, formatTimestamp } from '../utils/masks';
@@ -1019,6 +1021,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
   // Modal Solicitar Permuta
   const [requestModalLessons, setRequestModalLessons] = useState<ScheduledSwappableLesson[]>([]);
   const [reqSubId, setReqSubId] = useState('');
+  const [reqConfirmOver240, setReqConfirmOver240] = useState(false);
   const [reqModo01, setReqModo01] = useState<'SUBSTITUIR_01' | 'PROMOVER_02'>('SUBSTITUIR_01');
   const [reqProf02Id, setReqProf02Id] = useState('');
   const [reqProf02Nome, setReqProf02Nome] = useState('');
@@ -1261,6 +1264,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         return allUsers
           .filter((u) => {
             if (!u.isTeacher) return false;
+            if (u.professorAtivoCftp === false) return false;
             if (String(u.id) === String(excludeUserId)) return false;
             const uIdStr = String(u.id);
             const uNormName = normPersonName(u.name);
@@ -1278,9 +1282,12 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
     return allUsers
       .filter((u) => {
         if (!u.isTeacher) return false;
+        if (lessonTipoCurso === 'ITINERANTE' && u.professorAtivoItinerante === false) return false;
+        if (lessonTipoCurso === 'FORMACAO' && u.professorAtivoCftp === false) return false;
         if (String(u.id) === String(excludeUserId)) return false;
         if (normSubj) {
-          return normalizeSubjectCode(u.teacherSubject || '') === normSubj;
+          const uSubjs = getUserTeacherSubjects(u);
+          return uSubjs.includes(normSubj as any) || normalizeSubjectCode(u.teacherSubject || '') === normSubj;
         }
         return true;
       })
@@ -1638,6 +1645,11 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
       const conflict = getSubstituteConflictStatus(chosenSub, requestModalLessons);
       if (conflict.blocked) {
         showTopAlert(`${chosenSub.name}: ${conflict.label}.`, 'warning');
+        return;
+      }
+      const subHours = teacherTaughtHoursMap.get(String(chosenSub.id)) || 0;
+      if (subHours >= 240 && !reqConfirmOver240) {
+        showTopAlert('Usuário com horas aulas anuais atingida. Confirme explicitamente que deseja prosseguir com esta movimentação.', 'warning');
         return;
       }
     }
@@ -3371,7 +3383,10 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                       <select
                         required
                         value={reqSubId}
-                        onChange={(e) => setReqSubId(e.target.value)}
+                        onChange={(e) => {
+                          setReqSubId(e.target.value);
+                          setReqConfirmOver240(false);
+                        }}
                         className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                       >
                         <option value="">Selecione o professor substituto...</option>
@@ -3385,6 +3400,61 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                           );
                         })}
                       </select>
+                      {(() => {
+                        const selSub = evaluatedSubs.find((x) => String(x.u.id) === String(reqSubId));
+                        if (!selSub) return null;
+                        const selHours = teacherTaughtHoursMap.get(String(selSub.u.id)) || 0;
+                        const suggestedAlts = evaluatedSubs
+                          .filter((x) => x.canPick && x.u.id !== selSub.u.id && (teacherTaughtHoursMap.get(String(x.u.id)) || 0) <= 220)
+                          .slice(0, 4);
+                        return (
+                          <div className="mt-2 space-y-2">
+                            {selHours > 220 && (
+                              <div className="rounded-xl bg-orange-950/50 border border-orange-500/40 p-2.5 text-[11px] text-orange-200 space-y-1.5">
+                                <div className="font-bold">
+                                  Professor com carga anual elevada (<span className={getAnnualHourColorClass(selHours)}>{selHours} h/a</span> &gt; 220 h/a). Sugestão de substituição (mesma portaria e numérica compatível):
+                                </div>
+                                {suggestedAlts.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {suggestedAlts.map((alt) => {
+                                      const altH = teacherTaughtHoursMap.get(String(alt.u.id)) || 0;
+                                      return (
+                                        <button
+                                          key={`sug-${alt.u.id}`}
+                                          type="button"
+                                          onClick={() => {
+                                            setReqSubId(String(alt.u.id));
+                                            setReqConfirmOver240(false);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-semibold transition"
+                                        >
+                                          [{alt.lvl}] {alt.u.name} ({altH} h/a)
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <div className="text-orange-300/80">Nenhum outro docente compatível abaixo de 220 h/a disponível nesta portaria/horário.</div>
+                                )}
+                              </div>
+                            )}
+                            {selHours >= 240 && (
+                              <label className="flex items-start gap-2 rounded-xl bg-red-950/60 border border-red-500/60 p-3 text-xs text-red-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={reqConfirmOver240}
+                                  onChange={(e) => setReqConfirmOver240(e.target.checked)}
+                                  className="mt-0.5 rounded border-red-400 bg-slate-950 text-red-500 focus:ring-red-500"
+                                />
+                                <span>
+                                  <strong className="text-red-300 uppercase">Usuário com horas aulas anuais atingida ({selHours} h/a).</strong>{' '}
+                                  Confirmo que, mesmo assim, desejo realizar esta movimentação.
+                                </span>
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {conflictedSubs.length > 0 && (
                         <div className="mt-2 rounded-xl bg-slate-950/80 border border-slate-800 p-2.5 space-y-1.5">
                           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">

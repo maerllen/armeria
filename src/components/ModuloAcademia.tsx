@@ -29,7 +29,9 @@ import {
   formatCaliberDisplay,
   TeacherLevel,
   normalizeTeacherLevel,
-  canTeacherLevelAssumePost
+  canTeacherLevelAssumePost,
+  getUserTeacherSubjects,
+  getAnnualHourColorClass
 } from '../types';
 import { storage } from '../services/storage';
 import { formatTimestamp, formatMasp } from '../utils/masks';
@@ -239,6 +241,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
 
   const userDept = departments.find(d => d.id === currentUser.departmentId);
   const effectiveRole = String(currentUser.activeRole || currentUser.role || '');
+  const isGeralUser = effectiveRole === 'Geral';
   const isAdminUser = effectiveRole === 'Administrador' || effectiveRole === 'Administrativo';
   const isAcademiaDept = (userDept?.name || '').toUpperCase().includes('ACADEMIA');
   const isProfessorAcadepol = Boolean(
@@ -246,12 +249,12 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     currentUser?.teacherSubject ||
     currentUser?.professorSigla ||
     currentUser?.professor_sigla ||
-    currentUser.role === 'Geral' ||
+    isGeralUser ||
     isAdminUser ||
     (isAcademiaDept && (currentUser.role === 'Administrador' || currentUser.role === 'Armeiro'))
   );
   const canManageCourses =
-    currentUser.role === 'Geral' ||
+    isGeralUser ||
     isAdminUser ||
     Boolean(currentUser?.isCourseCoordinator) ||
     Boolean(currentUser?.canManageFormacaoCourses) ||
@@ -565,17 +568,20 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
 
   // Permission check for deleting courses
   const canDeleteCourse =
-    currentUser.role === 'Geral' ||
+    isGeralUser ||
+    isAdminUser ||
     Boolean(currentUser?.isCourseCoordinator) ||
     Boolean(currentUser?.canManageFormacaoCourses) ||
     Boolean(currentUser?.canManageContinuadoCourses);
 
   const canManageFormacaoTeams =
-    currentUser.role === 'Geral' ||
+    isGeralUser ||
+    isAdminUser ||
     Boolean(currentUser?.canManageFormacaoCourses);
 
   const canManageFormacaoTurmas =
-    currentUser.role === 'Geral' ||
+    isGeralUser ||
+    isAdminUser ||
     Boolean(currentUser?.canManageFormacaoCourses) ||
     Boolean(currentUser?.isCourseCoordinator) ||
     Boolean(currentUser?.canCreateAcademyCourses);
@@ -1217,20 +1223,29 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     setOpenTeacherDropdownIdx(null);
   };
 
+  const [pendingTeam240Confirm, setPendingTeam240Confirm] = useState<{
+    course: AcademyCourse;
+    over240Names: string[];
+    over220Suggestions: Array<{ profName: string; hours: number; substitutes: string[] }>;
+  } | null>(null);
+
+  const getAnnualHoursForTeacher = (teacher: User): number => {
+    const currentYear = new Date().getFullYear();
+    const records = storage.getGestaoCursosHorasAula();
+    const sumFromRecords = records
+      .filter((r) => r.professorId === teacher.id && (!r.anoFolha || r.anoFolha === currentYear))
+      .reduce((acc, r) => acc + Number(r.horas || 0), 0);
+    return Math.max(sumFromRecords, Number(teacher.horaAulaTotal || 0));
+  };
+
   const handleEquipeRandomica = () => {
+    setErrorMsg('');
+    setSuccessMsg('');
     if (!teamSlots[0] || !teamSlots[0].userId) {
       setErrorMsg('Selecione primeiro o Professor 01 para que o sistema possa sugerir os postos 02 e 03 com base nas preferências.');
       return;
     }
     const prof01Id = teamSlots[0].userId;
-    let notToWorkIds: string[] = [];
-    try {
-      const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${prof01Id}`);
-      notToWorkIds = raw ? JSON.parse(raw) : [];
-    } catch {
-      notToWorkIds = [];
-    }
-
     const formacaoTeachersPool = (() => {
       const map = new Map<string, User>();
       users.filter(u => Boolean(u.isTeacher)).forEach(u => map.set(u.id, u));
@@ -1238,37 +1253,143 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       return Array.from(map.values());
     })();
 
+    const prof01User = formacaoTeachersPool.find((u) => u.id === prof01Id);
+    let notToWorkIds: string[] = Array.isArray(prof01User?.prefiroNaoTrabalharCom)
+      ? [...prof01User!.prefiroNaoTrabalharCom!]
+      : [];
+    try {
+      const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${prof01Id}`);
+      const localArr: string[] = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(localArr)) {
+        notToWorkIds = Array.from(new Set([...notToWorkIds, ...localArr]));
+      }
+    } catch {}
+
     const eligibleTeachers = formacaoTeachersPool
-      .filter(u => Boolean(u.isTeacher) && (u.teacherSubject || '').toUpperCase().trim() === teamMateria)
+      .filter((u) => {
+        if (!u.isTeacher) return false;
+        if (u.professorAtivoCftp === false) return false;
+        const subjs = getUserTeacherSubjects(u);
+        return subjs.includes(teamMateria as any) || (u.teacherSubject || '').toUpperCase().trim() === teamMateria;
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
-    const alreadySelected = [prof01Id];
-    const candidateTeachers = eligibleTeachers.filter(u => !alreadySelected.includes(u.id));
+    // Professores já escalados em outra equipe do mesmo curso com datas sobrepostas
+    const overlappingIds = new Set<string>();
+    if (teamData1 && teamData2) {
+      for (const eq of equipesProfessoresCftp) {
+        if (eq.id === teamEditingId) continue;
+        if (eq.data1 && eq.data2 && eq.data1 <= teamData2 && eq.data2 >= teamData1) {
+          [eq.equipe01Id, eq.equipe02Id, eq.equipe03Id, eq.equipe04Id, eq.equipe05Id, eq.equipe06Id]
+            .filter(Boolean)
+            .forEach((id) => overlappingIds.add(String(id)));
+        }
+      }
+    }
 
-    const sortedCandidates = [...candidateTeachers].sort((a, b) => {
-      const aFlagged = notToWorkIds.includes(a.id) ? 1 : 0;
-      const bFlagged = notToWorkIds.includes(b.id) ? 1 : 0;
-      if (aFlagged !== bFlagged) return aFlagged - bFlagged;
-      return a.name.localeCompare(b.name, 'pt-BR');
-    });
-
+    const pickedIds = new Set<string>([prof01Id]);
     const newSlots = [...teamSlots];
     while (newSlots.length < 3) {
       newSlots.push({ userId: '', userName: '', searchText: '' });
     }
-    let candIdx = 0;
-    for (let i = 1; i <= 2; i++) {
-      if (candIdx < sortedCandidates.length) {
-        const c = sortedCandidates[candIdx++];
-        newSlots[i] = {
-          userId: c.id,
-          userName: c.name,
-          searchText: c.name
-        };
+
+    let usedAvoidedFallback = false;
+    const pickBestForPost = (postLevel: '02' | '03'): User | null => {
+      const pool = eligibleTeachers.filter((u) => !pickedIds.has(u.id));
+      if (pool.length === 0) return null;
+      const scored = pool.map((u) => {
+        const compat = canTeacherLevelAssumePost(u.teacherLevel, postLevel) ? 0 : 1;
+        const flaggedAvoid = notToWorkIds.includes(u.id) ? 1 : 0;
+        const hasOverlap = overlappingIds.has(u.id) ? 1 : 0;
+        const hours = getAnnualHoursForTeacher(u);
+        const over240 = hours >= 240 ? 1 : 0;
+        const over220 = hours > 220 ? 1 : 0;
+        return { u, compat, flaggedAvoid, hasOverlap, over240, over220, hours, tie: Math.random() };
+      });
+      scored.sort(
+        (a, b) =>
+          a.compat - b.compat ||
+          a.hasOverlap - b.hasOverlap ||
+          a.flaggedAvoid - b.flaggedAvoid ||
+          a.over240 - b.over240 ||
+          a.over220 - b.over220 ||
+          a.hours - b.hours ||
+          a.tie - b.tie
+      );
+      const best = scored[0];
+      if (best && best.flaggedAvoid === 1) {
+        usedAvoidedFallback = true;
       }
+      return best ? best.u : null;
+    };
+
+    const chosen02 = pickBestForPost('02');
+    if (chosen02) {
+      pickedIds.add(chosen02.id);
+      newSlots[1] = { userId: chosen02.id, userName: chosen02.name, searchText: chosen02.name };
     }
+    const chosen03 = pickBestForPost('03');
+    if (chosen03) {
+      pickedIds.add(chosen03.id);
+      newSlots[2] = { userId: chosen03.id, userName: chosen03.name, searchText: chosen03.name };
+    }
+
     setTeamSlots(newSlots);
-    setSuccessMsg('Equipe preenchida aleatoriamente com sucesso (respeitando restrições e preferências)!');
+    if (usedAvoidedFallback) {
+      setSuccessMsg(
+        'Equipe sugerida automaticamente! Aviso: não havia outra opção disponível para todos os postos sem recorrer a professor marcado em "prefiro não trabalhar com".'
+      );
+    } else {
+      setSuccessMsg(
+        'Equipe Randômica gerada com sucesso respeitando numérica, menor carga horária, ausência de conflito e preferências do Professor 01!'
+      );
+    }
+  };
+
+  const executeSaveTeam = async (selectedCourse: AcademyCourse) => {
+    const validProfessors = teamSlots.filter(s => s.userName.trim() !== '');
+    setTeamSaving(true);
+    try {
+      const cftpLabel = formatCftpCourseLabel(selectedCourse);
+      const res = await storage.saveEquipeProfessoresCftp({
+        id: teamEditingId || undefined,
+        cursoId: selectedCourse.id,
+        materia: teamMateria,
+        cftp: cftpLabel,
+        apelidoEquipe: teamApelido,
+        equipe01: validProfessors[0]?.userName || undefined,
+        equipe02: validProfessors[1]?.userName || undefined,
+        equipe03: validProfessors[2]?.userName || undefined,
+        equipe04: validProfessors[3]?.userName || undefined,
+        equipe05: validProfessors[4]?.userName || undefined,
+        equipe06: validProfessors[5]?.userName || undefined,
+        equipe01Id: validProfessors[0]?.userId || undefined,
+        equipe02Id: validProfessors[1]?.userId || undefined,
+        equipe03Id: validProfessors[2]?.userId || undefined,
+        equipe04Id: validProfessors[3]?.userId || undefined,
+        equipe05Id: validProfessors[4]?.userId || undefined,
+        equipe06Id: validProfessors[5]?.userId || undefined,
+        data1: teamData1,
+        data2: teamData2
+      });
+
+      if (!res.success) {
+        throw new Error(res.error || 'Erro ao salvar equipe de professores.');
+      }
+
+      setPendingTeam240Confirm(null);
+      setSuccessMsg(
+        teamEditingId
+          ? `Equipe "${teamApelido}" (${teamMateria}) atualizada com sucesso!`
+          : `Equipe "${teamApelido}" (${teamMateria}) criada com sucesso!`
+      );
+      resetTeamFormForCourse(selectedCourse, { materia: teamMateria, apelido: teamApelido });
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao salvar equipe de professores.');
+    } finally {
+      setTeamSaving(false);
+    }
   };
 
   const handleSaveTeam = async (e: React.FormEvent, selectedCourse: AcademyCourse) => {
@@ -1303,47 +1424,55 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       return;
     }
 
-    setTeamSaving(true);
-    try {
-      const cftpLabel = formatCftpCourseLabel(selectedCourse);
-      const res = await storage.saveEquipeProfessoresCftp({
-        id: teamEditingId || undefined,
-        cursoId: selectedCourse.id,
-        materia: teamMateria,
-        cftp: cftpLabel,
-        apelidoEquipe: teamApelido,
-        equipe01: validProfessors[0]?.userName || undefined,
-        equipe02: validProfessors[1]?.userName || undefined,
-        equipe03: validProfessors[2]?.userName || undefined,
-        equipe04: validProfessors[3]?.userName || undefined,
-        equipe05: validProfessors[4]?.userName || undefined,
-        equipe06: validProfessors[5]?.userName || undefined,
-        equipe01Id: validProfessors[0]?.userId || undefined,
-        equipe02Id: validProfessors[1]?.userId || undefined,
-        equipe03Id: validProfessors[2]?.userId || undefined,
-        equipe04Id: validProfessors[3]?.userId || undefined,
-        equipe05Id: validProfessors[4]?.userId || undefined,
-        equipe06Id: validProfessors[5]?.userId || undefined,
-        data1: teamData1,
-        data2: teamData2
-      });
+    // Verificar regra de 240h (alerta + confirmação obrigatória) e >220h (sugestão de substituto da mesma portaria)
+    const allProfsPool = (() => {
+      const map = new Map<string, User>();
+      users.filter((u) => Boolean(u.isTeacher)).forEach((u) => map.set(u.id, u));
+      storage.getProfessorUsersUnscoped().forEach((u) => map.set(u.id, u));
+      return Array.from(map.values());
+    })();
+    const portariaIds = new Set((selectedCourse.portariaProfessores || []).map((p) => String(p.userId)));
+    const selectedIdsSet = new Set(validProfessors.map((v) => v.userId).filter(Boolean));
+    const over240Names: string[] = [];
+    const over220Suggestions: Array<{ profName: string; hours: number; substitutes: string[] }> = [];
 
-      if (!res.success) {
-        throw new Error(res.error || 'Erro ao salvar equipe de professores.');
+    validProfessors.forEach((slot, idx) => {
+      const profObj = allProfsPool.find((u) => u.id === slot.userId);
+      if (!profObj) return;
+      const hrs = getAnnualHoursForTeacher(profObj);
+      if (hrs >= 240) {
+        over240Names.push(`${profObj.name} (${hrs} h/a)`);
       }
+      if (hrs > 220) {
+        const targetPost = (idx === 0 ? '01' : idx === 1 ? '02' : idx === 2 ? '03' : '04') as TeacherLevel;
+        const alts = allProfsPool
+          .filter((cand) => {
+            if (cand.id === profObj.id || selectedIdsSet.has(cand.id)) return false;
+            if (cand.professorAtivoCftp === false) return false;
+            if (portariaIds.size > 0 && !portariaIds.has(cand.id)) return false;
+            if (!canTeacherLevelAssumePost(cand.teacherLevel, targetPost)) return false;
+            return getAnnualHoursForTeacher(cand) <= 220;
+          })
+          .sort((a, b) => getAnnualHoursForTeacher(a) - getAnnualHoursForTeacher(b))
+          .slice(0, 3)
+          .map((c) => `${c.name} (${normalizeTeacherLevel(c.teacherLevel)} • ${getAnnualHoursForTeacher(c)}h)`);
+        over220Suggestions.push({ profName: profObj.name, hours: hrs, substitutes: alts });
+      }
+    });
 
-      setSuccessMsg(
-        teamEditingId
-          ? `Equipe "${teamApelido}" (${teamMateria}) atualizada com sucesso!`
-          : `Equipe "${teamApelido}" (${teamMateria}) criada com sucesso!`
-      );
-      resetTeamFormForCourse(selectedCourse, { materia: teamMateria, apelido: teamApelido });
-      onRefresh();
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Erro ao salvar equipe de professores.');
-    } finally {
-      setTeamSaving(false);
+    if (over240Names.length > 0) {
+      setPendingTeam240Confirm({ course: selectedCourse, over240Names, over220Suggestions });
+      return;
     }
+
+    if (over220Suggestions.length > 0) {
+      const tips = over220Suggestions
+        .map((s) => `${s.profName} (${s.hours}h)${s.substitutes.length > 0 ? ` → Sugestão: ${s.substitutes.join(', ')}` : ''}`)
+        .join(' | ');
+      showTopAlert(`Atenção (>220 h/a): ${tips}`, 'warning');
+    }
+
+    await executeSaveTeam(selectedCourse);
   };
 
   // --- GERENCIAR TURMAS & ALUNOS CFTP HELPERS & HANDLERS ---
@@ -6124,7 +6253,12 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
             })();
 
             const eligibleTeachers = formacaoTeachersPool
-              .filter(u => Boolean(u.isTeacher) && (u.teacherSubject || '').toUpperCase().trim() === teamMateria)
+              .filter((u) => {
+                if (!u.isTeacher) return false;
+                if (u.professorAtivoCftp === false) return false;
+                const subjs = getUserTeacherSubjects(u);
+                return subjs.includes(teamMateria as any) || (u.teacherSubject || '').toUpperCase().trim() === teamMateria;
+              })
               .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
             const courseTeams = equipesProfessoresCftp.filter(eq => eq.cursoId === selectedActiveTeamCourse.id);
@@ -7206,7 +7340,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                 Cadastro de turmas vinculadas a cursos, carreiras policiais, professores e disciplinas
               </p>
             </div>
-            {currentUser.role === 'Geral' && (
+            {(isGeralUser || isAdminUser) && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => {
@@ -10288,6 +10422,69 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
           onClose={() => setAdequacaoModalState(null)}
           onUpdated={() => onRefresh()}
         />
+      )}
+
+      {/* Modal Confirmação: Usuário com horas aulas anuais atingida (>=240h) */}
+      {pendingTeam240Confirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-red-500/60 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-red-500/20 text-red-400 border border-red-500/40 shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-red-300">
+                  Usuário com horas aulas anuais atingida
+                </h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  O(s) professor(es) abaixo já atingiram a marca de <strong>240 horas-aula anuais</strong>:
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-red-950/40 border border-red-500/30 rounded-xl p-3 space-y-1 text-xs font-semibold text-red-200">
+              {pendingTeam240Confirm.over240Names.map((nm, i) => (
+                <div key={i}>• {nm}</div>
+              ))}
+            </div>
+
+            {pendingTeam240Confirm.over220Suggestions.length > 0 && (
+              <div className="bg-orange-950/40 border border-orange-500/30 rounded-xl p-3 space-y-1.5 text-xs text-orange-200">
+                <div className="font-bold text-orange-300">
+                  Sugestão de substituição (mesma portaria / numérica compatível):
+                </div>
+                {pendingTeam240Confirm.over220Suggestions.map((s, idx) => (
+                  <div key={idx} className="text-[11px]">
+                    <strong>{s.profName}</strong> (<span className={getAnnualHourColorClass(s.hours)}>{s.hours}h</span>):{' '}
+                    {s.substitutes.length > 0 ? s.substitutes.join(', ') : 'Sem substituto abaixo de 220h disponível na portaria.'}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-xs text-slate-400">
+              Deseja, mesmo assim, confirmar a movimentação e salvar esta equipe?
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingTeam240Confirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 transition"
+              >
+                Cancelar e Revisar
+              </button>
+              <button
+                type="button"
+                disabled={teamSaving}
+                onClick={() => executeSaveTeam(pendingTeam240Confirm.course)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-500 disabled:opacity-50 shadow transition"
+              >
+                {teamSaving ? 'Salvando...' : 'Sim, Confirmar Mesmo Assim'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
     </div>

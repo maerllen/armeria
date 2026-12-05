@@ -1,13 +1,15 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, TEACHER_LEVELS, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
-import { buildStandardDocumentFilename } from '../utils/printHelper';
+import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
-import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane } from 'lucide-react';
+import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
+
+const ACTIVE_TEACHER_LEVELS: Array<'01' | '02' | '03'> = ['01', '02', '03'];
 
 interface ParsedExcelUserRow {
   rowIndex: number;
@@ -116,12 +118,36 @@ export const UserModule: React.FC<UserModuleProps> = ({
   // Teacher & Academy Coordinator states
   const [isTeacher, setIsTeacher] = useState(false);
   const [teacherSubject, setTeacherSubject] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
+  const [teacherSubjects, setTeacherSubjects] = useState<Array<'MEAF' | 'TAP' | 'DP'>>(['MEAF']);
   const [teacherLevel, setTeacherLevel] = useState<TeacherLevel>('03');
   const [professorSigla, setProfessorSigla] = useState('');
   const [teacherGroupSubjectFilter, setTeacherGroupSubjectFilter] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
   const [teacherGroupSearch, setTeacherGroupSearch] = useState('');
-  const [teacherGroupLevelFilter, setTeacherGroupLevelFilter] = useState<'' | TeacherLevel>('');
+  const [teacherGroupLevelFilter, setTeacherGroupLevelFilter] = useState<'' | '01' | '02' | '03'>('');
   const [savingTeacherLevelId, setSavingTeacherLevelId] = useState<string | null>(null);
+  const [editingSiglaMap, setEditingSiglaMap] = useState<Record<string, string>>({});
+  const [includeHoursOnPrint, setIncludeHoursOnPrint] = useState(true);
+
+  // Modal "Novo Professor" (busca por MASP na Acadepol)
+  const [showAddProfessorModal, setShowAddProfessorModal] = useState(false);
+  const [addProfMasp, setAddProfMasp] = useState('');
+  const [addProfSearching, setAddProfSearching] = useState(false);
+  const [addProfFoundUser, setAddProfFoundUser] = useState<{
+    id: string;
+    name: string;
+    masp: string;
+    cargo: string;
+    departmentName?: string;
+    unitName?: string;
+    isTeacher?: boolean;
+    teacherSubjects?: Array<'MEAF' | 'TAP' | 'DP'>;
+    teacherLevel?: string;
+    professorSigla?: string;
+  } | null>(null);
+  const [addProfLevel, setAddProfLevel] = useState<'01' | '02' | '03'>('03');
+  const [addProfSigla, setAddProfSigla] = useState('');
+  const [addProfSaving, setAddProfSaving] = useState(false);
+  const [addProfError, setAddProfError] = useState('');
   const [isCourseCoordinator, setIsCourseCoordinator] = useState(false);
   const [coordinatorSubject, setCoordinatorSubject] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
   const [canManageFormacaoCourses, setCanManageFormacaoCourses] = useState(false);
@@ -168,9 +194,20 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const isAdminOrArmeiro = isAdministrador || isArmeiro;
   const isPolicial = currentUserRoles.length === 1 && currentUserRoles[0] === 'Policial';
 
+  const allTeacherGroupUnits = useMemo(() => storage.getAllUnits(), [units, users]);
+  const allTeacherGroupDepts = useMemo(() => storage.getAllDepartments(), [departments, users]);
+
   const currentUserUnitObj = useMemo(
-    () => units.find((u) => u.id === currentUser.unitId) || null,
-    [units, currentUser.unitId]
+    () => units.find((u) => u.id === currentUser.unitId) || allTeacherGroupUnits.find((u) => u.id === currentUser.unitId) || null,
+    [units, allTeacherGroupUnits, currentUser.unitId]
+  );
+
+  const currentUserDeptObj = useMemo(
+    () =>
+      departments.find((d) => d.id === currentUser.departmentId) ||
+      allTeacherGroupDepts.find((d) => d.id === (currentUser.departmentId || currentUserUnitObj?.departmentId)) ||
+      null,
+    [departments, allTeacherGroupDepts, currentUser.departmentId, currentUserUnitObj]
   );
 
   const isMeafUnit = useMemo(() => {
@@ -183,16 +220,27 @@ export const UserModule: React.FC<UserModuleProps> = ({
     return /\bMEAF\b/.test(uname) || uname.includes('MANEJO E EMPREGO DE ARMAS') || uname.includes('ARMAMENTO E TIRO');
   }, [currentUser.unitId, currentUserUnitObj]);
 
-  // Apenas Armeiro ou Administrador vinculado ao MEAF (ou Geral) pode definir a numérica (01, 02, 03, 04) dos professores
-  const canEditTeacherLevel = isGeral || (isAdminOrArmeiro && isMeafUnit);
+  const isAcademiaDept = useMemo(() => {
+    const did = String(currentUser.departmentId || currentUserUnitObj?.departmentId || '').trim().toLowerCase();
+    if (did === 'dept-acad' || did.includes('acad')) return true;
+    const dname = String(currentUserDeptObj?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    if (dname.includes('ACADEMIA') || dname.includes('ACADEPOL')) return true;
+    const uid = String(currentUser.unitId || '').trim().toLowerCase();
+    if (uid.startsWith('unit-acad') || uid.includes('acadepol')) return true;
+    const uname = String(currentUserUnitObj?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    return isMeafUnit || uname.includes('ACADEMIA') || uname.includes('ACADEPOL');
+  }, [currentUser.departmentId, currentUser.unitId, currentUserDeptObj, currentUserUnitObj, isMeafUnit]);
+
+  // Qualquer usuário vinculado a uma unidade da Academia de Polícia (ou Geral) pode visualizar e gerenciar os professores da matéria vinculada
+  const canEditTeacherLevel = isGeral || isAcademiaDept;
 
   const linkedUserSubject: 'MEAF' | 'TAP' | 'DP' | null = useMemo(() => {
-    if (currentUser.teacherSubject === 'MEAF' || currentUser.teacherSubject === 'TAP' || currentUser.teacherSubject === 'DP') {
-      return currentUser.teacherSubject;
-    }
-    if (currentUser.coordinatorSubject === 'MEAF' || currentUser.coordinatorSubject === 'TAP' || currentUser.coordinatorSubject === 'DP') {
-      return currentUser.coordinatorSubject;
-    }
     if (isMeafUnit) return 'MEAF';
     const uname = String(currentUserUnitObj?.name || '')
       .normalize('NFD')
@@ -200,21 +248,52 @@ export const UserModule: React.FC<UserModuleProps> = ({
       .toUpperCase();
     if (/\bTAP\b/.test(uname) || uname.includes('ABORDAGEM') || uname.includes('ACOES POLICIAIS')) return 'TAP';
     if (/\bDP\b/.test(uname) || uname.includes('DEFESA PESSOAL')) return 'DP';
+    if (currentUser.coordinatorSubject === 'MEAF' || currentUser.coordinatorSubject === 'TAP' || currentUser.coordinatorSubject === 'DP') {
+      return currentUser.coordinatorSubject;
+    }
+    if (currentUser.teacherSubject === 'MEAF' || currentUser.teacherSubject === 'TAP' || currentUser.teacherSubject === 'DP') {
+      return currentUser.teacherSubject;
+    }
+    if (isAcademiaDept) return 'MEAF';
     return null;
-  }, [currentUser.teacherSubject, currentUser.coordinatorSubject, isMeafUnit, currentUserUnitObj]);
+  }, [currentUser.teacherSubject, currentUser.coordinatorSubject, isMeafUnit, currentUserUnitObj, isAcademiaDept]);
 
-  const showSubjectTeachersGroup = (isAdminOrArmeiro || isGeral) && Boolean(linkedUserSubject || isGeral);
+  const showSubjectTeachersGroup = isGeral || (isAcademiaDept && Boolean(linkedUserSubject));
   const activeSubjectGroupCode: 'MEAF' | 'TAP' | 'DP' = isGeral
     ? teacherGroupSubjectFilter
     : (linkedUserSubject || 'MEAF');
 
-  const allTeacherGroupUnits = useMemo(() => storage.getAllUnits(), [units, users]);
-  const allTeacherGroupDepts = useMemo(() => storage.getAllDepartments(), [departments, users]);
+  const horasAulaRecords = useMemo(() => storage.getGestaoCursosHorasAula(), [users]);
+  const todayIso = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
+  const professorTaughtHoursMap = useMemo(() => {
+    const map = new Map<string, number>();
+    const currentYear = new Date().getFullYear();
+    for (const r of horasAulaRecords) {
+      if (r.dataAula && r.dataAula > todayIso) continue;
+      if (r.anoFolha && r.anoFolha !== currentYear) continue;
+      const prev = map.get(r.professorId) || 0;
+      map.set(r.professorId, prev + Number(r.horas || 0));
+    }
+    return map;
+  }, [horasAulaRecords, todayIso]);
+
+  const getProfessorTaughtHours = (prof: User): number => {
+    const fromTable = professorTaughtHoursMap.get(prof.id);
+    if (fromTable !== undefined) return fromTable;
+    return Number(prof.horaAulaTotal || 0);
+  };
 
   const allSubjectTeachers = useMemo(() => {
     const allProfs = storage.getProfessorUsersUnscoped();
     return allProfs
-      .filter((u) => u.isTeacher && String(u.teacherSubject || '').toUpperCase() === activeSubjectGroupCode)
+      .filter((u) => u.isTeacher && getUserTeacherSubjects(u).includes(activeSubjectGroupCode))
       .sort((a, b) => {
         const lvlCmp = Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel));
         if (lvlCmp !== 0) return lvlCmp;
@@ -225,7 +304,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const filteredSubjectTeachers = useMemo(() => {
     const term = teacherGroupSearch.trim().toLowerCase();
     return allSubjectTeachers.filter((u) => {
-      if (teacherGroupLevelFilter && normalizeTeacherLevel(u.teacherLevel) !== teacherGroupLevelFilter) {
+      const normalizedLvl = normalizeTeacherLevel(u.teacherLevel);
+      if (teacherGroupLevelFilter && normalizedLvl !== teacherGroupLevelFilter) {
         return false;
       }
       if (!term) return true;
@@ -242,14 +322,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
     });
   }, [allSubjectTeachers, teacherGroupSearch, teacherGroupLevelFilter, allTeacherGroupUnits, allTeacherGroupDepts]);
 
-  const handleQuickUpdateTeacherLevel = async (targetUser: User, nextLevel: TeacherLevel) => {
+  const handleQuickUpdateTeacherLevel = async (targetUser: User, nextLevel: '01' | '02' | '03') => {
     if (!canEditTeacherLevel) return;
-    if (normalizeTeacherLevel(targetUser.teacherLevel) === nextLevel) return;
+    const cur = normalizeTeacherLevel(targetUser.teacherLevel);
+    if (cur === nextLevel) return;
     setErrorMsg('');
     setSuccessMsg('');
     setSavingTeacherLevelId(targetUser.id);
     try {
-      const res = await storage.updateTeacherLevel(targetUser.id, nextLevel);
+      const res = await storage.updateProfessorAcadepolConfig(targetUser.id, { teacherLevel: nextLevel });
       if (!res.success) {
         setErrorMsg(res.error || 'Erro ao atualizar a numérica do professor.');
       } else {
@@ -261,17 +342,171 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }
   };
 
+  const handleUpdateProfAcadepolField = async (
+    targetUser: User,
+    payload: { professorSigla?: string; professorAtivoCftp?: boolean; professorAtivoItinerante?: boolean },
+    successLabel: string
+  ) => {
+    if (!canEditTeacherLevel) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSavingTeacherLevelId(targetUser.id);
+    try {
+      const res = await storage.updateProfessorAcadepolConfig(targetUser.id, payload);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao atualizar dados do professor.');
+      } else {
+        setSuccessMsg(successLabel);
+        if (payload.professorSigla !== undefined) {
+          setEditingSiglaMap((prev) => {
+            const next = { ...prev };
+            delete next[targetUser.id];
+            return next;
+          });
+        }
+        onRefresh();
+      }
+    } finally {
+      setSavingTeacherLevelId(null);
+    }
+  };
+
+  const handleSearchAddProfessorMasp = async () => {
+    setAddProfError('');
+    setAddProfFoundUser(null);
+    const cleaned = cleanMasp(addProfMasp);
+    if (!cleaned) {
+      setAddProfError('Informe o número do MASP para buscar.');
+      return;
+    }
+    setAddProfSearching(true);
+    try {
+      const res = await storage.searchUserByMasp(cleaned);
+      if (!res.success || !res.user) {
+        setAddProfError(res.error || 'Usuário não encontrado na base com este MASP.');
+      } else {
+        setAddProfFoundUser(res.user);
+        setAddProfSigla(res.user.professorSigla || '');
+        const existingLvl = String(res.user.teacherLevel || '03').padStart(2, '0');
+        setAddProfLevel(existingLvl === '01' || existingLvl === '02' ? existingLvl : '03');
+      }
+    } finally {
+      setAddProfSearching(false);
+    }
+  };
+
+  const handleConfirmAddProfessor = async () => {
+    if (!addProfFoundUser) return;
+    const cleanSigla = addProfSigla.trim().toUpperCase();
+    if (!cleanSigla) {
+      setAddProfError('Informe a sigla do novo professor.');
+      return;
+    }
+    setAddProfError('');
+    setAddProfSaving(true);
+    try {
+      const res = await storage.addAcadepolProfessorByMasp({
+        masp: addProfFoundUser.masp,
+        subject: activeSubjectGroupCode,
+        teacherLevel: addProfLevel,
+        professorSigla: cleanSigla
+      });
+      if (!res.success) {
+        setAddProfError(res.error || 'Erro ao vincular professor.');
+      } else {
+        setShowAddProfessorModal(false);
+        setAddProfMasp('');
+        setAddProfFoundUser(null);
+        setAddProfSigla('');
+        setAddProfLevel('03');
+        setSuccessMsg(
+          `Professor ${addProfFoundUser.name} vinculado à matéria ${activeSubjectGroupCode} (${addProfLevel} • ${cleanSigla}) com status inicial INATIVO em CFTP e Itinerante.`
+        );
+        onRefresh();
+      }
+    } finally {
+      setAddProfSaving(false);
+    }
+  };
+
+  const handlePrintProfessorsList = () => {
+    const printDateStr = new Date().toLocaleDateString('pt-BR');
+    const rowsHtml = filteredSubjectTeachers
+      .map((prof, idx) => {
+        const pUnit = allTeacherGroupUnits.find((un) => un.id === prof.unitId);
+        const pDept = allTeacherGroupDepts.find((dp) => dp.id === (prof.departmentId || pUnit?.departmentId));
+        const lotacao = [pUnit?.name, pDept?.name].filter(Boolean).join(' / ') || 'Não informada';
+        const subjs = getUserTeacherSubjects(prof).join(', ') || activeSubjectGroupCode;
+        const lvl = normalizeTeacherLevel(prof.teacherLevel);
+        const hours = getProfessorTaughtHours(prof);
+        return `
+          <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td>${escapeHtmlText(subjs)}</td>
+            <td><strong>${escapeHtmlText(prof.name)}</strong></td>
+            <td style="font-family:monospace;text-align:center;">${escapeHtmlText(formatMasp(prof.masp))}</td>
+            <td>${escapeHtmlText(lotacao)}</td>
+            <td style="font-family:monospace;text-align:center;font-weight:700;">${escapeHtmlText(prof.professorSigla || '-')}</td>
+            <td style="font-family:monospace;text-align:center;font-weight:700;">${escapeHtmlText(lvl)}</td>
+            ${includeHoursOnPrint ? `<td style="font-family:monospace;text-align:center;font-weight:700;">${hours} h/a</td>` : ''}
+          </tr>
+        `;
+      })
+      .join('');
+
+    const title = `Relação de Professores ${activeSubjectGroupCode}`;
+    const html = `
+      <!DOCTYPE html>
+      <html lang="pt-BR">
+      <head>
+        <meta charset="UTF-8" />
+        <title>${escapeHtmlText(title)}</title>
+        <style>
+          body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 24px; font-size: 11px; }
+          h1 { font-size: 16px; margin: 0 0 4px 0; text-transform: uppercase; }
+          .meta { font-size: 11px; color: #4b5563; margin-bottom: 14px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+          th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+          th { background: #0f172a; color: #ffffff; font-size: 10px; text-transform: uppercase; }
+          tr:nth-child(even) { background: #f8fafc; }
+          @media print { body { margin: 12mm; } }
+        </style>
+      </head>
+      <body>
+        <h1>${escapeHtmlText(title)} — ACADEPOL / PCMG</h1>
+        <div class="meta">
+          Emitido em: <strong>${escapeHtmlText(printDateStr)}</strong> • Total listado: <strong>${filteredSubjectTeachers.length}</strong> professor(es)
+          ${includeHoursOnPrint ? ' • Com horas-aula ministradas até a data de emissão' : ' • Sem exibição de horas-aula'}
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="text-align:center;width:32px;">#</th>
+              <th>Matéria</th>
+              <th>Nome Completo</th>
+              <th style="text-align:center;">MASP</th>
+              <th>Lotação</th>
+              <th style="text-align:center;">Sigla</th>
+              <th style="text-align:center;">Numérica</th>
+              ${includeHoursOnPrint ? '<th style="text-align:center;">Horas-Aula</th>' : ''}
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml || `<tr><td colspan="${includeHoursOnPrint ? 8 : 7}" style="text-align:center;padding:16px;">Nenhum professor listado.</td></tr>`}
+          </tbody>
+        </table>
+      </body>
+      </html>
+    `;
+    printDocumentInPage(html, title);
+  };
+
   // Regra de autorização hierárquica solicitada:
   // "o usuario que tem permição para cadastrar novos usuarios só poderão liberar acesso a perfis que possui"
-  // Exemplo: um armeiro que não tenha permição como administrador, não pode liberar o perfil de administrador para outros usuarios.
   const canGrantRole = (roleToGrant: UserRole): boolean => {
-    // Policial é o acesso operacional base que qualquer cadastrador autorizado pode conferir
     if (roleToGrant === 'Policial') return true;
-    // O perfil Geral tem permissão irrestrita no sistema
     if (isGeral) return true;
-    // Apenas quem possui Geral pode conceder Geral
     if (roleToGrant === 'Geral') return false;
-    // O usuário DEVE possuir o perfil em suas permissões para poder concedê-lo a terceiros
     return currentUserRoles.includes(roleToGrant);
   };
 
@@ -280,9 +515,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const currentUserCanHandleAmmo = isGeral || currentUser.role === 'Armeiro' || Boolean(currentUser.canMoveAmmunition);
   const canGrantWeaponAmmoHandling = !isRestrictedRegistrar && currentUserCanHandleWeapons && currentUserCanHandleAmmo;
 
-  // Check if user has rights to manage teachers
-  const userDept = departments.find(d => d.id === currentUser.departmentId);
-  const isAcademiaDept = (userDept?.name || '').toUpperCase().includes('ACADEMIA');
+  // Somente Geral ou Armeiro/Administrador lotado na Academia de Polícia vê a opção "Professor da Academia?" no cadastro/edição
   const canManageTeachers = isGeral || (isAdminOrArmeiro && isAcademiaDept);
 
   // Regras estritas de visibilidade e atribuição para Coordenação e Gestão de Cursos
@@ -430,8 +663,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setManagementScope(usr.managementScope || 'unit');
       setUserCourses(usr.courses || []);
       setIsTeacher(Boolean(usr.isTeacher));
-      setTeacherSubject(usr.teacherSubject || 'MEAF');
-      setTeacherLevel(normalizeTeacherLevel(usr.teacherLevel));
+      const existingSubjs = getUserTeacherSubjects(usr);
+      setTeacherSubjects(existingSubjs.length > 0 ? existingSubjs : ['MEAF']);
+      setTeacherSubject(existingSubjs[0] || usr.teacherSubject || 'MEAF');
+      const normLvl = normalizeTeacherLevel(usr.teacherLevel);
+      setTeacherLevel(normLvl);
       setProfessorSigla(usr.professorSigla || '');
       setIsCourseCoordinator(Boolean(usr.isCourseCoordinator));
       setCoordinatorSubject(usr.coordinatorSubject || 'MEAF');
@@ -476,6 +712,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setUserCourses([]);
       setIsTeacher(false);
       setTeacherSubject('MEAF');
+      setTeacherSubjects(['MEAF']);
       setTeacherLevel('03');
       setProfessorSigla('');
       setIsCourseCoordinator(false);
@@ -634,10 +871,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
           hasSystemAccess,
           managementScope: finalManagementScope,
           courses: userCourses,
-          isTeacher,
-          teacherSubject: isTeacher ? teacherSubject : undefined,
-          teacherLevel: isTeacher && canEditTeacherLevel ? teacherLevel : undefined,
-          professorSigla: professorSigla.trim() || undefined,
+          isTeacher: canManageTeachers ? isTeacher : editingUser.isTeacher,
+          teacherSubject: canManageTeachers ? (isTeacher ? (teacherSubjects[0] || teacherSubject) : undefined) : editingUser.teacherSubject,
+          teacherSubjects: canManageTeachers ? (isTeacher ? teacherSubjects : []) : editingUser.teacherSubjects,
+          teacherLevel: canManageTeachers && isTeacher && canEditTeacherLevel ? teacherLevel : undefined,
+          professorSigla: canManageTeachers ? (professorSigla.trim() || undefined) : editingUser.professorSigla,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
           canManageFormacaoCourses: finalCanManageFormacao,
@@ -667,10 +905,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
           hasSystemAccess,
           managementScope: finalManagementScope,
           courses: userCourses,
-          isTeacher,
-          teacherSubject: isTeacher ? teacherSubject : undefined,
-          teacherLevel: isTeacher ? (canEditTeacherLevel ? teacherLevel : '03') : undefined,
-          professorSigla: professorSigla.trim() || undefined,
+          isTeacher: canManageTeachers ? isTeacher : false,
+          teacherSubject: canManageTeachers && isTeacher ? (teacherSubjects[0] || teacherSubject) : undefined,
+          teacherSubjects: canManageTeachers && isTeacher ? teacherSubjects : undefined,
+          teacherLevel: canManageTeachers && isTeacher ? (canEditTeacherLevel ? teacherLevel : '03') : undefined,
+          professorSigla: canManageTeachers ? (professorSigla.trim() || undefined) : undefined,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
           canManageFormacaoCourses: finalCanManageFormacao,
@@ -1301,7 +1540,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         Professores {activeSubjectGroupCode}
                       </h2>
                       <p className="text-[11px] text-slate-300 mt-0.5">
-                        Todos os professores do sistema vinculados à matéria {activeSubjectGroupCode} e classificação numérica (01, 02, 03, 04)
+                        Todos os professores do sistema vinculados à matéria {activeSubjectGroupCode}, sigla, numérica (01, 02, 03), disponibilidade e status CFTP/Itinerante
                       </p>
                     </div>
                   </div>
@@ -1312,7 +1551,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       </span>
                       {canEditTeacherLevel && (
                         <span className="text-[10px] text-emerald-300 font-semibold">
-                          Definir 01–04
+                          Gestão Acadepol (01–03)
                         </span>
                       )}
                     </div>
@@ -1454,27 +1693,67 @@ export const UserModule: React.FC<UserModuleProps> = ({
               </div>
             </div>
 
-            {isGeral && (
-              <div className="flex items-center gap-1.5">
-                {(['MEAF', 'TAP', 'DP'] as const).map((subj) => (
-                  <button
-                    key={subj}
-                    type="button"
-                    onClick={() => setTeacherGroupSubjectFilter(subj)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                      activeSubjectGroupCode === subj
-                        ? 'bg-amber-500 text-slate-950 border-amber-400'
-                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
-                    }`}
-                  >
-                    {subj}
-                  </button>
-                ))}
+            <div className="flex flex-wrap items-center gap-2">
+              {isGeral && (
+                <div className="flex items-center gap-1">
+                  {(['MEAF', 'TAP', 'DP'] as const).map((subj) => (
+                    <button
+                      key={subj}
+                      type="button"
+                      onClick={() => setTeacherGroupSubjectFilter(subj)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        activeSubjectGroupCode === subj
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                      }`}
+                    >
+                      {subj}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {canEditTeacherLevel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddProfMasp('');
+                    setAddProfFoundUser(null);
+                    setAddProfSigla('');
+                    setAddProfLevel('03');
+                    setAddProfError('');
+                    setShowAddProfessorModal(true);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Novo Professor</span>
+                </button>
+              )}
+
+              <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1">
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeHoursOnPrint}
+                    onChange={(e) => setIncludeHoursOnPrint(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>Com h/a</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handlePrintProfessorsList}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Relação</span>
+                </button>
               </div>
-            )}
+            </div>
           </div>
 
-          {/* Legenda da Hierarquia Numérica */}
+          {/* Legenda da Hierarquia Numérica (sem 04) */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
               <span className="font-bold text-amber-300 uppercase tracking-wider">Regra Numérica:</span>
@@ -1485,16 +1764,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 02 → assume 02, 03, 04
               </span>
               <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono font-bold">
-                03 → assume 03, 04
-              </span>
-              <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-mono font-bold">
-                04 → assume 04
+                03 → assume 03 e 04
               </span>
             </div>
             <span className="text-[11px] text-slate-400">
-              {canEditTeacherLevel
-                ? 'Você tem permissão (MEAF) para definir a numérica de cada professor.'
-                : 'Somente Armeiro ou Administrador vinculado ao setor MEAF pode alterar a numérica.'}
+              Todo professor pode assumir posto 04 • Ativação CFTP/Itinerante exclusiva da Acadepol.
             </span>
           </div>
 
@@ -1512,11 +1786,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
             </div>
             <select
               value={teacherGroupLevelFilter}
-              onChange={(e) => setTeacherGroupLevelFilter(e.target.value as '' | TeacherLevel)}
+              onChange={(e) => setTeacherGroupLevelFilter(e.target.value as '' | '01' | '02' | '03')}
               className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
             >
               <option value="">Todas as Numéricas</option>
-              {TEACHER_LEVELS.map((lvl) => (
+              {ACTIVE_TEACHER_LEVELS.map((lvl) => (
                 <option key={lvl} value={lvl}>
                   Professor {lvl}
                 </option>
@@ -1538,53 +1812,150 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                     <tr>
-                      <th className="py-3 px-4">Professor</th>
-                      <th className="py-3 px-4">MASP / Cargo</th>
-                      <th className="py-3 px-4">Lotação (Depto / Unidade)</th>
-                      <th className="py-3 px-4 text-center">Postos Habilitados</th>
-                      <th className="py-3 px-4 text-right">Numérica (01 / 02 / 03 / 04)</th>
+                      <th className="py-3 px-3">Professor / Matéria</th>
+                      <th className="py-3 px-3">MASP / Lotação</th>
+                      <th className="py-3 px-3">Sigla</th>
+                      <th className="py-3 px-3 text-center">Disp. Professor</th>
+                      <th className="py-3 px-3 text-center">Status Acadepol (CFTP / Itinerante)</th>
+                      <th className="py-3 px-3 text-center">Horas-Aula</th>
+                      <th className="py-3 px-3 text-right">Numérica (01 / 02 / 03)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
                     {filteredSubjectTeachers.map((prof) => {
                       const pUnit = allTeacherGroupUnits.find((un) => un.id === prof.unitId);
                       const pDept = allTeacherGroupDepts.find((dp) => dp.id === (prof.departmentId || pUnit?.departmentId));
-                      const currentLvl = normalizeTeacherLevel(prof.teacherLevel);
-                      const allowedPosts = getAllowedPostsForTeacherLevel(currentLvl);
+                      const currentLvl: '01' | '02' | '03' = normalizeTeacherLevel(prof.teacherLevel);
                       const isSavingThis = savingTeacherLevelId === prof.id;
+                      const profSubjs = getUserTeacherSubjects(prof);
+                      const draftSigla = editingSiglaMap[prof.id] !== undefined ? editingSiglaMap[prof.id] : (prof.professorSigla || '');
+                      const siglaChanged = editingSiglaMap[prof.id] !== undefined && editingSiglaMap[prof.id].trim().toUpperCase() !== (prof.professorSigla || '').trim().toUpperCase();
+                      const dispCftp = prof.professorDisponivelCftp !== false;
+                      const dispItin = prof.professorDisponivelItinerante !== false;
+                      const ativoCftp = prof.professorAtivoCftp !== false;
+                      const ativoItin = prof.professorAtivoItinerante !== false;
+                      const taughtHours = getProfessorTaughtHours(prof);
+                      const hourColorCls = getAnnualHourColorClass(taughtHours);
 
                       return (
                         <tr key={prof.id} className="hover:bg-slate-800/40 transition">
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-3">
                             <div className="font-bold text-slate-100">{prof.name}</div>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                              <span className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">
-                                {prof.teacherSubject || activeSubjectGroupCode}
-                              </span>
-                              {prof.professorSigla && (
-                                <span className="text-[10px] font-mono font-bold text-slate-300 bg-slate-950 border border-slate-700 px-1.5 py-0.5 rounded">
-                                  [{prof.professorSigla}]
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {(profSubjs.length > 0 ? profSubjs : [activeSubjectGroupCode]).map((s) => (
+                                <span key={s} className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                                  {s}
                                 </span>
-                              )}
+                              ))}
+                              <span className="text-[10px] text-slate-400">{prof.cargo}</span>
                             </div>
                           </td>
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-3">
                             <div className="font-mono text-slate-200">{formatMasp(prof.masp)}</div>
-                            <div className="text-[11px] text-slate-400">{prof.cargo}</div>
+                            <div className="text-[11px] text-slate-300 truncate max-w-[200px]" title={pUnit?.name || ''}>
+                              {pUnit?.name || 'Sem unidade'}
+                            </div>
+                            {pDept && <div className="text-[10px] text-slate-500 truncate max-w-[200px]">{pDept.name}</div>}
                           </td>
-                          <td className="py-3 px-4 text-slate-300">
-                            <div className="font-medium text-slate-200">{pUnit?.name || 'Sem unidade'}</div>
-                            {pDept && <div className="text-[10px] text-slate-500">{pDept.name}</div>}
+                          <td className="py-3 px-3">
+                            {canEditTeacherLevel ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  value={draftSigla}
+                                  onChange={(e) => setEditingSiglaMap((prev) => ({ ...prev, [prof.id]: e.target.value.toUpperCase() }))}
+                                  placeholder="SIGLA"
+                                  maxLength={32}
+                                  className="w-24 bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-lg px-2 py-1 text-[11px] font-mono font-bold text-slate-100 uppercase"
+                                />
+                                {siglaChanged && (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingThis}
+                                    onClick={() =>
+                                      handleUpdateProfAcadepolField(
+                                        prof,
+                                        { professorSigla: draftSigla.trim().toUpperCase() },
+                                        `Sigla do professor ${prof.name} salva (${draftSigla.trim().toUpperCase() || 'vazia'}).`
+                                      )
+                                    }
+                                    className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-50"
+                                    title="Salvar sigla"
+                                  >
+                                    <Save className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-mono font-bold text-slate-300">
+                                {prof.professorSigla || '—'}
+                              </span>
+                            )}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300">
-                              {allowedPosts.join(', ')}
+                          <td className="py-3 px-3 text-center">
+                            <div className="flex flex-col items-center gap-1">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${dispCftp ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}`}>
+                                CFTP: {dispCftp ? 'Sim' : 'Não'}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${dispItin ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/10 text-rose-300 border-rose-500/30'}`}>
+                                Itin.: {dispItin ? 'Sim' : 'Não'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <div className="flex flex-col items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!canEditTeacherLevel || isSavingThis}
+                                onClick={() =>
+                                  handleUpdateProfAcadepolField(
+                                    prof,
+                                    { professorAtivoCftp: !ativoCftp },
+                                    `${prof.name}: status CFTP alterado para ${!ativoCftp ? 'ATIVO' : 'INATIVO'}.`
+                                  )
+                                }
+                                className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-60 ${
+                                  ativoCftp
+                                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 hover:bg-emerald-600/30'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
+                                }`}
+                                title="Clique para alternar Ativo/Inativo em CFTP (exclusivo Acadepol)"
+                              >
+                                CFTP: {ativoCftp ? 'Ativo' : 'Inativo'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditTeacherLevel || isSavingThis}
+                                onClick={() =>
+                                  handleUpdateProfAcadepolField(
+                                    prof,
+                                    { professorAtivoItinerante: !ativoItin },
+                                    `${prof.name}: status Itinerante alterado para ${!ativoItin ? 'ATIVO' : 'INATIVO'}.`
+                                  )
+                                }
+                                className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition disabled:opacity-60 ${
+                                  ativoItin
+                                    ? 'bg-sky-600/20 text-sky-300 border-sky-500/50 hover:bg-sky-600/30'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
+                                }`}
+                                title="Clique para alternar Ativo/Inativo em Cursos Itinerantes (exclusivo Acadepol)"
+                              >
+                                Itin.: {ativoItin ? 'Ativo' : 'Inativo'}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs font-black ${hourColorCls}`}
+                              title="Total de horas-aula já ministradas até a data de hoje no ano da folha"
+                            >
+                              {taughtHours} h/a
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-3 text-right">
                             {canEditTeacherLevel ? (
                               <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-                                {TEACHER_LEVELS.map((lvl) => {
+                                {ACTIVE_TEACHER_LEVELS.map((lvl) => {
                                   const active = currentLvl === lvl;
                                   return (
                                     <button
@@ -1598,9 +1969,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                             ? 'bg-emerald-500 text-slate-950 shadow'
                                             : lvl === '02'
                                             ? 'bg-sky-500 text-slate-950 shadow'
-                                            : lvl === '03'
-                                            ? 'bg-amber-500 text-slate-950 shadow'
-                                            : 'bg-slate-600 text-white shadow'
+                                            : 'bg-amber-500 text-slate-950 shadow'
                                           : 'text-slate-400 hover:text-white hover:bg-slate-800'
                                       } disabled:opacity-50`}
                                       title={`Definir ${prof.name} como Professor ${lvl}`}
@@ -1611,10 +1980,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                 })}
                               </div>
                             ) : (
-                              <span
-                                className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs font-black text-amber-300"
-                                title="Apenas Armeiro ou Administrador vinculado ao setor MEAF pode alterar a numérica"
-                              >
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs font-black text-amber-300">
                                 Professor {currentLvl}
                               </span>
                             )}
@@ -2561,19 +2927,46 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
                     {isTeacher && (
                       <>
-                        <div>
-                          <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1">
-                            Matéria Leccionada
+                        <div className="md:col-span-2">
+                          <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1.5">
+                            Matéria(s) Lecionada(s) — Pode selecionar mais de uma
                           </label>
-                          <select
-                            value={teacherSubject}
-                            onChange={(e) => setTeacherSubject(e.target.value as 'MEAF' | 'TAP' | 'DP')}
-                            className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-semibold"
-                          >
-                            <option value="MEAF">MEAF (Manejo e Emprego de Armas de Fogo)</option>
-                            <option value="TAP">TAP (Técnicas de Ações Policiais)</option>
-                            <option value="DP">DP (Defesa Pessoal)</option>
-                          </select>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {([
+                              { code: 'MEAF' as const, label: 'MEAF (Armas de Fogo)' },
+                              { code: 'TAP' as const, label: 'TAP (Ações Policiais)' },
+                              { code: 'DP' as const, label: 'DP (Defesa Pessoal)' }
+                            ]).map((item) => {
+                              const checked = teacherSubjects.includes(item.code);
+                              return (
+                                <label
+                                  key={item.code}
+                                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                                    checked
+                                      ? 'bg-amber-500/15 border-amber-500 text-amber-200'
+                                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      setTeacherSubjects((prev) => {
+                                        const next = prev.includes(item.code)
+                                          ? prev.filter((s) => s !== item.code)
+                                          : [...prev, item.code];
+                                        const finalList = next.length > 0 ? next : [item.code];
+                                        setTeacherSubject(finalList[0]);
+                                        return finalList;
+                                      });
+                                    }}
+                                    className="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                                  />
+                                  <span>{item.label}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1">
@@ -2589,7 +2982,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1">
-                            Numérica do Professor (01, 02, 03, 04)
+                            Numérica do Professor (01, 02, 03)
                           </label>
                           <select
                             value={teacherLevel}
@@ -2600,13 +2993,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             <option value="01">01 — Pode assumir postos 01, 02, 03 e 04</option>
                             <option value="02">02 — Pode assumir postos 02, 03 e 04</option>
                             <option value="03">03 — Pode assumir postos 03 e 04 (Padrão)</option>
-                            <option value="04">04 — Pode assumir posto 04</option>
                           </select>
-                          {!canEditTeacherLevel && (
-                            <p className="text-[10px] text-slate-400 mt-1">
-                              Definido apenas por Armeiro ou Administrador vinculado ao setor MEAF.
-                            </p>
-                          )}
                         </div>
                       </>
                     )}
@@ -3418,6 +3805,137 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Novo Professor (Busca por MASP - Exclusivo Acadepol / Geral) */}
+      {showAddProfessorModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-100">
+                    Novo Professor — {activeSubjectGroupCode}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Busque o policial pelo MASP para vinculá-lo como docente da Acadepol.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddProfessorModal(false)}
+                className="text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {addProfError && (
+              <div className="bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs rounded-xl p-3 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{addProfError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                Buscar Policial por MASP
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={addProfMasp}
+                  onChange={(e) => setAddProfMasp(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSearchAddProfessorMasp();
+                    }
+                  }}
+                  placeholder="Digite o MASP (ex: 123456-7)"
+                  className="flex-1 bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={handleSearchAddProfessorMasp}
+                  disabled={addProfSearching}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  <Search className="w-4 h-4" />
+                  <span>{addProfSearching ? 'Buscando...' : 'Buscar'}</span>
+                </button>
+              </div>
+            </div>
+
+            {addProfFoundUser && (
+              <div className="bg-slate-950 border border-emerald-500/40 rounded-xl p-4 space-y-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-emerald-300">{addProfFoundUser.name}</div>
+                  <div className="text-xs text-slate-400 font-mono">
+                    MASP: {formatMasp(addProfFoundUser.masp)} • {addProfFoundUser.cargo}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Lotação: {[addProfFoundUser.unitName, addProfFoundUser.departmentName].filter(Boolean).join(' / ') || 'Não informada'}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-amber-400 uppercase mb-1">
+                      Numérica do Professor
+                    </label>
+                    <select
+                      value={addProfLevel}
+                      onChange={(e) => setAddProfLevel(e.target.value as '01' | '02' | '03')}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-100"
+                    >
+                      <option value="01">01 (Assume 01, 02, 03, 04)</option>
+                      <option value="02">02 (Assume 02, 03, 04)</option>
+                      <option value="03">03 (Assume 03 e 04)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-amber-400 uppercase mb-1">
+                      Sigla do Professor *
+                    </label>
+                    <input
+                      type="text"
+                      value={addProfSigla}
+                      onChange={(e) => setAddProfSigla(e.target.value.toUpperCase())}
+                      placeholder="Ex: SILVA"
+                      maxLength={32}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-100 uppercase"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-amber-950/30 border border-amber-500/30 rounded-lg p-2.5 text-[11px] text-amber-200">
+                  Ao adicionar, o professor será vinculado à matéria <strong>{activeSubjectGroupCode}</strong> e iniciará automaticamente como <strong>INATIVO</strong> em CFTP e Itinerante até ser ativado pela Acadepol.
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowAddProfessorModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!addProfFoundUser || addProfSaving}
+                onClick={handleConfirmAddProfessor}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow transition"
+              >
+                {addProfSaving ? 'Vinculando...' : 'Confirmar e Vincular Professor'}
+              </button>
+            </div>
           </div>
         </div>
       )}

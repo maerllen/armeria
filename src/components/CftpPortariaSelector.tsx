@@ -9,7 +9,9 @@ import {
   TEACHER_LEVELS,
   TeacherLevel,
   User,
-  normalizeTeacherLevel
+  normalizeTeacherLevel,
+  getUserTeacherSubjects,
+  getAnnualHourColorClass
 } from '../types';
 import {
   getLocalTodayIso,
@@ -95,9 +97,9 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
   const todayIso = useMemo(() => getLocalTodayIso(), []);
 
-  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor
+  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor (somente ativos em CFTP)
   const candidates = useMemo<CandidateTeacherStats[]>(() => {
-    const teachers = allUsers.filter((u) => Boolean(u.isTeacher));
+    const teachers = allUsers.filter((u) => Boolean(u.isTeacher) && u.professorAtivoCftp !== false);
     if (teachers.length === 0) return [];
 
     // Mapa auxiliar por id e por nome normalizado -> teacherId
@@ -333,13 +335,14 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
       .trim();
     return candidates.filter((c) => {
       if (subjectFilter !== 'TODAS') {
+        const uSubjs = getUserTeacherSubjects(c.user);
         const uSubj = String(c.user.teacherSubject || '').trim().toUpperCase();
-        if (uSubj !== subjectFilter) return false;
+        if (!uSubjs.includes(subjectFilter as any) && uSubj !== subjectFilter) return false;
       }
       if (levelFilter !== 'TODOS' && c.level !== levelFilter) return false;
       if (onlyWithoutPortaria && c.hasOtherPortaria) return false;
       if (!q) return true;
-      const hay = `${c.level} ${c.user.name} ${c.user.masp || ''} ${c.user.teacherSubject || ''} ${c.portariaLabel}`
+      const hay = `${c.level} ${c.user.name} ${c.user.masp || ''} ${getUserTeacherSubjects(c.user).join(' ')} ${c.user.teacherSubject || ''} ${c.portariaLabel}`
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
@@ -621,7 +624,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                         <span className="text-slate-500 font-mono">–</span>
 
                         <span
-                          className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-mono font-bold text-cyan-300 tabular-nums shrink-0"
+                          className={`px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-mono font-bold tabular-nums shrink-0 ${getAnnualHourColorClass(cand.horasMinistradas)}`}
                           title={`${cand.aulasMinistradas} aula(s) ministrada(s) × 2H`}
                         >
                           {cand.horasMinistradas}H

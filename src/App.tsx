@@ -183,13 +183,14 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (isMobileUrlMode && currentUser?.role === 'Geral') {
-      const allowed = getAllowedModulesForUser(currentUser);
+    const role = currentUser?.activeRole || currentUser?.role;
+    if (isMobileUrlMode && (role === 'Geral' || role === 'Administrador')) {
+      const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess);
       if (allowed.includes('iniciar-aula-mobile')) {
         setActiveModule('iniciar-aula-mobile');
       }
     }
-  }, [isMobileUrlMode]);
+  }, [isMobileUrlMode, currentUser]);
 
   // Initial Boot Preloader (bypassed in QR Mobile Lesson mode for instant loading)
   useEffect(() => {
@@ -1031,7 +1032,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'gestao-cursos' && effectiveUser && canAccessGestaoCursos(effectiveUser, allUnitsForAccess) && (
+          {activeModule === 'gestao-cursos' && effectiveUser && canAccessGestaoCursos(effectiveUser, allUnitsForAccess, storage.getAllDepartments()) && (
             <ModuloGestaoCursos
               currentUser={effectiveUser}
               users={storage.getUsersForFormacao(effectiveUser)}
@@ -1048,13 +1049,13 @@ export default function App() {
 
           {activeModule === 'ensino-continuado' && (
             <AcademyModule
-              currentUser={currentUser}
-              users={allUsers}
-              weapons={weapons}
-              ammoStocks={ammoStocks}
-              vaultSpaces={vaultSpaces}
-              departments={departments}
-              units={units}
+              currentUser={effectiveUser || currentUser}
+              users={storage.getUsersForFormacao(effectiveUser || currentUser)}
+              weapons={effectiveUser?.role === 'Administrador' ? storage.getWeapons({ ...effectiveUser, role: 'Geral', activeRole: 'Geral' }) : weapons}
+              ammoStocks={effectiveUser?.role === 'Administrador' ? storage.getAmmoStocks({ ...effectiveUser, role: 'Geral', activeRole: 'Geral' }) : ammoStocks}
+              vaultSpaces={effectiveUser?.role === 'Administrador' ? storage.getVaultSpaces({ ...effectiveUser, role: 'Geral', activeRole: 'Geral' }) : vaultSpaces}
+              departments={storage.getAllDepartments()}
+              units={allUnitsForAccess}
               onRefresh={refreshData}
               courseTypeFilterProp="Ensino Continuado"
             />
@@ -1085,13 +1086,13 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'certificados' && (currentUser?.role === 'Geral' || effectiveUser?.role === 'Administrador') && (
+          {activeModule === 'certificados' && (isGeralUser || effectiveUser?.role === 'Administrador') && (
             <CertificateVerificationModule
               currentUser={effectiveUser || currentUser}
             />
           )}
 
-          {activeModule === 'iniciar-aula-mobile' && (currentUser?.role === 'Geral' || effectiveUser?.role === 'Administrador' || Boolean(currentUser?.isCourseCoordinator)) && (
+          {activeModule === 'iniciar-aula-mobile' && (isGeralUser || effectiveUser?.role === 'Administrador' || Boolean(currentUser?.isCourseCoordinator)) && (
             <MobileClassModule
               currentUser={effectiveUser || currentUser}
               onRefresh={refreshData}

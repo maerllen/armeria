@@ -223,7 +223,20 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
       FROM INFORMATION_SCHEMA.COLUMNS
       WHERE TABLE_SCHEMA = DATABASE()
         AND TABLE_NAME = 'USUARIOS'
-        AND COLUMN_NAME IN ('CAT_FUNCAO_USUARIOS', 'CAT_AERONAVES_JSON', 'CAT_HABILITACOES_JSON', 'FOTO_URL_USUARIOS', 'NIVEL_PROFESSOR_USUARIOS')
+        AND COLUMN_NAME IN (
+          'CAT_FUNCAO_USUARIOS',
+          'CAT_AERONAVES_JSON',
+          'CAT_HABILITACOES_JSON',
+          'FOTO_URL_USUARIOS',
+          'NIVEL_PROFESSOR_USUARIOS',
+          'PROFESSOR_MATERIAS_JSON',
+          'PROFESSOR_ATIVO_CFTP',
+          'PROFESSOR_ATIVO_ITINERANTE',
+          'PROFESSOR_DISPONIVEL_CFTP',
+          'PROFESSOR_DISPONIVEL_ITINERANTE',
+          'PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON',
+          'HORA_AULA_TOTAL_USUARIOS'
+        )
     `);
     const existing = new Set((cols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
     if (!existing.has('FOTO_URL_USUARIOS')) {
@@ -233,11 +246,36 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_PROFESSOR_USUARIOS` VARCHAR(4) NOT NULL DEFAULT \'03\' AFTER `DISCIPLINA_PROFESSOR_USUARIOS`');
       try {
         await pool.query(
-          "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '')"
+          "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '' OR NIVEL_PROFESSOR_USUARIOS = '04')"
         );
       } catch (migNivelErr) {
         console.warn('Aviso ao definir padrão 03 para professores:', migNivelErr);
       }
+    } else {
+      try {
+        await pool.query("UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE NIVEL_PROFESSOR_USUARIOS = '04'");
+      } catch {}
+    }
+    if (!existing.has('PROFESSOR_MATERIAS_JSON')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_MATERIAS_JSON` TEXT DEFAULT NULL');
+    }
+    if (!existing.has('PROFESSOR_ATIVO_CFTP')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    if (!existing.has('PROFESSOR_ATIVO_ITINERANTE')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    if (!existing.has('PROFESSOR_DISPONIVEL_CFTP')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    if (!existing.has('PROFESSOR_DISPONIVEL_ITINERANTE')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    if (!existing.has('PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON` TEXT DEFAULT NULL');
+    }
+    if (!existing.has('HORA_AULA_TOTAL_USUARIOS')) {
+      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `HORA_AULA_TOTAL_USUARIOS` INT NOT NULL DEFAULT 0');
     }
     if (!existing.has('CAT_FUNCAO_USUARIOS')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_FUNCAO_USUARIOS` VARCHAR(64) DEFAULT NULL');
@@ -247,7 +285,6 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
     }
     if (!existing.has('CAT_HABILITACOES_JSON')) {
       await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_HABILITACOES_JSON` TEXT DEFAULT NULL AFTER `CAT_AERONAVES_JSON`');
-      // Migração automática de registros legados (CAT_FUNCAO_USUARIOS + CAT_AERONAVES_JSON -> CAT_HABILITACOES_JSON)
       try {
         const [legacyRows]: any = await pool.query(
           'SELECT ID_USUARIOS, CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON FROM USUARIOS WHERE CAT_FUNCAO_USUARIOS IS NOT NULL AND (CAT_HABILITACOES_JSON IS NULL OR CAT_HABILITACOES_JSON = "")'
@@ -267,16 +304,48 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
     }
     usuariosCatColumnsEnsured = true;
   } catch (err) {
-    console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL em USUARIOS:', err);
+    console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL/PROFESSOR em USUARIOS:', err);
   }
 }
 
-function normalizeTeacherLevelServer(v?: unknown): '01' | '02' | '03' | '04' {
+function normalizeTeacherLevelServer(v?: unknown): '01' | '02' | '03' {
   const clean = String(v ?? '').trim().padStart(2, '0');
-  if (clean === '01' || clean === '02' || clean === '03' || clean === '04') {
+  if (clean === '01' || clean === '02' || clean === '03') {
     return clean;
   }
   return '03';
+}
+
+function parseJsonStringArrayServer(raw: any): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return Array.from(new Set(raw.map((x: any) => String(x || '').trim()).filter(Boolean)));
+  }
+  try {
+    const parsed = JSON.parse(String(raw));
+    if (Array.isArray(parsed)) {
+      return Array.from(new Set(parsed.map((x: any) => String(x || '').trim()).filter(Boolean)));
+    }
+  } catch {}
+  return [];
+}
+
+function parseTeacherSubjectsServer(rawJson: any, legacySubject?: any): Array<'MEAF' | 'TAP' | 'DP'> {
+  const valid = new Set(['MEAF', 'TAP', 'DP']);
+  const out: Array<'MEAF' | 'TAP' | 'DP'> = [];
+  const pushVal = (v: any) => {
+    const up = String(v || '').trim().toUpperCase();
+    if (valid.has(up) && !out.includes(up as any)) {
+      out.push(up as any);
+    }
+  };
+  for (const item of parseJsonStringArrayServer(rawJson)) {
+    pushVal(item);
+  }
+  if (legacySubject) {
+    pushVal(legacySubject);
+  }
+  return out;
 }
 
 function isMeafUnitNameOrIdApi(unitId?: string | null, unitName?: string | null): boolean {
@@ -289,7 +358,25 @@ function isMeafUnitNameOrIdApi(unitId?: string | null, unitName?: string | null)
   return /\bMEAF\b/.test(uname) || uname.includes('MANEJO E EMPREGO DE ARMAS') || uname.includes('ARMAMENTO E TIRO');
 }
 
-async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ allowed: boolean; dbActor?: any }> {
+function isAcadepolDeptNameOrIdApi(deptId?: string | null, deptName?: string | null, unitId?: string | null, unitName?: string | null): boolean {
+  const did = String(deptId || '').trim().toLowerCase();
+  if (did === 'dept-acad' || did.includes('acad')) return true;
+  const dname = String(deptName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (dname.includes('ACADEMIA') || dname.includes('ACADEPOL')) return true;
+  const uid = String(unitId || '').trim().toLowerCase();
+  if (uid.startsWith('unit-acad') || uid.includes('acadepol')) return true;
+  const uname = String(unitName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (uname.includes('ACADEPOL') || uname.includes('ACADEMIA')) return true;
+  return isMeafUnitNameOrIdApi(unitId, unitName);
+}
+
+async function verifyAcadepolActor(pool: any, actor: any): Promise<{ allowed: boolean; isGeral?: boolean; dbActor?: any }> {
   const actorId = String(actor?.id || '').trim();
   const actorMasp = String(actor?.masp || '').replace(/\D/g, '').trim();
   if (!actorId && !actorMasp) return { allowed: false };
@@ -299,8 +386,10 @@ async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ a
     const [rows]: any = await pool.query(
       `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name,
               u.PERFIL_USUARIOS as role, u.ROLES_USUARIOS as roles_json,
+              u.DEPARTAMENTO_ID_USUARIOS as dept_id, d.NOME_DEPARTAMENTOS as dept_name,
               u.UNIDADE_ID_USUARIOS as unit_id, un.NOME_UNIDADES as unit_name
        FROM USUARIOS u
+       LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_USUARIOS
        LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
        WHERE ${whereClause} LIMIT 1`,
       [param]
@@ -309,17 +398,18 @@ async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ a
     const dbActor = rows[0];
     const roles = parseUserRoles(dbActor.roles_json, dbActor.role);
     const isGeral = roles.includes('Geral') || dbActor.role === 'Geral';
-    if (isGeral) return { allowed: true, dbActor };
-    const isAdminOrArmeiro =
-      roles.includes('Administrador') ||
-      roles.includes('Armeiro') ||
-      dbActor.role === 'Administrador' ||
-      dbActor.role === 'Armeiro';
-    const isMeaf = isMeafUnitNameOrIdApi(dbActor.unit_id, dbActor.unit_name);
-    return { allowed: isAdminOrArmeiro && isMeaf, dbActor };
+    if (isGeral) return { allowed: true, isGeral: true, dbActor };
+    const inAcadepol = isAcadepolDeptNameOrIdApi(dbActor.dept_id, dbActor.dept_name, dbActor.unit_id, dbActor.unit_name);
+    return { allowed: inAcadepol, isGeral: false, dbActor };
   } catch {
     return { allowed: false };
   }
+}
+
+async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ allowed: boolean; dbActor?: any }> {
+  const acad = await verifyAcadepolActor(pool, actor);
+  if (acad.allowed) return { allowed: true, dbActor: acad.dbActor };
+  return { allowed: false };
 }
 
 async function isUnitIdCatServer(pool: any, unitId?: string | null): Promise<boolean> {
@@ -371,8 +461,15 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
             EH_PROFESSOR_USUARIOS as is_teacher,
             DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+            PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
             NIVEL_PROFESSOR_USUARIOS as teacher_level,
             SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+            PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
+            PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
+            PROFESSOR_DISPONIVEL_CFTP as professor_disponivel_cftp,
+            PROFESSOR_DISPONIVEL_ITINERANTE as professor_disponivel_itinerante,
+            PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as prefiro_nao_trabalhar_json,
+            HORA_AULA_TOTAL_USUARIOS as hora_aula_total,
             COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
             MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
             PODE_GERIR_FORMACAO_USUARIOS as can_manage_formacao,
@@ -508,9 +605,16 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       mustChangePassword: Boolean(dbUser.must_change_password),
       isTeacher: Boolean(dbUser.is_teacher),
       teacherSubject: dbUser.teacher_subject || undefined,
+      teacherSubjects: parseTeacherSubjectsServer(dbUser.teacher_subjects_json, dbUser.teacher_subject),
       teacherLevel: Boolean(dbUser.is_teacher) ? normalizeTeacherLevelServer(dbUser.teacher_level) : undefined,
       professorSigla: dbUser.professor_sigla || '',
       professor_sigla: dbUser.professor_sigla || '',
+      professorAtivoCftp: dbUser.professor_ativo_cftp === undefined || dbUser.professor_ativo_cftp === null ? true : Boolean(dbUser.professor_ativo_cftp),
+      professorAtivoItinerante: dbUser.professor_ativo_itinerante === undefined || dbUser.professor_ativo_itinerante === null ? true : Boolean(dbUser.professor_ativo_itinerante),
+      professorDisponivelCftp: dbUser.professor_disponivel_cftp === undefined || dbUser.professor_disponivel_cftp === null ? true : Boolean(dbUser.professor_disponivel_cftp),
+      professorDisponivelItinerante: dbUser.professor_disponivel_itinerante === undefined || dbUser.professor_disponivel_itinerante === null ? true : Boolean(dbUser.professor_disponivel_itinerante),
+      prefiroNaoTrabalharCom: parseJsonStringArrayServer(dbUser.prefiro_nao_trabalhar_json),
+      horaAulaTotal: Number(dbUser.hora_aula_total || 0),
       isCourseCoordinator: Boolean(dbUser.is_course_coordinator),
       coordinatorSubject: dbUser.coordinator_subject || undefined,
       canManageFormacaoCourses: Boolean(dbUser.can_manage_formacao),
@@ -770,8 +874,15 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           TEM_ACESSO_SISTEMA_USUARIOS as has_system_access,
           EH_PROFESSOR_USUARIOS as is_teacher,
           DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+          PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
           NIVEL_PROFESSOR_USUARIOS as teacher_level,
           SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+          PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
+          PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
+          PROFESSOR_DISPONIVEL_CFTP as professor_disponivel_cftp,
+          PROFESSOR_DISPONIVEL_ITINERANTE as professor_disponivel_itinerante,
+          PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as prefiro_nao_trabalhar_json,
+          HORA_AULA_TOTAL_USUARIOS as hora_aula_total,
           COORDENACAO_CURSO_USUARIOS as is_course_coordinator,
           MATERIA_COORDENACAO_USUARIOS as coordinator_subject,
           PODE_GERIR_FORMACAO_USUARIOS as can_manage_formacao,
@@ -866,9 +977,16 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         mustChangePassword: Boolean(u.must_change_password),
         isTeacher: Boolean(u.is_teacher),
         teacherSubject: u.teacher_subject || undefined,
+        teacherSubjects: parseTeacherSubjectsServer(u.teacher_subjects_json, u.teacher_subject),
         teacherLevel: Boolean(u.is_teacher) ? normalizeTeacherLevelServer(u.teacher_level) : undefined,
         professorSigla: u.professor_sigla || '',
         professor_sigla: u.professor_sigla || '',
+        professorAtivoCftp: u.professor_ativo_cftp === undefined || u.professor_ativo_cftp === null ? true : Boolean(u.professor_ativo_cftp),
+        professorAtivoItinerante: u.professor_ativo_itinerante === undefined || u.professor_ativo_itinerante === null ? true : Boolean(u.professor_ativo_itinerante),
+        professorDisponivelCftp: u.professor_disponivel_cftp === undefined || u.professor_disponivel_cftp === null ? true : Boolean(u.professor_disponivel_cftp),
+        professorDisponivelItinerante: u.professor_disponivel_itinerante === undefined || u.professor_disponivel_itinerante === null ? true : Boolean(u.professor_disponivel_itinerante),
+        prefiroNaoTrabalharCom: parseJsonStringArrayServer(u.prefiro_nao_trabalhar_json),
+        horaAulaTotal: Number(u.hora_aula_total || 0),
         isCourseCoordinator: Boolean(u.is_course_coordinator),
         coordinatorSubject: u.coordinator_subject || undefined,
         canManageFormacaoCourses: Boolean(u.can_manage_formacao),
@@ -993,12 +1111,22 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       ? JSON.stringify(finalCatHabs)
       : null;
 
-    let finalTeacherLevel: '01' | '02' | '03' | '04' = '03';
-    if (isTeacher && teacherLevel !== undefined && teacherLevel !== null && String(teacherLevel).trim() !== '') {
-      const requestedLevel = normalizeTeacherLevelServer(teacherLevel);
-      if (requestedLevel !== '03') {
-        const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
-        finalTeacherLevel = permCheck.allowed ? requestedLevel : '03';
+    let finalIsTeacher = Boolean(isTeacher);
+    let finalTeacherSubjects = finalIsTeacher
+      ? parseTeacherSubjectsServer(req.body?.teacherSubjects, teacherSubject)
+      : [];
+    let finalTeacherSubject: string | null = finalIsTeacher ? (finalTeacherSubjects[0] || teacherSubject || null) : null;
+    let finalTeacherSubjectsJson: string | null = finalIsTeacher && finalTeacherSubjects.length > 0 ? JSON.stringify(finalTeacherSubjects) : null;
+    let finalTeacherLevel: '01' | '02' | '03' = '03';
+    if (finalIsTeacher) {
+      const acadCheck = await verifyAcadepolActor(pool, actor);
+      if (actor && !acadCheck.allowed) {
+        finalIsTeacher = false;
+        finalTeacherSubject = null;
+        finalTeacherSubjects = [];
+        finalTeacherSubjectsJson = null;
+      } else if (teacherLevel !== undefined && teacherLevel !== null && String(teacherLevel).trim() !== '') {
+        finalTeacherLevel = normalizeTeacherLevelServer(teacherLevel);
       }
     }
 
@@ -1010,14 +1138,14 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
           PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
-          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS,
+          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS,
           COORDENACAO_CURSO_USUARIOS, MATERIA_COORDENACAO_USUARIOS, PODE_GERIR_FORMACAO_USUARIOS,
           PODE_GERIR_CONTINUADO_USUARIOS, PODE_CRIAR_CURSOS_USUARIOS,
           PODE_CRIAR_BAIAS_ANIMAIS_USUARIOS, PODE_CADASTRAR_MED_CANIL_USUARIOS,
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -1033,8 +1161,9 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           canMoveAmmunition ? 1 : 0,
           canMoveWeapons ? 1 : 0,
           hasSystemAccess ? 1 : 0,
-          isTeacher ? 1 : 0,
-          teacherSubject || null,
+          finalIsTeacher ? 1 : 0,
+          finalTeacherSubject,
+          finalTeacherSubjectsJson,
           finalTeacherLevel,
           siglaProf,
           finalIsCoordinator ? 1 : 0,
@@ -1554,17 +1683,37 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
     }
 
     const existingTeacherLevel = normalizeTeacherLevelServer(rows[0].teacher_level);
-    let nextTeacherLevel: '01' | '02' | '03' | '04' = existingTeacherLevel;
+    let nextTeacherLevel: '01' | '02' | '03' = existingTeacherLevel;
     if (updates.teacherLevel !== undefined && updates.teacherLevel !== null && String(updates.teacherLevel).trim() !== '') {
       const requestedLevel = normalizeTeacherLevelServer(updates.teacherLevel);
       if (requestedLevel !== existingTeacherLevel) {
-        const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
+        const permCheck = await verifyAcadepolActor(pool, actor);
         if (!permCheck.allowed) {
           return res.status(403).json({
-            error: 'Apenas Armeiro ou Administrador vinculado ao setor MEAF pode definir a numérica (01, 02, 03, 04) dos professores.'
+            error: 'Apenas usuários vinculados à Academia de Polícia (ou Geral) podem alterar a numérica (01, 02, 03) dos professores.'
           });
         }
         nextTeacherLevel = requestedLevel;
+      }
+    }
+
+    let nextIsTeacherParam: number | null = null;
+    let nextTeacherSubjectParam: string | null = null;
+    let nextTeacherSubjectsJsonParam: string | null = null;
+    const actorCanEditTeacherFlags = !actor || (await verifyAcadepolActor(pool, actor)).allowed;
+    if (actorCanEditTeacherFlags) {
+      if (updates.isTeacher !== undefined) {
+        nextIsTeacherParam = updates.isTeacher ? 1 : 0;
+      }
+      if (updates.teacherSubjects !== undefined || updates.teacherSubject !== undefined) {
+        const nextList = parseTeacherSubjectsServer(updates.teacherSubjects, updates.teacherSubject);
+        if (nextIsTeacherParam === 0) {
+          nextTeacherSubjectParam = '';
+          nextTeacherSubjectsJsonParam = '[]';
+        } else {
+          nextTeacherSubjectParam = nextList[0] || (updates.teacherSubject || null);
+          nextTeacherSubjectsJsonParam = nextList.length > 0 ? JSON.stringify(nextList) : null;
+        }
       }
     }
 
@@ -1584,7 +1733,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           PODE_MOVER_ARMAS_USUARIOS = COALESCE(?, PODE_MOVER_ARMAS_USUARIOS),
           TEM_ACESSO_SISTEMA_USUARIOS = COALESCE(?, TEM_ACESSO_SISTEMA_USUARIOS),
           EH_PROFESSOR_USUARIOS = COALESCE(?, EH_PROFESSOR_USUARIOS),
-          DISCIPLINA_PROFESSOR_USUARIOS = COALESCE(?, DISCIPLINA_PROFESSOR_USUARIOS),
+          DISCIPLINA_PROFESSOR_USUARIOS = CASE WHEN ? = '' THEN NULL ELSE COALESCE(?, DISCIPLINA_PROFESSOR_USUARIOS) END,
+          PROFESSOR_MATERIAS_JSON = CASE WHEN ? = '[]' THEN NULL ELSE COALESCE(?, PROFESSOR_MATERIAS_JSON) END,
           NIVEL_PROFESSOR_USUARIOS = ?,
           SIGLA_PROFESSOR_USUARIOS = COALESCE(?, SIGLA_PROFESSOR_USUARIOS),
           COORDENACAO_CURSO_USUARIOS = ?,
@@ -1613,8 +1763,11 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.canMoveAmmunition !== undefined ? (updates.canMoveAmmunition ? 1 : 0) : null,
           updates.canMoveWeapons !== undefined ? (updates.canMoveWeapons ? 1 : 0) : null,
           updates.hasSystemAccess !== undefined ? (updates.hasSystemAccess ? 1 : 0) : null,
-          updates.isTeacher !== undefined ? (updates.isTeacher ? 1 : 0) : null,
-          updates.teacherSubject !== undefined ? updates.teacherSubject : null,
+          nextIsTeacherParam,
+          nextTeacherSubjectParam,
+          nextTeacherSubjectParam,
+          nextTeacherSubjectsJsonParam,
+          nextTeacherSubjectsJsonParam,
           nextTeacherLevel,
           updates.professorSigla ?? updates.professor_sigla ?? null,
           nextIsCoordinator,
@@ -1683,6 +1836,16 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       }
     }
 
+    if (Array.isArray(updates.teacherSubjects)) {
+      const cleanSubjs = parseTeacherSubjectsServer(updates.teacherSubjects, updates.teacherSubject);
+      try {
+        await pool.query(
+          'UPDATE USUARIOS SET PROFESSOR_MATERIAS_JSON = ?, DISCIPLINA_PROFESSOR_USUARIOS = COALESCE(?, DISCIPLINA_PROFESSOR_USUARIOS) WHERE ID_USUARIOS = ?',
+          [cleanSubjs.length > 0 ? JSON.stringify(cleanSubjs) : null, cleanSubjs[0] || updates.teacherSubject || null, id]
+        );
+      } catch {}
+    }
+
     await insertAuditLog('Usuários', 'Editar', `Atualizados dados do policial: ${updates.name || rows[0].name} (MASP: ${cleanMasp})`, actor, req.ip);
     return res.json({ success: true });
   } catch (err: any) {
@@ -1690,24 +1853,305 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
   }
 });
 
-// Atualização da condição numérica do professor (01, 02, 03, 04) — exclusivo Armeiro/Admin do MEAF ou Geral
+// Busca rápida de usuário por MASP (para usuários vinculados à Acadepol ou Geral adicionarem professor)
+apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response) => {
+  try {
+    const cleanMasp = String(req.params.masp || '').replace(/\D/g, '').trim();
+    if (!cleanMasp) {
+      return res.status(400).json({ error: 'Informe um MASP válido para busca.' });
+    }
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+    const [rows]: any = await pool.query(
+      `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name, u.CARGO_USUARIOS as cargo,
+              u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
+              u.EH_PROFESSOR_USUARIOS as isTeacher, u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
+              u.PROFESSOR_MATERIAS_JSON as teacherSubjectsJson, u.NIVEL_PROFESSOR_USUARIOS as teacherLevel,
+              u.SIGLA_PROFESSOR_USUARIOS as professorSigla,
+              un.NOME_UNIDADES as unitName, dp.NOME_DEPARTAMENTOS as departmentName
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       LEFT JOIN DEPARTAMENTOS dp ON dp.ID_DEPARTAMENTOS = COALESCE(u.DEPARTAMENTO_ID_USUARIOS, un.DEPARTAMENTO_ID_UNIDADES)
+       WHERE u.MASP_USUARIOS = ? LIMIT 1`,
+      [cleanMasp]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Nenhum usuário encontrado com o MASP informado.' });
+    }
+    const u = rows[0];
+    return res.json({
+      id: u.id,
+      masp: u.masp,
+      name: u.name,
+      cargo: u.cargo,
+      departmentId: u.departmentId || '',
+      unitId: u.unitId || '',
+      unitName: u.unitName || '',
+      departmentName: u.departmentName || '',
+      isTeacher: Boolean(u.isTeacher),
+      teacherSubject: u.teacherSubject || undefined,
+      teacherSubjects: parseTeacherSubjectsServer(u.teacherSubjectsJson, u.teacherSubject),
+      teacherLevel: normalizeTeacherLevelServer(u.teacherLevel),
+      professorSigla: u.professorSigla || ''
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao buscar usuário por MASP.' });
+  }
+});
+
+// Adicionar novo professor por MASP na matéria da unidade Acadepol (inicia INATIVO em CFTP e Itinerante)
+apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Response) => {
+  try {
+    const { masp, subject, teacherLevel, professorSigla, actor } = req.body || {};
+    const cleanMasp = String(masp || '').replace(/\D/g, '').trim();
+    const cleanSubj = String(subject || '').trim().toUpperCase();
+    const cleanLevel = String(teacherLevel || '03').trim().padStart(2, '0');
+    const cleanSigla = String(professorSigla || '').trim().toUpperCase().slice(0, 64);
+
+    if (!cleanMasp) return res.status(400).json({ error: 'Informe o MASP do policial.' });
+    if (!['MEAF', 'TAP', 'DP'].includes(cleanSubj)) return res.status(400).json({ error: 'Matéria inválida.' });
+    if (!['01', '02', '03'].includes(cleanLevel)) return res.status(400).json({ error: 'Numérica inválida. Escolha 01, 02 ou 03.' });
+    if (!cleanSigla) return res.status(400).json({ error: 'Informe a sigla do novo professor.' });
+
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+
+    const perm = await verifyAcadepolActor(pool, actor);
+    if (!perm.allowed) {
+      return res.status(403).json({ error: 'Apenas usuários vinculados à Academia de Polícia (ou perfil Geral) podem adicionar professores.' });
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject, PROFESSOR_MATERIAS_JSON as teacher_subjects_json
+       FROM USUARIOS WHERE MASP_USUARIOS = ? LIMIT 1`,
+      [cleanMasp]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Usuário não encontrado na base com este MASP.' });
+    }
+    const target = rows[0];
+    const currentSubjs = parseTeacherSubjectsServer(target.teacher_subjects_json, target.teacher_subject);
+    if (!currentSubjs.includes(cleanSubj as any)) {
+      currentSubjs.push(cleanSubj as any);
+    }
+    const primarySubj = target.teacher_subject || cleanSubj;
+
+    await pool.query(
+      `UPDATE USUARIOS
+       SET EH_PROFESSOR_USUARIOS = 1,
+           DISCIPLINA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_MATERIAS_JSON = ?,
+           NIVEL_PROFESSOR_USUARIOS = ?,
+           SIGLA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_ATIVO_CFTP = 0,
+           PROFESSOR_ATIVO_ITINERANTE = 0
+       WHERE ID_USUARIOS = ?`,
+      [primarySubj, JSON.stringify(currentSubjs), cleanLevel, cleanSigla, target.id]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Adicionar Professor Acadepol',
+      `Professor ${target.name} (MASP: ${target.masp}) vinculado à matéria ${cleanSubj} • Numérica ${cleanLevel} • Sigla ${cleanSigla} (Inativo inicial em CFTP e Itinerante).`,
+      perm.dbActor || actor,
+      req.ip
+    );
+
+    return res.json({
+      success: true,
+      userId: target.id,
+      teacherSubject: primarySubj,
+      teacherSubjects: currentSubjs,
+      teacherLevel: cleanLevel,
+      professorSigla: cleanSigla,
+      professorAtivoCftp: false,
+      professorAtivoItinerante: false
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao vincular professor.' });
+  }
+});
+
+// Configuração exclusiva da Acadepol: Sigla, Numérica (01/02/03), Ativo CFTP, Ativo Itinerante, Matérias
+apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { teacherLevel, professorSigla, professorAtivoCftp, professorAtivoItinerante, teacherSubjects, actor } = req.body || {};
+
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+
+    const perm = await verifyAcadepolActor(pool, actor);
+    if (!perm.allowed) {
+      return res.status(403).json({
+        error: 'Opção exclusiva para usuários vinculados à Academia de Polícia (ou perfil Geral).'
+      });
+    }
+
+    const [targetRows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject, PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
+              NIVEL_PROFESSOR_USUARIOS as teacher_level, SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+              PROFESSOR_ATIVO_CFTP as ativo_cftp, PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante
+       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!targetRows || targetRows.length === 0) {
+      return res.status(404).json({ error: 'Professor não encontrado.' });
+    }
+    const cur = targetRows[0];
+
+    let nextLevel = String(cur.teacher_level || '03').trim().padStart(2, '0');
+    if (teacherLevel !== undefined && teacherLevel !== null && String(teacherLevel).trim() !== '') {
+      const reqLvl = String(teacherLevel).trim().padStart(2, '0');
+      if (!['01', '02', '03'].includes(reqLvl)) {
+        return res.status(400).json({ error: 'Numérica inválida. Escolha entre 01, 02 ou 03.' });
+      }
+      nextLevel = reqLvl;
+    }
+
+    const nextSigla =
+      professorSigla !== undefined
+        ? String(professorSigla || '').trim().toUpperCase().slice(0, 64)
+        : String(cur.professor_sigla || '').trim().toUpperCase();
+    const nextAtivoCftp =
+      professorAtivoCftp !== undefined ? (professorAtivoCftp ? 1 : 0) : (cur.ativo_cftp === null || cur.ativo_cftp === undefined ? 1 : Number(cur.ativo_cftp));
+    const nextAtivoItin =
+      professorAtivoItinerante !== undefined ? (professorAtivoItinerante ? 1 : 0) : (cur.ativo_itinerante === null || cur.ativo_itinerante === undefined ? 1 : Number(cur.ativo_itinerante));
+
+    let nextSubjects = parseTeacherSubjectsServer(cur.teacher_subjects_json, cur.teacher_subject);
+    if (Array.isArray(teacherSubjects)) {
+      nextSubjects = parseTeacherSubjectsServer(teacherSubjects, null);
+    }
+    const nextPrimarySubject = nextSubjects[0] || cur.teacher_subject || null;
+
+    await pool.query(
+      `UPDATE USUARIOS
+       SET NIVEL_PROFESSOR_USUARIOS = ?,
+           SIGLA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_ATIVO_CFTP = ?,
+           PROFESSOR_ATIVO_ITINERANTE = ?,
+           PROFESSOR_MATERIAS_JSON = ?,
+           DISCIPLINA_PROFESSOR_USUARIOS = ?
+       WHERE ID_USUARIOS = ?`,
+      [
+        nextLevel,
+        nextSigla || null,
+        nextAtivoCftp,
+        nextAtivoItin,
+        nextSubjects.length > 0 ? JSON.stringify(nextSubjects) : null,
+        nextPrimarySubject,
+        id
+      ]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Configurar Professor Acadepol',
+      `Professor ${cur.name} (MASP: ${cur.masp}) atualizado: Numérica=${nextLevel}, Sigla=${nextSigla || 'N/I'}, AtivoCFTP=${Boolean(nextAtivoCftp)}, AtivoItinerante=${Boolean(nextAtivoItin)}.`,
+      perm.dbActor || actor,
+      req.ip
+    );
+
+    return res.json({
+      success: true,
+      teacherLevel: nextLevel,
+      professorSigla: nextSigla,
+      professorAtivoCftp: Boolean(nextAtivoCftp),
+      professorAtivoItinerante: Boolean(nextAtivoItin),
+      teacherSubjects: nextSubjects,
+      teacherSubject: nextPrimarySubject || undefined
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao atualizar configuração do professor.' });
+  }
+});
+
+// Preferências do próprio professor em "Meu Perfil" (Disponibilidade CFTP/Itinerante e "Prefiro não trabalhar com")
+apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { professorDisponivelCftp, professorDisponivelItinerante, prefiroNaoTrabalharCom, actor } = req.body || {};
+
+    if (!actor || String(actor.id || '') !== String(id)) {
+      return res.status(403).json({
+        error: 'Apenas o próprio professor pode alterar sua disponibilidade e preferências pessoais no perfil.'
+      });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+
+    const [rows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              EH_PROFESSOR_USUARIOS as is_teacher, NIVEL_PROFESSOR_USUARIOS as teacher_level,
+              PROFESSOR_DISPONIVEL_CFTP as disp_cftp, PROFESSOR_DISPONIVEL_ITINERANTE as disp_itin,
+              PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON as pref_json
+       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Usuário não encontrado.' });
+    }
+    const cur = rows[0];
+    if (!cur.is_teacher) {
+      return res.status(400).json({ error: 'Usuário não está cadastrado como professor.' });
+    }
+
+    const nextDispCftp =
+      professorDisponivelCftp !== undefined
+        ? (professorDisponivelCftp ? 1 : 0)
+        : (cur.disp_cftp === null || cur.disp_cftp === undefined ? 1 : Number(cur.disp_cftp));
+    const nextDispItin =
+      professorDisponivelItinerante !== undefined
+        ? (professorDisponivelItinerante ? 1 : 0)
+        : (cur.disp_itin === null || cur.disp_itin === undefined ? 1 : Number(cur.disp_itin));
+
+    const curLvl = String(cur.teacher_level || '03').trim().padStart(2, '0');
+    let nextPref = parseJsonStringArrayServer(cur.pref_json);
+    if (prefiroNaoTrabalharCom !== undefined && curLvl === '01') {
+      nextPref = parseJsonStringArrayServer(prefiroNaoTrabalharCom).filter((uid) => uid !== String(id));
+    }
+
+    await pool.query(
+      `UPDATE USUARIOS
+       SET PROFESSOR_DISPONIVEL_CFTP = ?,
+           PROFESSOR_DISPONIVEL_ITINERANTE = ?,
+           PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?
+       WHERE ID_USUARIOS = ?`,
+      [nextDispCftp, nextDispItin, JSON.stringify(nextPref), id]
+    );
+
+    return res.json({
+      success: true,
+      professorDisponivelCftp: Boolean(nextDispCftp),
+      professorDisponivelItinerante: Boolean(nextDispItin),
+      prefiroNaoTrabalharCom: nextPref
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao salvar preferências do professor.' });
+  }
+});
+
+// Atualização da condição numérica do professor (01, 02, 03) — Acadepol ou Geral
 apiRouter.patch('/users/:id/teacher-level', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { teacherLevel, actor } = req.body || {};
 
     const cleanLevel = String(teacherLevel || '').trim().padStart(2, '0');
-    if (!['01', '02', '03', '04'].includes(cleanLevel)) {
-      return res.status(400).json({ error: 'Numérica inválida. Escolha entre 01, 02, 03 ou 04.' });
+    if (!['01', '02', '03'].includes(cleanLevel)) {
+      return res.status(400).json({ error: 'Numérica inválida. Escolha entre 01, 02 ou 03.' });
     }
 
     const pool = getPool();
     await ensureUsuariosCatColumns(pool);
 
-    const permCheck = await verifyMeafAdminOrArmeiroActor(pool, actor);
+    const permCheck = await verifyAcadepolActor(pool, actor);
     if (!permCheck.allowed) {
       return res.status(403).json({
-        error: 'Apenas Armeiro ou Administrador vinculado ao setor MEAF pode definir a numérica (01, 02, 03, 04) dos professores.'
+        error: 'Apenas usuários vinculados à Academia de Polícia (ou perfil Geral) podem definir a numérica (01, 02, 03) dos professores.'
       });
     }
 

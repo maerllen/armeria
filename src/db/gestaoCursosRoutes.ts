@@ -1305,11 +1305,20 @@ function isUnrestrictedAdminDbUser(dbUser: VerifiedDbUser): boolean {
   );
 }
 
+function isAcadepolArmeiroDbUser(dbUser: VerifiedDbUser): boolean {
+  const allRoles = [dbUser.role, ...(dbUser.roles || [])]
+    .map((r) => String(r || '').trim().toLowerCase());
+  const isArmeiro = allRoles.includes('armeiro');
+  const deptNorm = String(dbUser.departmentId || '').trim().toUpperCase();
+  const unitNorm = String(dbUser.unitId || '').trim().toUpperCase();
+  return isArmeiro && (deptNorm === 'DEPT-ACAD' || deptNorm.includes('ACADEPOL') || unitNorm.includes('ACAD') || isMeafUnitNameOrId(dbUser.unitId, dbUser.unitName));
+}
+
 async function verifyMeafCoordinator(pool: any, actor: any): Promise<VerifiedDbUser | null> {
   if (!actor) return null;
   const dbUser = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
   if (!dbUser) return null;
-  if (isUnrestrictedAdminDbUser(dbUser)) return dbUser;
+  if (isUnrestrictedAdminDbUser(dbUser) || isAcadepolArmeiroDbUser(dbUser)) return dbUser;
   if (!dbUser.isCourseCoordinator) return null;
   if (!isMeafUnitNameOrId(dbUser.unitId, dbUser.unitName)) return null;
   return dbUser;
@@ -1319,7 +1328,7 @@ async function verifyMeafMember(pool: any, actor: any): Promise<VerifiedDbUser |
   if (!actor) return null;
   const dbUser = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
   if (!dbUser) return null;
-  if (isUnrestrictedAdminDbUser(dbUser)) return dbUser;
+  if (isUnrestrictedAdminDbUser(dbUser) || isAcadepolArmeiroDbUser(dbUser)) return dbUser;
   if (!isMeafUnitNameOrId(dbUser.unitId, dbUser.unitName)) return null;
   return dbUser;
 }
@@ -5600,8 +5609,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const actorNormName = normText(actorUser.name);
       const actorDigitsMasp = String(actorUser.masp || '').replace(/\D/g, '').trim();
       const isCoordinator =
-        actorUser.role === 'Super Administrador' ||
-        actorUser.role === 'Administrador' ||
+        isUnrestrictedAdminDbUser(actorUser) ||
         actorUser.role === 'Gerente';
 
       await connection.beginTransaction();
@@ -6083,7 +6091,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const isOriginalProf =
         actorUser.id === String(rem.PROFESSOR_USER_ID || '') ||
         (Boolean(actorMaspDigits) && actorMaspDigits === remProfMaspDigits);
-      const isAdmin = actorUser.role === 'Super Administrador' || actorUser.role === 'Administrador';
+      const isAdmin = isUnrestrictedAdminDbUser(actorUser);
 
       if (!isOriginalProf && !meafMember && !isAdmin) {
         await connection.rollback();
@@ -7868,6 +7876,108 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           previousNames: prevNamesArr,
           confirmedNames: confNamesArr
         });
+      }
+
+      // Registrar automaticamente as horas-aula dos professores presentes/confirmados na tabela GESTAO_CURSOS_HORAS_AULA
+      try {
+        const finalProfsForHoras = (confNamesArr.length > 0
+          ? confNamesArr
+          : String(incomingProfs || actorUser.name || '')
+              .split(/[,;]+/)
+              .map((n) => n.trim())
+              .filter(Boolean));
+        if (finalProfsForHoras.length > 0 && cleanDataAula) {
+          const dtIso = String(cleanDataAula).slice(0, 10);
+          let anoFolha = Number(dtIso.slice(0, 4)) || new Date().getFullYear();
+          let mesFolha = Number(dtIso.slice(5, 7)) || (new Date().getMonth() + 1);
+          try {
+            const [fRows]: any = await connection.query(
+              `SELECT ANO_GESTAO_CURSOS_FOLHA_CONFIG as ano, MES_GESTAO_CURSOS_FOLHA_CONFIG as mes
+               FROM GESTAO_CURSOS_FOLHA_CONFIG
+               WHERE DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG <= ? AND DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG >= ?
+               LIMIT 1`,
+              [dtIso, dtIso]
+            );
+            if (fRows && fRows.length > 0) {
+              anoFolha = Number(fRows[0].ano);
+              mesFolha = Number(fRows[0].mes);
+            }
+          } catch {}
+
+          const [allProfs]: any = await connection.query(
+            `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp, SIGLA_PROFESSOR_USUARIOS as sigla
+             FROM USUARIOS WHERE EH_PROFESSOR_USUARIOS = 1`
+          );
+          const normTxt = (v: any) =>
+            String(v || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toUpperCase()
+              .trim();
+
+          const horarioDesc = [cleanHorarioInicio, cleanHorarioFim].filter(Boolean).join(' - ') || null;
+          const descAula = cleanTituloMapa || cleanDescMapa || `Aula ${cleanNumAula} (${cleanSigla || 'CFTP'})`;
+
+          for (const pName of finalProfsForHoras) {
+            const pNorm = normTxt(pName);
+            if (!pNorm) continue;
+            const matched = (allProfs || []).find((u: any) => {
+              const uName = normTxt(u.name);
+              const uSigla = normTxt(u.sigla);
+              return uName === pNorm || (uSigla && uSigla === pNorm) || (uName && pNorm.includes(uName));
+            });
+            const profId = matched?.id ? String(matched.id) : `name-${pNorm.replace(/[^A-Z0-9]+/g, '_').slice(0, 40)}`;
+            const profNome = matched?.name ? String(matched.name) : pName;
+            const profMasp = matched?.masp ? String(matched.masp) : null;
+            const haId = `ha-${String(sessaoId).slice(0, 32)}-${profId.slice(0, 24)}`.slice(0, 64);
+
+            await connection.query(
+              `INSERT INTO GESTAO_CURSOS_HORAS_AULA (
+                 ID_GESTAO_CURSOS_HORAS_AULA, PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA, PROFESSOR_NOME_GESTAO_CURSOS_HORAS_AULA,
+                 PROFESSOR_MASP_GESTAO_CURSOS_HORAS_AULA, MATERIA_GESTAO_CURSOS_HORAS_AULA, ORIGEM_GESTAO_CURSOS_HORAS_AULA,
+                 DESCRICAO_AULA_GESTAO_CURSOS_HORAS_AULA, TURMA_GESTAO_CURSOS_HORAS_AULA, DATA_AULA_GESTAO_CURSOS_HORAS_AULA,
+                 HORARIO_GESTAO_CURSOS_HORAS_AULA, DEPARTAMENTO_GESTAO_CURSOS_HORAS_AULA, CURSO_ID_GESTAO_CURSOS_HORAS_AULA,
+                 CURSO_NOME_GESTAO_CURSOS_HORAS_AULA, HORAS_GESTAO_CURSOS_HORAS_AULA,
+                 ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA, MES_FOLHA_GESTAO_CURSOS_HORAS_AULA
+               ) VALUES (?, ?, ?, ?, ?, 'CFTP', ?, ?, ?, ?, 'ACADEPOL', ?, ?, 2, ?, ?)
+               ON DUPLICATE KEY UPDATE
+                 PROFESSOR_NOME_GESTAO_CURSOS_HORAS_AULA = VALUES(PROFESSOR_NOME_GESTAO_CURSOS_HORAS_AULA),
+                 ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA = VALUES(ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA),
+                 MES_FOLHA_GESTAO_CURSOS_HORAS_AULA = VALUES(MES_FOLHA_GESTAO_CURSOS_HORAS_AULA)`,
+              [
+                haId,
+                profId,
+                profNome,
+                profMasp,
+                cleanSigla || 'MEAF',
+                descAula.slice(0, 255),
+                cleanTurmaCodigo || null,
+                dtIso,
+                horarioDesc,
+                cleanCursoId || null,
+                cleanCursoNome || null,
+                anoFolha,
+                mesFolha
+              ]
+            );
+
+            if (matched?.id) {
+              const [sumRows]: any = await connection.query(
+                `SELECT COALESCE(SUM(HORAS_GESTAO_CURSOS_HORAS_AULA), 0) as total
+                 FROM GESTAO_CURSOS_HORAS_AULA
+                 WHERE PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA = ? AND ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA = ?`,
+                [matched.id, anoFolha]
+              );
+              const totalH = Number(sumRows?.[0]?.total || 0);
+              await connection.query(
+                'UPDATE USUARIOS SET HORA_AULA_TOTAL_USUARIOS = ? WHERE ID_USUARIOS = ?',
+                [totalH, matched.id]
+              );
+            }
+          }
+        }
+      } catch (haErr) {
+        console.warn('Aviso ao registrar horas-aula na abertura da sessão:', haErr);
       }
 
       const sessao = await loadHydratedSessao(connection, sessaoId);
@@ -10104,16 +10214,103 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     }
   });
 
+  apiRouter.post('/gestao-cursos/horas-aula', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      const {
+        id, professorId, professorNome, professorMasp, materia, origem,
+        descricaoAula, turma, dataAula, horario, departamento, cursoId, cursoNome,
+        horas, anoFolha, mesFolha
+      } = req.body || {};
+
+      if (!professorId || !dataAula) {
+        return res.status(400).json({ error: 'Professor e data da aula são obrigatórios.' });
+      }
+      const rowId = id || `ha_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const cleanDate = String(dataAula).slice(0, 10);
+      const cleanOrigem = String(origem || 'CFTP').toUpperCase() === 'ITINERANTE' ? 'ITINERANTE' : 'CFTP';
+      const cleanDept = cleanOrigem === 'CFTP' ? 'ACADEPOL' : String(departamento || 'ACADEPOL');
+      const numHoras = Math.max(1, Number(horas || 2));
+
+      // Determina ano/mês da folha a partir de GESTAO_CURSOS_FOLHA_CONFIG se não informado
+      let fAno = Number(anoFolha || 0);
+      let fMes = Number(mesFolha || 0);
+      if (!fAno || !fMes) {
+        const [cfgRows]: any = await pool.query(
+          `SELECT ANO_GESTAO_CURSOS_FOLHA_CONFIG as ano, MES_GESTAO_CURSOS_FOLHA_CONFIG as mes
+           FROM GESTAO_CURSOS_FOLHA_CONFIG
+           WHERE ? BETWEEN DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG AND DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG
+           LIMIT 1`,
+          [cleanDate]
+        );
+        if (cfgRows && cfgRows.length > 0) {
+          fAno = Number(cfgRows[0].ano);
+          fMes = Number(cfgRows[0].mes);
+        } else {
+          const dt = new Date(`${cleanDate}T12:00:00`);
+          fAno = dt.getFullYear();
+          fMes = dt.getMonth() + 1;
+        }
+      }
+
+      await pool.query(
+        `INSERT INTO GESTAO_CURSOS_HORAS_AULA (
+           ID_GESTAO_CURSOS_HORAS_AULA, PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA, PROFESSOR_NOME_GESTAO_CURSOS_HORAS_AULA,
+           PROFESSOR_MASP_GESTAO_CURSOS_HORAS_AULA, MATERIA_GESTAO_CURSOS_HORAS_AULA, ORIGEM_GESTAO_CURSOS_HORAS_AULA,
+           DESCRICAO_AULA_GESTAO_CURSOS_HORAS_AULA, TURMA_GESTAO_CURSOS_HORAS_AULA, DATA_AULA_GESTAO_CURSOS_HORAS_AULA,
+           HORARIO_GESTAO_CURSOS_HORAS_AULA, DEPARTAMENTO_GESTAO_CURSOS_HORAS_AULA, CURSO_ID_GESTAO_CURSOS_HORAS_AULA,
+           CURSO_NOME_GESTAO_CURSOS_HORAS_AULA, HORAS_GESTAO_CURSOS_HORAS_AULA,
+           ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA, MES_FOLHA_GESTAO_CURSOS_HORAS_AULA
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           HORAS_GESTAO_CURSOS_HORAS_AULA = VALUES(HORAS_GESTAO_CURSOS_HORAS_AULA),
+           ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA = VALUES(ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA),
+           MES_FOLHA_GESTAO_CURSOS_HORAS_AULA = VALUES(MES_FOLHA_GESTAO_CURSOS_HORAS_AULA)`,
+        [
+          rowId, professorId, professorNome || '', professorMasp || null, materia || 'MEAF', cleanOrigem,
+          descricaoAula || null, turma || null, cleanDate, horario || null, cleanDept,
+          cursoId || null, cursoNome || null, numHoras, fAno, fMes
+        ]
+      );
+
+      // Atualiza somatória anual atual na tabela USUARIOS
+      try {
+        const [sumRows]: any = await pool.query(
+          `SELECT COALESCE(SUM(HORAS_GESTAO_CURSOS_HORAS_AULA), 0) as total
+           FROM GESTAO_CURSOS_HORAS_AULA
+           WHERE PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA = ? AND ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA = ?`,
+          [professorId, fAno]
+        );
+        const total = Number(sumRows?.[0]?.total || 0);
+        await pool.query('UPDATE USUARIOS SET HORA_AULA_TOTAL_USUARIOS = ? WHERE ID_USUARIOS = ?', [total, professorId]);
+      } catch {}
+
+      return res.json({ success: true, id: rowId, anoFolha: fAno, mesFolha: fMes });
+    } catch (err: any) {
+      console.error('Erro em POST /gestao-cursos/horas-aula:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao registrar hora-aula.' });
+    }
+  });
+
   apiRouter.post('/gestao-cursos/folha-config', async (req: Request, res: Response) => {
     try {
       const pool = getPool();
-      const { id, ano, mes, diaFechamento, dataInicio, dataFim } = req.body;
-      const cfgId = id || `folha_${ano}_${mes}_${Date.now()}`;
+      const { id, ano, mes, diaFechamento, dataInicio, dataFim, actor } = req.body;
+      if (actor) {
+        const dbActor = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
+        if (!dbActor || !isUnrestrictedAdminDbUser(dbActor)) {
+          return res.status(403).json({ error: 'Apenas Administrador da Academia de Polícia ou perfil Geral pode configurar o fechamento da folha.' });
+        }
+      }
+      const cfgId = id || `folha_${ano}_${mes}`;
       const fAno = Number(ano || new Date().getFullYear());
       const fMes = Number(mes || 1);
       const fDia = Number(diaFechamento || 25);
       const fInicio = String(dataInicio || '').trim();
       const fFim = String(dataFim || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(fFim)) {
+        return res.status(400).json({ error: 'Informe datas inicial e final válidas (AAAA-MM-DD).' });
+      }
 
       await pool.query(
         `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG (
@@ -10126,6 +10323,17 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
            DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG)`,
         [cfgId, fAno, fMes, fDia, fInicio, fFim]
       );
+
+      // Recalcula o mês/ano de folha das horas-aula dentro desse intervalo
+      try {
+        await pool.query(
+          `UPDATE GESTAO_CURSOS_HORAS_AULA
+           SET ANO_FOLHA_GESTAO_CURSOS_HORAS_AULA = ?, MES_FOLHA_GESTAO_CURSOS_HORAS_AULA = ?
+           WHERE DATA_AULA_GESTAO_CURSOS_HORAS_AULA BETWEEN ? AND ?`,
+          [fAno, fMes, fInicio, fFim]
+        );
+      } catch {}
+
       return res.json({ success: true, id: cfgId });
     } catch (err: any) {
       console.error('Erro em POST /gestao-cursos/folha-config:', err);

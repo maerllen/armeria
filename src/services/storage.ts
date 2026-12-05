@@ -421,7 +421,9 @@ class StorageService {
         { url: '/api/gestao-cursos/remessas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosRemessas = d; } },
         { url: '/api/gestao-cursos/panes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPanes = d; } },
         { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } },
-        { url: '/api/gestao-cursos/permutas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPermutas = d; } }
+        { url: '/api/gestao-cursos/permutas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPermutas = d; } },
+        { url: '/api/gestao-cursos/horas-aula', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosHorasAula = d; } },
+        { url: '/api/gestao-cursos/folha-config', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosFolhaConfig = d; } }
       ],
       weapons: [
         { url: '/api/weapons', apply: (d) => { if (Array.isArray(d)) this.state.weapons = d; } },
@@ -651,7 +653,9 @@ class StorageService {
         gestaoCursosRemessasRes,
         gestaoCursosPanesRes,
         gestaoCursosAulasSessoesRes,
-        gestaoCursosPermutasRes
+        gestaoCursosPermutasRes,
+        gestaoCursosHorasAulaRes,
+        gestaoCursosFolhaConfigRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -709,7 +713,9 @@ class StorageService {
         fetchSync('/api/gestao-cursos/remessas'),
         fetchSync('/api/gestao-cursos/panes'),
         fetchSync('/api/gestao-cursos/aulas-sessoes'),
-        fetchSync('/api/gestao-cursos/permutas')
+        fetchSync('/api/gestao-cursos/permutas'),
+        fetchSync('/api/gestao-cursos/horas-aula'),
+        fetchSync('/api/gestao-cursos/folha-config')
       ]);
 
       this.state.users = usersRes || [];
@@ -768,6 +774,8 @@ class StorageService {
       this.state.gestaoCursosPanes = Array.isArray(gestaoCursosPanesRes) ? gestaoCursosPanesRes : [];
       this.state.gestaoCursosAulasSessoes = Array.isArray(gestaoCursosAulasSessoesRes) ? gestaoCursosAulasSessoesRes : [];
       this.state.gestaoCursosPermutas = Array.isArray(gestaoCursosPermutasRes) ? gestaoCursosPermutasRes : [];
+      this.state.gestaoCursosHorasAula = Array.isArray(gestaoCursosHorasAulaRes) ? gestaoCursosHorasAulaRes : [];
+      this.state.gestaoCursosFolhaConfig = Array.isArray(gestaoCursosFolhaConfigRes) ? gestaoCursosFolhaConfigRes : [];
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -1529,6 +1537,117 @@ class StorageService {
       return { success: true, teacherLevel: nextLevel };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro de conexão ao atualizar numérica.' };
+    }
+  }
+
+  public async searchUserByMasp(masp: string): Promise<{ success: boolean; user?: any; error?: string }> {
+    try {
+      const clean = String(masp || '').replace(/\D/g, '').trim();
+      if (!clean) return { success: false, error: 'Informe o MASP.' };
+      const res = await fetch(`/api/users/search-by-masp/${encodeURIComponent(clean)}`, {
+        headers: { 'x-skip-preloader': 'true' }
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Usuário não encontrado.' };
+      return { success: true, user: data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao buscar usuário por MASP.' };
+    }
+  }
+
+  public async addAcadepolProfessorByMasp(payload: {
+    masp: string;
+    subject: 'MEAF' | 'TAP' | 'DP';
+    teacherLevel: '01' | '02' | '03';
+    professorSigla: string;
+  }): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/users/acadepol-add-professor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao adicionar professor.' };
+      await this.refreshDomains(['users']);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de conexão ao adicionar professor.' };
+    }
+  }
+
+  public async updateProfessorAcadepolConfig(
+    userId: string,
+    payload: {
+      teacherLevel?: '01' | '02' | '03';
+      professorSigla?: string;
+      professorAtivoCftp?: boolean;
+      professorAtivoItinerante?: boolean;
+      teacherSubjects?: ('MEAF' | 'TAP' | 'DP')[];
+    }
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/professor-acadepol`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar configuração do professor.' };
+      this.state.users = this.state.users.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              teacherLevel: (data.teacherLevel || u.teacherLevel) as TeacherLevel,
+              professorSigla: data.professorSigla ?? u.professorSigla,
+              professor_sigla: data.professorSigla ?? u.professor_sigla,
+              professorAtivoCftp: data.professorAtivoCftp ?? u.professorAtivoCftp,
+              professorAtivoItinerante: data.professorAtivoItinerante ?? u.professorAtivoItinerante,
+              teacherSubjects: data.teacherSubjects ?? u.teacherSubjects,
+              teacherSubject: data.teacherSubject ?? u.teacherSubject
+            }
+          : u
+      );
+      if (this.state.currentUser && this.state.currentUser.id === userId) {
+        const updated = this.state.users.find((u) => u.id === userId);
+        if (updated) this.state.currentUser = { ...this.state.currentUser, ...updated };
+      }
+      this.notifyListeners();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de conexão ao salvar configuração do professor.' };
+    }
+  }
+
+  public async updateProfessorSelfPreferences(payload: {
+    professorDisponivelCftp?: boolean;
+    professorDisponivelItinerante?: boolean;
+    prefiroNaoTrabalharCom?: string[];
+  }): Promise<{ success: boolean; error?: string }> {
+    const current = this.state.currentUser;
+    if (!current?.id) return { success: false, error: 'Sessão de usuário não identificada.' };
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(current.id)}/professor-self-preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ ...payload, actor: current })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar preferências do professor.' };
+      const patch = {
+        professorDisponivelCftp: data.professorDisponivelCftp ?? current.professorDisponivelCftp,
+        professorDisponivelItinerante: data.professorDisponivelItinerante ?? current.professorDisponivelItinerante,
+        prefiroNaoTrabalharCom: data.prefiroNaoTrabalharCom ?? current.prefiroNaoTrabalharCom
+      };
+      this.state.currentUser = { ...current, ...patch };
+      this.state.users = this.state.users.map((u) => (u.id === current.id ? { ...u, ...patch } : u));
+      try {
+        localStorage.setItem('armaria_current_user', JSON.stringify(this.state.currentUser));
+      } catch {}
+      this.notifyListeners();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar preferências do professor.' };
     }
   }
 
@@ -8086,6 +8205,68 @@ class StorageService {
       return { success: true, permuta: data.permuta };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao registrar assinatura na permuta.' };
+    }
+  }
+
+  public getGestaoCursosHorasAula(): GestaoCursosHoraAula[] {
+    return this.state.gestaoCursosHorasAula || [];
+  }
+
+  public getGestaoCursosFolhaConfig(): GestaoCursosFolhaConfig[] {
+    return this.state.gestaoCursosFolhaConfig || [];
+  }
+
+  public async saveFolhaConfig(payload: {
+    id?: string;
+    ano: number;
+    mes: number;
+    diaFechamento: number;
+    dataInicio: string;
+    dataFim: string;
+  }): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/folha-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar fechamento da folha.' };
+      await this.refreshDomains(['gestao-cursos']);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar fechamento da folha.' };
+    }
+  }
+
+  public async registerHoraAula(payload: {
+    id?: string;
+    professorId: string;
+    professorNome: string;
+    professorMasp?: string;
+    materia: string;
+    origem: 'CFTP' | 'ITINERANTE';
+    descricaoAula?: string;
+    turma?: string;
+    dataAula: string;
+    horario?: string;
+    departamento?: string;
+    cursoId?: string;
+    cursoNome?: string;
+    horas: number;
+  }): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/horas-aula', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar hora-aula.' };
+      await this.refreshDomains(['gestao-cursos']);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao registrar hora-aula.' };
     }
   }
 }

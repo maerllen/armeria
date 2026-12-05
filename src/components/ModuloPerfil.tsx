@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { User, UserCargo, Department, Unit, Course, getSystemLogo, DEFAULT_SYSTEM_LOGO } from '../types';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { User, UserCargo, Department, Unit, Course, getSystemLogo, DEFAULT_SYSTEM_LOGO, getUserTeacherSubjects } from '../types';
 import { formatMasp, formatPhone, formatDisplayDate, isCourseExpired, cleanPhone } from '../utils/masks';
 import { storage } from '../services/storage';
 import { getSafeProfilePhotoUrl, cropImageFileTo3x4DataUrl } from '../utils/profilePhoto';
-import { User as UserIcon, Briefcase, GraduationCap, Calendar, AlertTriangle, Check, KeyRound, Palette, Printer, Crosshair, Disc, Package, CheckCircle2, Camera, Trash2, Loader2 } from 'lucide-react';
+import { User as UserIcon, Briefcase, GraduationCap, Calendar, AlertTriangle, Check, KeyRound, Palette, Printer, Crosshair, Disc, Package, CheckCircle2, Camera, Trash2, Loader2, ShieldAlert, Search, Save, Lock } from 'lucide-react';
 import { ThemeToggle } from './AlternadorTema';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -123,14 +123,81 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
     return () => clearTimeout(timer);
   }, [totalAutorizadas, handleDismissAll]);
 
+  const [dispCftp, setDispCftp] = useState<boolean>(activeUser.professorDisponivelCftp !== false);
+  const [dispItinerante, setDispItinerante] = useState<boolean>(activeUser.professorDisponivelItinerante !== false);
+  const [prefiroNaoTrabalharCom, setPrefiroNaoTrabalharCom] = useState<string[]>(
+    Array.isArray(activeUser.prefiroNaoTrabalharCom) ? activeUser.prefiroNaoTrabalharCom : []
+  );
+  const [avoidSearch, setAvoidSearch] = useState('');
+  const [savingTeacherPrefs, setSavingTeacherPrefs] = useState(false);
+
+  const myTeacherSubjects = useMemo(() => getUserTeacherSubjects(activeUser), [activeUser]);
+  const isLevel01Teacher = Boolean(activeUser.isTeacher) && String(activeUser.teacherLevel || '03').padStart(2, '0') === '01';
+
+  const sameSubjectPeers = useMemo(() => {
+    if (!activeUser.isTeacher || !isLevel01Teacher) return [];
+    const allUsers = storage.getUsers();
+    const mySet = new Set(myTeacherSubjects);
+    return allUsers
+      .filter((u) => {
+        if (!u.isTeacher || u.id === activeUser.id) return false;
+        const uSubjs = getUserTeacherSubjects(u);
+        if (mySet.size === 0) return true;
+        return uSubjs.some((s) => mySet.has(s));
+      })
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+  }, [activeUser.id, activeUser.isTeacher, isLevel01Teacher, myTeacherSubjects]);
+
+  const filteredAvoidPeers = useMemo(() => {
+    const q = avoidSearch.trim().toLowerCase();
+    if (!q) return sameSubjectPeers;
+    return sameSubjectPeers.filter((p) => {
+      const text = `${p.name} ${p.masp} ${p.professorSigla || ''} ${p.teacherLevel || ''}`.toLowerCase();
+      return text.includes(q);
+    });
+  }, [sameSubjectPeers, avoidSearch]);
+
   useEffect(() => {
     if (activeUser) {
       setName(activeUser.name || '');
       setPhone(activeUser.phone || '');
       setCargo(activeUser.cargo || 'Investigador');
       setPhotoUrl(activeUser.fotoUrl || null);
+      setDispCftp(activeUser.professorDisponivelCftp !== false);
+      setDispItinerante(activeUser.professorDisponivelItinerante !== false);
+      setPrefiroNaoTrabalharCom(Array.isArray(activeUser.prefiroNaoTrabalharCom) ? activeUser.prefiroNaoTrabalharCom : []);
     }
   }, [activeUser]);
+
+  const handleToggleAvoidPeer = (peerId: string) => {
+    setPrefiroNaoTrabalharCom((prev) =>
+      prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [...prev, peerId]
+    );
+  };
+
+  const handleSaveTeacherPrefs = async () => {
+    setSuccessMsg('');
+    setErrorMsg('');
+    setSavingTeacherPrefs(true);
+    try {
+      const res = await storage.updateProfessorSelfPreferences({
+        professorDisponivelCftp: dispCftp,
+        professorDisponivelItinerante: dispItinerante,
+        ...(isLevel01Teacher ? { prefiroNaoTrabalharCom } : {})
+      });
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao salvar preferências de professor.');
+      } else {
+        setSuccessMsg('Disponibilidade e preferências de docência salvas com sucesso!');
+        if (onUserUpdated) onUserUpdated();
+        if (onRefresh) onRefresh();
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao salvar preferências de professor.');
+    } finally {
+      setSavingTeacherPrefs(false);
+    }
+  };
 
   const safeProfilePhoto = getSafeProfilePhotoUrl(photoUrl);
 
@@ -595,6 +662,156 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
               </div>
             )}
           </form>
+
+          {/* Preferências Exclusivas de Docência (Visível apenas para Professores) */}
+          {activeUser.isTeacher && (
+            <div className="pt-5 border-t border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                    <GraduationCap className="w-4 h-4" />
+                    <span>Disponibilidade e Preferências de Professor (Acadepol)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Matéria(s): <span className="font-semibold text-slate-200">{myTeacherSubjects.join(', ') || activeUser.teacherSubject || 'Não definida'}</span>
+                    {' • '}Numérica: <span className="font-mono font-bold text-amber-300">{String(activeUser.teacherLevel || '03').padStart(2, '0')}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveTeacherPrefs}
+                  disabled={savingTeacherPrefs}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs shadow transition"
+                >
+                  {savingTeacherPrefs ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>{savingTeacherPrefs ? 'Salvando...' : 'Salvar Preferências'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-bold text-slate-100 block">Disponível para CFTP</span>
+                    <span className="text-[11px] text-slate-400 block mt-0.5">
+                      Informa à Acadepol se você pode ministrar aulas no Curso de Formação.
+                    </span>
+                  </div>
+                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDispCftp(true)}
+                      className={`px-3 py-1.5 text-xs font-bold transition ${dispCftp ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDispCftp(false)}
+                      className={`px-3 py-1.5 text-xs font-bold transition ${!dispCftp ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Não
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-bold text-slate-100 block">Disponível para Viajar (Itinerante)</span>
+                    <span className="text-[11px] text-slate-400 block mt-0.5">
+                      Informa à Acadepol se você está disponível para cursos itinerantes.
+                    </span>
+                  </div>
+                  <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDispItinerante(true)}
+                      className={`px-3 py-1.5 text-xs font-bold transition ${dispItinerante ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDispItinerante(false)}
+                      className={`px-3 py-1.5 text-xs font-bold transition ${!dispItinerante ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                    >
+                      Não
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Exclusivo para Professor Numérica 01: Prefiro não trabalhar com (Privado) */}
+              {isLevel01Teacher && (
+                <div className="bg-slate-950 p-4 rounded-xl border border-amber-500/30 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Prefiro não trabalhar com:</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Lista sigilosa visível <strong>apenas para você</strong>. Ao gerar a <em>Equipe Randômica</em>, o sistema evitará escalar os professores selecionados abaixo junto à sua equipe como (02) ou (03), salvo indisponibilidade absoluta de outros docentes.
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                      {prefiroNaoTrabalharCom.length} selecionado(s)
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={avoidSearch}
+                      onChange={(e) => setAvoidSearch(e.target.value)}
+                      placeholder="Filtrar professor da mesma matéria por nome, sigla ou MASP..."
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  {filteredAvoidPeers.length === 0 ? (
+                    <div className="text-xs text-slate-500 text-center py-3">
+                      Nenhum outro professor encontrado para a(s) sua(s) matéria(s).
+                    </div>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/50">
+                      {filteredAvoidPeers.map((peer) => {
+                        const checked = prefiroNaoTrabalharCom.includes(peer.id);
+                        return (
+                          <label
+                            key={peer.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition ${
+                              checked ? 'bg-amber-500/10 text-amber-200' : 'hover:bg-slate-800/60 text-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => handleToggleAvoidPeer(peer.id)}
+                                className="rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-amber-500"
+                              />
+                              <div className="min-w-0">
+                                <span className="font-semibold block truncate">
+                                  {peer.name} {peer.professorSigla ? `(${peer.professorSigla})` : ''}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  MASP: {formatMasp(peer.masp)} • Numérica: {String(peer.teacherLevel || '03').padStart(2, '0')}
+                                </span>
+                              </div>
+                            </div>
+                            {checked && (
+                              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Column: Courses & Qualifications */}

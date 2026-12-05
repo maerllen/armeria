@@ -15,7 +15,9 @@ import {
   EquipeProfessoresCursoFormacao,
   DesignacaoEquipeTurmaCftp,
   TurmaCftp,
-  CftpAdequacaoStatus
+  CftpAdequacaoStatus,
+  getAnnualHourColorClass,
+  getMonthlyHourColorClass
 } from '../types';
 import { storage } from '../services/storage';
 import { buildStandardDocumentTitle, printWithWindowTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -2463,11 +2465,222 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     return myReportAllCourseLessons.filter(l => l.sigla === reportSubjectFilter);
   }, [myReportAllCourseLessons, reportSubjectFilter]);
 
-  const myReportMonthlySummary = useMemo(() => {
-    const map = new Map<string, { key: string; year: number; month: number; label: string; aulas: number; horasAula: number }>();
+  const folhaConfigsList = useMemo(() => storage.getGestaoCursosFolhaConfig(), [calendarViewMode, reportYear, reportMonth]);
+  const horasAulaGlobalList = useMemo(() => storage.getGestaoCursosHorasAula(), [calendarViewMode, reportYear, reportMonth]);
+  const aulasSessoesList = useMemo(() => storage.getGestaoCursosAulasSessoes(), [calendarViewMode, reportYear, reportMonth]);
+
+  const resolveFolhaCompetencia = (isoDate: string): { year: number; month: number } => {
+    const clean = String(isoDate || '').slice(0, 10);
+    if (clean) {
+      const matched = folhaConfigsList.find(
+        (cfg) => cfg.dataInicio && cfg.dataFim && clean >= cfg.dataInicio && clean <= cfg.dataFim
+      );
+      if (matched) {
+        return { year: matched.ano, month: matched.mes - 1 };
+      }
+    }
+    const y = Number(clean.slice(0, 4));
+    const m = Number(clean.slice(5, 7)) - 1;
+    return {
+      year: isNaN(y) ? reportYear : y,
+      month: isNaN(m) ? reportMonth : m
+    };
+  };
+
+  const getFolhaPeriodWindow = (targetYear: number, targetMonth0: number): { startIso: string; endIso: string; isConfigured: boolean } => {
+    const cfg = folhaConfigsList.find((f) => f.ano === targetYear && f.mes === targetMonth0 + 1);
+    if (cfg && cfg.dataInicio && cfg.dataFim) {
+      return { startIso: cfg.dataInicio, endIso: cfg.dataFim, isConfigured: true };
+    }
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const lastDay = new Date(targetYear, targetMonth0 + 1, 0).getDate();
+    return {
+      startIso: `${targetYear}-${pad(targetMonth0 + 1)}-01`,
+      endIso: `${targetYear}-${pad(targetMonth0 + 1)}-${pad(lastDay)}`,
+      isConfigured: false
+    };
+  };
+
+  const isCurrentUserPresentInSession = (sess: any): boolean => {
+    if (!currentUser || !sess) return false;
+    const myId = String(currentUser.id || '').trim();
+    const myName = normPersonName(currentUser.name || '');
+    const mySigla = normPersonName(currentUser.professorSigla || currentUser.professor_sigla || '');
+    if (myId && String(sess.abertoPorId || '').trim() === myId) return true;
+    const profsStr = String(sess.professoresPresentes || sess.abertoPorNome || '');
+    const tokens = profsStr
+      .split(/[,;/|]+/)
+      .map((t) => normPersonName(t))
+      .filter(Boolean);
+    return tokens.some(
+      (tk) =>
+        (myName && (tk === myName || tk.includes(myName) || myName.includes(tk))) ||
+        (mySigla && tk === mySigla)
+    );
+  };
+
+  // Aulas efetivamente ministradas (iniciadas com o professor presente na equipe, independentemente da equipe)
+  const myPresentSessions = useMemo(() => {
+    if (!currentUser) return [];
+    return aulasSessoesList.filter((s) => isCurrentUserPresentInSession(s));
+  }, [aulasSessoesList, currentUser]);
+
+  const myReportPresentLessonKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const s of myPresentSessions) {
+      const dt = String(s.dataAula || '').slice(0, 10);
+      const turmaKey = normCftpTurmaKey(s.turmaCodigo || '');
+      const sigla = String(s.siglaDisciplina || '').trim().toUpperCase();
+      if (dt && turmaKey) {
+        keys.add(`${dt}|${turmaKey}|${sigla}`);
+        keys.add(`${dt}|${turmaKey}`);
+      }
+    }
+    if (currentUser) {
+      const myId = String(currentUser.id || '').trim();
+      const myName = normPersonName(currentUser.name || '');
+      for (const h of horasAulaGlobalList) {
+        const matchUser =
+          (myId && h.professorId === myId) ||
+          (myName && normPersonName(h.professorNome) === myName);
+        if (!matchUser) continue;
+        const dt = String(h.dataAula || '').slice(0, 10);
+        const turmaKey = normCftpTurmaKey(h.turma || '');
+        const sigla = String(h.materia || '').trim().toUpperCase();
+        if (dt && turmaKey) {
+          keys.add(`${dt}|${turmaKey}|${sigla}`);
+          keys.add(`${dt}|${turmaKey}`);
+        }
+      }
+    }
+    return keys;
+  }, [myPresentSessions, horasAulaGlobalList, currentUser]);
+
+  const isLessonEffectivelyTaughtByMe = (l: { isoDate: string; turmaLabel: string; sigla: string }): boolean => {
+    const turmaKey = normCftpTurmaKey(l.turmaLabel || '');
+    const sigla = String(l.sigla || '').trim().toUpperCase();
+    return (
+      myReportPresentLessonKeys.has(`${l.isoDate}|${turmaKey}|${sigla}`) ||
+      myReportPresentLessonKeys.has(`${l.isoDate}|${turmaKey}`)
+    );
+  };
+
+  const myReportTaughtCourseLessons = useMemo(() => {
+    return myReportFilteredLessons.filter((l) => isLessonEffectivelyTaughtByMe(l));
+  }, [myReportFilteredLessons, myReportPresentLessonKeys]);
+
+  // Aulas onde o professor esteve de fato presente no período da folha (independentemente da equipe)
+  const myReportPresentLessonsAllTeams = useMemo(() => {
+    if (!currentUser) return [];
+    const seen = new Set<string>();
+    const result: Array<{
+      key: string;
+      isoDate: string;
+      brDate: string;
+      slotTime: string;
+      turmaLabel: string;
+      sigla: string;
+      usuarioNome: string;
+      origemAjuste?: 'PERMUTA' | 'TROCA_AULA';
+      horas: number;
+    }> = [];
+
+    // 1. Aulas do curso selecionado onde o docente esteve presente
     for (const l of myReportFilteredLessons) {
-      const y = Number(l.isoDate.slice(0, 4));
-      const m = Number(l.isoDate.slice(5, 7)) - 1;
+      if (!isLessonEffectivelyTaughtByMe(l)) continue;
+      const dedup = `${l.isoDate}|${normCftpTurmaKey(l.turmaLabel)}|${l.slotTime}|${l.sigla}`;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      result.push({
+        key: l.key,
+        isoDate: l.isoDate,
+        brDate: l.brDate,
+        slotTime: l.slotTime,
+        turmaLabel: l.turmaLabel,
+        sigla: l.sigla,
+        usuarioNome: l.usuarioNome,
+        origemAjuste: l.origemAjuste,
+        horas: 2
+      });
+    }
+
+    // 2. Qualquer outra aula iniciada com o professor na equipe (independentemente da equipe)
+    for (const s of myPresentSessions) {
+      if (selectedReportCourseObj && s.cursoId && s.cursoId !== selectedReportCourseObj.id) continue;
+      const sigla = String(s.siglaDisciplina || 'MEAF').trim().toUpperCase();
+      if (reportSubjectFilter !== 'TODAS' && sigla !== reportSubjectFilter) continue;
+      const isoDate = String(s.dataAula || '').slice(0, 10);
+      if (!isoDate) continue;
+      const slotTime = [s.horarioInicio, s.horarioFim].filter(Boolean).join(' - ') || '—';
+      const turmaLabel = s.turmaCodigo || 'Turma';
+      const dedup = `${isoDate}|${normCftpTurmaKey(turmaLabel)}|${slotTime}|${sigla}`;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      result.push({
+        key: `sess-${s.id}`,
+        isoDate,
+        brDate: formatIsoToBr(isoDate),
+        slotTime,
+        turmaLabel,
+        sigla,
+        usuarioNome: currentUser.name,
+        horas: 2
+      });
+    }
+
+    return result.sort((a, b) => a.isoDate.localeCompare(b.isoDate) || a.slotTime.localeCompare(b.slotTime));
+  }, [myReportFilteredLessons, myPresentSessions, myReportPresentLessonKeys, selectedReportCourseObj, reportSubjectFilter, currentUser]);
+
+  // Global: total de horas-aula ministradas pelo docente no ano da folha (CFTP + Itinerante)
+  const myGlobalAnnualHours = useMemo(() => {
+    if (!currentUser) return { totalHoras: 0, horasCftp: 0, horasItinerante: 0, totalAulas: 0 };
+    const myId = String(currentUser.id || '').trim();
+    const myName = normPersonName(currentUser.name || '');
+    const todayIso = getLocalTodayIso();
+    let horasCftp = 0;
+    let horasItinerante = 0;
+    const seenKeys = new Set<string>();
+
+    for (const h of horasAulaGlobalList) {
+      if (h.anoFolha && h.anoFolha !== reportYear) continue;
+      if (h.dataAula && h.dataAula > todayIso) continue;
+      const matchUser =
+        (myId && h.professorId === myId) ||
+        (myName && normPersonName(h.professorNome) === myName);
+      if (!matchUser) continue;
+      const k = `${h.dataAula}|${normCftpTurmaKey(h.turma || '')}|${h.horario || ''}|${h.origem}`;
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      if (h.origem === 'ITINERANTE') horasItinerante += Number(h.horas || 2);
+      else horasCftp += Number(h.horas || 2);
+    }
+
+    // Fallback complementar via sessões abertas caso ainda não gravadas em GESTAO_CURSOS_HORAS_AULA
+    for (const s of myPresentSessions) {
+      const dt = String(s.dataAula || '').slice(0, 10);
+      if (!dt || dt > todayIso) continue;
+      const comp = resolveFolhaCompetencia(dt);
+      if (comp.year !== reportYear) continue;
+      const hor = [s.horarioInicio, s.horarioFim].filter(Boolean).join(' - ');
+      const k = `${dt}|${normCftpTurmaKey(s.turmaCodigo || '')}|${hor}|CFTP`;
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      horasCftp += 2;
+    }
+
+    const totalHoras = horasCftp + horasItinerante;
+    return {
+      totalHoras,
+      horasCftp,
+      horasItinerante,
+      totalAulas: Math.round(totalHoras / 2)
+    };
+  }, [currentUser, horasAulaGlobalList, myPresentSessions, reportYear, folhaConfigsList]);
+
+  const myReportMonthlySummary = useMemo(() => {
+    const map = new Map<string, { key: string; year: number; month: number; label: string; aulas: number; horasAula: number; presentes: number; horasPresentes: number }>();
+    for (const l of myReportFilteredLessons) {
+      const { year: y, month: m } = resolveFolhaCompetencia(l.isoDate);
       if (isNaN(y) || isNaN(m)) continue;
       const key = `${y}-${String(m).padStart(2, '0')}`;
       const existing = map.get(key);
@@ -2481,17 +2694,55 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
           month: m,
           label: `${MONTH_NAMES[m]}/${y}`,
           aulas: 1,
-          horasAula: 2
+          horasAula: 2,
+          presentes: 0,
+          horasPresentes: 0
+        });
+      }
+    }
+    for (const pl of myReportPresentLessonsAllTeams) {
+      const { year: y, month: m } = resolveFolhaCompetencia(pl.isoDate);
+      if (isNaN(y) || isNaN(m)) continue;
+      const key = `${y}-${String(m).padStart(2, '0')}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.presentes += 1;
+        existing.horasPresentes += pl.horas;
+      } else {
+        map.set(key, {
+          key,
+          year: y,
+          month: m,
+          label: `${MONTH_NAMES[m]}/${y}`,
+          aulas: 1,
+          horasAula: 2,
+          presentes: 1,
+          horasPresentes: pl.horas
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => a.year - b.year || a.month - b.month);
-  }, [myReportFilteredLessons]);
+  }, [myReportFilteredLessons, myReportPresentLessonsAllTeams, folhaConfigsList]);
 
+  // AULAS DO MÊS: apenas aulas em que o professor esteve de fato presente (iniciadas com ele na equipe), respeitando o período de fechamento da folha
   const myReportMonthLessons = useMemo(() => {
-    const prefix = `${reportYear}-${String(reportMonth + 1).padStart(2, '0')}`;
-    return myReportFilteredLessons.filter(l => l.isoDate.startsWith(prefix));
-  }, [myReportFilteredLessons, reportYear, reportMonth]);
+    return myReportPresentLessonsAllTeams.filter((l) => {
+      const comp = resolveFolhaCompetencia(l.isoDate);
+      return comp.year === reportYear && comp.month === reportMonth;
+    });
+  }, [myReportPresentLessonsAllTeams, reportYear, reportMonth, folhaConfigsList]);
+
+  const myReportMonthScheduledCount = useMemo(() => {
+    return myReportFilteredLessons.filter((l) => {
+      const comp = resolveFolhaCompetencia(l.isoDate);
+      return comp.year === reportYear && comp.month === reportMonth;
+    }).length;
+  }, [myReportFilteredLessons, reportYear, reportMonth, folhaConfigsList]);
+
+  const activeFolhaWindow = useMemo(
+    () => getFolhaPeriodWindow(reportYear, reportMonth),
+    [folhaConfigsList, reportYear, reportMonth]
+  );
 
   const syncReportMonthToAvailable = (courseIdToUse: string) => {
     const course = cftpCourses.find(c => c.id === courseIdToUse) || selectedReportCourseObj;
@@ -2536,12 +2787,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     if (dates.length > 0) {
       dates.sort();
       const firstIso = dates[0];
-      const y = Number(firstIso.slice(0, 4));
-      const m = Number(firstIso.slice(5, 7)) - 1;
-      if (!isNaN(y) && !isNaN(m)) {
-        setReportYear(y);
-        setReportMonth(m);
-      }
+      const comp = resolveFolhaCompetencia(firstIso);
+      setReportYear(comp.year);
+      setReportMonth(comp.month);
     }
   };
 
@@ -2556,11 +2804,119 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     }
   };
 
+  const handlePrintAutorizacaoChefia = () => {
+    if (!selectedReportCourseObj || !currentUser) return;
+    const courseTitle = `${selectedReportCourseObj.module || selectedReportCourseObj.name}${selectedReportCourseObj.code ? ` (${selectedReportCourseObj.code})` : ''}`;
+    const userFullName = currentUser.name || 'Usuário não identificado';
+    const userMasp = formatMasp(currentUser.masp || '') || '—';
+    const userCargo = currentUser.cargo || '—';
+    const allUnits = storage.getAllUnits();
+    const allDepts = storage.getAllDepartments();
+    const userUnit = allUnits.find((u) => u.id === currentUser.unitId);
+    const userDept = allDepts.find((d) => d.id === (currentUser.departmentId || userUnit?.departmentId));
+    const lotacao = [userUnit?.name, userDept?.name].filter(Boolean).join(' / ') || 'Não informada';
+    const resolvedSubjects =
+      reportSubjectFilter !== 'TODAS'
+        ? reportSubjectFilter
+        : myReportAvailableSubjects.length > 0
+          ? myReportAvailableSubjects.join(', ')
+          : (currentUser.teacherSubject || '—');
+
+    const totalAulas = myReportFilteredLessons.length;
+    const totalHoras = totalAulas * 2;
+    const docTitle = buildStandardDocumentTitle('Autorização da Chefia Imediata', courseTitle, userFullName);
+
+    const rowsHtml =
+      myReportFilteredLessons.length === 0
+        ? `<tr><td colspan="4" style="text-align:center; padding:14px;">Nenhuma aula escalada para este docente no curso selecionado.</td></tr>`
+        : myReportFilteredLessons
+            .map(
+              (l) => `
+                <tr>
+                  <td style="font-family:monospace;text-align:center;font-weight:bold;">${escapeHtmlText(l.brDate)}</td>
+                  <td style="text-align:center;">${escapeHtmlText(l.slotTime)}</td>
+                  <td style="text-align:center;font-weight:bold;">${escapeHtmlText(l.turmaLabel)}</td>
+                  <td style="text-align:center;">${escapeHtmlText(l.sigla)}</td>
+                </tr>
+              `
+            )
+            .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlText(docTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 16mm 14mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #111827; font-size: 11px; line-height: 1.45; }
+    h1 { font-size: 15px; text-align: center; text-transform: uppercase; margin: 0 0 4px 0; }
+    h2 { font-size: 12px; text-align: center; font-weight: normal; color: #334155; margin: 0 0 16px 0; }
+    .box { border: 1px solid #94a3b8; border-radius: 6px; padding: 10px 12px; margin-bottom: 14px; background: #f8fafc; }
+    .decl { text-align: justify; margin: 12px 0 16px 0; font-size: 11.5px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; font-size: 10.5px; }
+    th { background: #0f172a; color: #fff; text-transform: uppercase; font-size: 9.5px; }
+    .sigs { display: flex; justify-content: space-between; gap: 24px; margin-top: 42px; }
+    .sig-col { flex: 1; text-align: center; }
+    .sig-line { border-top: 1px solid #0f172a; padding-top: 5px; font-weight: bold; font-size: 10.5px; }
+    .sig-sub { font-size: 9.5px; color: #475569; }
+  </style>
+</head>
+<body>
+  <h1>POLÍCIA CIVIL DE MINAS GERAIS — ACADEPOL</h1>
+  <h2>Autorização da Chefia Imediata para Exercício de Docência (${escapeHtmlText(courseTitle)})</h2>
+
+  <div class="box">
+    <strong>Servidor(a):</strong> ${escapeHtmlText(userFullName)} &nbsp;|&nbsp; <strong>MASP:</strong> ${escapeHtmlText(userMasp)}<br/>
+    <strong>Cargo:</strong> ${escapeHtmlText(userCargo)} &nbsp;|&nbsp; <strong>Lotação:</strong> ${escapeHtmlText(lotacao)}<br/>
+    <strong>Disciplina(s):</strong> ${escapeHtmlText(resolvedSubjects)} &nbsp;|&nbsp; <strong>Carga Horária Prevista no Curso:</strong> ${totalAulas} aula(s) (${totalHoras} horas-aula)
+  </div>
+
+  <p class="decl">
+    Declaro, para os devidos fins junto à Academia de Polícia Civil de Minas Gerais (ACADEPOL), estar ciente e <strong>AUTORIZAR</strong> o(a) servidor(a) acima identificado(a) a ministrar aulas no curso <strong>${escapeHtmlText(courseTitle)}</strong>, conforme o cronograma discriminado abaixo, sem prejuízo das atividades essenciais da unidade de lotação.
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Data</th>
+        <th>Horário</th>
+        <th>Turma</th>
+        <th>Disciplina</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+    </tbody>
+  </table>
+
+  <p style="margin-top: 18px; text-align: right;">Belo Horizonte, ${escapeHtmlText(new Date().toLocaleDateString('pt-BR'))}.</p>
+
+  <div class="sigs">
+    <div class="sig-col">
+      <div class="sig-line">${escapeHtmlText(userFullName)}</div>
+      <div class="sig-sub">Professor(a) • MASP ${escapeHtmlText(userMasp)}</div>
+    </div>
+    <div class="sig-col">
+      <div class="sig-line">Chefia Imediata</div>
+      <div class="sig-sub">Assinatura e Carimbo (${escapeHtmlText(lotacao)})</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    printDocumentInPage(html, docTitle);
+  };
+
   const handlePrintMyMonthlyReport = (overrideYear?: number, overrideMonth?: number) => {
     const targetYear = overrideYear ?? reportYear;
     const targetMonth = overrideMonth ?? reportMonth;
-    const prefix = `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`;
-    const lessonsToPrint = myReportFilteredLessons.filter(l => l.isoDate.startsWith(prefix));
+    const lessonsToPrint = myReportPresentLessonsAllTeams.filter((l) => {
+      const comp = resolveFolhaCompetencia(l.isoDate);
+      return comp.year === targetYear && comp.month === targetMonth;
+    });
+    const folhaWindow = getFolhaPeriodWindow(targetYear, targetMonth);
 
     const monthName = MONTH_NAMES[targetMonth] || '';
     const courseTitle = selectedReportCourseObj
@@ -2585,13 +2941,13 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
 
     const docTitle = buildStandardDocumentTitle(
       'Meu Relatório Mensal de Aulas',
-      `${monthName}-${targetYear} - ${courseTitle}`,
+      `${monthName}-${targetYear} (${formatIsoToBr(folhaWindow.startIso)} a ${formatIsoToBr(folhaWindow.endIso)}) - ${courseTitle}`,
       userFullName
     );
 
     const rowsHtml =
       lessonsToPrint.length === 0
-        ? `<tr><td colspan="5" style="text-align:center; padding:18px; color:#475569;">Nenhuma aula cadastrada para este usuário em ${escapeHtmlText(monthName)}/${targetYear}.</td></tr>`
+        ? `<tr><td colspan="5" style="text-align:center; padding:18px; color:#475569;">Nenhuma aula efetivamente ministrada (com presença confirmada) no período da folha ${escapeHtmlText(monthName)}/${targetYear} (${escapeHtmlText(formatIsoToBr(folhaWindow.startIso))} a ${escapeHtmlText(formatIsoToBr(folhaWindow.endIso))}).</td></tr>`
         : lessonsToPrint
             .map(
               (l) => `
@@ -3737,15 +4093,26 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handlePrintMyMonthlyReport()}
-                disabled={!selectedReportCourseObj}
-                className="px-4 py-2.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition self-start md:self-auto"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Imprimir Folha do Mês ({MONTH_NAMES[reportMonth]}/{reportYear})</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+                <button
+                  type="button"
+                  onClick={handlePrintAutorizacaoChefia}
+                  disabled={!selectedReportCourseObj}
+                  className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-bold shadow-lg shadow-amber-500/20 flex items-center space-x-2 transition"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Imprimir Autorização da Chefia</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintMyMonthlyReport()}
+                  disabled={!selectedReportCourseObj}
+                  className="px-4 py-2.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Imprimir Folha do Mês ({MONTH_NAMES[reportMonth]}/{reportYear})</span>
+                </button>
+              </div>
             </div>
 
             {cftpCourses.length === 0 ? (
@@ -3869,28 +4236,34 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
               </div>
             </div>
 
-            <div className="lg:col-span-3 bg-slate-900/90 border border-amber-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
+            <div className="lg:col-span-2 bg-slate-900/90 border border-amber-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 font-mono block">
                   No Mês ({MONTH_NAMES[reportMonth]}/{reportYear})
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                  Folha: {formatIsoToBr(activeFolhaWindow.startIso)} a {formatIsoToBr(activeFolhaWindow.endIso)}
                 </span>
                 <div className="mt-2 flex items-baseline space-x-2">
                   <span className="text-3xl font-black text-white font-mono">
                     {myReportMonthLessons.length}
                   </span>
-                  <span className="text-xs text-slate-400 font-semibold">aula(s)</span>
+                  <span className="text-xs text-slate-400 font-semibold">ministrada(s)</span>
                 </div>
-              </div>
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
-                <span className="text-[10px] text-amber-300 uppercase font-bold block">Horas-Aula do Mês</span>
-                <span className="text-lg font-black text-amber-400 font-mono">
-                  {myReportMonthLessons.length * 2} horas-aula
+                <span className="text-[10px] text-slate-400 block">
+                  Previstas no período: {myReportMonthScheduledCount} aula(s)
                 </span>
-                <span className="text-[10px] text-slate-400 block">2 horas-aula por aula</span>
+              </div>
+              <div className="bg-slate-950 border border-amber-500/30 rounded-xl px-3 py-2">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Horas-Aula do Mês</span>
+                <span className={`text-lg font-black font-mono ${getMonthlyHourColorClass(myReportMonthLessons.length * 2)}`}>
+                  {myReportMonthLessons.length * 2} h/a
+                </span>
+                <span className="text-[10px] text-slate-500 block">Prev.: 36h/mês (&le;28 verde)</span>
               </div>
             </div>
 
-            <div className="lg:col-span-3 bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
+            <div className="lg:col-span-2 bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 font-mono block">
                   Todo o Curso CFTP
@@ -3901,24 +4274,51 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                   </span>
                   <span className="text-xs text-slate-400 font-semibold">aula(s)</span>
                 </div>
+                <div className="text-xs font-bold text-emerald-300 font-mono mt-0.5">
+                  {myReportTaughtCourseLessons.length} ministrada(s)
+                </div>
               </div>
-              <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
-                <span className="text-[10px] text-emerald-300 uppercase font-bold block">Carga Horária Total</span>
-                <span className="text-lg font-black text-emerald-400 font-mono">
-                  {myReportFilteredLessons.length * 2} horas-aula
+              <div className="bg-slate-950 border border-emerald-500/30 rounded-xl px-3 py-2">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Horas-Aula (Min./Total)</span>
+                <span className={`text-base font-black font-mono ${getAnnualHourColorClass(myReportFilteredLessons.length * 2)}`}>
+                  {myReportTaughtCourseLessons.length * 2}/{myReportFilteredLessons.length * 2} horas-aulas
                 </span>
-                <span className="text-[10px] text-slate-400 block">
+                <span className="text-[10px] text-slate-400 block truncate">
                   {selectedReportCourseObj?.module || selectedReportCourseObj?.name || 'Curso CFTP'}
                 </span>
               </div>
             </div>
+
+            <div className="lg:col-span-2 bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 font-mono block">
+                  Global (Ano {reportYear})
+                </span>
+                <div className="mt-2 flex items-baseline space-x-2">
+                  <span className={`text-3xl font-black font-mono ${getAnnualHourColorClass(myGlobalAnnualHours.totalHoras)}`}>
+                    {myGlobalAnnualHours.totalHoras}
+                  </span>
+                  <span className="text-xs text-slate-400 font-semibold">h/a</span>
+                </div>
+                <span className="text-[10px] text-slate-400 block">
+                  {myGlobalAnnualHours.totalAulas} aula(s) ministrada(s)
+                </span>
+              </div>
+              <div className="bg-slate-950 border border-cyan-500/30 rounded-xl px-3 py-2 space-y-0.5">
+                <span className="text-[10px] text-cyan-300 uppercase font-bold block">CFTP + Itinerante</span>
+                <div className="text-[11px] font-mono text-slate-300">
+                  CFTP: <strong>{myGlobalAnnualHours.horasCftp}h</strong> • Itin.: <strong>{myGlobalAnnualHours.horasItinerante}h</strong>
+                </div>
+                <span className="text-[9px] text-slate-500 block">Limite anual: 240 h/a</span>
+              </div>
+            </div>
           </div>
 
-          {/* Resumo Separado por Mês */}
+          {/* Resumo Separado por Mês (Competência da Folha) */}
           {myReportMonthlySummary.length > 0 && (
             <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
               <h4 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider">
-                Distribuição por Mês no Curso Selecionado
+                Distribuição por Mês da Folha no Curso Selecionado
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
                 {myReportMonthlySummary.map((mItem) => {
@@ -3938,8 +4338,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                     >
                       <div>
                         <div className="text-xs font-extrabold">{mItem.label}</div>
-                        <div className="text-[11px] font-mono text-amber-300 font-bold">
-                          {mItem.aulas} aula(s) • {mItem.horasAula} h/a
+                        <div className={`text-[11px] font-mono font-bold ${getMonthlyHourColorClass(mItem.horasPresentes)}`}>
+                          {mItem.presentes} min. ({mItem.horasPresentes} h/a)
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          Prev.: {mItem.aulas} aula(s) • {mItem.horasAula} h/a
                         </div>
                       </div>
                       <button
@@ -3962,15 +4365,18 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
             </div>
           )}
 
-          {/* Tabela de Discriminação das Aulas do Mês */}
+          {/* Tabela de Discriminação das Aulas do Mês (Somente aulas iniciadas com presença confirmada do professor) */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div>
                 <h4 className="text-xs font-extrabold text-slate-100 uppercase tracking-wider">
-                  Aulas do Mês — {MONTH_NAMES[reportMonth]}/{reportYear}
+                  Aulas do Mês — {MONTH_NAMES[reportMonth]}/{reportYear} ({formatIsoToBr(activeFolhaWindow.startIso)} a {formatIsoToBr(activeFolhaWindow.endIso)})
                 </h4>
                 <span className="text-[11px] text-slate-400">
-                  {myReportMonthLessons.length} aula(s) • {myReportMonthLessons.length * 2} horas-aula computadas
+                  Somente aulas efetivamente iniciadas com sua presença na equipe:{' '}
+                  <strong className={getMonthlyHourColorClass(myReportMonthLessons.length * 2)}>
+                    {myReportMonthLessons.length} aula(s) • {myReportMonthLessons.length * 2} horas-aula computadas
+                  </strong>
                 </span>
               </div>
               <button
@@ -3985,11 +4391,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
 
             {myReportMonthLessons.length === 0 ? (
               <div className="text-center py-8 text-xs text-slate-400 bg-slate-950/50 rounded-xl border border-slate-800">
-                Nenhuma aula cadastrada para <strong className="text-slate-200">{currentUser?.name}</strong> em{' '}
-                <strong className="text-amber-300">{MONTH_NAMES[reportMonth]}/{reportYear}</strong> neste curso.
+                Nenhuma aula iniciada com presença confirmada de <strong className="text-slate-200">{currentUser?.name}</strong> no período da folha de{' '}
+                <strong className="text-amber-300">{MONTH_NAMES[reportMonth]}/{reportYear}</strong> ({formatIsoToBr(activeFolhaWindow.startIso)} a {formatIsoToBr(activeFolhaWindow.endIso)}).
                 {myReportMonthlySummary.length > 0 && (
                   <span className="block mt-1 text-[11px] text-slate-500">
-                    Selecione um dos meses listados acima em &ldquo;Distribuição por Mês&rdquo;.
+                    Selecione um dos meses listados acima em &ldquo;Distribuição por Mês da Folha&rdquo;.
                   </span>
                 )}
               </div>

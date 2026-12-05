@@ -137,10 +137,11 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
 
   const effectiveRole = currentUser?.activeRole || currentUser?.role;
   const isGeral = effectiveRole === 'Geral';
-  const canCreateBaiasEAnimais = isGeral || Boolean(currentUser?.canManageCanilAndAnimals);
-  const canCadastrarMedicamentos = isGeral || Boolean(currentUser?.canRegisterCanilMeds);
-  const canMinistrarMedicamentos = isGeral || Boolean(currentUser?.canAdministerCanilMeds);
-  const showFarmaciaTab = canCadastrarMedicamentos && canMinistrarMedicamentos;
+  const isAdmin = effectiveRole === 'Administrador' || (effectiveRole as string) === 'Administrativo';
+  const canCreateBaiasEAnimais = isGeral || isAdmin || Boolean(currentUser?.canManageCanilAndAnimals);
+  const canCadastrarMedicamentos = isGeral || isAdmin || Boolean(currentUser?.canRegisterCanilMeds);
+  const canMinistrarMedicamentos = isGeral || isAdmin || Boolean(currentUser?.canAdministerCanilMeds);
+  const showFarmaciaTab = isGeral || isAdmin || (canCadastrarMedicamentos && canMinistrarMedicamentos);
 
   // Data from storage
   const canis = storage.getCanisFisicos();

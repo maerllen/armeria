@@ -108,8 +108,15 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`TEM_ACESSO_SISTEMA_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 1,
         \`EH_PROFESSOR_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`DISCIPLINA_PROFESSOR_USUARIOS\` VARCHAR(32) DEFAULT NULL,
+        \`PROFESSOR_MATERIAS_JSON\` TEXT DEFAULT NULL,
         \`NIVEL_PROFESSOR_USUARIOS\` VARCHAR(4) NOT NULL DEFAULT '03',
         \`SIGLA_PROFESSOR_USUARIOS\` VARCHAR(64) DEFAULT NULL,
+        \`PROFESSOR_ATIVO_CFTP\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PROFESSOR_ATIVO_ITINERANTE\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PROFESSOR_DISPONIVEL_CFTP\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PROFESSOR_DISPONIVEL_ITINERANTE\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON\` TEXT DEFAULT NULL,
+        \`HORA_AULA_TOTAL_USUARIOS\` INT NOT NULL DEFAULT 0,
         \`COORDENACAO_CURSO_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`MATERIA_COORDENACAO_USUARIOS\` VARCHAR(32) DEFAULT NULL,
         \`PODE_GERIR_FORMACAO_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -137,39 +144,51 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         ALTER TABLE \`USUARIOS\` 
         MODIFY COLUMN \`PERFIL_USUARIOS\` ENUM('Policial', 'Armeiro', 'Administrador', 'Geral', 'Explosivista', 'operador_canino') NOT NULL DEFAULT 'Policial'
       `);
-      const [colRoles]: any = await connection.query(`
-        SELECT COUNT(*) as cnt FROM information_schema.COLUMNS 
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'ROLES_USUARIOS'
+      const [userCols]: any = await connection.query(`
+        SELECT COLUMN_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS'
       `);
-      if (colRoles[0]?.cnt === 0) {
+      const existingUserCols = new Set((userCols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+
+      if (!existingUserCols.has('ROLES_USUARIOS')) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`ROLES_USUARIOS\` TEXT NULL AFTER \`PERFIL_USUARIOS\``);
       }
-      const [colScope]: any = await connection.query(`
-        SELECT COUNT(*) as cnt FROM information_schema.COLUMNS 
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'ABRANGENCIA_GESTAO_USUARIOS'
-      `);
-      if (colScope[0]?.cnt === 0) {
+      if (!existingUserCols.has('ABRANGENCIA_GESTAO_USUARIOS')) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`ABRANGENCIA_GESTAO_USUARIOS\` VARCHAR(32) NOT NULL DEFAULT 'unit' AFTER \`UNIDADE_ID_USUARIOS\``);
       }
-      const [colFoto]: any = await connection.query(`
-        SELECT COUNT(*) as cnt FROM information_schema.COLUMNS 
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'FOTO_URL_USUARIOS'
-      `);
-      if (colFoto[0]?.cnt === 0) {
+      if (!existingUserCols.has('FOTO_URL_USUARIOS')) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`FOTO_URL_USUARIOS\` MEDIUMTEXT DEFAULT NULL AFTER \`TELEFONE_USUARIOS\``);
       }
-      const [colNivelProf]: any = await connection.query(`
-        SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'NIVEL_PROFESSOR_USUARIOS'
-      `);
-      if (colNivelProf[0]?.cnt === 0) {
+      if (!existingUserCols.has('NIVEL_PROFESSOR_USUARIOS')) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`NIVEL_PROFESSOR_USUARIOS\` VARCHAR(4) NOT NULL DEFAULT '03' AFTER \`DISCIPLINA_PROFESSOR_USUARIOS\``);
       }
+      if (!existingUserCols.has('PROFESSOR_MATERIAS_JSON')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_MATERIAS_JSON\` TEXT DEFAULT NULL AFTER \`DISCIPLINA_PROFESSOR_USUARIOS\``);
+      }
+      if (!existingUserCols.has('PROFESSOR_ATIVO_CFTP')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_ATIVO_CFTP\` TINYINT(1) NOT NULL DEFAULT 1 AFTER \`SIGLA_PROFESSOR_USUARIOS\``);
+      }
+      if (!existingUserCols.has('PROFESSOR_ATIVO_ITINERANTE')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_ATIVO_ITINERANTE\` TINYINT(1) NOT NULL DEFAULT 1 AFTER \`PROFESSOR_ATIVO_CFTP\``);
+      }
+      if (!existingUserCols.has('PROFESSOR_DISPONIVEL_CFTP')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_DISPONIVEL_CFTP\` TINYINT(1) NOT NULL DEFAULT 1 AFTER \`PROFESSOR_ATIVO_ITINERANTE\``);
+      }
+      if (!existingUserCols.has('PROFESSOR_DISPONIVEL_ITINERANTE')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_DISPONIVEL_ITINERANTE\` TINYINT(1) NOT NULL DEFAULT 1 AFTER \`PROFESSOR_DISPONIVEL_CFTP\``);
+      }
+      if (!existingUserCols.has('PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON\` TEXT DEFAULT NULL AFTER \`PROFESSOR_DISPONIVEL_ITINERANTE\``);
+      }
+      if (!existingUserCols.has('HORA_AULA_TOTAL_USUARIOS')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`HORA_AULA_TOTAL_USUARIOS\` INT NOT NULL DEFAULT 0 AFTER \`PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON\``);
+      }
+
       await connection.query(`
         UPDATE \`USUARIOS\`
         SET \`NIVEL_PROFESSOR_USUARIOS\` = '03'
         WHERE \`EH_PROFESSOR_USUARIOS\` = 1
-          AND (\`NIVEL_PROFESSOR_USUARIOS\` IS NULL OR TRIM(\`NIVEL_PROFESSOR_USUARIOS\`) = '' OR \`NIVEL_PROFESSOR_USUARIOS\` NOT IN ('01','02','03','04'))
+          AND (\`NIVEL_PROFESSOR_USUARIOS\` IS NULL OR TRIM(\`NIVEL_PROFESSOR_USUARIOS\`) = '' OR \`NIVEL_PROFESSOR_USUARIOS\` NOT IN ('01','02','03'))
       `);
     } catch (migErr) {
       console.warn('[Aviso Migração USUARIOS]', migErr);

@@ -13,6 +13,8 @@ import {
   GestaoCursosRemessa,
   canAccessGestaoCursos,
   isMeafUnitObj,
+  getAnnualHourColorClass,
+  getMonthlyHourColorClass,
   DEFAULT_SYSTEM_LOGO
 } from '../types';
 import { storage } from '../services/storage';
@@ -82,7 +84,7 @@ interface ModuloGestaoCursosProps {
   onRefresh: () => Promise<void> | void;
 }
 
-type TopCourseTab = 'FORMACAO' | 'CONTINUADO';
+type TopCourseTab = 'FORMACAO' | 'CONTINUADO' | 'FOLHA';
 type FormacaoSubTab = 'TURMAS_GRADE' | 'CAIXAS' | 'MOVIMENTACOES' | 'PREVISAO';
 
 function normStr(v?: string | null): string {
@@ -137,6 +139,7 @@ function shiftIsoDate(isoDate: string, deltaDays: number): string {
 export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   currentUser,
   users,
+  departments,
   units,
   vaultSpaces,
   calibers,
@@ -145,7 +148,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   logoUrl = DEFAULT_SYSTEM_LOGO,
   onRefresh
 }) => {
-  const hasAccess = canAccessGestaoCursos(currentUser, units);
+  const hasAccess = canAccessGestaoCursos(currentUser, units, departments);
 
   // Dados ao vivo do storage
   const academyCourses = storage.getAcademyCourses();
@@ -159,10 +162,127 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const caixas = storage.getGestaoCursosCaixas();
   const remessas = storage.getGestaoCursosRemessas();
   const permutas = storage.getGestaoCursosPermutas();
+  const folhaConfigs = storage.getGestaoCursosFolhaConfig();
+  const horasAulaRecords = storage.getGestaoCursosHorasAula();
 
   // Tabs
   const [topTab, setTopTab] = useState<TopCourseTab>('FORMACAO');
   const [formacaoSubTab, setFormacaoSubTab] = useState<FormacaoSubTab>('TURMAS_GRADE');
+
+  // Estados da Aba Fechamento da Folha
+  const [folhaYear, setFolhaYear] = useState<number>(new Date().getFullYear());
+  const [folhaMonthInspect, setFolhaMonthInspect] = useState<number>(new Date().getMonth() + 1);
+  const [folhaDrafts, setFolhaDrafts] = useState<Record<string, { diaFechamento: number; dataInicio: string; dataFim: string }>>({});
+  const [savingFolhaKey, setSavingFolhaKey] = useState<string | null>(null);
+  const [folhaProfSearch, setFolhaProfSearch] = useState('');
+
+  const buildDefaultMonthWindow = (year: number, month: number) => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const prevMonth = month === 1 ? 12 : month - 1;
+    const prevYear = month === 1 ? year - 1 : year;
+    const prevCfg = folhaConfigs.find((f) => f.ano === prevYear && f.mes === prevMonth);
+    const existing = folhaConfigs.find((f) => f.ano === year && f.mes === month);
+    const diaFech = existing?.diaFechamento || 25;
+    const maxDayCur = new Date(year, month, 0).getDate();
+    const clampedDia = Math.min(Math.max(1, diaFech), maxDayCur);
+    const defaultEnd = existing?.dataFim || `${year}-${pad(month)}-${pad(clampedDia)}`;
+    let defaultStart = existing?.dataInicio || '';
+    if (!defaultStart) {
+      if (prevCfg?.dataFim) {
+        defaultStart = shiftIsoDate(prevCfg.dataFim, 1);
+      } else {
+        const prevMaxDay = new Date(prevYear, prevMonth, 0).getDate();
+        const prevEndIso = `${prevYear}-${pad(prevMonth)}-${pad(Math.min(25, prevMaxDay))}`;
+        defaultStart = shiftIsoDate(prevEndIso, 1);
+      }
+    }
+    return { diaFechamento: clampedDia, dataInicio: defaultStart, dataFim: defaultEnd, saved: Boolean(existing) };
+  };
+
+  const handleSaveFolhaMonth = async (month: number) => {
+    const key = `${folhaYear}-${month}`;
+    const def = buildDefaultMonthWindow(folhaYear, month);
+    const draft = folhaDrafts[key] || {
+      diaFechamento: def.diaFechamento,
+      dataInicio: def.dataInicio,
+      dataFim: def.dataFim
+    };
+    if (!draft.dataInicio || !draft.dataFim) {
+      showTopAlert('Informe a data de início e a data de fim do período da folha.', 'error');
+      return;
+    }
+    if (draft.dataInicio > draft.dataFim) {
+      showTopAlert('A data inicial do período não pode ser maior que a data final.', 'error');
+      return;
+    }
+    setSavingFolhaKey(key);
+    try {
+      const res = await storage.saveFolhaConfig({
+        ano: folhaYear,
+        mes: month,
+        diaFechamento: draft.diaFechamento,
+        dataInicio: draft.dataInicio,
+        dataFim: draft.dataFim
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao salvar fechamento da folha.', 'error');
+      } else {
+        showTopAlert(
+          `Folha de ${PT_MONTH_NAMES[String(month).padStart(2, '0')]}/${folhaYear} salva (${formatIsoToBrDate(draft.dataInicio)} a ${formatIsoToBrDate(draft.dataFim)}).`,
+          'success'
+        );
+        setFolhaDrafts((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        await onRefresh();
+      }
+    } finally {
+      setSavingFolhaKey(null);
+    }
+  };
+
+  const folhaConsolidatedRows = useMemo(() => {
+    const q = normStr(folhaProfSearch);
+    const map = new Map<
+      string,
+      {
+        professorId: string;
+        professorNome: string;
+        professorMasp: string;
+        totalAno: number;
+        totalMes: number;
+        horasCftp: number;
+        horasItinerante: number;
+      }
+    >();
+    const todayIso = getLocalTodayIso();
+    for (const r of horasAulaRecords) {
+      if (r.anoFolha !== folhaYear) continue;
+      if (r.dataAula && r.dataAula > todayIso) continue;
+      const cur = map.get(r.professorId) || {
+        professorId: r.professorId,
+        professorNome: r.professorNome,
+        professorMasp: r.professorMasp || '',
+        totalAno: 0,
+        totalMes: 0,
+        horasCftp: 0,
+        horasItinerante: 0
+      };
+      const hrs = Number(r.horas || 0);
+      cur.totalAno += hrs;
+      if (r.mesFolha === folhaMonthInspect) {
+        cur.totalMes += hrs;
+      }
+      if (r.origem === 'ITINERANTE') cur.horasItinerante += hrs;
+      else cur.horasCftp += hrs;
+      map.set(r.professorId, cur);
+    }
+    return Array.from(map.values())
+      .filter((row) => !q || normStr(`${row.professorNome} ${row.professorMasp}`).includes(q))
+      .sort((a, b) => b.totalAno - a.totalAno || a.professorNome.localeCompare(b.professorNome, 'pt-BR'));
+  }, [horasAulaRecords, folhaYear, folhaMonthInspect, folhaProfSearch]);
   const [continuadoSubTab, setContinuadoSubTab] = useState<'CURSOS' | 'CAIXAS' | 'MOVIMENTACOES'>('CURSOS');
 
   // Seleção de Curso e Turma (Formação)
@@ -2901,6 +3021,18 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             <Award className="w-4 h-4" />
             <span>Curso Continuado</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setTopTab('FOLHA')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition ${
+              topTab === 'FOLHA'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-amber-400 hover:bg-slate-900'
+            }`}
+          >
+            <Calendar className="w-4 h-4" />
+            <span>Fechamento da Folha</span>
+          </button>
         </div>
       </div>
 
@@ -3379,6 +3511,232 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
 
           {continuadoSubTab === 'CAIXAS' && renderCaixasManager()}
           {continuadoSubTab === 'MOVIMENTACOES' && renderMovimentacoesManager()}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* ABA 3: FECHAMENTO DA FOLHA & CONSOLIDADO DE HORAS-AULA            */}
+      {/* ================================================================= */}
+      {topTab === 'FOLHA' && (
+        <div className="space-y-6">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-amber-400" />
+                  <span>Configuração de Fechamento da Folha Mensal</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Defina o dia de fechamento e o intervalo exato (início/fim) de cada competência mensal. O primeiro dia de cada folha inicia no dia seguinte ao fechamento anterior (inclusive na virada de dezembro para janeiro).
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setFolhaYear((y) => y - 1)}
+                  className="p-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500 text-slate-300 transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-4 py-1.5 rounded-lg bg-slate-950 border border-amber-500/40 text-amber-300 font-mono font-bold text-sm">
+                  Ano {folhaYear}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFolhaYear((y) => y + 1)}
+                  className="p-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500 text-slate-300 transition"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {Array.from({ length: 12 }, (_, idx) => idx + 1).map((month) => {
+                const key = `${folhaYear}-${month}`;
+                const def = buildDefaultMonthWindow(folhaYear, month);
+                const draft = folhaDrafts[key] || {
+                  diaFechamento: def.diaFechamento,
+                  dataInicio: def.dataInicio,
+                  dataFim: def.dataFim
+                };
+                const isSaving = savingFolhaKey === key;
+                const monthLabel = PT_MONTH_NAMES[String(month).padStart(2, '0')];
+
+                return (
+                  <div
+                    key={key}
+                    className={`rounded-xl border p-3.5 space-y-3 ${
+                      def.saved
+                        ? 'bg-slate-950/90 border-emerald-500/30'
+                        : 'bg-slate-950/60 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-100 uppercase tracking-wider">
+                        {monthLabel} / {folhaYear}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                          def.saved
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {def.saved ? 'Configurado' : 'Padrão'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Dia Fech.</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={draft.diaFechamento}
+                          onChange={(e) => {
+                            const dia = Math.min(31, Math.max(1, Number(e.target.value || 1)));
+                            const maxD = new Date(folhaYear, month, 0).getDate();
+                            const clamped = Math.min(dia, maxD);
+                            const newFim = `${folhaYear}-${String(month).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+                            setFolhaDrafts((prev) => ({
+                              ...prev,
+                              [key]: { ...draft, diaFechamento: clamped, dataFim: newFim }
+                            }));
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-100"
+                        />
+                      </div>
+                      <div className="col-span-2 flex items-end">
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleSaveFolhaMonth(month)}
+                          className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+                        >
+                          {isSaving ? 'Salvando...' : 'Salvar Período'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Início Contagem</label>
+                        <input
+                          type="date"
+                          value={draft.dataInicio}
+                          onChange={(e) =>
+                            setFolhaDrafts((prev) => ({
+                              ...prev,
+                              [key]: { ...draft, dataInicio: e.target.value }
+                            }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Fim (Fechamento)</label>
+                        <input
+                          type="date"
+                          value={draft.dataFim}
+                          onChange={(e) =>
+                            setFolhaDrafts((prev) => ({
+                              ...prev,
+                              [key]: { ...draft, dataFim: e.target.value }
+                            }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Consolidado de Horas-Aula Ministradas */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-amber-400" />
+                  <span>Consolidado Global de Horas-Aula Ministradas — Ano {folhaYear}</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Anual: <span className="text-emerald-400 font-semibold">&le;190h verde</span> • <span className="text-yellow-400 font-semibold">191–230h amarelo</span> • <span className="text-orange-400 font-semibold">231–239h laranja</span> • <span className="text-red-400 font-semibold">&ge;240h vermelho</span>
+                  {' | '}Mensal: <span className="text-emerald-400 font-semibold">&le;28h verde</span> • <span className="text-yellow-400 font-semibold">29–35h amarelo</span> • <span className="text-red-400 font-semibold">&ge;36h vermelho</span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={folhaMonthInspect}
+                  onChange={(e) => setFolhaMonthInspect(Number(e.target.value))}
+                  className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200"
+                >
+                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                    <option key={m} value={m}>
+                      Folha: {PT_MONTH_NAMES[String(m).padStart(2, '0')]}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={folhaProfSearch}
+                    onChange={(e) => setFolhaProfSearch(e.target.value)}
+                    placeholder="Filtrar professor..."
+                    className="bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {folhaConsolidatedRows.length === 0 ? (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">
+                Nenhuma hora-aula registrada até o momento para o ano da folha {folhaYear}.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                    <tr>
+                      <th className="py-2.5 px-3">Professor</th>
+                      <th className="py-2.5 px-3">MASP</th>
+                      <th className="py-2.5 px-3 text-center">CFTP (Ano)</th>
+                      <th className="py-2.5 px-3 text-center">Itinerante (Ano)</th>
+                      <th className="py-2.5 px-3 text-center">
+                        Folha {PT_MONTH_NAMES[String(folhaMonthInspect).padStart(2, '0')]}
+                      </th>
+                      <th className="py-2.5 px-3 text-center">Total Anual</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {folhaConsolidatedRows.map((row) => (
+                      <tr key={row.professorId} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 font-bold text-slate-100">{row.professorNome}</td>
+                        <td className="py-2.5 px-3 font-mono text-slate-300">{row.professorMasp ? formatMasp(row.professorMasp) : '—'}</td>
+                        <td className="py-2.5 px-3 text-center font-mono text-slate-300">{row.horasCftp} h/a</td>
+                        <td className="py-2.5 px-3 text-center font-mono text-slate-300">{row.horasItinerante} h/a</td>
+                        <td className="py-2.5 px-3 text-center">
+                          <span className={`font-mono font-black ${getMonthlyHourColorClass(row.totalMes)}`}>
+                            {row.totalMes} h/a
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <span className={`font-mono font-black ${getAnnualHourColorClass(row.totalAno)}`}>
+                            {row.totalAno} h/a
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

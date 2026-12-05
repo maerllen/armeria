@@ -84,6 +84,19 @@ export function getHourColorClass(hours: number): string {
   return 'text-rose-400 bg-rose-500/15 border-rose-500/30';
 }
 
+export function getAnnualHourColorClass(hours: number): string {
+  if (hours <= 190) return 'text-emerald-400';
+  if (hours <= 230) return 'text-yellow-400';
+  if (hours <= 239) return 'text-orange-400';
+  return 'text-red-400';
+}
+
+export function getMonthlyHourColorClass(hours: number): string {
+  if (hours <= 28) return 'text-emerald-400';
+  if (hours <= 35) return 'text-yellow-400';
+  return 'text-red-400';
+}
+
 export function getAllowedPostsForTeacherLevel(level?: string | null): TeacherLevel[] {
   const norm = normalizeTeacherLevel(level);
   const num = Number(norm);
@@ -116,9 +129,16 @@ export interface User {
   courses: UserCourse[];
   isTeacher?: boolean;
   teacherSubject?: TeacherSubject;
+  teacherSubjects?: TeacherSubject[];
   teacherLevel?: TeacherLevel;
   professorSigla?: string;
   professor_sigla?: string;
+  professorAtivoCftp?: boolean;
+  professorAtivoItinerante?: boolean;
+  professorDisponivelCftp?: boolean;
+  professorDisponivelItinerante?: boolean;
+  prefiroNaoTrabalharCom?: string[];
+  horaAulaTotal?: number;
   isCourseCoordinator?: boolean;
   coordinatorSubject?: TeacherSubject;
   canManageFormacaoCourses?: boolean;
@@ -132,6 +152,24 @@ export interface User {
   catAeronaveIds?: string[];
   catHabilitacoes?: CatHabilitacaoUsuario[];
   createdAt: string;
+}
+
+export function getUserTeacherSubjects(user?: Pick<User, 'teacherSubject' | 'teacherSubjects'> | null): TeacherSubject[] {
+  if (!user) return [];
+  const valid = new Set<TeacherSubject>();
+  if (Array.isArray(user.teacherSubjects)) {
+    for (const s of user.teacherSubjects) {
+      const clean = String(s || '').trim().toUpperCase();
+      if (clean === 'MEAF' || clean === 'TAP' || clean === 'DP') {
+        valid.add(clean as TeacherSubject);
+      }
+    }
+  }
+  const primary = String(user.teacherSubject || '').trim().toUpperCase();
+  if (primary === 'MEAF' || primary === 'TAP' || primary === 'DP') {
+    valid.add(primary as TeacherSubject);
+  }
+  return Array.from(valid);
 }
 
 export type CatFuncaoUsuario = 'Piloto' | 'Copiloto' | 'Operador Aerotático';
@@ -2441,10 +2479,17 @@ export const isMeafUnitObj = (unit?: Pick<Unit, 'id' | 'name'> | null, unitId?: 
   return normName === 'MEAF' || /\bMEAF\b/.test(normName) || normName.includes('MEAF');
 };
 
-export const canAccessGestaoCursos = (user?: User | null, units?: Unit[]): boolean => {
+export const canAccessGestaoCursos = (
+  user?: User | null,
+  units?: Unit[],
+  departments?: Department[]
+): boolean => {
   if (!user) return false;
   const role = String(user.activeRole || user.role || '');
   if (role === 'Administrador' || role === 'Administrativo' || role === 'Geral') return true;
+  const userDept = Array.isArray(departments) ? departments.find(d => d.id === user.departmentId) : undefined;
+  const isAcadepol = isAcadepolDepartmentObj(userDept, user.departmentId);
+  if (role === 'Armeiro' && isAcadepol) return true;
   if (!user.isCourseCoordinator) return false;
   const userUnit = Array.isArray(units) ? units.find(u => u.id === user.unitId) : undefined;
   return isMeafUnitObj(userUnit, user.unitId);
@@ -2492,6 +2537,8 @@ export const getAllowedModulesForUser = (
   if (!user) return ['meu-perfil'];
 
   const role = user.activeRole || user.role;
+  const userDept = Array.isArray(departments) ? departments.find(d => d.id === user.departmentId) : undefined;
+  const isAcadepolUser = isAcadepolDepartmentObj(userDept, user.departmentId);
 
   const appendCoordinatorModules = (modules: ModuleType[]): ModuleType[] => {
     const merged = [...modules];
@@ -2505,8 +2552,23 @@ export const getAllowedModulesForUser = (
           merged.push(mod);
         }
       }
-      if (canAccessGestaoCursos(user, units) && !merged.includes('gestao-cursos')) {
+      if (canAccessGestaoCursos(user, units, departments) && !merged.includes('gestao-cursos')) {
         merged.push('gestao-cursos');
+      }
+    }
+    if ((role === 'Armeiro' || role === 'Administrador' || (role as string) === 'Administrativo') && isAcadepolUser) {
+      const acadepolStaffModules: ModuleType[] = [
+        'cursos',
+        'gestao-cursos',
+        'ensino-continuado',
+        'gerencia-cursos',
+        'calendario',
+        'permutas-aulas'
+      ];
+      for (const mod of acadepolStaffModules) {
+        if (!merged.includes(mod)) {
+          merged.push(mod);
+        }
       }
     }
     if (user.isTeacher) {
@@ -2529,15 +2591,22 @@ export const getAllowedModulesForUser = (
       }
     }
     let finalModules = merged;
-    if (role !== 'Administrador' && (role as string) !== 'Administrativo' && user.isTeacher && String(user.teacherSubject || '').trim()) {
+    if (
+      role !== 'Geral' &&
+      role !== 'Administrador' &&
+      (role as string) !== 'Administrativo' &&
+      !(role === 'Armeiro' && isAcadepolUser) &&
+      user.isTeacher &&
+      String(user.teacherSubject || '').trim()
+    ) {
       finalModules = finalModules.filter(m => m !== 'cursos' && m !== 'gestao-cursos');
     }
     return finalModules;
   };
 
-  // 1. Geral
+  // 1. Geral (acesso irrestrito a todos os módulos do sistema)
   if (role === 'Geral') {
-    return appendCoordinatorModules([
+    return [
       'meu-perfil',
       'cautela-armas',
       'cautela-municoes',
@@ -2550,15 +2619,20 @@ export const getAllowedModulesForUser = (
       'cofre',
       'movimentacoes',
       'materiais',
+      'iniciar-aula-mobile',
       'cursos',
+      'gestao-cursos',
+      'ensino-continuado',
+      'gerencia-cursos',
       'calendario',
       'permutas-aulas',
       'certificados',
       'veterinario',
       'relatorio',
       'whatsapp',
+      'qr-code',
       'manual'
-    ]);
+    ];
   }
 
   // 2. Armeiro

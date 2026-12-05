@@ -294,7 +294,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     }));
 
     const hasCocInAccessible = mapped.some(b => b.isCoc);
-    const canSeeCocButton = hasCocInAccessible || isOperadorCanino || isGeral || hasCanilAccess;
+    const canSeeCocButton = hasCocInAccessible || isOperadorCanino || isGeral || isAdministradorRole || hasCanilAccess;
 
     if (canSeeCocButton && !hasCocInAccessible) {
       mapped.unshift({
@@ -2324,13 +2324,13 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   }, [currentUser, effectiveRole]);
 
   const tabsConfig = useMemo(() => {
-    const hideInventoryTabs = isArmeiroRole || isAdministradorRole;
+    const hideInventoryTabs = isArmeiroRole;
     const allTabs: { id: ReportTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
       {
         id: 'TODOS',
         label: 'Relatório Geral (Completo)',
         icon: <FileText className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isExplosivistaRole && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isExplosivistaRole && !isCanilOnly)
       },
       {
         id: 'COFRES',
@@ -2338,53 +2338,54 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           ? `Cofres de Explosivos (${screenData.cofres.length})`
           : `Cofres (${screenData.cofres.length})`,
         icon: <Vault className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isCanilOnly)
       },
       {
         id: 'ARMAS',
         label: `Armas (${screenData.armas.length} / ${screenData.armaHistorico.length})`,
         icon: <Crosshair className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isExplosivistaRole && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isExplosivistaRole && !isCanilOnly)
       },
       {
         id: 'MUNICIONAL',
         label: `Munições (${screenData.municoesEstoque.length} / ${screenData.municaoHistorico.length})`,
         icon: <Disc className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isExplosivistaRole && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isExplosivistaRole && !isCanilOnly)
       },
       {
         id: 'MATERIAIS',
         label: `Materiais (${screenData.materiais.length} / ${screenData.materialHistorico.length})`,
         icon: <Package className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isExplosivistaRole && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isExplosivistaRole && !isCanilOnly)
       },
       {
         id: 'EXPLOSIVOS',
         label: `Explosivos (${screenData.explosivos.length} / ${screenData.explosivoHistorico.length})`,
         icon: <Flame className="w-4 h-4" />,
-        visible: !hideInventoryTabs && !isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isCanilOnly)
       },
       {
         id: 'CANIL',
         label: `Canil — Acervo (${screenData.cachorrosCanil.length} / ${screenData.movimentacoesCanil.length})`,
         icon: <Dog className="w-4 h-4" />,
-        visible: !hideInventoryTabs && isCanilOnly
+        visible: isGeral || isAdministradorRole || (!hideInventoryTabs && isCanilOnly)
       },
       {
         id: 'MEUS_INDICES',
         label: 'Meus Índices de Desempenho',
         icon: <BarChart3 className="w-4 h-4" />,
-        visible: !hideInventoryTabs
+        visible: isGeral || isAdministradorRole || !hideInventoryTabs
       },
       {
         id: 'DESEMPENHO_CFTP',
         label: 'Desempenho CFTP',
         icon: <BarChart3 className="w-4 h-4" />,
-        visible: !hideInventoryTabs
+        visible: isGeral || isAdministradorRole || !hideInventoryTabs
       }
     ];
     return allTabs.filter(t => t.visible);
   }, [
+    isGeral,
     isArmeiroRole,
     isAdministradorRole,
     isExplosivistaRole,
