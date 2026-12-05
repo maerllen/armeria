@@ -21,6 +21,7 @@ import {
   CFTP_CAREERS_LIST,
   CftpAdequacaoResumo,
   CftpModuleScheduleRow,
+  CftpPortariaProfessor,
   EquipeProfessoresCursoFormacao,
   TurmaCftp,
   AlunoTurmaCftp,
@@ -34,6 +35,7 @@ import { storage } from '../services/storage';
 import { formatTimestamp, formatMasp } from '../utils/masks';
 import { TopLayerAlert, showTopAlert } from './TopLayerAlert';
 import { ModalAdequacaoEstandeCftp } from './ModalAdequacaoEstandeCftp';
+import { CftpPortariaSelector } from './CftpPortariaSelector';
 import {
   GraduationCap,
   Plus,
@@ -165,6 +167,9 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   const [cftpLessonPlanId, setCftpLessonPlanId] = useState<string>('');
   const [cftpScheduleRows, setCftpScheduleRows] = useState<CftpModuleScheduleRow[]>([]);
   const [cftpScheduleFileName, setCftpScheduleFileName] = useState('');
+  const [cftpPortariaEnabled, setCftpPortariaEnabled] = useState(false);
+  const [cftpPortariaNome, setCftpPortariaNome] = useState('');
+  const [cftpPortariaProfessores, setCftpPortariaProfessores] = useState<CftpPortariaProfessor[]>([]);
   const [cftpSaving, setCftpSaving] = useState(false);
 
   // Grupos CFTP: Próximos e Passados começam ocultos por padrão
@@ -176,6 +181,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   >({});
   const [expandedCftpTeamsIds, setExpandedCftpTeamsIds] = useState<Record<string, boolean>>({});
   const [expandedCftpTurmasIds, setExpandedCftpTurmasIds] = useState<Record<string, boolean>>({});
+  const [expandedCftpPortariaIds, setExpandedCftpPortariaIds] = useState<Record<string, boolean>>({});
   const [visualizarTurmaFilterMap, setVisualizarTurmaFilterMap] = useState<Record<string, string>>({});
   const [visibleTeamSubjectsMap, setVisibleTeamSubjectsMap] = useState<Record<string, Record<'MEAF' | 'TAP' | 'DP', boolean>>>({});
 
@@ -898,6 +904,9 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     setCftpLessonPlanId('');
     setCftpScheduleRows([]);
     setCftpScheduleFileName('');
+    setCftpPortariaEnabled(false);
+    setCftpPortariaNome('');
+    setCftpPortariaProfessores([]);
   };
 
   const handleEditCftpCourse = (crs: AcademyCourse) => {
@@ -913,6 +922,11 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     setCftpLessonPlanId(crs.lessonPlanId || '');
     setCftpScheduleRows(Array.isArray(crs.moduleSchedule) ? crs.moduleSchedule : []);
     setCftpScheduleFileName(crs.scheduleFileName || '');
+    const existingPortProfs = Array.isArray(crs.portariaProfessores) ? crs.portariaProfessores : [];
+    const existingPortNome = String(crs.portariaNome || '').trim().slice(0, 15);
+    setCftpPortariaEnabled(Boolean(existingPortNome || existingPortProfs.length > 0));
+    setCftpPortariaNome(existingPortNome);
+    setCftpPortariaProfessores(existingPortProfs);
     setFormacaoTab('novo-cftp');
   };
 
@@ -941,6 +955,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       setErrorMsg('Selecione qual Plano de Aula este CFTP irá utilizar.');
       return;
     }
+    const cleanPortariaNome = cftpPortariaEnabled ? cftpPortariaNome.trim() : '';
+    if (cleanPortariaNome.length > 15) {
+      setErrorMsg('O nome da portaria deve conter no máximo 15 caracteres.');
+      return;
+    }
+    if (cftpPortariaEnabled && cftpPortariaProfessores.length > 0 && !cleanPortariaNome) {
+      setErrorMsg('Informe o nome da portaria (até 15 caracteres) para os professores selecionados.');
+      return;
+    }
 
     const selectedCftpPlan = formacaoLessonPlans.find(p => p.id === cftpLessonPlanId);
 
@@ -965,7 +988,9 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         moduleSchedule: cftpScheduleRows,
         scheduleFileName: cftpScheduleFileName || undefined,
         lessonPlanId: cftpLessonPlanId,
-        lessonPlanName: selectedCftpPlan?.name || undefined
+        lessonPlanName: selectedCftpPlan?.name || undefined,
+        portariaNome: cftpPortariaEnabled ? (cleanPortariaNome || null) : null,
+        portariaProfessores: cftpPortariaEnabled ? cftpPortariaProfessores : []
       });
       if (!res.success) throw new Error(res.error || 'Erro ao salvar CFTP.');
 
@@ -4311,6 +4336,9 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                   const isScheduleOpen = Boolean(expandedCftpScheduleIds[crs.id]);
                   const isTeamsOpen = Boolean(expandedCftpTeamsIds[crs.id]);
                   const isTurmasOpen = Boolean(expandedCftpTurmasIds[crs.id]);
+                  const isPortariaOpen = Boolean(expandedCftpPortariaIds[crs.id]);
+                  const coursePortariaProfs = Array.isArray(crs.portariaProfessores) ? crs.portariaProfessores : [];
+                  const hasPortaria = Boolean(crs.portariaNome || coursePortariaProfs.length > 0);
                   const courseTeamsList = equipesProfessoresCftp.filter(eq => eq.cursoId === crs.id);
                   const courseTeamsCount = courseTeamsList.length;
                   const courseDedupTurmas = getDeduplicatedCourseTurmas(crs);
@@ -4339,6 +4367,18 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                             <span className="text-slate-400 font-semibold">Carreiras: </span>
                             {careersArr.length > 0 ? careersArr.join(', ') : 'Não informada'}
                           </div>
+
+                          {hasPortaria && (
+                            <div className="text-xs flex flex-wrap items-center gap-1.5">
+                              <span className="text-slate-400 font-semibold">Portaria:</span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-bold font-mono text-[11px]">
+                                {crs.portariaNome || 'Portaria CFTP'}
+                              </span>
+                              <span className="text-slate-300 text-[11px] font-mono tabular-nums">
+                                ({coursePortariaProfs.length} professor{coursePortariaProfs.length === 1 ? '' : 'es'})
+                              </span>
+                            </div>
+                          )}
 
                           {(() => {
                             const linkedPlan = crs.lessonPlanId
@@ -4398,6 +4438,26 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          {hasPortaria && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedCftpPortariaIds(prev => ({
+                                  ...prev,
+                                  [crs.id]: !prev[crs.id]
+                                }))
+                              }
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap ${
+                                isPortariaOpen
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                  : 'bg-slate-950 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950'
+                              }`}
+                            >
+                              <Users className="w-3.5 h-3.5" />
+                              <span>{isPortariaOpen ? 'Ocultar Portaria' : 'Ver Portaria'}</span>
+                            </button>
+                          )}
+
                           {(isActiveGroup || courseTeamsCount > 0) && (
                             <button
                               type="button"
@@ -4497,6 +4557,46 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           )}
                         </div>
                       </div>
+
+                      {isPortariaOpen && hasPortaria && (
+                        <div className="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-3.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                            <span className="text-xs font-bold text-emerald-300">
+                              Professores da Portaria: {crs.portariaNome || 'Sem nome'} ({coursePortariaProfs.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleEditCftpCourse(crs)}
+                              className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline"
+                            >
+                              Alterar professores da portaria
+                            </button>
+                          </div>
+                          {coursePortariaProfs.length === 0 ? (
+                            <p className="text-xs text-slate-400 italic">Nenhum professor vinculado à portaria.</p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {coursePortariaProfs
+                                .slice()
+                                .sort((a, b) => Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel)) || a.nome.localeCompare(b.nome, 'pt-BR'))
+                                .map((p) => (
+                                  <span
+                                    key={p.userId}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                                  >
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px] font-bold">
+                                      {normalizeTeacherLevel(p.teacherLevel)}
+                                    </span>
+                                    <span className="font-semibold">{p.nome}</span>
+                                    {p.teacherSubject && (
+                                      <span className="text-[10px] font-mono text-slate-400">({p.teacherSubject})</span>
+                                    )}
+                                  </span>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {isTeamsOpen && renderTeamsFilteredBySubject(crs, courseTeamsList, `view-${crs.id}`, canManageFormacaoTeams)}
 
@@ -6734,6 +6834,23 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {/* Professores da Portaria do CFTP */}
+                  <CftpPortariaSelector
+                    enabled={cftpPortariaEnabled}
+                    onToggleEnabled={setCftpPortariaEnabled}
+                    portariaNome={cftpPortariaNome}
+                    onChangePortariaNome={setCftpPortariaNome}
+                    selectedProfessors={cftpPortariaProfessores}
+                    onChangeSelectedProfessors={setCftpPortariaProfessores}
+                    editingCourseId={cftpEditingId}
+                    allUsers={storage.getAllUsers().length > 0 ? storage.getAllUsers() : users}
+                    academyCourses={academyCourses}
+                    equipesProfessoresCftp={equipesProfessoresCftp}
+                    designacoesEquipeCftp={designacoesEquipeCftp}
+                    aulasSessoes={storage.getGestaoCursosAulasSessoes()}
+                    permutas={storage.getGestaoCursosPermutas()}
+                  />
 
                   <div className="flex justify-end items-center gap-2 pt-3 border-t border-slate-800">
                     <button

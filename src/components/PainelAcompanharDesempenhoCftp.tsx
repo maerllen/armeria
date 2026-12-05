@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   User,
@@ -12,7 +12,7 @@ import {
   DEFAULT_SYSTEM_LOGO
 } from '../types';
 import { storage } from '../services/storage';
-import { normCftpTurmaKey, normPersonName } from '../utils/cftpScheduleFormat';
+import { normCftpTurmaKey, normalizeSubjectCode, normPersonName } from '../utils/cftpScheduleFormat';
 import { formatMasp } from '../utils/masks';
 import {
   buildStandardDocumentTitle,
@@ -41,6 +41,7 @@ interface PainelAcompanharDesempenhoCftpProps {
   equipesCftpList: EquipeProfessoresCursoFormacao[];
   designacoesCftpList: DesignacaoEquipeTurmaCftp[];
   turmasCftpList: TurmaCftp[];
+  lockedSubject?: string;
 }
 
 interface EnrichedSession {
@@ -239,14 +240,20 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   cftpCourses,
   equipesCftpList,
   designacoesCftpList,
-  turmasCftpList
+  turmasCftpList,
+  lockedSubject
 }) => {
   const aulasSessoes = storage.getGestaoCursosAulasSessoes();
   const alunosTurmaCftp = storage.getAlunosTurmaCftp();
 
+  const normalizedLockedSubject = useMemo(() => {
+    const raw = String(lockedSubject || '').trim();
+    return raw ? normalizeSubjectCode(raw, raw) : '';
+  }, [lockedSubject]);
+
   // Filtros do painel de acompanhamento
   const [selectedCourseId, setSelectedCourseId] = useState<string>('TODOS');
-  const [selectedSubject, setSelectedSubject] = useState<string>('TODAS');
+  const [selectedSubject, setSelectedSubject] = useState<string>(normalizedLockedSubject || 'TODAS');
   const [activeBreakdown, setActiveBreakdown] = useState<BreakdownTab>('curso');
   const [tableSearch, setTableSearch] = useState<string>('');
 
@@ -254,7 +261,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
   const [reportScope, setReportScope] = useState<ReportScopeMode>('sala');
   const [reportCourseId, setReportCourseId] = useState<string>('TODOS');
-  const [reportSubject, setReportSubject] = useState<string>('TODAS');
+  const [reportSubject, setReportSubject] = useState<string>(normalizedLockedSubject || 'TODAS');
   const [reportTargetKey, setReportTargetKey] = useState<string>('TODOS');
   const [reportStudentSearch, setReportStudentSearch] = useState<string>('');
   const [reportDateStart, setReportDateStart] = useState<string>('');
@@ -263,6 +270,13 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   const [includeProva, setIncludeProva] = useState<boolean>(true);
   const [includeRecup, setIncludeRecup] = useState<boolean>(true);
   const [includeObs, setIncludeObs] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (normalizedLockedSubject) {
+      setSelectedSubject(normalizedLockedSubject);
+      setReportSubject(normalizedLockedSubject);
+    }
+  }, [normalizedLockedSubject]);
 
   const courseById = useMemo(() => {
     const map = new Map<string, AcademyCourse>();
@@ -374,23 +388,31 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
         equipeNome,
         equipeProfessores
       };
+    }).filter((item) => {
+      if (!normalizedLockedSubject) return true;
+      const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
+      return normItemSig === normalizedLockedSubject || item.sigla === normalizedLockedSubject;
     });
-  }, [aulasSessoes, courseById, turmasCftpList, designacoesCftpList, equipesCftpList]);
+  }, [aulasSessoes, courseById, turmasCftpList, designacoesCftpList, equipesCftpList, normalizedLockedSubject]);
 
   // Lista de disciplinas disponíveis para filtro
   const availableSubjects = useMemo(() => {
+    if (normalizedLockedSubject) return [normalizedLockedSubject];
     const set = new Set<string>();
     for (const s of enrichedSessions) {
       if (s.sigla && s.sigla !== 'GERAL') set.add(s.sigla);
     }
     return Array.from(set).sort();
-  }, [enrichedSessions]);
+  }, [enrichedSessions, normalizedLockedSubject]);
 
   // Sessões filtradas pelo cabeçalho do painel
   const filteredSessions = useMemo(() => {
     return enrichedSessions.filter((item) => {
       if (selectedCourseId !== 'TODOS' && item.cursoId !== selectedCourseId) return false;
-      if (selectedSubject !== 'TODAS' && item.sigla !== selectedSubject) return false;
+      if (selectedSubject !== 'TODAS') {
+        const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
+        if (item.sigla !== selectedSubject && normItemSig !== selectedSubject) return false;
+      }
       return true;
     });
   }, [enrichedSessions, selectedCourseId, selectedSubject]);
@@ -531,7 +553,9 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     // Incluir equipes cadastradas no curso selecionado
     for (const eq of equipesCftpList) {
       if (selectedCourseId !== 'TODOS' && eq.cursoId !== selectedCourseId) continue;
-      if (selectedSubject !== 'TODAS' && String(eq.materia || '').toUpperCase() !== selectedSubject) continue;
+      const eqMat = String(eq.materia || '').toUpperCase();
+      const eqMatNorm = normalizeSubjectCode(eqMat, eqMat);
+      if (selectedSubject !== 'TODAS' && eqMat !== selectedSubject && eqMatNorm !== selectedSubject) continue;
       const key = `eq:${eq.id}`;
       const members = [eq.equipe01, eq.equipe02, eq.equipe03, eq.equipe04, eq.equipe05, eq.equipe06]
         .map((m) => String(m || '').trim())
@@ -621,6 +645,11 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     const map = new Map<string, string>();
     for (const eq of equipesCftpList) {
       if (reportCourseId !== 'TODOS' && eq.cursoId !== reportCourseId) continue;
+      if (normalizedLockedSubject) {
+        const eqMat = String(eq.materia || '').toUpperCase();
+        const eqMatNorm = normalizeSubjectCode(eqMat, eqMat);
+        if (eqMat !== normalizedLockedSubject && eqMatNorm !== normalizedLockedSubject) continue;
+      }
       map.set(`eq:${eq.id}`, `${eq.apelidoEquipe} (${eq.materia})`);
     }
     for (const s of enrichedSessions) {
@@ -632,7 +661,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     return Array.from(map.entries()).sort((a, b) =>
       a[1].localeCompare(b[1], 'pt-BR', { numeric: true })
     );
-  }, [equipesCftpList, enrichedSessions, reportCourseId]);
+  }, [equipesCftpList, enrichedSessions, reportCourseId, normalizedLockedSubject]);
 
   const reportAlunoOptions = useMemo(() => {
     const map = new Map<string, { id: string; nome: string; masp: string; turma: string }>();
@@ -681,7 +710,10 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     for (const item of enrichedSessions) {
       const { sessao } = item;
       if (reportCourseId !== 'TODOS' && item.cursoId !== reportCourseId) continue;
-      if (reportSubject !== 'TODAS' && item.sigla !== reportSubject) continue;
+      if (reportSubject !== 'TODAS') {
+        const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
+        if (item.sigla !== reportSubject && normItemSig !== reportSubject) continue;
+      }
       if (reportDateStart && sessao.dataAula < reportDateStart) continue;
       if (reportDateEnd && sessao.dataAula > reportDateEnd) continue;
 
@@ -741,7 +773,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   }) => {
     setReportScope(preset?.scope || 'sala');
     setReportCourseId(preset?.courseId || selectedCourseId);
-    setReportSubject(selectedSubject);
+    setReportSubject(normalizedLockedSubject || selectedSubject);
     setReportTargetKey(preset?.targetKey || 'TODOS');
     setReportStudentSearch('');
     setShowReportModal(true);
@@ -1234,15 +1266,18 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
           </select>
 
           <select
-            value={selectedSubject}
-            onChange={(e) => setSelectedSubject(e.target.value)}
+            value={normalizedLockedSubject || selectedSubject}
+            onChange={(e) => {
+              if (!normalizedLockedSubject) setSelectedSubject(e.target.value);
+            }}
+            disabled={Boolean(normalizedLockedSubject)}
             aria-label="Filtrar por Disciplina"
-            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none disabled:opacity-75 disabled:cursor-not-allowed"
           >
-            <option value="TODAS">Todas as Disciplinas</option>
+            {!normalizedLockedSubject && <option value="TODAS">Todas as Disciplinas</option>}
             {availableSubjects.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {normalizedLockedSubject ? `${s} (Matéria vinculada)` : s}
               </option>
             ))}
           </select>
@@ -1528,14 +1563,17 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
                     Disciplina
                   </label>
                   <select
-                    value={reportSubject}
-                    onChange={(e) => setReportSubject(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                    value={normalizedLockedSubject || reportSubject}
+                    onChange={(e) => {
+                      if (!normalizedLockedSubject) setReportSubject(e.target.value);
+                    }}
+                    disabled={Boolean(normalizedLockedSubject)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none disabled:opacity-75 disabled:cursor-not-allowed"
                   >
-                    <option value="TODAS">Todas as Disciplinas</option>
+                    {!normalizedLockedSubject && <option value="TODAS">Todas as Disciplinas</option>}
                     {availableSubjects.map((s) => (
                       <option key={s} value={s}>
-                        {s}
+                        {normalizedLockedSubject ? `${s} (Matéria vinculada)` : s}
                       </option>
                     ))}
                   </select>

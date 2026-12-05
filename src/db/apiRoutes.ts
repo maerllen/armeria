@@ -4812,6 +4812,14 @@ async function ensureAcademyCoursesLessonPlanSchema(pool: any) {
       [
         'PLANO_AULA_NOME_CURSOS_ACADEMIA',
         'ALTER TABLE `CURSOS_ACADEMIA` ADD COLUMN `PLANO_AULA_NOME_CURSOS_ACADEMIA` VARCHAR(255) DEFAULT NULL AFTER `PLANO_AULA_ID_CURSOS_ACADEMIA`'
+      ],
+      [
+        'PORTARIA_NOME_CURSOS_ACADEMIA',
+        'ALTER TABLE `CURSOS_ACADEMIA` ADD COLUMN `PORTARIA_NOME_CURSOS_ACADEMIA` VARCHAR(15) DEFAULT NULL AFTER `PLANO_AULA_NOME_CURSOS_ACADEMIA`'
+      ],
+      [
+        'PORTARIA_PROFESSORES_CURSOS_ACADEMIA',
+        'ALTER TABLE `CURSOS_ACADEMIA` ADD COLUMN `PORTARIA_PROFESSORES_CURSOS_ACADEMIA` LONGTEXT DEFAULT NULL AFTER `PORTARIA_NOME_CURSOS_ACADEMIA`'
       ]
     ];
     for (const [colName, ddl] of missingCols) {
@@ -4827,6 +4835,149 @@ async function ensureAcademyCoursesLessonPlanSchema(pool: any) {
   } catch (err) {
     console.warn('[Aviso schema CURSOS_ACADEMIA plano de aula]', err);
   }
+}
+
+function parsePortariaProfessoresJson(raw: any): Array<{
+  userId: string;
+  nome: string;
+  masp?: string;
+  teacherLevel?: string;
+  teacherSubject?: string;
+}> {
+  if (!raw) return [];
+  let arr: any[] = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {
+      return [];
+    }
+  }
+  const seen = new Set<string>();
+  const result: Array<{
+    userId: string;
+    nome: string;
+    masp?: string;
+    teacherLevel?: string;
+    teacherSubject?: string;
+  }> = [];
+  for (const item of arr) {
+    const userId = String(item?.userId || item?.id || (typeof item === 'string' ? item : '')).trim();
+    if (!userId || seen.has(userId)) continue;
+    seen.add(userId);
+    const rawLvl = String(item?.teacherLevel || '').trim().padStart(2, '0');
+    const teacherLevel = ['01', '02', '03', '04'].includes(rawLvl) ? rawLvl : '03';
+    result.push({
+      userId,
+      nome: String(item?.nome || item?.name || '').trim(),
+      masp: item?.masp ? String(item.masp).trim() : undefined,
+      teacherLevel,
+      teacherSubject: item?.teacherSubject ? String(item.teacherSubject).trim().toUpperCase() : undefined
+    });
+  }
+  return result;
+}
+
+async function validateAndSanitizeCftpPortaria(
+  pool: any,
+  rawNome: any,
+  rawProfessores: any
+): Promise<{
+  error?: string;
+  portariaNome: string | null;
+  portariaProfessores: Array<{
+    userId: string;
+    nome: string;
+    masp?: string;
+    teacherLevel: string;
+    teacherSubject?: string;
+  }>;
+}> {
+  const cleanNome = String(rawNome || '').trim();
+  if (cleanNome.length > 15) {
+    return {
+      error: 'O nome da portaria deve conter no máximo 15 caracteres.',
+      portariaNome: null,
+      portariaProfessores: []
+    };
+  }
+
+  const rawList = Array.isArray(rawProfessores) ? rawProfessores : [];
+  const requestedIds: string[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of rawList) {
+    const uid = String(
+      typeof entry === 'string' ? entry : (entry?.userId || entry?.id || '')
+    ).trim();
+    if (!uid || seenIds.has(uid)) continue;
+    seenIds.add(uid);
+    requestedIds.push(uid);
+  }
+
+  if (requestedIds.length === 0) {
+    return {
+      portariaNome: cleanNome || null,
+      portariaProfessores: []
+    };
+  }
+
+  let dbUsers: any[] = [];
+  try {
+    const placeholders = requestedIds.map(() => '?').join(', ');
+    const [uRows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              NIVEL_PROFESSOR_USUARIOS as teacher_level, DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject
+       FROM USUARIOS
+       WHERE ID_USUARIOS IN (${placeholders})`,
+      requestedIds
+    );
+    dbUsers = uRows || [];
+  } catch {
+    const placeholders = requestedIds.map(() => '?').join(', ');
+    const [uRows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject
+       FROM USUARIOS
+       WHERE ID_USUARIOS IN (${placeholders})`,
+      requestedIds
+    );
+    dbUsers = uRows || [];
+  }
+
+  const userById = new Map<string, any>();
+  for (const u of dbUsers) {
+    userById.set(String(u.id), u);
+  }
+
+  const sanitized: Array<{
+    userId: string;
+    nome: string;
+    masp?: string;
+    teacherLevel: string;
+    teacherSubject?: string;
+  }> = [];
+
+  for (const uid of requestedIds) {
+    const u = userById.get(uid);
+    if (!u) continue;
+    const rawLvl = String(u.teacher_level || '03').trim().padStart(2, '0');
+    const teacherLevel = ['01', '02', '03', '04'].includes(rawLvl) ? rawLvl : '03';
+    sanitized.push({
+      userId: String(u.id),
+      nome: String(u.name || '').trim(),
+      masp: u.masp ? String(u.masp).trim() : undefined,
+      teacherLevel,
+      teacherSubject: u.teacher_subject ? String(u.teacher_subject).trim().toUpperCase() : undefined
+    });
+  }
+
+  return {
+    portariaNome: cleanNome || null,
+    portariaProfessores: sanitized
+  };
 }
 
 async function resolveValidatedLessonPlan(pool: any, rawLessonPlanId: any): Promise<{
@@ -4883,6 +5034,8 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
           c.HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA as schedule_file_name,
           c.PLANO_AULA_ID_CURSOS_ACADEMIA as lesson_plan_id,
           c.PLANO_AULA_NOME_CURSOS_ACADEMIA as lesson_plan_name,
+          c.PORTARIA_NOME_CURSOS_ACADEMIA as portaria_nome,
+          c.PORTARIA_PROFESSORES_CURSOS_ACADEMIA as portaria_professores_json,
           lp.NOME_PLANOS_AULA as lesson_plan_live_name,
           c.QUANTIDADE_AULAS_CURSOS_ACADEMIA as lesson_count,
           c.DADOS_AULAS_CURSOS_ACADEMIA as lessons_data,
@@ -4919,6 +5072,8 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
           NULL as schedule_file_name,
           NULL as lesson_plan_id,
           NULL as lesson_plan_name,
+          NULL as portaria_nome,
+          NULL as portaria_professores_json,
           NULL as lesson_plan_live_name,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA as lesson_count,
           DADOS_AULAS_CURSOS_ACADEMIA as lessons_data,
@@ -5082,6 +5237,8 @@ apiRouter.get('/academy-courses', async (req: Request, res: Response) => {
         scheduleFileName: r.schedule_file_name || undefined,
         lessonPlanId: r.lesson_plan_id || undefined,
         lessonPlanName: r.lesson_plan_live_name || r.lesson_plan_name || undefined,
+        portariaNome: r.portaria_nome || null,
+        portariaProfessores: parsePortariaProfessoresJson(r.portaria_professores_json),
         adequacaoResumo: resumoByCourse[r.id] || null,
         lessonCount: r.lesson_count || 1,
         lessonsData: typeof r.lessons_data === 'string' ? JSON.parse(r.lessons_data) : (r.lessons_data || []),
@@ -5102,6 +5259,7 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       name, type, career, careers, code, dates, departmentName, startDate, endDate, moduleNumber, module,
       teachingDepartmentName, teachingDepartmentId, locationDepartmentName, locationDepartmentId,
       durationDays, subject, moduleSchedule, scheduleFileName, lessonPlanId, lessonCount, lessonsData,
+      portariaNome, portariaProfessores,
       departmentId, unitId, actor
     } = req.body;
     const pool = getPool();
@@ -5111,6 +5269,11 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
     }
     if (!name || !name.trim()) return res.status(400).json({ error: 'Nome do curso é obrigatório' });
     if (!code || !code.trim()) return res.status(400).json({ error: 'Código do curso é obrigatório' });
+
+    const portariaCheck = await validateAndSanitizeCftpPortaria(pool, portariaNome, portariaProfessores);
+    if (portariaCheck.error) {
+      return res.status(400).json({ error: portariaCheck.error });
+    }
 
     const resolvedType = type || 'Formação';
     let resolvedLessonPlanId: string | null = null;
@@ -5160,8 +5323,9 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
           DEPARTAMENTO_LOCALIZACAO_ID_CURSOS_ACADEMIA, DURACAO_DIAS_CURSOS_ACADEMIA, DISCIPLINA_CURSOS_ACADEMIA,
           HORARIO_MODULO_CURSOS_ACADEMIA, HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA,
           PLANO_AULA_ID_CURSOS_ACADEMIA, PLANO_AULA_NOME_CURSOS_ACADEMIA,
+          PORTARIA_NOME_CURSOS_ACADEMIA, PORTARIA_PROFESSORES_CURSOS_ACADEMIA,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA, DADOS_AULAS_CURSOS_ACADEMIA, DEPARTAMENTO_ID_CURSOS_ACADEMIA, UNIDADE_ID_CURSOS_ACADEMIA, DATA_CRIACAO_CURSOS_ACADEMIA
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [
           id,
           name.trim(),
@@ -5185,6 +5349,8 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
           scheduleFileName || null,
           resolvedLessonPlanId,
           resolvedLessonPlanName,
+          portariaCheck.portariaNome,
+          JSON.stringify(portariaCheck.portariaProfessores),
           lessonCount || 1,
           JSON.stringify(lessonsData || []),
           departmentId || null,
@@ -5237,7 +5403,7 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
     await insertAuditLog(
       'Cursos',
       'Criar',
-      `Cadastrado curso da academia: ${name} (${resolvedType} - Cód: ${code})${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
+      `Cadastrado curso da academia: ${name} (${resolvedType} - Cód: ${code})${portariaCheck.portariaNome || portariaCheck.portariaProfessores.length > 0 ? ` | Portaria: ${portariaCheck.portariaNome || 'Sem nome'} (${portariaCheck.portariaProfessores.length} prof.)` : ''}${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
       actor,
       req.ip
     );
@@ -5264,6 +5430,8 @@ apiRouter.post('/academy-courses', async (req: Request, res: Response) => {
       scheduleFileName,
       lessonPlanId: resolvedLessonPlanId || undefined,
       lessonPlanName: resolvedLessonPlanName || undefined,
+      portariaNome: portariaCheck.portariaNome,
+      portariaProfessores: portariaCheck.portariaProfessores,
       adequacaoResumo,
       lessonCount,
       lessonsData,
@@ -5283,6 +5451,7 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
       name, type, career, careers, code, dates, departmentName, startDate, endDate, moduleNumber, module,
       teachingDepartmentName, teachingDepartmentId, locationDepartmentName, locationDepartmentId,
       durationDays, subject, moduleSchedule, scheduleFileName, lessonPlanId, lessonCount, lessonsData,
+      portariaNome, portariaProfessores,
       departmentId, unitId, actor
     } = req.body;
     const pool = getPool();
@@ -5292,6 +5461,11 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
     }
     if (!name || !name.trim()) return res.status(400).json({ error: 'Nome do curso é obrigatório' });
     if (!code || !code.trim()) return res.status(400).json({ error: 'Código do curso é obrigatório' });
+
+    const portariaCheck = await validateAndSanitizeCftpPortaria(pool, portariaNome, portariaProfessores);
+    if (portariaCheck.error) {
+      return res.status(400).json({ error: portariaCheck.error });
+    }
 
     const resolvedType = type || 'Formação';
     let resolvedLessonPlanId: string | null = null;
@@ -5354,6 +5528,8 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
           HORARIO_ARQUIVO_NOME_CURSOS_ACADEMIA = ?,
           PLANO_AULA_ID_CURSOS_ACADEMIA = ?,
           PLANO_AULA_NOME_CURSOS_ACADEMIA = ?,
+          PORTARIA_NOME_CURSOS_ACADEMIA = ?,
+          PORTARIA_PROFESSORES_CURSOS_ACADEMIA = ?,
           QUANTIDADE_AULAS_CURSOS_ACADEMIA = ?,
           DADOS_AULAS_CURSOS_ACADEMIA = ?,
           DEPARTAMENTO_ID_CURSOS_ACADEMIA = ?,
@@ -5381,6 +5557,8 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
           scheduleFileName || null,
           resolvedLessonPlanId,
           resolvedLessonPlanName,
+          portariaCheck.portariaNome,
+          JSON.stringify(portariaCheck.portariaProfessores),
           lessonCount || 1,
           JSON.stringify(lessonsData || []),
           departmentId || null,
@@ -5457,11 +5635,16 @@ apiRouter.put('/academy-courses/:id', async (req: Request, res: Response) => {
     await insertAuditLog(
       'Cursos',
       'Editar',
-      `Atualizado curso da academia: ${name} (Cód: ${code})${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
+      `Atualizado curso da academia: ${name} (Cód: ${code})${portariaCheck.portariaNome || portariaCheck.portariaProfessores.length > 0 ? ` | Portaria: ${portariaCheck.portariaNome || 'Sem nome'} (${portariaCheck.portariaProfessores.length} prof.)` : ''}${adequacaoResumo ? ` | Adequação Estande: ${adequacaoResumo.qtdConflitosIdentificados} conflito(s), ${adequacaoResumo.qtdAdequacoesRealizadas} adequação(ões)` : ''}`,
       actor,
       req.ip
     );
-    return res.json({ success: true, adequacaoResumo });
+    return res.json({
+      success: true,
+      portariaNome: portariaCheck.portariaNome,
+      portariaProfessores: portariaCheck.portariaProfessores,
+      adequacaoResumo
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

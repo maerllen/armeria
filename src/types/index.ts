@@ -784,6 +784,14 @@ export interface CftpAdequacaoDetalhesResponse {
   historico: CftpAdequacaoHistoricoItem[];
 }
 
+export interface CftpPortariaProfessor {
+  userId: string;
+  nome: string;
+  masp?: string;
+  teacherLevel?: TeacherLevel;
+  teacherSubject?: string;
+}
+
 export interface AcademyCourse {
   id: string;
   name: string;
@@ -803,6 +811,8 @@ export interface AcademyCourse {
   lessonPlanId?: string;
   lessonPlanName?: string;
   adequacaoResumo?: CftpAdequacaoResumo | null;
+  portariaNome?: string | null;
+  portariaProfessores?: CftpPortariaProfessor[];
   // Ensino Continuado specific:
   teachingDepartmentName?: string;
   teachingDepartmentId?: string;

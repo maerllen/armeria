@@ -373,13 +373,40 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
   const [designacoesCftpList, setDesignacoesCftpList] = useState<DesignacaoEquipeTurmaCftp[]>([]);
   const [turmasCftpList, setTurmasCftpList] = useState<TurmaCftp[]>([]);
 
+  const effectiveRole = currentUser?.activeRole || currentUser?.role;
+  const lockedTeacherSubject = useMemo(() => {
+    if (!currentUser) return '';
+    if (effectiveRole !== 'Policial') return '';
+    if (!currentUser.isTeacher) return '';
+    const rawSubj = String(currentUser.teacherSubject || '').trim();
+    return rawSubj ? normalizeSubjectCode(rawSubj, rawSubj) : '';
+  }, [currentUser, effectiveRole]);
+  const isPolicialTeacherRestricted = Boolean(lockedTeacherSubject);
+
   // Mode: 'minhas-aulas', 'cftp', 'meu-relatorio', 'desempenho', 'aulas-do-dia' (MEAF), or 'legacy'
   const [calendarViewMode, setCalendarViewMode] = useState<
     'minhas-aulas' | 'cftp' | 'meu-relatorio' | 'desempenho' | 'aulas-do-dia' | 'legacy'
-  >('cftp');
+  >(() => {
+    const role = currentUser?.activeRole || currentUser?.role;
+    if (role === 'Policial' && currentUser?.isTeacher && String(currentUser?.teacherSubject || '').trim()) {
+      return 'minhas-aulas';
+    }
+    return 'cftp';
+  });
   const [storageSyncTick, setStorageSyncTick] = useState<number>(0);
   const [myReportPermutasGroupBy, setMyReportPermutasGroupBy] = useState<'MES' | 'TURMA' | 'OUTRO_USUARIO'>('MES');
   const [myReportPermutasStatusFilter, setMyReportPermutasStatusFilter] = useState<'TODOS' | 'DEFERIDA' | 'INDEFERIDA' | 'PENDENTE'>('TODOS');
+
+  useEffect(() => {
+    if (
+      isPolicialTeacherRestricted &&
+      calendarViewMode !== 'minhas-aulas' &&
+      calendarViewMode !== 'cftp' &&
+      calendarViewMode !== 'desempenho'
+    ) {
+      setCalendarViewMode('minhas-aulas');
+    }
+  }, [isPolicialTeacherRestricted, calendarViewMode]);
 
   useEffect(() => {
     const unsub = storage.subscribe(() => setStorageSyncTick((t) => t + 1));
@@ -1769,7 +1796,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     [cftpCourses, selectedCftpCourseId]
   );
 
-  // Matérias disponíveis no curso de formação selecionado
+  // Matérias disponíveis no curso de formação selecionado (Policial professor vê apenas sua matéria vinculada)
   const cftpCourseSubjects = useMemo(() => {
     if (!selectedCftpCourseObj) return [] as Array<{ sigla: string; nome: string; count: number }>;
     const map = new Map<string, { sigla: string; nome: string; count: number }>();
@@ -1778,6 +1805,12 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       const sig = String(r.sigla || '').trim().toUpperCase();
       if (!sig) continue;
       const nome = String(r.disciplina || sig).trim();
+      if (isPolicialTeacherRestricted) {
+        const normSig = normalizeSubjectCode(sig, nome);
+        if (normSig !== lockedTeacherSubject && sig !== lockedTeacherSubject) {
+          continue;
+        }
+      }
       const ex = map.get(sig);
       if (ex) {
         ex.count += 1;
@@ -1786,7 +1819,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       }
     }
     return Array.from(map.values()).sort((a, b) => a.sigla.localeCompare(b.sigla));
-  }, [selectedCftpCourseObj]);
+  }, [selectedCftpCourseObj, isPolicialTeacherRestricted, lockedTeacherSubject]);
 
   // Mapa canônico de exibição das turmas do curso (prioriza TURMAS_CFTP com alunos / formato padronizado)
   const cftpTurmaDisplayMap = useMemo(() => {
@@ -2095,14 +2128,21 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
   };
 
   const handleSelectCftpSubject = (sigla: string) => {
-    setCftpSelectedSubject(sigla);
+    const cleanSigla = String(sigla || '').trim().toUpperCase();
+    if (isPolicialTeacherRestricted && cleanSigla) {
+      const normSig = normalizeSubjectCode(cleanSigla, cleanSigla);
+      if (normSig !== lockedTeacherSubject && cleanSigla !== lockedTeacherSubject) {
+        return;
+      }
+    }
+    setCftpSelectedSubject(cleanSigla);
     setCftpFilterTurma('TODAS');
     setCftpFilterSala('TODAS');
     setCftpShowAllMonths(false);
 
     // Pula automaticamente para o primeiro mês com aulas dessa matéria no CFTP selecionado
-    if (selectedCftpCourseObj && sigla) {
-      const targetUpper = sigla.trim().toUpperCase();
+    if (selectedCftpCourseObj && cleanSigla) {
+      const targetUpper = cleanSigla;
       const dates = (selectedCftpCourseObj.moduleSchedule || [])
         .filter(r => String(r.sigla || '').trim().toUpperCase() === targetUpper)
         .map(r => normalizeCftpDateToIso(r.data))
@@ -2119,6 +2159,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       }
     }
   };
+
+  // Para Policial professor vinculado a uma matéria, seleciona automaticamente a própria matéria no CFTP
+  useEffect(() => {
+    if (!isPolicialTeacherRestricted) return;
+    if (!selectedCftpCourseObj) {
+      if (cftpSelectedSubject) setCftpSelectedSubject('');
+      return;
+    }
+    if (cftpCourseSubjects.length > 0) {
+      const allowedSiglas = new Set(cftpCourseSubjects.map(s => s.sigla));
+      if (!cftpSelectedSubject || !allowedSiglas.has(cftpSelectedSubject)) {
+        handleSelectCftpSubject(cftpCourseSubjects[0].sigla);
+      }
+    } else if (cftpSelectedSubject) {
+      setCftpSelectedSubject('');
+    }
+  }, [isPolicialTeacherRestricted, lockedTeacherSubject, selectedCftpCourseObj, cftpCourseSubjects]);
 
   // --- MEU RELATÓRIO (AULAS DO USUÁRIO NO CFTP SELECIONADO: 2 HORAS/AULA POR AULA) ---
   const selectedReportCourseObj = useMemo(
@@ -2730,18 +2787,20 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
             >
               Calendário CFTP
             </button>
-            <button
-              type="button"
-              onClick={handleOpenMeuRelatorio}
-              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                calendarViewMode === 'meu-relatorio'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Meu Relatório</span>
-            </button>
+            {!isPolicialTeacherRestricted && (
+              <button
+                type="button"
+                onClick={handleOpenMeuRelatorio}
+                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                  calendarViewMode === 'meu-relatorio'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Meu Relatório</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setCalendarViewMode('desempenho')}
@@ -2752,9 +2811,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
               }`}
             >
               <BarChart3 className="w-3.5 h-3.5" />
-              <span>Acompanhar desempenho</span>
+              <span>{isPolicialTeacherRestricted ? 'Desempenho' : 'Acompanhar desempenho'}</span>
             </button>
-            {isCurrentUserMeaf && (
+            {isCurrentUserMeaf && !isPolicialTeacherRestricted && (
               <button
                 type="button"
                 onClick={() => setCalendarViewMode('aulas-do-dia')}
@@ -2824,7 +2883,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       )}
 
       {/* MODO AULAS DO DIA (EXCLUSIVO USUÁRIOS VINCULADOS À UNIDADE MEAF) */}
-      {calendarViewMode === 'aulas-do-dia' && currentUser && isCurrentUserMeaf && (
+      {calendarViewMode === 'aulas-do-dia' && currentUser && isCurrentUserMeaf && !isPolicialTeacherRestricted && (
         <PainelAulasDoDiaMeaf
           currentUser={currentUser}
           cftpCourses={cftpCourses}
@@ -2843,6 +2902,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
           equipesCftpList={equipesCftpList}
           designacoesCftpList={designacoesCftpList}
           turmasCftpList={turmasCftpList}
+          lockedSubject={lockedTeacherSubject || undefined}
         />
       )}
 
@@ -2908,24 +2968,42 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                   <div className="flex items-center space-x-2">
                     <BookOpen className="w-4 h-4 text-amber-400" />
                     <h4 className="text-xs font-extrabold text-slate-100 uppercase tracking-wider">
-                      2. Selecione a Matéria para abrir o Calendário
+                      {isPolicialTeacherRestricted
+                        ? `2. Matéria vinculada (${lockedTeacherSubject})`
+                        : '2. Selecione a Matéria para abrir o Calendário'}
                     </h4>
                   </div>
-                  {cftpSelectedSubject && (
-                    <button
-                      type="button"
-                      onClick={() => setCftpSelectedSubject('')}
-                      className="text-xs font-bold text-amber-400 hover:text-amber-300 underline flex items-center space-x-1 self-start sm:self-auto"
-                    >
-                      <span>Trocar Matéria</span>
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                  {isPolicialTeacherRestricted ? (
+                    <span className="text-[11px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1 self-start sm:self-auto">
+                      Acesso restrito à matéria {lockedTeacherSubject}
+                    </span>
+                  ) : (
+                    cftpSelectedSubject && (
+                      <button
+                        type="button"
+                        onClick={() => setCftpSelectedSubject('')}
+                        className="text-xs font-bold text-amber-400 hover:text-amber-300 underline flex items-center space-x-1 self-start sm:self-auto"
+                      >
+                        <span>Trocar Matéria</span>
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )
                   )}
                 </div>
 
                 {cftpCourseSubjects.length === 0 ? (
                   <div className="text-center py-4 text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
-                    Este curso ainda não possui planilha de horários importada. Importe o horário do módulo em <strong className="text-amber-300">Curso de Formação</strong>.
+                    {isPolicialTeacherRestricted ? (
+                      <>
+                        Este curso não possui aulas cadastradas para a sua matéria vinculada{' '}
+                        <strong className="text-amber-300">{lockedTeacherSubject}</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Este curso ainda não possui planilha de horários importada. Importe o horário do módulo em{' '}
+                        <strong className="text-amber-300">Curso de Formação</strong>.
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-2">
@@ -3637,7 +3715,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       )}
 
       {/* MODO MEU RELATÓRIO: QUANTIDADE DE AULAS E HORAS-AULA DO USUÁRIO LOGADO + IMPRESSÃO MENSAL */}
-      {calendarViewMode === 'meu-relatorio' && (
+      {calendarViewMode === 'meu-relatorio' && !isPolicialTeacherRestricted && (
         <div className="space-y-5">
           {/* Seleção do Curso CFTP e Filtro Opcional de Matéria */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
@@ -4114,7 +4192,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       )}
 
       {/* MODO LEGACY: GRADE AVULSA (CALENDARIO_AULAS) */}
-      {calendarViewMode === 'legacy' && (
+      {calendarViewMode === 'legacy' && !isPolicialTeacherRestricted && (
         <>
           {/* STEP 1: SUBJECT / DISCIPLINE SELECTION PANEL (Print: Hidden) */}
           <div className="print:hidden bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">

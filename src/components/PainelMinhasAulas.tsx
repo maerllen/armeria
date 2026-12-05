@@ -65,7 +65,10 @@ import {
   Timer,
   Target,
   Wrench,
-  Trash2
+  Trash2,
+  Filter,
+  GraduationCap,
+  CalendarDays
 } from 'lucide-react';
 
 interface PainelMinhasAulasProps {
@@ -81,6 +84,12 @@ interface UserLessonRow {
   key: string;
   cursoId: string;
   cursoNome: string;
+  cursoCodigo?: string;
+  cursoStartDate?: string;
+  cursoEndDate?: string;
+  cursoPortariaNome?: string | null;
+  wasPresentConfirmed?: boolean;
+  isClosedTodayAbsent?: boolean;
   isoDate: string;
   brDate: string;
   slotId: 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5';
@@ -343,6 +352,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 }) => {
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [filterScope, setFilterScope] = useState<'hoje' | 'proximas' | 'todas'>('hoje');
+  const [todasCourseFilter, setTodasCourseFilter] = useState<string>('TODOS');
+  const [todasTurmaFilter, setTodasTurmaFilter] = useState<string>('TODAS');
   const [activeLessonKey, setActiveLessonKey] = useState<string | null>(null);
 
   // Estado de confirmação / edição de professores ao Iniciar Aula
@@ -468,10 +479,22 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     [allUsers, unitNameById]
   );
 
-  // Montar todas as aulas do usuário logado em ordem cronológica + detectar próxima aula consecutiva
+  const todayIso = useMemo(() => {
+    const d = new Date(nowTs);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }, [nowTs]);
+
+  // Montar todas as aulas do usuário logado em ordem cronológica + detectar presença confirmada e próxima aula consecutiva
   const myLessons = useMemo<UserLessonRow[]>(() => {
     const uid = String(currentUser.id || '').trim();
     const uNameNorm = normPersonName(currentUser.name);
+
+    const parseConfirmedNames = (raw?: string | null): string[] =>
+      String(raw || '')
+        .split(/[,;]+/)
+        .map((s) => normPersonName(s))
+        .filter(Boolean);
 
     const allScheduledByCourse: Array<UserLessonRow & { isMine: boolean }> = [];
     const seen = new Set<string>();
@@ -530,7 +553,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         });
 
         const profs: Array<{ id?: string; nome: string; masp?: string }> = [];
-        let isMine = false;
         for (const d of matchedDesigs) {
           const eq = equipesCftpList.find((e) => e.id === d.equipeId);
           const slots = [
@@ -551,12 +573,6 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 : undefined);
             const resolvedName = mu?.name || cleanNome;
             const resolvedId = mu?.id || s.id;
-            if (
-              (uid && resolvedId && String(resolvedId).trim() === uid) ||
-              (uNameNorm && resolvedName && normPersonName(resolvedName) === uNameNorm)
-            ) {
-              isMine = true;
-            }
             if (
               resolvedName &&
               !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
@@ -600,49 +616,103 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             profs.push({ id: subUser?.id || subId || undefined, nome: subName, masp: subUser?.masp || perm.substitutoMasp || undefined });
           }
         }
-        // Recalcula isMine após permutas deferidas
-        isMine = profs.some(
+
+        // Previsto na equipe (já com permutas deferidas)
+        let isScheduledMine = profs.some(
           (p) =>
             (uid && p.id && String(p.id).trim() === uid) ||
             (uNameNorm && normPersonName(p.nome) === uNameNorm)
         );
 
-        // Também considerar minha se houver remessa atribuída diretamente ao usuário logado ou à equipe confirmada
-        const hasDirectRemessa = remessas.some((rem) => {
+        // Remessas vinculadas a esta aula
+        const matchingRems = remessas.filter((rem) => {
           if (rem.status === 'CANCELADA') return false;
           const sameDate = !rem.dataAula || String(rem.dataAula).slice(0, 10) === item.iso;
           if (!sameDate) return false;
           if (normKey(rem.turmaCodigo) !== item.turmaKey) return false;
           if (Number(rem.numeroAula) !== aulaNum) return false;
+          const sameCourse = !rem.cursoId || rem.cursoId === course.id;
+          if (!sameCourse) return false;
           const sameSigla =
             !rem.siglaDisciplina ||
             String(rem.siglaDisciplina).trim().toUpperCase() === item.sigla;
-          if (!sameSigla) return false;
+          return sameSigla;
+        });
+
+        const hasDirectRemessa = matchingRems.some((rem) => {
           if (uid && rem.professorUserId === uid) return true;
           if (uNameNorm && normPersonName(rem.professorNome) === uNameNorm) return true;
-          const equipeJoined = normPersonName(
-            `${rem.professoresConfirmados || ''} ${rem.professoresEquipeNomes || ''}`
+          const equipeNames = parseConfirmedNames(
+            `${rem.professoresConfirmados || ''}, ${rem.professoresEquipeNomes || ''}`
           );
-          if (uNameNorm && equipeJoined.includes(uNameNorm)) return true;
+          if (uNameNorm && equipeNames.includes(uNameNorm)) return true;
           return false;
         });
-        if (hasDirectRemessa) isMine = true;
+        if (hasDirectRemessa) isScheduledMine = true;
 
-        // Também considerar minha se houver sessão de aula aberta em que o usuário foi incluído como professor confirmado
-        const hasDirectSession = aulasSessoes.some((sess) => {
-          if (sess.dataAula !== item.iso) return false;
-          if (normKey(sess.turmaCodigo) !== item.turmaKey) return false;
-          if (Number(sess.numeroAula) !== aulaNum) return false;
-          const sameSigla =
-            !sess.siglaDisciplina ||
-            String(sess.siglaDisciplina).trim().toUpperCase() === item.sigla;
-          if (!sameSigla) return false;
-          if (uid && sess.abertaPorUserId === uid) return true;
-          const profsJoined = normPersonName(sess.professoresConfirmados || '');
-          if (uNameNorm && profsJoined.includes(uNameNorm)) return true;
-          return false;
-        });
-        if (hasDirectSession) isMine = true;
+        // Sessão de aula registrada (para verificar presença efetiva em aulas ministradas)
+        const matchingSess =
+          aulasSessoes.find((sess) => {
+            if (sess.aulaChave === dedupKey) return true;
+            if (sess.dataAula !== item.iso) return false;
+            if (normKey(sess.turmaCodigo) !== item.turmaKey) return false;
+            if (Number(sess.numeroAula) !== aulaNum) return false;
+            const sameCourse = !sess.cursoId || sess.cursoId === course.id;
+            const sameSigla =
+              !sess.siglaDisciplina ||
+              String(sess.siglaDisciplina).trim().toUpperCase() === item.sigla;
+            return sameCourse && sameSigla;
+          }) || null;
+
+        const startedRems = matchingRems.filter(
+          (rem) =>
+            rem.status === 'AULA_INICIADA' ||
+            rem.status === 'AULA_ENCERRADA' ||
+            rem.status === 'DEVOLVIDA' ||
+            rem.status === 'AGUARDANDO_RECEBIMENTO_MEAF' ||
+            Boolean(rem.aulaIniciadaEm)
+        );
+
+        let wasPresentConfirmed = false;
+        let isClosedTodayAbsent = false;
+
+        if (matchingSess) {
+          const confirmedList = parseConfirmedNames(matchingSess.professoresConfirmados);
+          if (confirmedList.length > 0) {
+            wasPresentConfirmed = Boolean(uNameNorm && confirmedList.includes(uNameNorm));
+            if (item.iso === todayIso && matchingSess.status === 'ENCERRADA' && !wasPresentConfirmed) {
+              isClosedTodayAbsent = true;
+            }
+          } else {
+            wasPresentConfirmed = Boolean(
+              (uid && matchingSess.abertaPorUserId === uid) ||
+                (uNameNorm && normPersonName(matchingSess.abertaPorNome) === uNameNorm)
+            );
+          }
+        } else if (startedRems.length > 0) {
+          const hasConfirmedInRem = startedRems.some(
+            (r) => parseConfirmedNames(r.professoresConfirmados).length > 0
+          );
+          if (hasConfirmedInRem) {
+            wasPresentConfirmed = startedRems.some(
+              (r) => Boolean(uNameNorm && parseConfirmedNames(r.professoresConfirmados).includes(uNameNorm))
+            );
+          } else {
+            wasPresentConfirmed = startedRems.some(
+              (r) =>
+                (uid && r.professorUserId === uid) ||
+                (uNameNorm && normPersonName(r.professorNome) === uNameNorm)
+            );
+          }
+        }
+
+        // Regra de pertencimento:
+        // - Aulas passadas (< hoje): entram APENAS se foram ministradas e o professor ESTEVE PRESENTE (wasPresentConfirmed)
+        // - Aulas de hoje e futuras (>= hoje): entram se o professor está previsto para ministrar ou confirmado na sessão
+        const isMine =
+          item.iso < todayIso
+            ? wasPresentConfirmed
+            : isScheduledMine || wasPresentConfirmed;
 
         const slotMeta = SLOT_DEF[item.slotId];
         // Adota SOMENTE o Mapa/Plano de Aula pertencente exclusivamente à matéria desta aula
@@ -672,7 +742,13 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         allScheduledByCourse.push({
           key: dedupKey,
           cursoId: course.id,
-          cursoNome: course.name,
+          cursoNome: course.module || course.name,
+          cursoCodigo: course.code,
+          cursoStartDate: (course.startDate || '').slice(0, 10),
+          cursoEndDate: (course.endDate || '').slice(0, 10),
+          cursoPortariaNome: course.portariaNome || null,
+          wasPresentConfirmed,
+          isClosedTodayAbsent,
           isoDate: item.iso,
           brDate: formatBr(item.iso),
           slotId: item.slotId,
@@ -752,7 +828,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     allUsers,
     remessas,
     aulasSessoes,
-    permutas
+    permutas,
+    todayIso
   ]);
 
   // Vincular remessas existentes a cada aula
@@ -789,17 +866,111 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     );
   };
 
-  const todayIso = useMemo(() => {
-    const d = new Date(nowTs);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  }, [nowTs]);
+  // Listas por aba:
+  // 1) Hoje: aulas do dia independentemente do CFTP
+  const hojeLessons = useMemo(
+    () => myLessons.filter((l) => l.isoDate === todayIso),
+    [myLessons, todayIso]
+  );
+
+  // 2) Hoje e Próximas: todas as aulas futuras/hoje que o professor irá ministrar (agrupadas por CFTP)
+  const proximasLessons = useMemo(
+    () => myLessons.filter((l) => l.isoDate >= todayIso && !l.isClosedTodayAbsent),
+    [myLessons, todayIso]
+  );
+
+  const groupedUpcomingByCftp = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        cursoId: string;
+        cursoNome: string;
+        cursoCodigo?: string;
+        cursoStartDate?: string;
+        cursoEndDate?: string;
+        cursoPortariaNome?: string | null;
+        lessons: UserLessonRow[];
+      }
+    >();
+    for (const l of proximasLessons) {
+      const existing = map.get(l.cursoId);
+      if (existing) {
+        existing.lessons.push(l);
+      } else {
+        map.set(l.cursoId, {
+          cursoId: l.cursoId,
+          cursoNome: l.cursoNome,
+          cursoCodigo: l.cursoCodigo,
+          cursoStartDate: l.cursoStartDate,
+          cursoEndDate: l.cursoEndDate,
+          cursoPortariaNome: l.cursoPortariaNome,
+          lessons: [l]
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const firstA = a.lessons[0]?.isoDate || '';
+      const firstB = b.lessons[0]?.isoDate || '';
+      return firstA.localeCompare(firstB) || a.cursoNome.localeCompare(b.cursoNome, 'pt-BR');
+    });
+  }, [proximasLessons]);
+
+  // 3) Todas: aulas ministradas em que esteve presente + futuras previstas para ministrar
+  const todasBaseLessons = useMemo(
+    () => myLessons.filter((l) => !l.isClosedTodayAbsent),
+    [myLessons]
+  );
+
+  const todasCourseOptions = useMemo(() => {
+    const map = new Map<string, { id: string; nome: string; codigo?: string; count: number }>();
+    for (const l of todasBaseLessons) {
+      const ex = map.get(l.cursoId);
+      if (ex) {
+        ex.count += 1;
+      } else {
+        map.set(l.cursoId, {
+          id: l.cursoId,
+          nome: l.cursoNome,
+          codigo: l.cursoCodigo,
+          count: 1
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [todasBaseLessons]);
+
+  const todasTurmaOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>();
+    for (const l of todasBaseLessons) {
+      if (todasCourseFilter !== 'TODOS' && l.cursoId !== todasCourseFilter) continue;
+      const ex = map.get(l.turmaKey);
+      if (ex) {
+        ex.count += 1;
+      } else {
+        map.set(l.turmaKey, { key: l.turmaKey, label: l.turmaLabel, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.label.localeCompare(b.label, 'pt-BR', { numeric: true })
+    );
+  }, [todasBaseLessons, todasCourseFilter]);
 
   const filteredLessons = useMemo(() => {
-    if (filterScope === 'hoje') return myLessons.filter((l) => l.isoDate === todayIso);
-    if (filterScope === 'proximas') return myLessons.filter((l) => l.isoDate >= todayIso);
-    return myLessons;
-  }, [myLessons, filterScope, todayIso]);
+    if (filterScope === 'hoje') return hojeLessons;
+    if (filterScope === 'proximas') return proximasLessons;
+    return todasBaseLessons.filter((l) => {
+      if (todasCourseFilter !== 'TODOS' && l.cursoId !== todasCourseFilter) return false;
+      if (todasTurmaFilter !== 'TODAS' && l.turmaKey !== todasTurmaFilter) return false;
+      return true;
+    });
+  }, [
+    filterScope,
+    hojeLessons,
+    proximasLessons,
+    todasBaseLessons,
+    todasCourseFilter,
+    todasTurmaFilter
+  ]);
 
   // Remessas pendentes direcionadas diretamente ao usuário logado (ex.: repasse de professor anterior)
   // que não estejam visíveis nas aulas listadas no filtro atual
@@ -2069,36 +2240,113 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   return (
     <div className="space-y-5">
       {/* Barra de filtros */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-bold text-slate-100">
-            Minhas Aulas — {currentUser.name}
-          </h3>
-          <p className="text-xs text-slate-400">
-            Aulas de hoje ({formatBr(todayIso)}) em que você consta como professor no CFTP — gerencie materiais, armas e munições de cada aula.
-          </p>
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100">
+              Minhas Aulas — {currentUser.name}
+            </h3>
+            <p className="text-xs text-slate-400">
+              {filterScope === 'hoje'
+                ? `Aulas de hoje (${formatBr(todayIso)}) independentemente do CFTP — gerencie materiais, armas e munições de cada aula.`
+                : filterScope === 'proximas'
+                  ? `Todas as aulas que você irá ministrar a partir de hoje (${formatBr(todayIso)}), separadas por CFTP.`
+                  : 'Aulas ministradas em que você esteve presente e futuras aulas previstas para ministrar, com filtro por CFTP e Turma.'}
+            </p>
+          </div>
+
+          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
+            {(
+              [
+                ['hoje', `Hoje (${hojeLessons.length})`],
+                ['proximas', `Hoje e Próximas (${proximasLessons.length})`],
+                ['todas', `Todas (${todasBaseLessons.length})`]
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFilterScope(id)}
+                className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition ${
+                  filterScope === id ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
-          {(
-            [
-              ['hoje', `Hoje (${myLessons.filter((l) => l.isoDate === todayIso).length})`],
-              ['proximas', 'Hoje e Próximas'],
-              ['todas', `Todas (${myLessons.length})`]
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setFilterScope(id)}
-              className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition ${
-                filterScope === id ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Filtros exclusivos da guia "Todas": CFTP e Turma */}
+        {filterScope === 'todas' && (
+          <div className="pt-3 border-t border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                <Filter className="w-3.5 h-3.5 text-amber-400" />
+                <span>Filtros:</span>
+              </div>
+              <select
+                value={todasCourseFilter}
+                onChange={(e) => {
+                  setTodasCourseFilter(e.target.value);
+                  setTodasTurmaFilter('TODAS');
+                }}
+                aria-label="Filtrar por CFTP"
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[200px]"
+              >
+                <option value="TODOS">Todos os CFTPs ({todasCourseOptions.length})</option>
+                {todasCourseOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nome}{c.codigo ? ` (${c.codigo})` : ''} — {c.count} aula(s)
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={todasTurmaFilter}
+                onChange={(e) => setTodasTurmaFilter(e.target.value)}
+                aria-label="Filtrar por Turma"
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[160px]"
+              >
+                <option value="TODAS">Todas as Turmas ({todasTurmaOptions.length})</option>
+                {todasTurmaOptions.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    Turma {t.label} ({t.count})
+                  </option>
+                ))}
+              </select>
+
+              {(todasCourseFilter !== 'TODOS' || todasTurmaFilter !== 'TODAS') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTodasCourseFilter('TODOS');
+                    setTodasTurmaFilter('TODAS');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Limpar</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                Ministradas (presente):{' '}
+                <strong>
+                  {filteredLessons.filter((l) => l.isoDate < todayIso && l.wasPresentConfirmed).length}
+                </strong>
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                Previstas (hoje/futuras):{' '}
+                <strong>
+                  {filteredLessons.filter((l) => l.isoDate >= todayIso).length}
+                </strong>
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* REPASSES / RECEBIMENTOS DIRECIONADOS DIRETAMENTE AO USUÁRIO LOGADO */}
@@ -3404,271 +3652,354 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       })()}
 
       {/* LISTA CRONOLÓGICA DAS MINHAS AULAS */}
-      {filteredLessons.length === 0 ? (
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center">
-          <Clock className="w-8 h-8 text-slate-500 mx-auto mb-2" />
-          <p className="text-sm font-bold text-slate-200">
-            {filterScope === 'hoje'
-              ? `Você não possui aulas designadas para hoje (${formatBr(todayIso)}).`
-              : 'Nenhuma aula encontrada neste filtro.'}
-          </p>
-          <p className="text-xs text-slate-400 mt-1">
-            Alterne para &quot;Hoje e Próximas&quot; ou &quot;Todas&quot; para consultar todo o seu cronograma no Curso de Formação.
-          </p>
-        </div>
-      ) : (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950/90 text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3">Data</th>
-                  <th className="px-4 py-3">Horário</th>
-                  <th className="px-4 py-3">Turma</th>
-                  <th className="px-4 py-3">Sala / Local</th>
-                  <th className="px-4 py-3">Disciplina / Professores</th>
-                  <th className="px-4 py-3 text-right">Materiais / Ação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {filteredLessons.map((lesson) => {
-                  const msToStart = lesson.startDateObj.getTime() - nowTs;
-                  const msToEnd = lesson.endDateObj.getTime() - nowTs;
-                  const minutesToStart = msToStart / 60000;
-                  const isToday = lesson.isoDate === todayIso;
-                  const isPastDay = lesson.isoDate < todayIso;
-                  const lessonRems = getRemessasForLesson(lesson);
-                  const lessonSess = getSessionForLesson(lesson);
-                  const pendingSignCount = isPastDay
-                    ? 0
-                    : lessonRems.filter(
-                        (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
-                      ).length;
-                  const pendingHasArmas =
-                    !isPastDay &&
-                    lessonRems.some(
-                      (r) =>
-                        r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
-                        ((r.caixas || []).length > 0 || r.tipoRecibo === 'ARMAS_MATERIAIS')
-                    );
-                  const pendingHasMun =
-                    !isPastDay &&
-                    lessonRems.some(
-                      (r) =>
-                        r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
-                        ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
-                    );
-                  const isStarted =
-                    lessonSess?.status === 'ABERTA' ||
-                    lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
-                  const claimablePrevCount = !isPastDay && !isStarted
-                    ? getClaimablePreviousRemessasForLesson(lesson).length
-                    : 0;
-                  const hasReciboPendente = lessonRems.some((r) => Boolean(r.reciboPendente));
-                  const hasPendingMeafReturn = lessonRems.some((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
-                  const isClosed =
-                    isPastDay ||
-                    lessonSess?.status === 'ENCERRADA' ||
-                    (lessonRems.length > 0 &&
-                      lessonRems.every(
-                        (r) =>
-                          r.status === 'DEVOLVIDA' ||
-                          r.status === 'AULA_ENCERRADA' ||
-                          r.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
-                      ));
-                  const canStartNow =
-                    !isClosed &&
-                    !isPastDay &&
-                    (minutesToStart <= 60 || isStarted || lessonRems.length > 0 || claimablePrevCount > 0);
-                  const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
-                  const rowExamType =
-                    lessonSess && lessonSess.avaliacaoTipo !== 'NENHUMA'
-                      ? lessonSess.avaliacaoTipo
-                      : lesson.avaliacaoTipo;
+      {(() => {
+        const renderLessonRow = (lesson: UserLessonRow, showCftpBadge: boolean) => {
+          const msToStart = lesson.startDateObj.getTime() - nowTs;
+          const msToEnd = lesson.endDateObj.getTime() - nowTs;
+          const minutesToStart = msToStart / 60000;
+          const isToday = lesson.isoDate === todayIso;
+          const isPastDay = lesson.isoDate < todayIso;
+          const lessonRems = getRemessasForLesson(lesson);
+          const lessonSess = getSessionForLesson(lesson);
+          const pendingSignCount = isPastDay
+            ? 0
+            : lessonRems.filter(
+                (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
+              ).length;
+          const pendingHasArmas =
+            !isPastDay &&
+            lessonRems.some(
+              (r) =>
+                r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                ((r.caixas || []).length > 0 || r.tipoRecibo === 'ARMAS_MATERIAIS')
+            );
+          const pendingHasMun =
+            !isPastDay &&
+            lessonRems.some(
+              (r) =>
+                r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR' &&
+                ((r.municoes || []).length > 0 || r.tipoRecibo === 'MUNICOES')
+            );
+          const isStarted =
+            lessonSess?.status === 'ABERTA' ||
+            lessonRems.some((r) => r.status === 'AULA_INICIADA' || Boolean(r.aulaIniciadaEm));
+          const claimablePrevCount = !isPastDay && !isStarted
+            ? getClaimablePreviousRemessasForLesson(lesson).length
+            : 0;
+          const hasReciboPendente = lessonRems.some((r) => Boolean(r.reciboPendente));
+          const hasPendingMeafReturn = lessonRems.some((r) => r.status === 'AGUARDANDO_RECEBIMENTO_MEAF');
+          const isClosed =
+            isPastDay ||
+            lessonSess?.status === 'ENCERRADA' ||
+            (lessonRems.length > 0 &&
+              lessonRems.every(
+                (r) =>
+                  r.status === 'DEVOLVIDA' ||
+                  r.status === 'AULA_ENCERRADA' ||
+                  r.status === 'AGUARDANDO_RECEBIMENTO_MEAF'
+              ));
+          const canStartNow =
+            !isClosed &&
+            !isPastDay &&
+            (minutesToStart <= 60 || isStarted || lessonRems.length > 0 || claimablePrevCount > 0);
+          const slotDesc = `${lesson.slotTitle} - ${formatHourHumanPt(lesson.horarioInicio)} às ${formatHourHumanPt(lesson.horarioFim)}`;
+          const rowExamType =
+            lessonSess && lessonSess.avaliacaoTipo !== 'NENHUMA'
+              ? lessonSess.avaliacaoTipo
+              : lesson.avaliacaoTipo;
 
-                  return (
-                    <tr
-                      key={lesson.key}
-                      className={`hover:bg-slate-950/50 transition ${
-                        activeLessonKey === lesson.key
-                          ? 'bg-amber-500/10'
-                          : lessonSess?.status === 'ABERTA'
-                            ? 'bg-emerald-500/[0.05]'
-                            : pendingSignCount > 0 || claimablePrevCount > 0
-                              ? 'bg-amber-500/[0.04]'
-                              : isPastDay
-                                ? 'opacity-75'
-                                : ''
+          return (
+            <tr
+              key={lesson.key}
+              className={`hover:bg-slate-950/50 transition ${
+                activeLessonKey === lesson.key
+                  ? 'bg-amber-500/10'
+                  : lessonSess?.status === 'ABERTA'
+                    ? 'bg-emerald-500/[0.05]'
+                    : pendingSignCount > 0 || claimablePrevCount > 0
+                      ? 'bg-amber-500/[0.04]'
+                      : isPastDay
+                        ? 'opacity-85'
+                        : ''
+              }`}
+            >
+              <td className="px-4 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
+                {lesson.brDate}
+              </td>
+              <td className="px-4 py-3 font-mono text-amber-300 tabular-nums whitespace-nowrap">
+                {slotDesc}
+              </td>
+              <td className="px-4 py-3 whitespace-nowrap">
+                <div className="font-bold text-slate-200">Turma {lesson.turmaLabel}</div>
+                {showCftpBadge && (
+                  <div className="text-[10px] font-mono text-amber-300/90 mt-0.5 truncate max-w-[180px]" title={lesson.cursoNome}>
+                    {lesson.cursoNome}
+                  </div>
+                )}
+              </td>
+              <td className="px-4 py-3 text-slate-300 whitespace-nowrap">{lesson.sala || '—'}</td>
+              <td className="px-4 py-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-semibold text-slate-100">
+                    Aula {lesson.aulaNumero} ({lesson.sigla})
+                    {lesson.tituloAula && lesson.tituloAula !== `Aula ${lesson.aulaNumero}`
+                      ? ` — ${lesson.tituloAula}`
+                      : ''}
+                  </p>
+                  {isPastDay && lesson.wasPresentConfirmed && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" /> Ministrada • Presente
+                    </span>
+                  )}
+                  {!isPastDay && filterScope === 'todas' && !isStarted && !isClosed && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
+                      <CalendarDays className="w-3 h-3" /> Prevista
+                    </span>
+                  )}
+                  {rowExamType === 'PROVA_TIRO' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
+                      <Award className="w-3 h-3" /> Prova de Tiro
+                    </span>
+                  )}
+                  {rowExamType === 'RECUPERACAO' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-500/45 text-purple-300 text-[10px] font-bold">
+                      <Award className="w-3 h-3" /> Recuperação
+                    </span>
+                  )}
+                  {lessonSess?.status === 'ABERTA' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">
+                      <ClipboardList className="w-3 h-3" />
+                      Aula Aberta ({lessonSess.alunos.length} alunos)
+                    </span>
+                  )}
+                  {hasReciboPendente && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/20 border border-red-500/50 text-red-200 text-[10px] font-extrabold">
+                      <AlertTriangle className="w-3 h-3" /> Recibo Pendente
+                    </span>
+                  )}
+                  {(pendingSignCount > 0 || claimablePrevCount > 0) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
+                      <ShieldCheck className="w-3 h-3" />
+                      {pendingSignCount > 0
+                        ? `Recebimento pendente (${pendingSignCount})`
+                        : `Material disponível (${claimablePrevCount})`}
+                      {pendingHasArmas && pendingHasMun
+                        ? ' • Mat. + Mun.'
+                        : pendingHasArmas
+                          ? ' • Armas/Mat.'
+                          : pendingHasMun
+                            ? ' • Munições'
+                            : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 truncate max-w-sm">
+                  {lesson.professores.length > 0
+                    ? `Prof.: ${lesson.professores.map((p) => p.nome).join(', ')}`
+                    : lesson.cursoNome}
+                </p>
+              </td>
+              <td className="px-4 py-3 text-right whitespace-nowrap">
+                {isClosed ? (
+                  <div className="inline-flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                        hasReciboPendente
+                          ? 'bg-red-500/15 border-red-500/45 text-red-200'
+                          : hasPendingMeafReturn
+                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                            : isPastDay && lessonRems.length === 0 && !lessonSess
+                              ? 'bg-slate-800/80 border-slate-700 text-slate-400'
+                              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                       }`}
                     >
-                      <td className="px-4 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
-                        {lesson.brDate}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-amber-300 tabular-nums whitespace-nowrap">
-                        {slotDesc}
-                      </td>
-                      <td className="px-4 py-3 font-bold text-slate-200 whitespace-nowrap">
-                        Turma {lesson.turmaLabel}
-                      </td>
-                      <td className="px-4 py-3 text-slate-300 whitespace-nowrap">{lesson.sala || '—'}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-semibold text-slate-100">
-                            Aula {lesson.aulaNumero} ({lesson.sigla})
-                            {lesson.tituloAula && lesson.tituloAula !== `Aula ${lesson.aulaNumero}`
-                              ? ` — ${lesson.tituloAula}`
-                              : ''}
-                          </p>
-                          {rowExamType === 'PROVA_TIRO' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
-                              <Award className="w-3 h-3" /> Prova de Tiro
-                            </span>
-                          )}
-                          {rowExamType === 'RECUPERACAO' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/20 border border-purple-500/45 text-purple-300 text-[10px] font-bold">
-                              <Award className="w-3 h-3" /> Recuperação
-                            </span>
-                          )}
-                          {lessonSess?.status === 'ABERTA' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">
-                              <ClipboardList className="w-3 h-3" />
-                              Aula Aberta ({lessonSess.alunos.length} alunos)
-                            </span>
-                          )}
-                          {hasReciboPendente && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/20 border border-red-500/50 text-red-200 text-[10px] font-extrabold">
-                              <AlertTriangle className="w-3 h-3" /> Recibo Pendente
-                            </span>
-                          )}
-                          {(pendingSignCount > 0 || claimablePrevCount > 0) && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/45 text-amber-300 text-[10px] font-bold">
-                              <ShieldCheck className="w-3 h-3" />
-                              {pendingSignCount > 0
-                                ? `Recebimento pendente (${pendingSignCount})`
-                                : `Material disponível (${claimablePrevCount})`}
-                              {pendingHasArmas && pendingHasMun
-                                ? ' • Mat. + Mun.'
-                                : pendingHasArmas
-                                  ? ' • Armas/Mat.'
-                                  : pendingHasMun
-                                    ? ' • Munições'
-                                    : ''}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-400 truncate max-w-sm">
-                          {lesson.professores.length > 0
-                            ? `Prof.: ${lesson.professores.map((p) => p.nome).join(', ')}`
-                            : lesson.cursoNome}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {isClosed ? (
-                          <div className="inline-flex items-center gap-2">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                                hasReciboPendente
-                                  ? 'bg-red-500/15 border-red-500/45 text-red-200'
-                                  : hasPendingMeafReturn
-                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                                    : isPastDay && lessonRems.length === 0 && !lessonSess
-                                      ? 'bg-slate-800/80 border-slate-700 text-slate-400'
-                                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                              }`}
-                            >
-                              {hasReciboPendente
-                                ? 'Recibo Pendente'
-                                : hasPendingMeafReturn
-                                  ? 'Aguardando MEAF'
-                                  : 'Encerrada'}
-                            </span>
-                            {lessonSess && (
-                              <button
-                                type="button"
-                                onClick={() => openLessonWorkspace(lesson, true)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1"
-                              >
-                                <ClipboardList className="w-3 h-3" />
-                                {rowExamType !== 'NENHUMA' ? 'Chamada / Notas' : 'Chamada'}
-                              </button>
-                            )}
-                            {lessonRems.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setPrintRemessas(lessonRems)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1"
-                              >
-                                <Printer className="w-3 h-3" /> Recibos
-                              </button>
-                            )}
-                          </div>
-                        ) : canStartNow ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openLessonWorkspace(
-                                lesson,
-                                false,
-                                !isStarted && (pendingSignCount > 0 || claimablePrevCount > 0)
-                              )
-                            }
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs whitespace-nowrap transition ${
-                              pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
-                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                                : isStarted
-                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                            }`}
-                          >
-                            {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0) ? (
-                              <ShieldCheck className="w-3.5 h-3.5" />
-                            ) : isStarted ? (
-                              <ClipboardList className="w-3.5 h-3.5" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
-                                ? isStarted
-                                  ? 'Assinar Recibo Pendente'
-                                  : 'Receber Materiais / Iniciar'
-                                : isStarted
-                                  ? rowExamType !== 'NENHUMA'
-                                    ? 'Acessar Aula / Notas'
-                                    : 'Acessar Aula / Alunos'
-                                  : 'Iniciar Aula'}
-                            </span>
-                          </button>
-                        ) : isToday ? (
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openLessonWorkspace(lesson)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs whitespace-nowrap transition"
-                            >
-                              <Package className="w-3.5 h-3.5 text-amber-400" />
-                              <span>Abrir / Gerir Aula</span>
-                            </button>
-                            <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                              Inicia às {lesson.horarioInicio}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                            {msToEnd < 0
-                              ? 'Encerrada'
-                              : `Libera 1h antes (${lesson.horarioInicio})`}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      {hasReciboPendente
+                        ? 'Recibo Pendente'
+                        : hasPendingMeafReturn
+                          ? 'Aguardando MEAF'
+                          : 'Encerrada'}
+                    </span>
+                    {lessonSess && (
+                      <button
+                        type="button"
+                        onClick={() => openLessonWorkspace(lesson, true)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <ClipboardList className="w-3 h-3" />
+                        {rowExamType !== 'NENHUMA' ? 'Chamada / Notas' : 'Chamada'}
+                      </button>
+                    )}
+                    {lessonRems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPrintRemessas(lessonRems)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Printer className="w-3 h-3" /> Recibos
+                      </button>
+                    )}
+                  </div>
+                ) : canStartNow ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openLessonWorkspace(
+                        lesson,
+                        false,
+                        !isStarted && (pendingSignCount > 0 || claimablePrevCount > 0)
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-xs whitespace-nowrap transition ${
+                      pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        : isStarted
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0) ? (
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                    ) : isStarted ? (
+                      <ClipboardList className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {pendingSignCount > 0 || (!isStarted && claimablePrevCount > 0)
+                        ? isStarted
+                          ? 'Assinar Recibo Pendente'
+                          : 'Receber Materiais / Iniciar'
+                        : isStarted
+                          ? rowExamType !== 'NENHUMA'
+                            ? 'Acessar Aula / Notas'
+                            : 'Acessar Aula / Alunos'
+                          : 'Iniciar Aula'}
+                    </span>
+                  </button>
+                ) : isToday ? (
+                  <div className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openLessonWorkspace(lesson)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs whitespace-nowrap transition"
+                    >
+                      <Package className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Abrir / Gerir Aula</span>
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                      Inicia às {lesson.horarioInicio}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {msToEnd < 0
+                      ? 'Encerrada'
+                      : `Libera 1h antes (${lesson.horarioInicio})`}
+                  </span>
+                )}
+              </td>
+            </tr>
+          );
+        };
+
+        const renderTableHeader = (showCftpHeader: boolean) => (
+          <thead className="bg-slate-950/90 text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800">
+            <tr>
+              <th className="px-4 py-3">Data</th>
+              <th className="px-4 py-3">Horário</th>
+              <th className="px-4 py-3">{showCftpHeader ? 'Turma / CFTP' : 'Turma'}</th>
+              <th className="px-4 py-3">Sala / Local</th>
+              <th className="px-4 py-3">Disciplina / Professores</th>
+              <th className="px-4 py-3 text-right">Materiais / Ação</th>
+            </tr>
+          </thead>
+        );
+
+        if (filteredLessons.length === 0) {
+          return (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center">
+              <Clock className="w-8 h-8 text-slate-500 mx-auto mb-2" />
+              <p className="text-sm font-bold text-slate-200">
+                {filterScope === 'hoje'
+                  ? `Você não possui aulas designadas para hoje (${formatBr(todayIso)}).`
+                  : filterScope === 'proximas'
+                    ? 'Você não possui aulas previstas a partir de hoje em nenhum CFTP.'
+                    : 'Nenhuma aula encontrada para os filtros selecionados.'}
+              </p>
+              <p className="text-xs text-slate-400 mt-1">
+                {filterScope === 'todas'
+                  ? 'Em "Todas" são exibidas aulas ministradas em que você esteve presente e futuras aulas previstas para ministrar.'
+                  : 'Alterne para "Hoje e Próximas" ou "Todas" para consultar seu cronograma nos Cursos de Formação.'}
+              </p>
+            </div>
+          );
+        }
+
+        // Guia "Hoje e Próximas": separada por CFTP
+        if (filterScope === 'proximas') {
+          return (
+            <div className="space-y-4">
+              {groupedUpcomingByCftp.map((group) => (
+                <div
+                  key={group.cursoId}
+                  className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden"
+                >
+                  <div className="px-4 py-3 bg-slate-950/85 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GraduationCap className="w-4 h-4 text-amber-400 shrink-0" />
+                      <h4 className="text-xs font-extrabold text-slate-100">
+                        {group.cursoNome}
+                      </h4>
+                      {group.cursoCodigo && (
+                        <span className="text-[10px] font-mono text-slate-400 bg-slate-900 border border-slate-800 px-2 py-0.5 rounded-md">
+                          {group.cursoCodigo}
+                        </span>
+                      )}
+                      {group.cursoPortariaNome && (
+                        <span className="text-[10px] font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                          Portaria: {group.cursoPortariaNome}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400">
+                      {group.cursoStartDate && group.cursoEndDate && (
+                        <span>
+                          {formatBr(group.cursoStartDate)} a {formatBr(group.cursoEndDate)}
+                        </span>
+                      )}
+                      <span className="text-amber-300 font-bold">
+                        {group.lessons.length} aula(s) • {group.lessons.length * 2}H
+                      </span>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      {renderTableHeader(false)}
+                      <tbody className="divide-y divide-slate-800/70">
+                        {group.lessons.map((lesson) => renderLessonRow(lesson, false))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        // Guias "Hoje" (independente de CFTP) e "Todas" (com filtros de CFTP e Turma)
+        return (
+          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                {renderTableHeader(true)}
+                <tbody className="divide-y divide-slate-800/70">
+                  {filteredLessons.map((lesson) => renderLessonRow(lesson, true))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL REPORTAR PANE / DEFEITO DE ARMA */}
       {showPaneModal && (
