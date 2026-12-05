@@ -451,6 +451,21 @@ async function ensureGestaoCursosSchema(pool: any): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    const [paneRecCol]: any = await pool.query(
+      `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'GESTAO_CURSOS_PANES_ARMAS' AND COLUMN_NAME = 'RECIBO_PANE_REMESSA_ID'`
+    );
+    if (Number(paneRecCol?.[0]?.cnt || 0) === 0) {
+      await pool.query(
+        'ALTER TABLE `GESTAO_CURSOS_PANES_ARMAS` ADD COLUMN `RECIBO_PANE_REMESSA_ID` VARCHAR(64) DEFAULT NULL AFTER `REMESSA_ID`'
+      );
+      try {
+        await pool.query(
+          'ALTER TABLE `GESTAO_CURSOS_PANES_ARMAS` ADD KEY `idx_gc_pane_recibo_remessa` (`RECIBO_PANE_REMESSA_ID`)'
+        );
+      } catch {}
+    }
+
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_AULA_SESSOES\` (
         \`ID_SESSAO\` VARCHAR(64) NOT NULL,
@@ -1893,6 +1908,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         SELECT
           ID_PANE as id,
           REMESSA_ID as remessaId,
+          RECIBO_PANE_REMESSA_ID as reciboPaneRemessaId,
           CAIXA_ID as caixaId,
           CAIXA_NOME as caixaNome,
           ARMA_ID as armaId,
@@ -1956,13 +1972,19 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
 
       const panesMap = new Map<string, any[]>();
       for (const pn of panesRows || []) {
-        const list = panesMap.get(pn.remessaId) || [];
-        list.push({
+        const mappedPane = {
           ...pn,
           tirosAulaPane: Number(pn.tirosAulaPane || 0),
           tirosAcumuladosTotal: Number(pn.tirosAcumuladosTotal || 0)
-        });
+        };
+        const list = panesMap.get(pn.remessaId) || [];
+        list.push(mappedPane);
         panesMap.set(pn.remessaId, list);
+        if (pn.reciboPaneRemessaId && pn.reciboPaneRemessaId !== pn.remessaId) {
+          const paneRecList = panesMap.get(pn.reciboPaneRemessaId) || [];
+          paneRecList.push(mappedPane);
+          panesMap.set(pn.reciboPaneRemessaId, paneRecList);
+        }
       }
 
       const mapped = (remessasRows || []).map((r: any) => ({
@@ -3093,6 +3115,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         SELECT
           ID_PANE as id,
           REMESSA_ID as remessaId,
+          RECIBO_PANE_REMESSA_ID as reciboPaneRemessaId,
           CAIXA_ID as caixaId,
           CAIXA_NOME as caixaNome,
           ARMA_ID as armaId,
@@ -3967,6 +3990,222 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   //     - Retira a arma da caixa e marca observação oficial para o recibo
   //     - Registra tiros acumulados (aulas anteriores + tiros aproximados nesta aula)
   // =========================================================================
+  // Helper transacional reutilizado tanto no botão PANE durante a aula quanto no encerramento da aula
+  const registerWeaponPaneInTx = async (
+    connection: any,
+    params: {
+      remessaId: string;
+      rem: any;
+      numeroSerie: string;
+      defeitoTipo: string;
+      defeitoDescricao?: string | null;
+      tirosNaAula: number;
+      actorUser: VerifiedDbUser;
+    }
+  ): Promise<{
+    ok: true;
+    paneId: string;
+    caixaId: string;
+    caixaNome: string;
+    armaId: string;
+    numeroSerieArma: string;
+    tipoArma: string;
+    calibreArma: string;
+    fabricanteArma: string;
+    modeloArma: string;
+    defeitoTipo: string;
+    defeitoDescricao: string | null;
+    tirosAulaPane: number;
+    tirosAcumuladosTotal: number;
+    fraseRecibo: string;
+  } | { ok: false; status: number; error: string }> => {
+    const cleanSerial = String(params.numeroSerie || '').trim();
+    if (!cleanSerial) {
+      return { ok: false, status: 400, error: 'Informe o número de série da arma que apresentou pane.' };
+    }
+    const cleanDefeito = String(params.defeitoTipo || '').trim();
+    if (!ALLOWED_DEFEITOS_PANE.has(cleanDefeito)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Selecione um tipo de defeito válido (Ejeção, Extração, Percussão, Parada de Cano, Desconhecido ou Outros).'
+      };
+    }
+    if (
+      params.tirosNaAula === undefined ||
+      params.tirosNaAula === null ||
+      !Number.isFinite(Number(params.tirosNaAula)) ||
+      Number(params.tirosNaAula) < 0
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Informe a quantidade de tiros aproximados antes da pane para a arma ${cleanSerial}.`
+      };
+    }
+
+    const cleanDesc = params.defeitoDescricao ? String(params.defeitoDescricao).trim().slice(0, 200) : null;
+    const cleanTirosAula = Math.max(0, Math.trunc(Number(params.tirosNaAula)));
+
+    const [rcRows]: any = await connection.query(
+      'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? FOR UPDATE',
+      [params.remessaId]
+    );
+
+    let foundRc: any = null;
+    let foundItemIndex = -1;
+    let foundItem: any = null;
+    const targetNorm = normalizeText(cleanSerial);
+
+    for (const rc of rcRows || []) {
+      const items = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+      const idx = items.findIndex(
+        (it: any) =>
+          it.tipoItem === 'ARMA' &&
+          !it.retiradaPane &&
+          normalizeText(it.weaponSerialNumber) === targetNorm
+      );
+      if (idx >= 0) {
+        foundRc = rc;
+        foundItemIndex = idx;
+        foundItem = items[idx];
+        break;
+      }
+    }
+
+    if (!foundRc || !foundItem) {
+      return {
+        ok: false,
+        status: 404,
+        error: `A arma de número "${cleanSerial}" não foi encontrada ativa em nenhuma das caixas desta aula.`
+      };
+    }
+
+    const [wRows]: any = await connection.query(
+      'SELECT ID_ARMAS, TIPO_ARMAS, CALIBRE_ARMAS, FABRICANTE_ARMAS, MODELO_ARMAS, NUMERO_SERIE_ARMAS, COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS, TIROS_DISPARADOS_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
+      [foundItem.armaId]
+    );
+    const weapon = wRows?.[0] || {
+      ID_ARMAS: foundItem.armaId,
+      TIPO_ARMAS: foundItem.weaponType,
+      CALIBRE_ARMAS: foundItem.weaponCaliber,
+      FABRICANTE_ARMAS: foundItem.weaponManufacturer,
+      MODELO_ARMAS: foundItem.weaponModel,
+      NUMERO_SERIE_ARMAS: foundItem.weaponSerialNumber,
+      COFRE_ID_ARMAS: null,
+      LOCAL_ANTERIOR_COFRE_ID_ARMAS: null,
+      TIROS_DISPARADOS_ARMAS: 0
+    };
+
+    // 1) Separar a arma da caixa (GESTAO_CURSOS_CAIXA_ITENS)
+    await connection.query(
+      'DELETE FROM GESTAO_CURSOS_CAIXA_ITENS WHERE CAIXA_ID = ? AND ARMA_ID = ?',
+      [foundRc.CAIXA_ID, weapon.ID_ARMAS]
+    );
+
+    // 2) Marcar retirada por pane no snapshot da remessa
+    const updatedSnapshot = safeJsonParse<any[]>(foundRc.ITENS_SNAPSHOT_JSON, []);
+    updatedSnapshot[foundItemIndex] = {
+      ...foundItem,
+      retiradaPane: true,
+      paneDefeito: cleanDefeito,
+      paneDescricao: cleanDesc || undefined,
+      paneProfessor: params.actorUser.name,
+      paneTirosAula: cleanTirosAula
+    };
+    await connection.query(
+      'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET ITENS_SNAPSHOT_JSON = ? WHERE ID = ?',
+      [JSON.stringify(updatedSnapshot), foundRc.ID]
+    );
+
+    // 3) Calcular tiros acumulados (aulas anteriores da linha + tiros aproximados antes da pane nesta aula)
+    const tirosAnteriores = Number(params.rem.TIROS_ACUMULADOS_LINHA || 0);
+    const tirosTotalPane = tirosAnteriores + cleanTirosAula;
+
+    // 3.1) Abrir registro EM_ANDAMENTO em MANUTENCOES_ARMAS
+    const maintId = `maint-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const originalVaultId = weapon.LOCAL_ANTERIOR_COFRE_ID_ARMAS || weapon.COFRE_ID_ARMAS || null;
+    const envioDesc = `Pane em aula CFTP (${cleanDefeito})${cleanDesc ? `: ${cleanDesc}` : ''} • ${cleanTirosAula} tiros aprox. antes da pane • Relatado por Prof. ${params.actorUser.name} (Caixa ${foundRc.CAIXA_NOME || 'N/I'})`;
+    await connection.query(
+      `INSERT INTO MANUTENCOES_ARMAS
+        (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
+         DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
+         TIROS_NO_MOMENTO, STATUS_MANUTENCAO, COFRE_ORIGINAL_ID)
+       VALUES (?, ?, ?, 'Interna', CURDATE(), ?, ?, ?, ?, 'EM_ANDAMENTO', ?)`,
+      [
+        maintId,
+        weapon.ID_ARMAS,
+        weapon.NUMERO_SERIE_ARMAS,
+        params.actorUser.id,
+        params.actorUser.name,
+        envioDesc.slice(0, 1000),
+        Number(weapon.TIROS_DISPARADOS_ARMAS || 0),
+        originalVaultId
+      ]
+    );
+
+    const paneId = `gc-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await connection.query(
+      `INSERT INTO GESTAO_CURSOS_PANES_ARMAS
+        (ID_PANE, REMESSA_ID, CAIXA_ID, CAIXA_NOME, ARMA_ID, NUMERO_SERIE_ARMA,
+         TIPO_ARMA, CALIBRE_ARMA, FABRICANTE_ARMA, MODELO_ARMA,
+         DEFEITO_TIPO, DEFEITO_DESCRICAO, TIROS_AULA_PANE, TIROS_ACUMULADOS_TOTAL,
+         PROFESSOR_RELATO_ID, PROFESSOR_RELATO_NOME, PROFESSOR_RELATO_MASP, STATUS_PANE, MANUTENCAO_ID_FK)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RETIRADA_CAIXA', ?)`,
+      [
+        paneId,
+        params.remessaId,
+        foundRc.CAIXA_ID,
+        foundRc.CAIXA_NOME,
+        weapon.ID_ARMAS,
+        weapon.NUMERO_SERIE_ARMAS,
+        weapon.TIPO_ARMAS || 'Arma',
+        weapon.CALIBRE_ARMAS || '',
+        weapon.FABRICANTE_ARMAS || '',
+        weapon.MODELO_ARMAS || '',
+        cleanDefeito,
+        cleanDesc,
+        cleanTirosAula,
+        tirosTotalPane,
+        params.actorUser.id,
+        params.actorUser.name,
+        params.actorUser.masp,
+        maintId
+      ]
+    );
+
+    // 4) Atualizar status da arma para 'Manutenção' aguardando recebimento no setor MEAF
+    const obsArma = `Pane (${cleanDefeito}) - ${cleanTirosAula} tiros aprox. - Separada da caixa ${foundRc.CAIXA_NOME} por Prof. ${params.actorUser.name} | Aguardando MEAF`;
+    await connection.query(
+      `UPDATE ARMAS
+       SET STATUS_ARMAS = 'Manutenção',
+           LOCAL_ANTERIOR_COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
+           OBSERVACAO_LOCALIZACAO_ARMAS = ?
+       WHERE ID_ARMAS = ?`,
+      [obsArma.slice(0, 250), weapon.ID_ARMAS]
+    );
+
+    const fraseRecibo = `A ${weapon.TIPO_ARMAS || 'Arma'}, de número ${weapon.NUMERO_SERIE_ARMAS}, calibre ${weapon.CALIBRE_ARMAS || 'N/I'}, apresentou defeito (${cleanDefeito}) após aprox. ${cleanTirosAula} tiro(s) e foi separada da caixa pelo professor ${params.actorUser.name}.`;
+
+    return {
+      ok: true,
+      paneId,
+      caixaId: String(foundRc.CAIXA_ID || ''),
+      caixaNome: String(foundRc.CAIXA_NOME || ''),
+      armaId: String(weapon.ID_ARMAS || ''),
+      numeroSerieArma: String(weapon.NUMERO_SERIE_ARMAS || cleanSerial),
+      tipoArma: String(weapon.TIPO_ARMAS || 'Arma'),
+      calibreArma: String(weapon.CALIBRE_ARMAS || ''),
+      fabricanteArma: String(weapon.FABRICANTE_ARMAS || ''),
+      modeloArma: String(weapon.MODELO_ARMAS || ''),
+      defeitoTipo: cleanDefeito,
+      defeitoDescricao: cleanDesc,
+      tirosAulaPane: cleanTirosAula,
+      tirosAcumuladosTotal: tirosTotalPane,
+      fraseRecibo
+    };
+  };
+
   apiRouter.post('/gestao-cursos/remessas/:id/registrar-pane', async (req: Request, res: Response) => {
     const pool = getPool();
     await ensureGestaoCursosSchema(pool);
@@ -3982,22 +4221,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         return res.status(401).json({ error: 'Usuário autenticado não encontrado.' });
       }
 
-      const cleanSerial = String(numeroSerie || '').trim();
-      if (!cleanSerial) {
-        connection.release();
-        return res.status(400).json({ error: 'Informe o número de série da arma que apresentou defeito.' });
-      }
-
-      const cleanDefeito = String(defeitoTipo || '').trim();
-      if (!ALLOWED_DEFEITOS_PANE.has(cleanDefeito)) {
+      if (tirosNaAula === undefined || tirosNaAula === null || String(tirosNaAula).trim() === '') {
         connection.release();
         return res.status(400).json({
-          error: 'Selecione um tipo de defeito válido (Ejeção, Extração, Percussão, Parada de Cano, Desconhecido ou Outros).'
+          error: 'Informe a quantidade de tiros aproximados antes da pane.'
         });
       }
-
-      const cleanDesc = defeitoDescricao ? String(defeitoDescricao).trim().slice(0, 200) : null;
-      const cleanTirosAula = Math.max(0, Math.trunc(Number(tirosNaAula || 0)));
 
       await connection.beginTransaction();
 
@@ -4012,144 +4241,21 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
       const rem = remRows[0];
 
-      // Procurar a arma pelo número de série nas caixas desta remessa
-      const [rcRows]: any = await connection.query(
-        'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? FOR UPDATE',
-        [id]
-      );
+      const paneResult = await registerWeaponPaneInTx(connection, {
+        remessaId: id,
+        rem,
+        numeroSerie: String(numeroSerie || ''),
+        defeitoTipo: String(defeitoTipo || ''),
+        defeitoDescricao: defeitoDescricao ? String(defeitoDescricao) : null,
+        tirosNaAula: Number(tirosNaAula),
+        actorUser
+      });
 
-      let foundRc: any = null;
-      let foundItemIndex = -1;
-      let foundItem: any = null;
-      const targetNorm = normalizeText(cleanSerial);
-
-      for (const rc of rcRows || []) {
-        const items = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
-        const idx = items.findIndex(
-          (it: any) =>
-            it.tipoItem === 'ARMA' &&
-            !it.retiradaPane &&
-            normalizeText(it.weaponSerialNumber) === targetNorm
-        );
-        if (idx >= 0) {
-          foundRc = rc;
-          foundItemIndex = idx;
-          foundItem = items[idx];
-          break;
-        }
-      }
-
-      if (!foundRc || !foundItem) {
+      if ('error' in paneResult) {
         await connection.rollback();
         connection.release();
-        return res.status(404).json({
-          error: `A arma de número "${cleanSerial}" não foi encontrada ativa em nenhuma das caixas desta aula.`
-        });
+        return res.status(paneResult.status).json({ error: paneResult.error });
       }
-
-      const [wRows]: any = await connection.query(
-        'SELECT ID_ARMAS, TIPO_ARMAS, CALIBRE_ARMAS, FABRICANTE_ARMAS, MODELO_ARMAS, NUMERO_SERIE_ARMAS, COFRE_ID_ARMAS, LOCAL_ANTERIOR_COFRE_ID_ARMAS, TIROS_DISPARADOS_ARMAS FROM ARMAS WHERE ID_ARMAS = ? FOR UPDATE',
-        [foundItem.armaId]
-      );
-      const weapon = wRows?.[0] || {
-        ID_ARMAS: foundItem.armaId,
-        TIPO_ARMAS: foundItem.weaponType,
-        CALIBRE_ARMAS: foundItem.weaponCaliber,
-        FABRICANTE_ARMAS: foundItem.weaponManufacturer,
-        MODELO_ARMAS: foundItem.weaponModel,
-        NUMERO_SERIE_ARMAS: foundItem.weaponSerialNumber,
-        COFRE_ID_ARMAS: null,
-        LOCAL_ANTERIOR_COFRE_ID_ARMAS: null,
-        TIROS_DISPARADOS_ARMAS: 0
-      };
-
-      // 1) Remover a arma da caixa (GESTAO_CURSOS_CAIXA_ITENS) — só volta para caixa quando usuário MEAF incluir manualmente!
-      await connection.query(
-        'DELETE FROM GESTAO_CURSOS_CAIXA_ITENS WHERE CAIXA_ID = ? AND ARMA_ID = ?',
-        [foundRc.CAIXA_ID, weapon.ID_ARMAS]
-      );
-
-      // 2) Marcar retirada por pane no snapshot da remessa
-      const updatedSnapshot = safeJsonParse<any[]>(foundRc.ITENS_SNAPSHOT_JSON, []);
-      updatedSnapshot[foundItemIndex] = {
-        ...foundItem,
-        retiradaPane: true,
-        paneDefeito: cleanDefeito,
-        paneProfessor: actorUser.name
-      };
-      await connection.query(
-        'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET ITENS_SNAPSHOT_JSON = ? WHERE ID = ?',
-        [JSON.stringify(updatedSnapshot), foundRc.ID]
-      );
-
-      // 3) Calcular tiros acumulados (aulas anteriores da linha + tiros aproximados nesta aula)
-      const tirosAnteriores = Number(rem.TIROS_ACUMULADOS_LINHA || 0);
-      const tirosTotalPane = tirosAnteriores + cleanTirosAula;
-
-      // 3.1) Abrir registro EM_ANDAMENTO em MANUTENCOES_ARMAS para manter histórico e recebimento unificados
-      const maintId = `maint-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const originalVaultId = weapon.LOCAL_ANTERIOR_COFRE_ID_ARMAS || weapon.COFRE_ID_ARMAS || null;
-      const envioDesc = `Pane em aula CFTP (${cleanDefeito})${cleanDesc ? `: ${cleanDesc}` : ''} • Relatado por Prof. ${actorUser.name} (Caixa ${foundRc.CAIXA_NOME || 'N/I'})`;
-      await connection.query(
-        `INSERT INTO MANUTENCOES_ARMAS
-          (ID_MANUTENCOES_ARMAS, ARMA_ID_MANUTENCOES_ARMAS, NUMERO_SERIE_ARMAS, TIPO_MANUTENCAO,
-           DATA_ENVIO, ARMEIRO_ENVIO_ID, ARMEIRO_ENVIO_NOME, DESCRICAO_ENVIO,
-           TIROS_NO_MOMENTO, STATUS_MANUTENCAO, COFRE_ORIGINAL_ID)
-         VALUES (?, ?, ?, 'Interna', CURDATE(), ?, ?, ?, ?, 'EM_ANDAMENTO', ?)`,
-        [
-          maintId,
-          weapon.ID_ARMAS,
-          weapon.NUMERO_SERIE_ARMAS,
-          actorUser.id,
-          actorUser.name,
-          envioDesc.slice(0, 1000),
-          Number(weapon.TIROS_DISPARADOS_ARMAS || 0),
-          originalVaultId
-        ]
-      );
-
-      const paneId = `gc-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      await connection.query(
-        `INSERT INTO GESTAO_CURSOS_PANES_ARMAS
-          (ID_PANE, REMESSA_ID, CAIXA_ID, CAIXA_NOME, ARMA_ID, NUMERO_SERIE_ARMA,
-           TIPO_ARMA, CALIBRE_ARMA, FABRICANTE_ARMA, MODELO_ARMA,
-           DEFEITO_TIPO, DEFEITO_DESCRICAO, TIROS_AULA_PANE, TIROS_ACUMULADOS_TOTAL,
-           PROFESSOR_RELATO_ID, PROFESSOR_RELATO_NOME, PROFESSOR_RELATO_MASP, STATUS_PANE, MANUTENCAO_ID_FK)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RETIRADA_CAIXA', ?)`,
-        [
-          paneId,
-          id,
-          foundRc.CAIXA_ID,
-          foundRc.CAIXA_NOME,
-          weapon.ID_ARMAS,
-          weapon.NUMERO_SERIE_ARMAS,
-          weapon.TIPO_ARMAS || 'Arma',
-          weapon.CALIBRE_ARMAS || '',
-          weapon.FABRICANTE_ARMAS || '',
-          weapon.MODELO_ARMAS || '',
-          cleanDefeito,
-          cleanDesc,
-          cleanTirosAula,
-          tirosTotalPane,
-          actorUser.id,
-          actorUser.name,
-          actorUser.masp,
-          maintId
-        ]
-      );
-
-      // 4) Atualizar status da arma para 'Manutenção' aguardando recebimento no setor MEAF
-      const obsArma = `Pane (${cleanDefeito}) - Retirada da caixa ${foundRc.CAIXA_NOME} por Prof. ${actorUser.name} | Aguardando MEAF`;
-      await connection.query(
-        `UPDATE ARMAS
-         SET STATUS_ARMAS = 'Manutenção',
-             LOCAL_ANTERIOR_COFRE_ID_ARMAS = COALESCE(LOCAL_ANTERIOR_COFRE_ID_ARMAS, COFRE_ID_ARMAS),
-             OBSERVACAO_LOCALIZACAO_ARMAS = ?
-         WHERE ID_ARMAS = ?`,
-        [obsArma.slice(0, 250), weapon.ID_ARMAS]
-      );
-
-      const fraseRecibo = `A ${weapon.TIPO_ARMAS || 'Arma'}, de número ${weapon.NUMERO_SERIE_ARMAS}, calibre ${weapon.CALIBRE_ARMAS || 'N/I'}, apresentou defeito (${cleanDefeito}) e foi retirada da caixa pelo professor ${actorUser.name}.`;
 
       await connection.commit();
       connection.release();
@@ -4157,17 +4263,17 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await insertAuditLog(
         'Cursos',
         'Manutenção',
-        `${fraseRecibo} Tiros acumulados para cômputo pós-manutenção: ${tirosTotalPane} (${tirosAnteriores} anteriores + ${cleanTirosAula} nesta aula).`,
+        `${paneResult.fraseRecibo} Tiros acumulados para cômputo pós-manutenção: ${paneResult.tirosAcumuladosTotal}.`,
         actorUser,
         req.ip
       );
 
       return res.json({
         success: true,
-        paneId,
-        caixaNome: foundRc.CAIXA_NOME,
-        tirosAcumuladosTotal: tirosTotalPane,
-        fraseRecibo
+        paneId: paneResult.paneId,
+        caixaNome: paneResult.caixaNome,
+        tirosAcumuladosTotal: paneResult.tirosAcumuladosTotal,
+        fraseRecibo: paneResult.fraseRecibo
       });
     } catch (err: any) {
       try {
@@ -4180,14 +4286,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   });
 
   // =========================================================================
-  // 11. FECHAR AULA:
-  //     - Armas/Materiais -> Próximo professor ('COFRE_ESTANDE' ou 'EM_MAOS') OU Setor MEAF (soma tiros acumulados)
-  // =========================================================================
-  // 11. FECHAR AULA (ASSINATURA SOMENTE DO PROFESSOR LOGADO — RECEBEDOR ASSINA NA PRÓPRIA SESSÃO)
-  //     - Armas/Materiais -> Próximo professor ('COFRE_ESTANDE' ou 'EM_MAOS', pendente de assinatura do próximo professor ao logar)
-  //                       OU Setor MEAF (status AGUARDANDO_RECEBIMENTO_MEAF até usuário MEAF logar e confirmar)
-  //     - Munições de Sobra -> Próximo professor ('EM_MAOS' SOMENTE, pendente de assinatura do próximo professor ao logar)
-  //                         OU Setor MEAF (status AGUARDANDO_RECEBIMENTO_MEAF até usuário MEAF logar e confirmar -> entra em 'Provisório CFTP')
+  // 11. ENCERRAR AULA (ASSINATURA SOMENTE DO PROFESSOR LOGADO — RECEBEDOR ASSINA NA PRÓPRIA SESSÃO)
+  //     - Registra panes informadas no encerramento + gera RECIBO SEPARADO (PANE_MANUTENCAO -> SETOR_MEAF)
+  //     - Última aula do dia: obriga devolução total de armas, materiais e sobras ao Setor MEAF
+  //     - Permite destino independente por lote de sobra de munição (ex.: devolver sobras ao MEAF e repassar armas)
   // =========================================================================
   apiRouter.post('/gestao-cursos/remessas/:id/fechar-aula', async (req: Request, res: Response) => {
     const pool = getPool();
@@ -4210,7 +4312,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         sobrasMunicoes,
         destinoSobra,
         proximoProfessorSobraId,
-        observacoesDevolucao
+        observacoesDevolucao,
+        isUltimaAulaDoDia,
+        panesNoEncerramento
       } = req.body || {};
 
       const outgoingProf = await fetchDbUser(pool, { id: actor?.id, masp: actor?.masp });
@@ -4222,7 +4326,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       if (!checkUserPassword(outgoingProf, String(professorPassword || ''), hashPassword)) {
         connection.release();
         return res.status(401).json({
-          error: 'Senha do professor inválida. Sua assinatura eletrônica é obrigatória para fechar a aula.'
+          error: 'Senha do professor inválida. Sua assinatura eletrônica é obrigatória para encerrar a aula.'
         });
       }
 
@@ -4232,25 +4336,86 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const cleanDestinoSobra: string = String(destinoSobra || 'SEM_SOBRA');
       const cleanTirosAula = Math.max(0, Math.trunc(Number(tirosNaAulaPorArma || 0)));
       const cleanObsDev = observacoesDevolucao ? String(observacoesDevolucao).trim().slice(0, 1000) : null;
+      const forceLastClassMeaf = Boolean(isUltimaAulaDoDia);
+
+      const panesAtCloseInput: Array<{
+        numeroSerie: string;
+        defeitoTipo: string;
+        defeitoDescricao?: string | null;
+        tirosNaAula: number;
+      }> = Array.isArray(panesNoEncerramento)
+        ? panesNoEncerramento
+            .map((p: any) => ({
+              numeroSerie: String(p?.numeroSerie || '').trim(),
+              defeitoTipo: String(p?.defeitoTipo || '').trim(),
+              defeitoDescricao: p?.defeitoDescricao ? String(p.defeitoDescricao).trim().slice(0, 200) : null,
+              tirosNaAula: p?.tirosNaAula === undefined || p?.tirosNaAula === null || String(p?.tirosNaAula).trim() === ''
+                ? Number.NaN
+                : Number(p.tirosNaAula)
+            }))
+            .filter((p) => Boolean(p.numeroSerie))
+        : [];
+
+      for (const p of panesAtCloseInput) {
+        if (!Number.isFinite(p.tirosNaAula) || p.tirosNaAula < 0) {
+          connection.release();
+          return res.status(400).json({
+            error: `Informe a quantidade de tiros aproximados antes da pane para a arma ${p.numeroSerie}.`
+          });
+        }
+      }
 
       const sobrasInput: Array<{
         remessaMunicaoId: string;
         quantidadeUtilizada: number;
         quantidadeSobra: number;
+        destino: 'SETOR_MEAF' | 'PROXIMO_PROFESSOR' | 'SEM_SOBRA';
+        proximoProfessorId?: string;
       }> = Array.isArray(sobrasMunicoes)
-        ? sobrasMunicoes.map((s: any) => ({
-            remessaMunicaoId: String(s?.remessaMunicaoId || '').trim(),
-            quantidadeUtilizada: Math.max(0, Math.trunc(Number(s?.quantidadeUtilizada || 0))),
-            quantidadeSobra: Math.max(0, Math.trunc(Number(s?.quantidadeSobra || 0)))
-          }))
+        ? sobrasMunicoes.map((s: any) => {
+            const qtySobra = Math.max(0, Math.trunc(Number(s?.quantidadeSobra || 0)));
+            const rawDest = String(s?.destino || cleanDestinoSobra || 'SEM_SOBRA');
+            const effectiveDest: 'SETOR_MEAF' | 'PROXIMO_PROFESSOR' | 'SEM_SOBRA' =
+              qtySobra <= 0
+                ? 'SEM_SOBRA'
+                : rawDest === 'SETOR_MEAF' || rawDest === 'PROXIMO_PROFESSOR'
+                  ? rawDest
+                  : 'SEM_SOBRA';
+            return {
+              remessaMunicaoId: String(s?.remessaMunicaoId || '').trim(),
+              quantidadeUtilizada: Math.max(0, Math.trunc(Number(s?.quantidadeUtilizada || 0))),
+              quantidadeSobra: qtySobra,
+              destino: effectiveDest,
+              proximoProfessorId: s?.proximoProfessorId ? String(s.proximoProfessorId).trim() : undefined
+            };
+          })
         : [];
-      const totalSobraInformada = sobrasInput.reduce((acc, s) => acc + s.quantidadeSobra, 0);
 
-      // Validação opcional de destinatário MEAF indicado (sem NUNCA exigir senha de outro usuário — MEAF assina logado na própria conta)
+      const totalSobraInformada = sobrasInput.reduce((acc, s) => acc + s.quantidadeSobra, 0);
+      const anySobraToMeaf = sobrasInput.some((s) => s.quantidadeSobra > 0 && s.destino === 'SETOR_MEAF');
+      const anySobraToNextProf = sobrasInput.some((s) => s.quantidadeSobra > 0 && s.destino === 'PROXIMO_PROFESSOR');
+      const anySobraWithoutDest = sobrasInput.some((s) => s.quantidadeSobra > 0 && s.destino === 'SEM_SOBRA');
+
+      if (anySobraWithoutDest) {
+        connection.release();
+        return res.status(400).json({
+          error:
+            'As sobras de munição devem obrigatoriamente ser devolvidas ao Setor MEAF ou entregues em mãos mediante recibo para outro professor.'
+        });
+      }
+
+      if (forceLastClassMeaf) {
+        if (cleanDestinoArmas === 'PROXIMO_PROFESSOR' || anySobraToNextProf) {
+          connection.release();
+          return res.status(400).json({
+            error:
+              'Última aula do dia: todos os materiais, armas e sobras de munições (inclusive itens repassados ao longo do dia) devem ser devolvidos obrigatoriamente ao Setor MEAF.'
+          });
+        }
+      }
+
       let meafReceiver: VerifiedDbUser | null = null;
-      const needsMeaf =
-        cleanDestinoArmas === 'SETOR_MEAF' ||
-        (totalSobraInformada > 0 && cleanDestinoSobra === 'SETOR_MEAF');
+      const needsMeaf = cleanDestinoArmas === 'SETOR_MEAF' || anySobraToMeaf;
 
       if (needsMeaf && String(meafReceiverUserId || '').trim()) {
         meafReceiver = await verifyMeafMember(pool, { id: String(meafReceiverUserId).trim() });
@@ -4262,16 +4427,18 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         }
       }
 
-      // Validação estrita de sobra para próximo professor: SOMENTE EM MÃOS (próximo professor assina logado na própria conta)
       let nextProfSobra: VerifiedDbUser | null = null;
-      if (totalSobraInformada > 0 && cleanDestinoSobra === 'PROXIMO_PROFESSOR') {
+      if (anySobraToNextProf) {
         if (req.body?.localEntregaSobra === 'COFRE_ESTANDE') {
           connection.release();
           return res.status(400).json({
             error: 'Munições de sobra NÃO podem ser deixadas no cofre do estande. Entregue em mãos ao próximo professor ou devolva ao setor MEAF.'
           });
         }
-        nextProfSobra = await fetchDbUser(pool, { id: String(proximoProfessorSobraId || '') });
+        const firstNextProfId =
+          sobrasInput.find((s) => s.quantidadeSobra > 0 && s.destino === 'PROXIMO_PROFESSOR')?.proximoProfessorId ||
+          String(proximoProfessorSobraId || '').trim();
+        nextProfSobra = await fetchDbUser(pool, { id: firstNextProfId });
         if (!nextProfSobra) {
           connection.release();
           return res.status(400).json({
@@ -4280,7 +4447,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         }
       }
 
-      // Validação de próximo professor para armas/materiais (próximo professor assina logado na própria conta)
       let nextProfArmas: VerifiedDbUser | null = null;
       if (cleanDestinoArmas === 'PROXIMO_PROFESSOR') {
         nextProfArmas = await fetchDbUser(pool, { id: String(proximoProfessorArmasId || '') });
@@ -4295,10 +4461,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await connection.beginTransaction();
 
       const generatedRemessaIds: string[] = [];
+      let paneRemessaId: string | null = null;
       let pendingMeafReceipt = false;
       let pendingNextProfReceipt = false;
 
-      // 1) Processar Remessa de Armas/Materiais (se houver)
+      // 1) Processar Remessa principal de Armas/Materiais
       const targetWeaponRemId = String(weaponRemessaId || id).trim();
       const [wRemRows]: any = await connection.query(
         'SELECT * FROM GESTAO_CURSOS_REMESSAS WHERE ID_REMESSA = ? FOR UPDATE',
@@ -4311,15 +4478,36 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       }
       const wRem = wRemRows[0];
 
+      // 1.1) Processar panes declaradas no encerramento ANTES de gerar os recibos finais
+      for (const paneEntry of panesAtCloseInput) {
+        const pRes = await registerWeaponPaneInTx(connection, {
+          remessaId: targetWeaponRemId,
+          rem: wRem,
+          numeroSerie: paneEntry.numeroSerie,
+          defeitoTipo: paneEntry.defeitoTipo,
+          defeitoDescricao: paneEntry.defeitoDescricao,
+          tirosNaAula: paneEntry.tirosNaAula,
+          actorUser: outgoingProf
+        });
+        if ('error' in pRes) {
+          await connection.rollback();
+          connection.release();
+          return res.status(pRes.status).json({ error: pRes.error });
+        }
+      }
+
       const [wRcRows]: any = await connection.query(
         'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? FOR UPDATE',
         [targetWeaponRemId]
       );
 
-      // Carregar panes desta remessa para propagar observações se necessário
+      // Carregar todas as panes desta remessa (durante a aula + encerramento)
       const [remPanesRows]: any = await connection.query(
-        'SELECT * FROM GESTAO_CURSOS_PANES_ARMAS WHERE REMESSA_ID = ?',
+        'SELECT * FROM GESTAO_CURSOS_PANES_ARMAS WHERE REMESSA_ID = ? FOR UPDATE',
         [targetWeaponRemId]
+      );
+      const unreceiptedPanes = (remPanesRows || []).filter(
+        (p: any) => !String(p.RECIBO_PANE_REMESSA_ID || '').trim()
       );
 
       const newAccumulatedShots = Number(wRem.TIROS_ACUMULADOS_LINHA || 0) + cleanTirosAula;
@@ -4330,21 +4518,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         connection.release();
         return res.status(400).json({
           error:
-            'Armas e materiais da aula devem obrigatoriamente ser devolvidos ao Setor MEAF ou transferidos mediante recibo eletrônico para outro professor antes de fechar a aula.'
+            'Armas e materiais da aula devem obrigatoriamente ser devolvidos ao Setor MEAF ou transferidos mediante recibo eletrônico para outro professor antes de encerrar a aula.'
         });
       }
 
-      // Garantia de lastro: se há sobra de munição, o destino OBRIGATORIAMENTE deve ser Setor MEAF ou Outro Professor
-      if (totalSobraInformada > 0 && cleanDestinoSobra !== 'SETOR_MEAF' && cleanDestinoSobra !== 'PROXIMO_PROFESSOR') {
-        await connection.rollback();
-        connection.release();
-        return res.status(400).json({
-          error:
-            'As sobras de munição devem obrigatoriamente ser devolvidas ao Setor MEAF ou entregues em mãos mediante recibo para outro professor.'
-        });
-      }
-
-      // Helper interno para atualizar rastreabilidade (lastro) nas tabelas ARMAS e MATERIAIS durante devolução/repasse
       const updateBoxesCustodyNotes = async (weaponNotePrefix: string, materialNotePrefix: string) => {
         for (const rc of wRcRows || []) {
           const items = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []).filter((it: any) => !it.retiradaPane);
@@ -4368,7 +4545,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       };
 
       if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'SETOR_MEAF') {
-        // Devolução solicitada ao Setor MEAF — aguarda login e assinatura do usuário MEAF para efetivar retorno ao cofre!
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
            SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
@@ -4402,10 +4578,9 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           `Aguardando Conferência Setor MEAF | Devolvido por ${outgoingProf.name} (MASP ${outgoingProf.masp}) | Prot.: ${wRem.PROTOCOLO}`,
           `Aguardando Conferência Setor MEAF | Devolvido por ${outgoingProf.name} | Prot.: ${wRem.PROTOCOLO}`
         );
+        generatedRemessaIds.push(targetWeaponRemId);
         pendingMeafReceipt = true;
       } else if (wRcRows && wRcRows.length > 0 && cleanDestinoArmas === 'PROXIMO_PROFESSOR' && nextProfArmas) {
-        // Repasse das caixas para o próximo professor (Cofre do Estande OU Em Mãos)
-        // A carga permanece com o professor atual até o próximo professor logar em sua conta e assinar!
         const handoverRemId = `gc-rem-rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const protocolo = buildProtocolo('GC-AM');
         const nowIso = new Date().toISOString();
@@ -4419,7 +4594,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         const paneNotesText = (remPanesRows || [])
           .map(
             (p: any) =>
-              `A ${p.TIPO_ARMA || 'Arma'}, de número ${p.NUMERO_SERIE_ARMA}, calibre ${p.CALIBRE_ARMA || 'N/I'}, apresentou defeito (${p.DEFEITO_TIPO}) e foi retirada da caixa pelo professor ${p.PROFESSOR_RELATO_NOME}.`
+              `A ${p.TIPO_ARMA || 'Arma'}, de número ${p.NUMERO_SERIE_ARMA}, calibre ${p.CALIBRE_ARMA || 'N/I'}, apresentou defeito (${p.DEFEITO_TIPO}) após aprox. ${Number(p.TIROS_AULA_PANE || 0)} tiro(s) e foi separada da caixa para o Setor MEAF pelo professor ${p.PROFESSOR_RELATO_NOME}.`
           )
           .join(' ');
         const combinedObs = [
@@ -4494,7 +4669,6 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           );
         }
 
-        // Remessa anterior fica AULA_ENCERRADA vinculada ao recibo filho até o próximo professor logar e assinar o recebimento
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
            SET STATUS_REMESSA = 'AULA_ENCERRADA',
@@ -4532,7 +4706,121 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         pendingNextProfReceipt = true;
       }
 
-      // 2) Processar Munições e Sobras de TODAS as remessas de munição ativas desta aula (evita deixar remessa irmã aberta)
+      // 1.2) RECIBO SEPARADO OBRIGATÓRIO PARA ARMAS COM PANE -> DESTINADO AO SETOR MEAF
+      if (unreceiptedPanes.length > 0) {
+        const newPaneRemId = `gc-rem-pane-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const paneProtocolo = buildProtocolo('GC-PANE');
+        const nowIso = new Date().toISOString();
+        const sigPane = makeSignatureHash(paneProtocolo, outgoingProf.id, outgoingProf.masp, 'REMETENTE', nowIso);
+
+        const paneObsSummary = unreceiptedPanes
+          .map(
+            (p: any) =>
+              `${p.TIPO_ARMA || 'Arma'} ${p.MODELO_ARMA || ''} S/N ${p.NUMERO_SERIE_ARMA} (${p.DEFEITO_TIPO} • ${Number(p.TIROS_AULA_PANE || 0)} tiros aprox. antes da pane${p.DEFEITO_DESCRICAO ? ` • ${p.DEFEITO_DESCRICAO}` : ''})`
+          )
+          .join(' | ');
+
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_REMESSAS
+            (ID_REMESSA, PROTOCOLO, TIPO_RECIBO, TIPO_CURSO, CURSO_ID, CURSO_NOME, TURMA_ID, TURMA_CODIGO,
+             QUANTIDADE_ALUNOS, PLANO_AULA_ID, PLANO_AULA_NOME, NUMERO_AULA, TITULO_AULA, CLASSIFICACAO_AULA,
+             DATA_AULA, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, SIGLA_DISCIPLINA, LOCAL_ENTREGA,
+             REMESSA_ORIGEM_ID, PROFESSOR_ANTERIOR_NOME, PROFESSOR_ANTERIOR_MASP, TIROS_ACUMULADOS_LINHA,
+             UNIDADE_ID, DEPARTAMENTO_ID, STATUS_REMESSA,
+             REMETENTE_USER_ID, REMETENTE_NOME, REMETENTE_MASP, ASSINATURA_REMETENTE_HASH, ASSINATURA_REMETENTE_EM,
+             PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
+             AULA_FECHADA_EM, AULA_FECHADA_POR_ID, DEVOLUCAO_ASSINADA_PROFESSOR_EM,
+             DEVOLVIDO_POR_USER_ID, DEVOLVIDO_POR_NOME, RECEBIDO_DEVOLUCAO_USER_ID, RECEBIDO_DEVOLUCAO_NOME,
+             OBSERVACOES, OBSERVACOES_DEVOLUCAO)
+           VALUES (?, ?, 'PANE_MANUTENCAO', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SETOR_MEAF',
+                   ?, ?, ?, ?, ?, ?, 'AGUARDANDO_RECEBIMENTO_MEAF',
+                   ?, ?, ?, ?, NOW(),
+                   ?, ?, ?, ?,
+                   NOW(), ?, NOW(),
+                   ?, ?, ?, ?,
+                   ?, ?)`,
+          [
+            newPaneRemId,
+            paneProtocolo,
+            wRem.TIPO_CURSO || 'Formação',
+            wRem.CURSO_ID,
+            wRem.CURSO_NOME,
+            wRem.TURMA_ID,
+            wRem.TURMA_CODIGO,
+            Number(wRem.QUANTIDADE_ALUNOS || 0),
+            wRem.PLANO_AULA_ID,
+            wRem.PLANO_AULA_NOME,
+            Number(wRem.NUMERO_AULA || 1),
+            wRem.TITULO_AULA,
+            wRem.CLASSIFICACAO_AULA,
+            wRem.DATA_AULA,
+            wRem.HORARIO_INICIO,
+            wRem.HORARIO_FIM,
+            wRem.SALA_AULA,
+            wRem.SIGLA_DISCIPLINA,
+            targetWeaponRemId,
+            outgoingProf.name,
+            outgoingProf.masp,
+            newAccumulatedShots,
+            wRem.UNIDADE_ID,
+            wRem.DEPARTAMENTO_ID,
+            outgoingProf.id,
+            outgoingProf.name,
+            outgoingProf.masp,
+            sigPane,
+            meafReceiver ? meafReceiver.id : 'SETOR_MEAF',
+            meafReceiver ? meafReceiver.name : 'Setor MEAF — Manutenção',
+            meafReceiver ? meafReceiver.masp : 'MEAF',
+            outgoingProf.name,
+            outgoingProf.id,
+            outgoingProf.id,
+            outgoingProf.name,
+            meafReceiver ? meafReceiver.id : null,
+            meafReceiver ? meafReceiver.name : null,
+            `Recibo separado de armamento com pane destinado obrigatoriamente ao Setor MEAF (Manutenção). ${paneObsSummary}`.slice(0, 1000),
+            cleanObsDev
+          ]
+        );
+
+        const paneSnapshotItems = unreceiptedPanes.map((p: any) => ({
+          tipoItem: 'ARMA',
+          armaId: p.ARMA_ID,
+          quantidade: 1,
+          weaponType: p.TIPO_ARMA || 'Arma',
+          weaponManufacturer: p.FABRICANTE_ARMA || '',
+          weaponModel: p.MODELO_ARMA || '',
+          weaponCaliber: p.CALIBRE_ARMA || '',
+          weaponSerialNumber: p.NUMERO_SERIE_ARMA,
+          retiradaPane: true,
+          paneDefeito: p.DEFEITO_TIPO,
+          paneDescricao: p.DEFEITO_DESCRICAO || undefined,
+          paneProfessor: p.PROFESSOR_RELATO_NOME,
+          paneTirosAula: Number(p.TIROS_AULA_PANE || 0),
+          caixaOrigemNome: p.CAIXA_NOME || ''
+        }));
+
+        const paneRcId = `gc-rc-pane-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_REMESSA_CAIXAS
+            (ID, REMESSA_ID, CAIXA_ID, CAIXA_NOME, TIPO_CAIXA, ITENS_SNAPSHOT_JSON)
+           VALUES (?, ?, 'PANE-MANUTENCAO', 'Armamento Separado por Pane — Encaminhamento MEAF', 'ARMAS', ?)`,
+          [paneRcId, newPaneRemId, JSON.stringify(paneSnapshotItems)]
+        );
+
+        const paneIds = unreceiptedPanes.map((p: any) => String(p.ID_PANE));
+        const panePlaceholders = paneIds.map(() => '?').join(', ');
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_PANES_ARMAS SET RECIBO_PANE_REMESSA_ID = ? WHERE ID_PANE IN (${panePlaceholders})`,
+          [newPaneRemId, ...paneIds]
+        );
+
+        paneRemessaId = newPaneRemId;
+        generatedRemessaIds.push(newPaneRemId);
+        pendingMeafReceipt = true;
+      }
+
+      // 2) Processar Munições e Sobras de TODAS as remessas de munição ativas desta aula
+      //    (incluindo sobras herdadas de aulas anteriores que estejam com o professor nesta aula)
       const [siblingAmmoRows]: any = await connection.query(
         `SELECT ID_REMESSA FROM GESTAO_CURSOS_REMESSAS
          WHERE DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?
@@ -4556,6 +4844,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       );
 
       const sobrasParaProximoProf: any[] = [];
+      const sobrasSplitParaMeaf: any[] = [];
 
       for (const ammoRemId of ammoIdsToClose) {
         const [aRemRows]: any = await connection.query(
@@ -4570,33 +4859,35 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           [ammoRemId]
         );
 
-        let thisRemHasMeafSobra = false;
-        let thisRemHasNextProfSobra = false;
+        let thisRemMeafCount = 0;
+        let thisRemNextProfCount = 0;
+        const thisRemMeafItems: any[] = [];
 
         for (const rm of rmRows || []) {
           const matchedSobra = sobrasInput.find((s) => s.remessaMunicaoId === rm.ID);
           const enviada = Number(rm.QUANTIDADE_ENVIADA || 0);
           const sobraQty = matchedSobra ? Math.min(enviada, matchedSobra.quantidadeSobra) : 0;
           const utilizadaQty = Math.max(0, enviada - sobraQty);
+          const itemDest = matchedSobra ? matchedSobra.destino : 'SEM_SOBRA';
 
-          if (sobraQty > 0 && cleanDestinoSobra === 'SETOR_MEAF') {
-            // Registra a sobra declarada; entrada no cofre "Provisório CFTP" só ocorre quando o usuário MEAF logar e confirmar recebimento!
+          if (sobraQty > 0 && itemDest === 'SETOR_MEAF') {
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
                SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, COFRE_DEVOLUCAO_ID = NULL, DATA_DEVOLUCAO = NULL
                WHERE ID = ?`,
               [utilizadaQty, sobraQty, rm.ID]
             );
-            thisRemHasMeafSobra = true;
+            thisRemMeafCount++;
+            thisRemMeafItems.push({ ...rm, sobraQty, origemRemessaId: aRem.ID_REMESSA, origemRemessa: aRem });
             pendingMeafReceipt = true;
-          } else if (sobraQty > 0 && cleanDestinoSobra === 'PROXIMO_PROFESSOR' && nextProfSobra) {
+          } else if (sobraQty > 0 && itemDest === 'PROXIMO_PROFESSOR' && nextProfSobra) {
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSA_MUNICOES
                SET QUANTIDADE_UTILIZADA = ?, QUANTIDADE_SOBRA_DEVOLVIDA = ?, DATA_DEVOLUCAO = NULL
                WHERE ID = ?`,
               [utilizadaQty, sobraQty, rm.ID]
             );
-            thisRemHasNextProfSobra = true;
+            thisRemNextProfCount++;
             sobrasParaProximoProf.push({
               ...rm,
               sobraQty,
@@ -4613,8 +4904,20 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           }
         }
 
+        const isMixedSplit = thisRemMeafCount > 0 && thisRemNextProfCount > 0;
+        if (isMixedSplit) {
+          // Move sobras MEAF deste lote misto para recibo filho MEAF e fecha o lote pai como AULA_ENCERRADA
+          for (const mi of thisRemMeafItems) {
+            sobrasSplitParaMeaf.push(mi);
+            await connection.query(
+              'UPDATE GESTAO_CURSOS_REMESSA_MUNICOES SET DATA_DEVOLUCAO = NOW() WHERE ID = ?',
+              [mi.ID]
+            );
+          }
+        }
+
         if (ammoRemId !== targetWeaponRemId || !wRcRows || wRcRows.length === 0) {
-          if (thisRemHasMeafSobra) {
+          if (thisRemMeafCount > 0 && !isMixedSplit) {
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSAS
                SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
@@ -4642,7 +4945,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
                 ammoRemId
               ]
             );
-          } else if (thisRemHasNextProfSobra) {
+            if (!generatedRemessaIds.includes(ammoRemId)) {
+              generatedRemessaIds.push(ammoRemId);
+            }
+          } else if (thisRemNextProfCount > 0 || isMixedSplit) {
             await connection.query(
               `UPDATE GESTAO_CURSOS_REMESSAS
                SET STATUS_REMESSA = 'AULA_ENCERRADA',
@@ -4695,8 +5001,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               ]
             );
           }
-        } else if (thisRemHasMeafSobra) {
-          // Remessa combinada (COMPLETO) com sobra destinada ao Setor MEAF
+        } else if (thisRemMeafCount > 0 && !isMixedSplit) {
           await connection.query(
             `UPDATE GESTAO_CURSOS_REMESSAS
              SET STATUS_REMESSA = 'AGUARDANDO_RECEBIMENTO_MEAF',
@@ -4716,11 +5021,111 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
               ammoRemId
             ]
           );
+          if (!generatedRemessaIds.includes(ammoRemId)) {
+            generatedRemessaIds.push(ammoRemId);
+          }
         }
       }
 
+      // 2.1) Se houve lote misto com parte indo ao MEAF, gera recibo separado SOBRA_MUNICOES -> SETOR_MEAF
+      if (sobrasSplitParaMeaf.length > 0) {
+        const refRem = sobrasSplitParaMeaf[0].origemRemessa;
+        const sobraMeafRemId = `gc-rem-smf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const protocolo = buildProtocolo('GC-SMF');
+        const nowIso = new Date().toISOString();
+        const sigOut = makeSignatureHash(protocolo, outgoingProf.id, outgoingProf.masp, 'REMETENTE', nowIso);
+
+        await connection.query(
+          `INSERT INTO GESTAO_CURSOS_REMESSAS
+            (ID_REMESSA, PROTOCOLO, TIPO_RECIBO, TIPO_CURSO, CURSO_ID, CURSO_NOME, TURMA_ID, TURMA_CODIGO,
+             QUANTIDADE_ALUNOS, PLANO_AULA_ID, PLANO_AULA_NOME, NUMERO_AULA, TITULO_AULA, CLASSIFICACAO_AULA,
+             DATA_AULA, HORARIO_INICIO, HORARIO_FIM, SALA_AULA, SIGLA_DISCIPLINA, LOCAL_ENTREGA,
+             REMESSA_ORIGEM_ID, PROFESSOR_ANTERIOR_NOME, PROFESSOR_ANTERIOR_MASP,
+             UNIDADE_ID, DEPARTAMENTO_ID, STATUS_REMESSA,
+             REMETENTE_USER_ID, REMETENTE_NOME, REMETENTE_MASP, ASSINATURA_REMETENTE_HASH, ASSINATURA_REMETENTE_EM,
+             PROFESSOR_USER_ID, PROFESSOR_NOME, PROFESSOR_MASP, PROFESSORES_EQUIPE_NOMES,
+             AULA_FECHADA_EM, AULA_FECHADA_POR_ID, DEVOLUCAO_ASSINADA_PROFESSOR_EM,
+             DEVOLVIDO_POR_USER_ID, DEVOLVIDO_POR_NOME, RECEBIDO_DEVOLUCAO_USER_ID, RECEBIDO_DEVOLUCAO_NOME,
+             OBSERVACOES, OBSERVACOES_DEVOLUCAO)
+           VALUES (?, ?, 'SOBRA_MUNICOES', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TIRO', ?, ?, ?, ?, ?, 'SETOR_MEAF',
+                   ?, ?, ?, ?, ?, 'AGUARDANDO_RECEBIMENTO_MEAF',
+                   ?, ?, ?, ?, NOW(),
+                   ?, ?, ?, ?,
+                   NOW(), ?, NOW(),
+                   ?, ?, ?, ?,
+                   ?, ?)`,
+          [
+            sobraMeafRemId,
+            protocolo,
+            refRem.TIPO_CURSO || 'Formação',
+            refRem.CURSO_ID,
+            refRem.CURSO_NOME,
+            refRem.TURMA_ID,
+            refRem.TURMA_CODIGO,
+            Number(refRem.QUANTIDADE_ALUNOS || 0),
+            refRem.PLANO_AULA_ID,
+            refRem.PLANO_AULA_NOME,
+            Number(refRem.NUMERO_AULA || 1),
+            refRem.TITULO_AULA,
+            refRem.DATA_AULA,
+            refRem.HORARIO_INICIO,
+            refRem.HORARIO_FIM,
+            refRem.SALA_AULA,
+            refRem.SIGLA_DISCIPLINA,
+            refRem.ID_REMESSA,
+            outgoingProf.name,
+            outgoingProf.masp,
+            refRem.UNIDADE_ID,
+            refRem.DEPARTAMENTO_ID,
+            outgoingProf.id,
+            outgoingProf.name,
+            outgoingProf.masp,
+            sigOut,
+            meafReceiver ? meafReceiver.id : 'SETOR_MEAF',
+            meafReceiver ? meafReceiver.name : 'Setor MEAF — Provisório CFTP',
+            meafReceiver ? meafReceiver.masp : 'MEAF',
+            outgoingProf.name,
+            outgoingProf.id,
+            outgoingProf.id,
+            outgoingProf.name,
+            meafReceiver ? meafReceiver.id : null,
+            meafReceiver ? meafReceiver.name : null,
+            `Devolução de sobra de munições ao Setor MEAF (Provisório CFTP) realizada por ${outgoingProf.name}.`,
+            cleanObsDev
+          ]
+        );
+
+        for (let i = 0; i < sobrasSplitParaMeaf.length; i++) {
+          const sp = sobrasSplitParaMeaf[i];
+          const newRmId = `gc-rm-smf-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+          await connection.query(
+            `INSERT INTO GESTAO_CURSOS_REMESSA_MUNICOES
+              (ID, REMESSA_ID, ESTOQUE_MUNICAO_ID, COFRE_ID, COFRE_CODIGO, CALIBRE_ID, CALIBRE_NOME,
+               FABRICANTE, LOTE, TIPO_MUNICAO, QUANTIDADE_PREVISTA, QUANTIDADE_ENVIADA, QUANTIDADE_SOBRA_DEVOLVIDA, DEBITADA_COFRE, DATA_DEBITO)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+            [
+              newRmId,
+              sobraMeafRemId,
+              sp.ESTOQUE_MUNICAO_ID,
+              sp.COFRE_ID,
+              sp.COFRE_CODIGO,
+              sp.CALIBRE_ID,
+              sp.CALIBRE_NOME,
+              sp.FABRICANTE,
+              sp.LOTE,
+              sp.TIPO_MUNICAO,
+              sp.sobraQty,
+              sp.sobraQty,
+              sp.sobraQty
+            ]
+          );
+        }
+
+        generatedRemessaIds.push(sobraMeafRemId);
+        pendingMeafReceipt = true;
+      }
+
       // 3) Se houve sobra para o próximo professor (EM MÃOS), criar recibo separado SOBRA_MUNICOES
-      //    com STATUS_REMESSA = 'AGUARDANDO_ASSINATURA_PROFESSOR' para que o próximo professor logue e assine!
       if (sobrasParaProximoProf.length > 0 && nextProfSobra) {
         const refRem = sobrasParaProximoProf[0].origemRemessa;
         const sobraRemId = `gc-rem-sob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -4813,7 +5218,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       await insertAuditLog(
         'Cursos',
         'Devolução',
-        `Aula fechada por ${outgoingProf.name} (Turma ${wRem.TURMA_CODIGO}, Aula ${wRem.NUMERO_AULA}). Destino armas: ${cleanDestinoArmas} (${cleanLocalEntregaArmas}); Sobra munições: ${totalSobraInformada} un. (${cleanDestinoSobra}). Aguardando assinatura do recebedor autenticado.`,
+        `Aula encerrada por ${outgoingProf.name} (Turma ${wRem.TURMA_CODIGO}, Aula ${wRem.NUMERO_AULA}). Destino armas: ${cleanDestinoArmas} (${cleanLocalEntregaArmas}); Sobra munições: ${totalSobraInformada} un.${paneRemessaId ? ` | Recibo separado de pane gerado (${paneRemessaId}) para Setor MEAF.` : ''}`,
         outgoingProf,
         req.ip
       );
@@ -4821,6 +5226,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       return res.json({
         success: true,
         generatedRemessaIds,
+        paneRemessaId,
         pendingMeafReceipt,
         pendingNextProfReceipt
       });
@@ -4830,7 +5236,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       } catch {}
       connection.release();
       console.error('Erro em POST /gestao-cursos/remessas/:id/fechar-aula:', err);
-      return res.status(500).json({ error: err.message || 'Erro ao fechar aula.' });
+      return res.status(500).json({ error: err.message || 'Erro ao encerrar aula.' });
     }
   });
 
@@ -4890,8 +5296,24 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const devolvidoPorNome = String(rem.DEVOLVIDO_POR_NOME || rem.PROFESSOR_NOME || 'Professor');
       const devolvidoPorMasp = String(rem.PROFESSOR_MASP || '');
 
-      // 1) Se as armas/materiais foram devolvidas ao setor MEAF, retornar ao cofre e somar tiros acumulados
-      if (String(rem.LOCAL_ENTREGA || '') === 'SETOR_MEAF') {
+      // 1) Se for recibo separado de PANE_MANUTENCAO, confirmar recebimento da arma com defeito no Setor MEAF
+      //    (mantendo o armamento no status 'Manutenção' até conclusão do reparo na aba Panes/Manutenção)
+      if (String(rem.TIPO_RECIBO || '') === 'PANE_MANUTENCAO') {
+        await connection.query(
+          'UPDATE GESTAO_CURSOS_REMESSA_CAIXAS SET DEVOLVIDA = 1, DATA_DEVOLUCAO = NOW() WHERE REMESSA_ID = ?',
+          [id]
+        );
+        await connection.query(
+          `UPDATE GESTAO_CURSOS_PANES_ARMAS
+           SET STATUS_PANE = 'RECEBIDA_MEAF',
+               RECEBIDA_MEAF_POR_ID = ?,
+               RECEBIDA_MEAF_POR_NOME = ?,
+               RECEBIDA_MEAF_EM = NOW()
+           WHERE RECIBO_PANE_REMESSA_ID = ? AND STATUS_PANE = 'RETIRADA_CAIXA'`,
+          [meafUser.id, meafUser.name, id]
+        );
+      } else if (String(rem.LOCAL_ENTREGA || '') === 'SETOR_MEAF') {
+        // 1B) Se as armas/materiais normais foram devolvidas ao setor MEAF, retornar ao cofre e somar tiros acumulados
         const [rcRows]: any = await connection.query(
           'SELECT * FROM GESTAO_CURSOS_REMESSA_CAIXAS WHERE REMESSA_ID = ? AND COALESCE(DEVOLVIDA, 0) = 0 FOR UPDATE',
           [id]
@@ -7043,10 +7465,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         [cleanChave]
       );
 
-      // Bloqueio obrigatório: o professor só pode abrir uma nova aula após finalizar outra aula que já esteja aberta no dia
+      // Bloqueio obrigatório:
+      // 1) O professor só pode abrir uma nova aula após encerrar outra aula aberta no dia;
+      // 2) A próxima aula do mesmo curso/disciplina só pode abrir quando a aula anterior já tiver sido encerrada!
       if (!existingRows || existingRows.length === 0) {
         const [openSameDayRows]: any = await connection.query(
-          `SELECT ID_SESSAO, AULA_CHAVE, TURMA_CODIGO, NUMERO_AULA, ABERTA_POR_USER_ID, PROFESSORES_CONFIRMADOS
+          `SELECT ID_SESSAO, AULA_CHAVE, CURSO_ID, TURMA_CODIGO, SIGLA_DISCIPLINA, NUMERO_AULA, HORARIO_INICIO, ABERTA_POR_USER_ID, PROFESSORES_CONFIRMADOS
            FROM GESTAO_CURSOS_AULA_SESSOES
            WHERE STATUS_SESSAO = 'ABERTA' AND DATA_AULA = ? AND AULA_CHAVE <> ?
            FOR UPDATE`,
@@ -7084,11 +7508,36 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           });
         }
 
+        // Verifica se há aula ANTERIOR ainda ABERTA na mesma disciplina/curso do dia
+        const earlierOpen = (openSameDayRows || []).find((row: any) => {
+          const sameCourse = !cleanCursoId || !row.CURSO_ID || String(row.CURSO_ID) === cleanCursoId;
+          const sameSigla = !cleanSigla || !row.SIGLA_DISCIPLINA || normalizeText(row.SIGLA_DISCIPLINA) === normalizeText(cleanSigla);
+          if (!sameCourse || !sameSigla) return false;
+          const rowStart = normalizeTimeHHMM(row.HORARIO_INICIO);
+          const curStart = normalizeTimeHHMM(cleanHorarioInicio);
+          if (rowStart && curStart && rowStart < curStart) return true;
+          if (
+            normalizeMatchKey(row.TURMA_CODIGO) === normalizeMatchKey(cleanTurmaCodigo) &&
+            Number(row.NUMERO_AULA || 0) < cleanNumAula
+          ) {
+            return true;
+          }
+          return false;
+        });
+        if (earlierOpen) {
+          await connection.rollback();
+          connection.release();
+          return res.status(409).json({
+            error: `A aula anterior (Turma ${earlierOpen.TURMA_CODIGO} · Aula ${earlierOpen.NUMERO_AULA}${earlierOpen.HORARIO_INICIO ? ` · ${earlierOpen.HORARIO_INICIO}` : ''}) ainda não foi encerrada. A próxima aula só pode ser aberta após o fechamento da aula anterior.`,
+            code: 'AULA_ANTERIOR_ABERTA'
+          });
+        }
+
         // PRIORIDADE MÁXIMA (LASTRO DE MATERIAIS, ARMAS E MUNIÇÕES):
         // Toda aula SÓ pode ser iniciada quando o professor recebeu (assinou recibo eletrônico)
-        // o material, arma e munição destinado à aula. Nenhuma pendência de recebimento pode existir.
+        // todo o material, arma prevista, quantidade especificada de carregadores adicionais e munição prevista.
         const lessonRemParams: any[] = [cleanDataAula, cleanTurmaCodigo, cleanNumAula];
-        let lessonRemWhere = `STATUS_REMESSA <> 'CANCELADA' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
+        let lessonRemWhere = `STATUS_REMESSA <> 'CANCELADA' AND COALESCE(TIPO_RECIBO, '') <> 'PANE_MANUTENCAO' AND DATA_AULA = ? AND TURMA_CODIGO = ? AND NUMERO_AULA = ?`;
         if (cleanCursoId) {
           lessonRemWhere += ` AND (CURSO_ID IS NULL OR CURSO_ID = '' OR CURSO_ID = ?)`;
           lessonRemParams.push(cleanCursoId);
@@ -7098,7 +7547,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           lessonRemParams.push(cleanSigla);
         }
         const [allLessonRemRows]: any = await connection.query(
-          `SELECT ID_REMESSA, PROTOCOLO, STATUS_REMESSA FROM GESTAO_CURSOS_REMESSAS WHERE ${lessonRemWhere} FOR UPDATE`,
+          `SELECT ID_REMESSA, PROTOCOLO, TIPO_RECIBO, STATUS_REMESSA FROM GESTAO_CURSOS_REMESSAS WHERE ${lessonRemWhere} FOR UPDATE`,
           lessonRemParams
         );
 
@@ -7129,9 +7578,114 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           });
         }
 
-        // Vincula explicitamente as remessas recebidas ao estado AULA_INICIADA para manter lastro íntegro
+        // Validação granular dos requisitos previstos (arma prevista, carregadores adicionais e munição prevista)
+        const reqPrev = req.body?.requisitosPrevistos;
         const receivedIds = receivedRemRows.map((r: any) => String(r.ID_REMESSA));
         const placeholders = receivedIds.map(() => '?').join(', ');
+
+        if (reqPrev && typeof reqPrev === 'object') {
+          const [recBoxesRows]: any = await connection.query(
+            `SELECT CAIXA_NOME, ITENS_SNAPSHOT_JSON FROM GESTAO_CURSOS_REMESSA_CAIXAS
+             WHERE REMESSA_ID IN (${placeholders}) AND COALESCE(DEVOLVIDA, 0) = 0`,
+            receivedIds
+          );
+          const [recAmmoRows]: any = await connection.query(
+            `SELECT CALIBRE_NOME, QUANTIDADE_ENVIADA FROM GESTAO_CURSOS_REMESSA_MUNICOES
+             WHERE REMESSA_ID IN (${placeholders})`,
+            receivedIds
+          );
+
+          let weaponsCount = 0;
+          let weaponSpecMatched = false;
+          let magazinesCount = 0;
+          let ammoCount = 0;
+
+          const weaponSpecs: any[] = Array.isArray(reqPrev.weaponSpecs) ? reqPrev.weaponSpecs : [];
+          const expectedCals: string[] = Array.isArray(reqPrev.expectedCalibers) ? reqPrev.expectedCalibers : [];
+
+          for (const rc of recBoxesRows || []) {
+            const boxNameNorm = normalizeText(rc.CAIXA_NOME);
+            const boxIsMag = boxNameNorm.includes('CARREGADOR') || boxNameNorm.includes('MAGAZINE');
+            const items = safeJsonParse<any[]>(rc.ITENS_SNAPSHOT_JSON, []);
+            for (const it of items) {
+              if (it.retiradaPane) continue;
+              const txt = normalizeText(
+                [
+                  it.weaponType,
+                  it.weaponManufacturer,
+                  it.weaponModel,
+                  it.weaponCaliber,
+                  it.materialNome,
+                  it.materialTipoNome,
+                  it.materialDescricaoCompleta,
+                  it.descricaoSnapshot
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              );
+              if (it.tipoItem === 'ARMA') {
+                weaponsCount += Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+                if (weaponSpecs.length === 0 && expectedCals.length === 0) {
+                  weaponSpecMatched = true;
+                } else {
+                  for (const sp of weaponSpecs) {
+                    const spType = normalizeText(sp?.type);
+                    const spModel = normalizeText(sp?.model);
+                    const spCal = normalizeText(sp?.caliber);
+                    const modelTokens = spModel
+                      .split(/[\s\-_/]+/)
+                      .filter((t) => t.length >= 2 && !['DE', 'DA', 'DO', 'COM', 'CAL', 'MM', 'PARA'].includes(t));
+                    const typeOk = !spType || txt.includes(spType);
+                    const modelOk = modelTokens.length === 0 || modelTokens.some((t) => txt.includes(t));
+                    const calOk = !spCal || txt.includes(spCal.replace(/\s+/g, ''));
+                    if (typeOk && (modelOk || calOk)) weaponSpecMatched = true;
+                  }
+                  if (!weaponSpecMatched && expectedCals.some((c) => txt.includes(normalizeText(c)))) {
+                    weaponSpecMatched = true;
+                  }
+                }
+              } else if (boxIsMag || txt.includes('CARREGADOR') || txt.includes('MAGAZINE')) {
+                magazinesCount += Math.max(1, Math.trunc(Number(it.quantidade || 1)));
+              }
+            }
+          }
+
+          for (const am of recAmmoRows || []) {
+            ammoCount += Math.max(0, Math.trunc(Number(am.QUANTIDADE_ENVIADA || 0)));
+          }
+
+          const missingReqs: string[] = [];
+          if (reqPrev.requiresWeapon && (weaponsCount === 0 || !weaponSpecMatched)) {
+            missingReqs.push(
+              reqPrev.weaponSummaryLabel
+                ? `Arma prevista (${String(reqPrev.weaponSummaryLabel).slice(0, 120)}) não recebida`
+                : 'Arma prevista para a aula não recebida'
+            );
+          }
+          const reqMags = Math.max(0, Math.trunc(Number(reqPrev.requiredMagazinesCount || 0)));
+          if (reqPrev.requiresAdditionalMagazines && magazinesCount < Math.max(1, reqMags)) {
+            missingReqs.push(
+              `Carregadores adicionais previstos: mínimo ${Math.max(1, reqMags)} un. (recebidos: ${magazinesCount})`
+            );
+          }
+          const reqAmmo = Math.max(0, Math.trunc(Number(reqPrev.municaoPrevista || 0)));
+          if (reqPrev.requiresAmmo && ammoCount < Math.max(1, reqAmmo)) {
+            missingReqs.push(
+              `Munição prevista: mínimo ${Math.max(1, reqAmmo)} un. (recebidas: ${ammoCount})`
+            );
+          }
+
+          if (missingReqs.length > 0) {
+            await connection.rollback();
+            connection.release();
+            return res.status(409).json({
+              error: `A aula não pode ser aberta sem receber os requisitos previstos: ${missingReqs.join('; ')}.`,
+              code: 'REQUISITO_MATERIAL_NAO_ATENDIDO'
+            });
+          }
+        }
+
+        // Vincula explicitamente as remessas recebidas ao estado AULA_INICIADA para manter lastro íntegro
         await connection.query(
           `UPDATE GESTAO_CURSOS_REMESSAS
            SET STATUS_REMESSA = 'AULA_INICIADA',
@@ -7880,6 +8434,27 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             code: 'MATERIAL_NAO_DEVOLVIDO',
             unreturnedRemessaIds: unreturnedRems.map((r: any) => String(r.ID_REMESSA))
           });
+        }
+
+        const lessonRemIds = (lessonRems || []).map((r: any) => String(r.ID_REMESSA)).filter(Boolean);
+        if (lessonRemIds.length > 0) {
+          const [unreceiptedPanes]: any = await connection.query(
+            `SELECT ID_PANE, NUMERO_SERIE_ARMA
+             FROM GESTAO_CURSOS_PANES_ARMAS
+             WHERE REMESSA_ID IN (${lessonRemIds.map(() => '?').join(',')})
+               AND (RECIBO_PANE_REMESSA_ID IS NULL OR RECIBO_PANE_REMESSA_ID = '')
+             LIMIT 5`,
+            lessonRemIds
+          );
+          if ((unreceiptedPanes || []).length > 0) {
+            await connection.rollback();
+            connection.release();
+            return res.status(409).json({
+              error:
+                'Existem armas registradas com PANE nesta aula que ainda não possuem guia/recibo separado destinado ao Setor MEAF. Conclua o encerramento gerando o recibo de manutenção.',
+              code: 'PANE_SEM_RECIBO_MEAF'
+            });
+          }
         }
       }
 

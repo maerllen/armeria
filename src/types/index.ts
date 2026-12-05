@@ -2957,6 +2957,14 @@ export interface GestaoCursosRemessaItemSnapshot {
   materialNome?: string;
   materialTipoNome?: string;
   materialDescricaoCompleta?: string;
+  descricaoSnapshot?: string;
+  // Campos de pane / manutenção
+  retiradaPane?: boolean;
+  paneDefeito?: string;
+  paneDescricao?: string;
+  paneProfessor?: string;
+  paneTirosAula?: number;
+  caixaOrigemNome?: string;
 }
 
 export interface GestaoCursosRemessaCaixa {
@@ -2998,6 +3006,7 @@ export type GestaoCursosTipoRecibo =
   | 'ARMAS_MATERIAIS'
   | 'MUNICOES'
   | 'SOBRA_MUNICOES'
+  | 'PANE_MANUTENCAO'
   | 'COMPLETO';
 
 export type GestaoCursosLocalEntrega = 'EM_MAOS' | 'COFRE_ESTANDE' | 'SETOR_MEAF';
@@ -3018,6 +3027,7 @@ export type GestaoCursosStatusPane =
 export interface GestaoCursosPaneArma {
   id: string;
   remessaId: string;
+  reciboPaneRemessaId?: string | null;
   caixaId?: string | null;
   caixaNome?: string | null;
   armaId: string;

@@ -35,9 +35,10 @@ interface ModalRecibosMovimentacaoAulaProps {
 }
 
 function getTipoReciboLabel(tipo?: string): string {
+  if (tipo === 'PANE_MANUTENCAO') return 'RECIBO DE ARMAMENTO COM PANE — MANUTENÇÃO (SETOR MEAF)';
   if (tipo === 'ARMAS_MATERIAIS') return 'RECIBO DE ARMAMENTO E MATERIAIS DE AULA';
   if (tipo === 'MUNICOES') return 'RECIBO DE MUNIÇÕES DE AULA';
-  if (tipo === 'SOBRA_MUNICOES') return 'RECIBO DE SOBRA DE MUNIÇÕES (REPASSE ENTRE PROFESSORES)';
+  if (tipo === 'SOBRA_MUNICOES') return 'RECIBO DE SOBRA DE MUNIÇÕES';
   return 'RECIBO DE REMESSA DE MATERIAIS DE AULA';
 }
 
@@ -59,8 +60,9 @@ export function buildPaneReceiptSentence(pane: GestaoCursosPaneArma): string {
   const numero = pane.numeroSerieArma || 'N/I';
   const calibre = pane.calibreArma || 'N/I';
   const defeito = pane.defeitoTipo || 'Desconhecido';
+  const tiros = Math.max(0, Math.trunc(Number(pane.tirosAulaPane || 0)));
   const prof = pane.professorRelatoNome || 'Professor';
-  return `A ${tipo}, de número ${numero}, calibre ${calibre}, apresentou defeito (${defeito}) e foi retirada da caixa pelo professor ${prof}.`;
+  return `A ${tipo}, de número ${numero}, calibre ${calibre}, apresentou defeito (${defeito}) após aprox. ${tiros} tiro(s) e foi separada da caixa para manutenção no Setor MEAF pelo professor ${prof}.`;
 }
 
 function renderSingleReceiptHtml(
@@ -70,6 +72,7 @@ function renderSingleReceiptHtml(
   pageIndex: number,
   totalPages: number
 ): string {
+  const isPaneReceipt = remessa.tipoRecibo === 'PANE_MANUTENCAO';
   const { weaponLines, materialLines } = buildGestaoCursosReceiptLines(remessa);
   const totalArmas = weaponLines.reduce((acc, l) => acc + l.totalQty, 0);
   const totalMateriais = materialLines.reduce((acc, l) => acc + l.totalQty, 0);
@@ -77,21 +80,23 @@ function renderSingleReceiptHtml(
     (acc, m) => acc + Number(m.quantidadeEnviada || 0),
     0
   );
-  const isSobraTransfer = remessa.tipoRecibo === 'SOBRA_MUNICOES';
+  const isSobraTransfer = remessa.tipoRecibo === 'SOBRA_MUNICOES' && remessa.localEntrega !== 'SETOR_MEAF';
   const isDualSigned = Boolean(remessa.assinaturaRemetenteHash && remessa.assinaturaProfessorHash);
   const localLabel = getLocalEntregaLabel(remessa.localEntrega);
   const tipoTitle = getTipoReciboLabel(remessa.tipoRecibo);
 
   const showWeaponsSection =
-    remessa.tipoRecibo === 'ARMAS_MATERIAIS' ||
-    remessa.tipoRecibo === 'COMPLETO' ||
-    !remessa.tipoRecibo ||
-    weaponLines.length > 0;
-  const showMaterialsSection = materialLines.length > 0;
+    !isPaneReceipt &&
+    (remessa.tipoRecibo === 'ARMAS_MATERIAIS' ||
+      remessa.tipoRecibo === 'COMPLETO' ||
+      !remessa.tipoRecibo ||
+      weaponLines.length > 0);
+  const showMaterialsSection = !isPaneReceipt && materialLines.length > 0;
   const showAmmoSection =
-    remessa.tipoRecibo === 'MUNICOES' ||
-    remessa.tipoRecibo === 'SOBRA_MUNICOES' ||
-    (remessa.municoes || []).length > 0;
+    !isPaneReceipt &&
+    (remessa.tipoRecibo === 'MUNICOES' ||
+      remessa.tipoRecibo === 'SOBRA_MUNICOES' ||
+      (remessa.municoes || []).length > 0);
 
   const weaponRowsHtml =
     weaponLines.length > 0
@@ -146,11 +151,60 @@ function renderSingleReceiptHtml(
     )
     .join('');
 
+  const paneItemsFromSnapshot = isPaneReceipt
+    ? (remessa.caixas || []).flatMap((cx) => cx.itensSnapshot || [])
+    : [];
+
+  const paneTableHtml = isPaneReceipt
+    ? `
+      <h2 style="border-left-color:#dc2626;background:#fef2f2;color:#991b1b;">
+        Armamento Separado por Pane — Encaminhamento Obrigatório ao Setor MEAF (Manutenção)
+      </h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Nº de Série</th>
+            <th>Armamento / Calibre</th>
+            <th>Caixa de Origem</th>
+            <th>Tipo / Descrição da Pane</th>
+            <th style="text-align:center;">Tiros Aprox. Antes da Pane</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${(panes.length > 0
+            ? panes.map(
+                (p) => `
+              <tr>
+                <td style="font-family:'Courier New',monospace;font-weight:800;">${escapeHtmlText(p.numeroSerieArma)}</td>
+                <td>${escapeHtmlText([p.tipoArma, p.modeloArma, p.calibreArma].filter(Boolean).join(' • '))}</td>
+                <td>${escapeHtmlText(p.caixaNome || 'N/I')}</td>
+                <td><strong>${escapeHtmlText(p.defeitoTipo)}</strong>${p.defeitoDescricao ? `<div style="font-size:9.5px;color:#475569;">${escapeHtmlText(p.defeitoDescricao)}</div>` : ''}</td>
+                <td style="text-align:center;font-weight:700;">${Math.max(0, Math.trunc(Number(p.tirosAulaPane || 0)))}</td>
+              </tr>
+            `
+              )
+            : paneItemsFromSnapshot.map(
+                (it) => `
+              <tr>
+                <td style="font-family:'Courier New',monospace;font-weight:800;">${escapeHtmlText(it.weaponSerialNumber || 'N/I')}</td>
+                <td>${escapeHtmlText([it.weaponType, it.weaponModel, it.weaponCaliber].filter(Boolean).join(' • '))}</td>
+                <td>${escapeHtmlText(it.caixaOrigemNome || 'N/I')}</td>
+                <td><strong>${escapeHtmlText(it.paneDefeito || 'Pane')}</strong>${it.paneDescricao ? `<div style="font-size:9.5px;color:#475569;">${escapeHtmlText(it.paneDescricao)}</div>` : ''}</td>
+                <td style="text-align:center;font-weight:700;">${Math.max(0, Math.trunc(Number(it.paneTirosAula || 0)))}</td>
+              </tr>
+            `
+              )
+          ).join('')}
+        </tbody>
+      </table>
+    `
+    : '';
+
   const paneBlockHtml =
-    panes.length > 0
+    !isPaneReceipt && panes.length > 0
       ? `
       <div class="pane-box">
-        <div class="pane-title">OCORRÊNCIAS DE DEFEITO / RETIRADA DE ARMAMENTO DA CAIXA</div>
+        <div class="pane-title">OCORRÊNCIAS DE DEFEITO / RETIRADA DE ARMAMENTO DA CAIXA (RECIBO SEPARADO PARA SETOR MEAF)</div>
         ${panes
           .map(
             (p) => `
@@ -346,6 +400,7 @@ function renderSingleReceiptHtml(
           : ''
       }
 
+      ${paneTableHtml}
       ${paneBlockHtml}
 
       ${
@@ -370,11 +425,13 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
     const map = new Map<string, GestaoCursosPaneArma[]>();
     for (const r of remessas) {
       const fromRem = Array.isArray(r.panes) ? r.panes : [];
-      const fromOrigin = r.remessaOrigemId
-        ? allPanes.filter((p) => p.remessaId === r.remessaOrigemId)
-        : [];
+      const fromPaneReceipt = allPanes.filter((p) => p.reciboPaneRemessaId === r.id);
+      const fromOrigin =
+        r.tipoRecibo !== 'PANE_MANUTENCAO' && r.remessaOrigemId
+          ? allPanes.filter((p) => p.remessaId === r.remessaOrigemId)
+          : [];
       const combined = new Map<string, GestaoCursosPaneArma>();
-      for (const p of [...fromRem, ...allPanes.filter((x) => x.remessaId === r.id), ...fromOrigin]) {
+      for (const p of [...fromRem, ...fromPaneReceipt, ...allPanes.filter((x) => x.remessaId === r.id), ...fromOrigin]) {
         combined.set(p.id, p);
       }
       map.set(r.id, Array.from(combined.values()));
@@ -492,7 +549,8 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
           {remessas.map((rem, idx) => {
             const { weaponLines, materialLines } = buildGestaoCursosReceiptLines(rem);
             const panes = panesByRemessaId.get(rem.id) || [];
-            const isSobra = rem.tipoRecibo === 'SOBRA_MUNICOES';
+            const isPaneReceipt = rem.tipoRecibo === 'PANE_MANUTENCAO';
+            const isSobra = rem.tipoRecibo === 'SOBRA_MUNICOES' && rem.localEntrega !== 'SETOR_MEAF';
             const localLabel = getLocalEntregaLabel(rem.localEntrega);
 
             const { fullLabel: cftpDateSlotLabel, salaAula: resolvedSala } = resolveRemessaCftpScheduleLabel(
@@ -503,12 +561,20 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
             return (
               <div
                 key={rem.id}
-                className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-3"
+                className={`rounded-2xl p-4 space-y-3 border ${
+                  isPaneReceipt
+                    ? 'bg-red-950/25 border-red-500/40'
+                    : 'bg-slate-950/70 border-slate-800'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                      <span
+                        className={`text-[10px] font-mono uppercase tracking-wider font-bold ${
+                          isPaneReceipt ? 'text-red-400' : 'text-amber-400'
+                        }`}
+                      >
                         Folha {idx + 1} de {remessas.length} • {rem.protocolo}
                       </span>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
@@ -516,7 +582,7 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                         {localLabel}
                       </span>
                     </div>
-                    <h4 className="text-sm font-bold text-slate-100 mt-0.5">
+                    <h4 className={`text-sm font-bold mt-0.5 ${isPaneReceipt ? 'text-red-200' : 'text-slate-100'}`}>
                       {getTipoReciboLabel(rem.tipoRecibo)}
                     </h4>
                     <p className="text-xs text-slate-300 font-medium mt-0.5">
@@ -537,7 +603,7 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                   </div>
                 </div>
 
-                {weaponLines.length > 0 && (
+                {!isPaneReceipt && weaponLines.length > 0 && (
                   <div className="space-y-1">
                     <p className="text-[11px] font-bold text-amber-400 flex items-center gap-1.5">
                       <Crosshair className="w-3.5 h-3.5" /> Armamento
@@ -556,7 +622,7 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                   </div>
                 )}
 
-                {materialLines.length > 0 && (
+                {!isPaneReceipt && materialLines.length > 0 && (
                   <div className="space-y-1">
                     <p className="text-[11px] font-bold text-cyan-400 flex items-center gap-1.5">
                       <Package className="w-3.5 h-3.5" /> Materiais
@@ -575,7 +641,7 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                   </div>
                 )}
 
-                {(rem.municoes || []).length > 0 && (
+                {!isPaneReceipt && (rem.municoes || []).length > 0 && (
                   <div className="space-y-1">
                     <p className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5">
                       <Disc className="w-3.5 h-3.5" />{' '}
@@ -599,15 +665,25 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                 )}
 
                 {panes.length > 0 && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 space-y-1">
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/35 p-3 space-y-1.5">
                     <p className="text-[11px] font-bold text-red-300 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5" /> Ocorrência de Defeito / Retirada da Caixa
+                      <AlertTriangle className="w-3.5 h-3.5" />{' '}
+                      {isPaneReceipt
+                        ? 'Armamento(s) Separado(s) por Pane — Destino Obrigatório: Setor MEAF (Manutenção)'
+                        : 'Ocorrência de Pane / Arma Separada da Caixa (Recibo Separado para MEAF)'}
                     </p>
                     {panes.map((p) => (
-                      <p key={p.id} className="text-xs text-red-200">
-                        {buildPaneReceiptSentence(p)}
-                        {p.defeitoDescricao ? ` (${p.defeitoDescricao})` : ''}
-                      </p>
+                      <div key={p.id} className="text-xs text-red-200 space-y-0.5">
+                        <p>
+                          {buildPaneReceiptSentence(p)}
+                          {p.defeitoDescricao ? ` (${p.defeitoDescricao})` : ''}
+                        </p>
+                        {isPaneReceipt && (
+                          <p className="text-[11px] font-mono text-red-300/90">
+                            Caixa de origem: {p.caixaNome || 'N/I'} • Tiros aprox. antes da pane: {p.tirosAulaPane}
+                          </p>
+                        )}
+                      </div>
                     ))}
                   </div>
                 )}

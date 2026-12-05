@@ -7330,14 +7330,24 @@ class StorageService {
         remessaMunicaoId: string;
         quantidadeUtilizada: number;
         quantidadeSobra: number;
+        destino?: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF';
+        proximoProfessorId?: string;
       }>;
       destinoSobra: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA';
       proximoProfessorSobraId?: string;
       observacoesDevolucao?: string;
+      isUltimaAulaDoDia?: boolean;
+      panesNoEncerramento?: Array<{
+        numeroSerie: string;
+        defeitoTipo: GestaoCursosDefeitoTipo;
+        defeitoDescricao?: string;
+        tirosNaAula: number;
+      }>;
     }
   ): Promise<{
     success: boolean;
     generatedRemessaIds?: string[];
+    paneRemessaId?: string | null;
     pendingMeafReceipt?: boolean;
     pendingNextProfReceipt?: boolean;
     error?: string;
@@ -7357,6 +7367,7 @@ class StorageService {
       return {
         success: true,
         generatedRemessaIds: data.generatedRemessaIds || [],
+        paneRemessaId: data.paneRemessaId || null,
         pendingMeafReceipt: Boolean(data.pendingMeafReceipt),
         pendingNextProfReceipt: Boolean(data.pendingNextProfReceipt)
       };
@@ -7655,6 +7666,22 @@ class StorageService {
     slotId?: string;
     cursoModulo?: string;
     cursoAno?: number;
+    requisitosPrevistos?: {
+      requiresWeapon?: boolean;
+      weaponSummaryLabel?: string;
+      weaponSpecs?: Array<{
+        type?: string;
+        manufacturer?: string;
+        model?: string;
+        caliber?: string;
+        label?: string;
+      }>;
+      expectedCalibers?: string[];
+      requiresAdditionalMagazines?: boolean;
+      requiredMagazinesCount?: number;
+      requiresAmmo?: boolean;
+      municaoPrevista?: number;
+    };
   }): Promise<{
     success: boolean;
     sessao?: GestaoCursosAulaSessao;

@@ -26,6 +26,11 @@ import {
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
+  extractLessonMaterialRequirements,
+  evaluateBoxesForLessonRequirements,
+  type LessonMaterialRequirements
+} from '../utils/lessonMaterialRequirements';
+import {
   CalendarDays,
   Printer,
   Crosshair,
@@ -370,6 +375,7 @@ export interface ScheduledDayLesson {
   professores: Array<{ id?: string; nome: string; masp?: string }>;
   primeiroProfessorUserId: string;
   equipeApelido?: string;
+  requisitos: LessonMaterialRequirements;
 }
 
 interface PainelAulasDoDiaMeafProps {
@@ -723,7 +729,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           isCaliber12Ga: ammoRounded.is12Ga,
           professores: profs,
           primeiroProfessorUserId: firstProfId,
-          equipeApelido
+          equipeApelido,
+          requisitos: extractLessonMaterialRequirements(planLesson, munPrevista)
         });
       }
     }
@@ -1003,6 +1010,50 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         return;
       }
       seenDraftLessonKeys.add(lesson.key);
+
+      // Validar requisitos obrigatórios de armamento e carregadores adicionais previstos para o recibo
+      const selectedBoxesForDraft = caixasDisponiveis.filter((b) => draft.boxIds.includes(b.id));
+      const reqCheck = evaluateBoxesForLessonRequirements(selectedBoxesForDraft, lesson.requisitos, 0);
+      const weaponOrMagErrors: string[] = [];
+      if (reqCheck.details.weaponRequired && !reqCheck.details.weaponOk) {
+        weaponOrMagErrors.push(
+          lesson.weaponSummaryLabel
+            ? `arma prevista (${lesson.weaponSummaryLabel})`
+            : 'arma prevista no plano de aula'
+        );
+      }
+      if (reqCheck.details.magazinesRequired > 0 && !reqCheck.details.magazinesOk) {
+        weaponOrMagErrors.push(
+          `carregadores adicionais (mín. ${reqCheck.details.magazinesRequired} un., atual: ${reqCheck.details.magazinesReceived} un.)`
+        );
+      }
+      if (weaponOrMagErrors.length > 0) {
+        showTopAlert(
+          `Requisitos do recibo não atendidos na Turma ${lesson.turmaLabel} • Aula ${lesson.aulaNumero}: inclua ${weaponOrMagErrors.join(' e ')}.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
+    for (const lesson of ammoLessonsOfDay) {
+      if (emittedAmmoByLessonKey.has(lesson.key)) continue;
+      const cfg = getAmmoCfgForLesson(lesson);
+      if (!cfg.included) continue;
+      if (!cfg.estoqueMunicaoId) {
+        showTopAlert(
+          `Selecione o lote de munição para a Turma ${lesson.turmaLabel} • Aula ${lesson.aulaNumero}.`,
+          'warning'
+        );
+        return;
+      }
+      if (lesson.municaoPrevista > 0 && Math.trunc(Number(cfg.quantidade || 0)) < lesson.municaoPrevista) {
+        showTopAlert(
+          `Munição insuficiente no recibo da Turma ${lesson.turmaLabel} • Aula ${lesson.aulaNumero}: previsto mínimo de ${lesson.municaoPrevista} un. (informado: ${Math.trunc(Number(cfg.quantidade || 0))} un.).`,
+          'warning'
+        );
+        return;
+      }
     }
 
     const remessasArmasMateriais = effectiveWeaponReceipts
@@ -1536,6 +1587,63 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                             </div>
                           </div>
 
+                          {/* Requisitos obrigatórios do recibo (Arma, Carregadores Adicionais e Munição) */}
+                          {(() => {
+                            const draftSelectedBoxes = caixasDisponiveis.filter((b) => draft.boxIds.includes(b.id));
+                            const draftAmmoCfg = lesson.isLiveFire ? getAmmoCfgForLesson(lesson) : null;
+                            const draftAmmoQty = draftAmmoCfg?.included ? Math.trunc(Number(draftAmmoCfg.quantidade || 0)) : 0;
+                            const draftCheck = evaluateBoxesForLessonRequirements(
+                              draftSelectedBoxes,
+                              lesson.requisitos,
+                              draftAmmoQty
+                            );
+                            return (
+                              <div className="rounded-xl bg-slate-950/90 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                                <span className="font-mono uppercase text-[10px] font-bold text-slate-400 mr-1">
+                                  Requisitos do Recibo:
+                                </span>
+                                {draftCheck.details.weaponRequired && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold border ${
+                                      draftCheck.details.weaponOk
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                        : 'bg-red-500/15 border-red-500/40 text-red-300'
+                                    }`}
+                                  >
+                                    {draftCheck.details.weaponOk ? '✓' : '!'} Arma prevista:{' '}
+                                    {lesson.weaponSummaryLabel || 'Armamento'} ({draftCheck.details.weaponsReceived} un.)
+                                  </span>
+                                )}
+                                {draftCheck.details.magazinesRequired > 0 && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold border ${
+                                      draftCheck.details.magazinesOk
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                        : 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+                                    }`}
+                                  >
+                                    {draftCheck.details.magazinesOk ? '✓' : '!'} Carregadores adicionais:{' '}
+                                    {draftCheck.details.magazinesReceived}/{draftCheck.details.magazinesRequired} un.
+                                  </span>
+                                )}
+                                {draftCheck.details.ammoRequired > 0 && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold border ${
+                                      draftCheck.details.ammoOk || emittedAmmoByLessonKey.has(lesson.key)
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                        : 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+                                    }`}
+                                  >
+                                    {draftCheck.details.ammoOk || emittedAmmoByLessonKey.has(lesson.key) ? '✓' : '!'} Munição prevista:{' '}
+                                    {emittedAmmoByLessonKey.has(lesson.key)
+                                      ? 'Já emitida'
+                                      : `${draftCheck.details.ammoReceived}/${draftCheck.details.ammoRequired} un.`}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {/* Aviso quando o plano de aula prevê carregadores (ex.: 2 carregadores) */}
                           {lesson.mentionsCarregadores && (
                             <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-200">
@@ -1548,7 +1656,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                       {' '}para <strong>{lesson.weaponSummaryLabel}</strong>
                                     </>
                                   ) : null}
-                                  . Selecione abaixo a <strong>Caixa de Carregadores</strong> correspondente à arma utilizada.
+                                  . Selecione abaixo a <strong>Caixa de Carregadores</strong> correspondente à arma utilizada (requisito obrigatório para iniciar a aula).
                                 </span>
                               </div>
                               {!hasMatchingCarregadorBox && (
@@ -1981,12 +2089,14 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                     <div>
                       <span className="font-mono font-bold text-amber-400">{r.protocolo}</span>
                       <span className="text-slate-400 mx-2">•</span>
-                      <span className="font-semibold text-slate-100">
+                      <span className={`font-semibold ${r.tipoRecibo === 'PANE_MANUTENCAO' ? 'text-red-400' : 'text-slate-100'}`}>
                         {r.tipoRecibo === 'ARMAS_MATERIAIS'
                           ? 'Armas/Materiais'
                           : r.tipoRecibo === 'SOBRA_MUNICOES'
                             ? 'Sobra Munições'
-                            : 'Munições'}
+                            : r.tipoRecibo === 'PANE_MANUTENCAO'
+                              ? 'Pane / Manutenção (MEAF)'
+                              : 'Munições'}
                       </span>
                       <span className="text-slate-400 mx-2">•</span>
                       <span className="text-slate-300">
@@ -2234,17 +2344,26 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                   ? (rem.caixas || []).filter((c) => !c.devolvida)
                   : [];
 
+                const isPaneReceipt = rem.tipoRecibo === 'PANE_MANUTENCAO';
                 return (
                   <div
                     key={rem.id}
-                    className="bg-slate-950/80 border border-emerald-500/35 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    className={`bg-slate-950/80 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border ${
+                      isPaneReceipt ? 'border-red-500/45' : 'border-emerald-500/35'
+                    }`}
                   >
                     <div className="space-y-1.5 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-black text-amber-400">{rem.protocolo}</span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                          Aguardando Recebimento MEAF
-                        </span>
+                        {isPaneReceipt ? (
+                          <span className="px-2 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-300 text-[10px] font-bold">
+                            Recibo Separado • Pane / Manutenção (MEAF)
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                            Aguardando Recebimento MEAF
+                          </span>
+                        )}
                         <span className="text-slate-400 font-mono">
                           {rem.dataAula ? formatIsoToBrDate(rem.dataAula) : ''} {rem.horarioInicio || ''}
                         </span>
@@ -2265,7 +2384,21 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         ) : null}
                       </p>
 
-                      {caixasPendentes.length > 0 && (
+                      {isPaneReceipt && (rem.panes || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {(rem.panes || []).map((p) => (
+                            <span
+                              key={p.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/10 border border-red-500/35 text-[11px] text-red-200 font-mono"
+                            >
+                              <Wrench className="w-3 h-3 text-red-400" />
+                              S/N {p.numeroSerieArma} • {p.defeitoTipo} (~{p.tirosNaAula} tiros antes da pane)
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isPaneReceipt && caixasPendentes.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           {caixasPendentes.map((cx) => (
                             <span
@@ -2354,13 +2487,26 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
             </div>
 
             <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3.5 text-xs space-y-2">
-              {confirmMeafReturnModal.localEntrega === 'SETOR_MEAF' && (confirmMeafReturnModal.caixas || []).length > 0 && (
-                <p className="text-slate-300">
-                  • <strong>Armas e Materiais:</strong> {(confirmMeafReturnModal.caixas || []).length} caixa(s) retornarão ao status <strong>No Cofre</strong>
-                  {Number(confirmMeafReturnModal.tirosAcumuladosLinha || 0) > 0
-                    ? ` com +${confirmMeafReturnModal.tirosAcumuladosLinha} disparos acumulados somados ao acervo das armas.`
-                    : '.'}
-                </p>
+              {confirmMeafReturnModal.tipoRecibo === 'PANE_MANUTENCAO' ? (
+                <div className="space-y-1.5">
+                  <p className="text-red-300">
+                    • <strong>Recibo Separado de Armamento com PANE:</strong> Ao confirmar o recebimento, as armas abaixo permanecem no status <strong>Manutenção</strong> (fora da caixa e fora do cofre operacional) até que a manutenção seja concluída na aba <strong>Armas com Pane</strong>.
+                  </p>
+                  {(confirmMeafReturnModal.panes || []).map((p) => (
+                    <p key={p.id} className="text-[11px] font-mono text-slate-300 pl-3">
+                      - S/N <strong>{p.numeroSerieArma}</strong> ({p.tipoArma} {p.modeloArma}) • Defeito: <strong>{p.defeitoTipo}</strong> • Aprox. {p.tirosNaAula} tiro(s) antes da pane
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                confirmMeafReturnModal.localEntrega === 'SETOR_MEAF' && (confirmMeafReturnModal.caixas || []).length > 0 && (
+                  <p className="text-slate-300">
+                    • <strong>Armas e Materiais:</strong> {(confirmMeafReturnModal.caixas || []).length} caixa(s) retornarão ao status <strong>No Cofre</strong>
+                    {Number(confirmMeafReturnModal.tirosAcumuladosLinha || 0) > 0
+                      ? ` com +${confirmMeafReturnModal.tirosAcumuladosLinha} disparos acumulados somados ao acervo das armas.`
+                      : '.'}
+                  </p>
+                )
               )}
               {(confirmMeafReturnModal.municoes || []).some((m) => Number(m.quantidadeSobraDevolvida || 0) > 0) && (
                 <p className="text-emerald-300">

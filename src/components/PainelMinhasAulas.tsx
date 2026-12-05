@@ -31,6 +31,11 @@ import {
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import {
+  extractLessonMaterialRequirements,
+  evaluateRemessasForLessonRequirements,
+  type LessonMaterialRequirements
+} from '../utils/lessonMaterialRequirements';
+import {
   Clock,
   Play,
   Square,
@@ -58,7 +63,9 @@ import {
   MessageSquareText,
   RefreshCw,
   Timer,
-  Target
+  Target,
+  Wrench,
+  Trash2
 } from 'lucide-react';
 
 interface PainelMinhasAulasProps {
@@ -110,6 +117,7 @@ interface UserLessonRow {
     sala: string;
     professores: Array<{ id?: string; nome: string; masp?: string }>;
   } | null;
+  requisitos: LessonMaterialRequirements;
 }
 
 function buildLessonSessionKey(lesson: {
@@ -343,26 +351,43 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   const [startSignPassword, setStartSignPassword] = useState<string>('');
   const [startingClass, setStartingClass] = useState<boolean>(false);
 
-  // Modal de Pane / Defeito
+  // Modal de Pane / Defeito durante a aula
   const [showPaneModal, setShowPaneModal] = useState<boolean>(false);
   const [paneSerial, setPaneSerial] = useState<string>('');
   const [paneDefeito, setPaneDefeito] = useState<GestaoCursosDefeitoTipo>('Ejeção');
   const [paneDesc, setPaneDesc] = useState<string>('');
-  const [paneTirosAula, setPaneTirosAula] = useState<number>(0);
+  const [paneTirosAulaInput, setPaneTirosAulaInput] = useState<string>('');
   const [paneSubmitting, setPaneSubmitting] = useState<boolean>(false);
 
-  // Modal de Fechar Aula (somente assinatura do professor logado — recebedor assina na própria conta)
+  // Modal de Encerrar Aula (somente assinatura do professor logado — recebedor assina na própria conta)
   const [showCloseModal, setShowCloseModal] = useState<boolean>(false);
   const [closeTirosPorArma, setCloseTirosPorArma] = useState<number>(0);
   const [closeDestinoArmas, setCloseDestinoArmas] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'NENHUM'>('SETOR_MEAF');
   const [closeLocalArmas, setCloseLocalArmas] = useState<'COFRE_ESTANDE' | 'EM_MAOS'>('COFRE_ESTANDE');
   const [closeNextProfArmasId, setCloseNextProfArmasId] = useState<string>('');
-  const [closeDestinoSobra, setCloseDestinoSobra] = useState<'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA'>('SEM_SOBRA');
+  const [closeDestinoByRmId, setCloseDestinoByRmId] = useState<Record<string, 'SETOR_MEAF' | 'PROXIMO_PROFESSOR'>>({});
   const [closeNextProfSobraId, setCloseNextProfSobraId] = useState<string>('');
   const [closeMeafUserId, setCloseMeafUserId] = useState<string>('');
   const [closeOutgoingPassword, setCloseOutgoingPassword] = useState<string>('');
   const [closeObs, setCloseObs] = useState<string>('');
   const [sobraByRmId, setSobraByRmId] = useState<Record<string, number>>({});
+  const [closePanesDraft, setClosePanesDraft] = useState<
+    Array<{
+      weaponKey: string;
+      remessaId: string;
+      caixaId: string;
+      weaponId: string;
+      serial: string;
+      label: string;
+      defeitoTipo: GestaoCursosDefeitoTipo;
+      defeitoDescricao: string;
+      tirosNaAula: number;
+    }>
+  >([]);
+  const [closePaneWeaponKey, setClosePaneWeaponKey] = useState<string>('');
+  const [closePaneDefeito, setClosePaneDefeito] = useState<GestaoCursosDefeitoTipo>('Ejeção');
+  const [closePaneDesc, setClosePaneDesc] = useState<string>('');
+  const [closePaneTirosInput, setClosePaneTirosInput] = useState<string>('');
   const [closingClass, setClosingClass] = useState<boolean>(false);
 
   // Modal de assinatura de repasse/remessa pendente destinada diretamente ao usuário logado
@@ -675,6 +700,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           municaoPrevista: munPrev,
           municaoSugerida10Pct: munSugerida10,
           professores: profs,
+          requisitos: extractLessonMaterialRequirements(planLesson, munPrev),
           isMine
         });
       }
@@ -852,17 +878,29 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
 
       if (r.status === 'AULA_ENCERRADA') return true;
 
-      // Se a sessão da aula anterior já foi encerrada ou o horário dela terminou antes desta aula
+      // Regra obrigatória: somente permite receber/repassar material de aula anterior já encerrada
       const remSessKey = `${r.cursoId || lesson.cursoId}|${remDate || lesson.isoDate}|${normKey(r.turmaCodigo)}|${String(r.siglaDisciplina || lesson.sigla).toUpperCase()}|${r.numeroAula}`;
       if (closedSessionKeys.has(remSessKey)) return true;
-      if (r.horarioFim && lesson.horarioInicio && String(r.horarioFim) <= String(lesson.horarioInicio)) {
-        return true;
-      }
-      if (Number(r.numeroAula) < lesson.aulaNumero && normKey(r.turmaCodigo) === lesson.turmaKey) {
-        return true;
-      }
       return false;
     });
+  };
+
+  const getEarlierOpenSessionForLesson = (lesson: UserLessonRow): GestaoCursosAulaSessao | null => {
+    const ownKey = buildLessonSessionKey(lesson);
+    return (
+      aulasSessoes.find((s) => {
+        if (s.status !== 'ABERTA') return false;
+        if (s.aulaChave === ownKey) return false;
+        if (s.dataAula !== lesson.isoDate) return false;
+        if (s.cursoId && lesson.cursoId && s.cursoId !== lesson.cursoId) return false;
+        const sSigla = String(s.siglaDisciplina || '').trim().toUpperCase();
+        if (sSigla && lesson.sigla && sSigla !== lesson.sigla) return false;
+        const earlierTime = Boolean(s.horarioInicio && lesson.horarioInicio && String(s.horarioInicio) < lesson.horarioInicio);
+        const earlierSameTurma =
+          normKey(s.turmaCodigo) === lesson.turmaKey && Number(s.numeroAula) < lesson.aulaNumero;
+        return earlierTime || earlierSameTurma;
+      }) || null
+    );
   };
 
   // Cálculo inteligente da sugestão de devolução de munição ao término de aula com tiro:
@@ -942,25 +980,62 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     () =>
       activeLessonRemessas.find(
         (r) =>
-          (r.caixas && r.caixas.length > 0) ||
-          r.tipoRecibo === 'ARMAS_MATERIAIS' ||
-          r.tipoRecibo === 'COMPLETO'
-      ) || activeLessonRemessas[0] || null,
+          r.tipoRecibo !== 'PANE_MANUTENCAO' &&
+          ((r.caixas && r.caixas.length > 0) ||
+            r.tipoRecibo === 'ARMAS_MATERIAIS' ||
+            r.tipoRecibo === 'COMPLETO')
+      ) ||
+      activeLessonRemessas.find((r) => r.tipoRecibo !== 'PANE_MANUTENCAO') ||
+      null,
     [activeLessonRemessas]
   );
 
-  const activeAmmoRemessas = useMemo(
-    () => activeLessonRemessas.filter((r) => (r.municoes || []).length > 0),
-    [activeLessonRemessas]
-  );
+  // Inclui munições desta aula + sobras repassadas de aulas anteriores ainda sob custódia do professor no dia
+  const activeAmmoRemessas = useMemo(() => {
+    const base = activeLessonRemessas.filter(
+      (r) => r.tipoRecibo !== 'PANE_MANUTENCAO' && (r.municoes || []).length > 0
+    );
+    const seenIds = new Set(base.map((r) => r.id));
+    if (activeLesson) {
+      for (const r of remessas) {
+        if (seenIds.has(r.id)) continue;
+        if (r.tipoRecibo !== 'SOBRA_MUNICOES') continue;
+        if (!['EM_AULA', 'AULA_INICIADA'].includes(r.status)) continue;
+        if ((r.municoes || []).length === 0) continue;
+        const sameDate = !r.dataAula || String(r.dataAula).slice(0, 10) === activeLesson.isoDate;
+        const sameProf =
+          r.professorUserId === currentUser.id ||
+          normPersonName(r.professorNome) === normPersonName(currentUser.name);
+        if (sameDate && sameProf) {
+          seenIds.add(r.id);
+          base.push(r);
+        }
+      }
+    }
+    return base;
+  }, [activeLessonRemessas, remessas, activeLesson, currentUser]);
 
   const activeWeaponSerials = useMemo(() => {
-    const list: Array<{ serial: string; label: string; caixaNome: string }> = [];
+    const list: Array<{
+      weaponKey: string;
+      remessaId: string;
+      caixaId: string;
+      weaponId: string;
+      serial: string;
+      label: string;
+      caixaNome: string;
+    }> = [];
     for (const r of activeLessonRemessas) {
+      if (r.tipoRecibo === 'PANE_MANUTENCAO' || r.status === 'CANCELADA') continue;
       for (const cx of r.caixas || []) {
+        if (cx.devolvida) continue;
         for (const it of cx.itensSnapshot || []) {
-          if (it.tipoItem === 'ARMA' && it.weaponSerialNumber && !(it as any).retiradaPane) {
+          if (it.tipoItem === 'ARMA' && it.weaponSerialNumber && !it.retiradaPane && it.weaponId) {
             list.push({
+              weaponKey: `${r.id}|${cx.caixaId}|${it.weaponId}`,
+              remessaId: r.id,
+              caixaId: cx.caixaId,
+              weaponId: it.weaponId,
               serial: it.weaponSerialNumber,
               label: `${it.weaponType || 'Arma'} ${it.weaponModel || ''} (${it.weaponCaliber || ''})`,
               caixaNome: cx.caixaNome
@@ -971,6 +1046,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     }
     return list;
   }, [activeLessonRemessas]);
+
+  const isActiveUltimaAulaDoDia = Boolean(activeLesson && !activeLesson.nextLesson);
 
   const openLessonWorkspace = (
     lesson: UserLessonRow,
@@ -1030,6 +1107,18 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       return;
     }
 
+    // Regra obrigatória: a próxima aula só pode ser aberta quando a aula anterior for fechada
+    if (!activeSession || activeSession.status !== 'ABERTA') {
+      const earlierOpen = getEarlierOpenSessionForLesson(activeLesson);
+      if (earlierOpen) {
+        showTopAlert(
+          `A aula anterior (Turma ${earlierOpen.turmaCodigo} • Aula ${earlierOpen.numeroAula}) ainda está aberta. A próxima aula só poderá ser aberta após o fechamento da aula anterior.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
     const pendingRems = activeLessonRemessas.filter(
       (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
     );
@@ -1047,13 +1136,23 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       return;
     }
 
-    // PRIORIDADE MÁXIMA (LASTRO): Nenhuma aula pode iniciar sem recebimento (recibo eletrônico) do material/arma/munição
-    if ((!activeSession || activeSession.status !== 'ABERTA') && receivedRems.length === 0) {
-      showTopAlert(
-        'Esta aula só pode ser iniciada após o recebimento (recibo eletrônico assinado) do material, arma e munição destinado à aula.',
-        'warning'
-      );
-      return;
+    // PRIORIDADE MÁXIMA (LASTRO): Nenhuma aula pode iniciar sem recebimento (recibo eletrônico) do material/arma/munição previstos
+    if (!activeSession || activeSession.status !== 'ABERTA') {
+      if (receivedRems.length === 0) {
+        showTopAlert(
+          'Esta aula só pode ser iniciada após o recebimento (recibo eletrônico assinado) do material, arma e munição destinado à aula.',
+          'warning'
+        );
+        return;
+      }
+      const reqCheck = evaluateRemessasForLessonRequirements(receivedRems, activeLesson.requisitos);
+      if (!reqCheck.ok) {
+        showTopAlert(
+          `Requisitos obrigatórios não atendidos para iniciar a aula: ${reqCheck.missing.join(' | ')}.`,
+          'warning'
+        );
+        return;
+      }
     }
 
     setStartingClass(true);
@@ -1101,7 +1200,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         descricaoMapa: activeLesson.descricaoMapa,
         tituloMapa: activeLesson.tituloAula,
         professoresConfirmados: ensuredConfirmed.join(', '),
-        professoresPrevistos: prevNames
+        professoresPrevistos: prevNames,
+        requisitosPrevistos: {
+          requiresWeapon: activeLesson.requisitos.requiresWeapon,
+          weaponSummaryLabel: activeLesson.requisitos.weaponSummaryLabel,
+          requiresAdditionalMagazines: activeLesson.requisitos.requiresAdditionalMagazines,
+          requiredMagazinesCount: activeLesson.requisitos.requiredMagazinesCount,
+          requiresAmmo: activeLesson.requisitos.requiresAmmo,
+          municaoPrevista: activeLesson.requisitos.municaoPrevista
+        }
       });
       if (!sessRes.success) {
         if (sessRes.code === 'MATERIAL_PENDENTE_RECEBIMENTO') {
@@ -1145,16 +1252,41 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     e.preventDefault();
     if (!activeLesson) return;
 
+    const earlierOpen = getEarlierOpenSessionForLesson(activeLesson);
+    if (earlierOpen) {
+      showTopAlert(
+        `A aula anterior (Turma ${earlierOpen.turmaCodigo} • Aula ${earlierOpen.numeroAula}) ainda está aberta. Encerre-a antes de iniciar esta aula.`,
+        'warning'
+      );
+      return;
+    }
+
     const pendingRems = activeLessonRemessas.filter(
       (r) => r.status === 'AGUARDANDO_ASSINATURA_PROFESSOR'
     );
-    const claimIdsToUse = activeClaimablePreviousRemessas
-      .filter((r) => selectedClaimRemIds.includes(r.id))
-      .map((r) => r.id);
+    const receivedRems = activeLessonRemessas.filter(
+      (r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA'
+    );
+    const selectedClaimRems = activeClaimablePreviousRemessas.filter((r) =>
+      selectedClaimRemIds.includes(r.id)
+    );
+    const claimIdsToUse = selectedClaimRems.map((r) => r.id);
 
     if (pendingRems.length === 0 && claimIdsToUse.length === 0) {
       setShowStartReceiptModal(false);
       await handleConfirmStartClass();
+      return;
+    }
+
+    const combinedCheck = evaluateRemessasForLessonRequirements(
+      [...receivedRems, ...pendingRems, ...selectedClaimRems],
+      activeLesson.requisitos
+    );
+    if (!combinedCheck.ok) {
+      showTopAlert(
+        `A aula não pode ser iniciada sem receber todos os itens previstos no plano: ${combinedCheck.missing.join(' | ')}.`,
+        'warning'
+      );
       return;
     }
 
@@ -1217,7 +1349,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         descricaoMapa: activeLesson.descricaoMapa,
         tituloMapa: activeLesson.tituloAula,
         professoresConfirmados: confirmedProfNames.join(', ') || currentUser.name,
-        professoresPrevistos: activeLesson.professores.map((p) => p.nome)
+        professoresPrevistos: activeLesson.professores.map((p) => p.nome),
+        requisitosPrevistos: {
+          requiresWeapon: activeLesson.requisitos.requiresWeapon,
+          weaponSummaryLabel: activeLesson.requisitos.weaponSummaryLabel,
+          requiresAdditionalMagazines: activeLesson.requisitos.requiresAdditionalMagazines,
+          requiredMagazinesCount: activeLesson.requisitos.requiredMagazinesCount,
+          requiresAmmo: activeLesson.requisitos.requiresAmmo,
+          municaoPrevista: activeLesson.requisitos.municaoPrevista
+        }
       });
 
       if (!sessRes.success) {
@@ -1591,61 +1731,114 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       showTopAlert('Informe o número de série da arma que apresentou defeito.', 'warning');
       return;
     }
+    const trimmedTiros = paneTirosAulaInput.trim();
+    const parsedTiros = Number(trimmedTiros);
+    if (!trimmedTiros || !Number.isFinite(parsedTiros) || parsedTiros < 0) {
+      showTopAlert('Informe a quantidade de tiros aproximados antes da pane.', 'warning');
+      return;
+    }
+    const matchedWeapon = activeWeaponSerials.find(
+      (w) => w.serial.trim().toLowerCase() === paneSerial.trim().toLowerCase()
+    );
     setPaneSubmitting(true);
     try {
-      const res = await storage.registrarPaneArmaRemessa(activeWeaponRemessa.id, {
+      const res = await storage.registrarPaneArmaRemessa(matchedWeapon?.remessaId || activeWeaponRemessa.id, {
+        ...(matchedWeapon ? { caixaId: matchedWeapon.caixaId, weaponId: matchedWeapon.weaponId } : {}),
         numeroSerie: paneSerial.trim(),
         defeitoTipo: paneDefeito,
         defeitoDescricao: paneDesc.trim().slice(0, 200) || undefined,
-        tirosNaAula: Math.max(0, Math.trunc(Number(paneTirosAula || 0)))
+        tirosNaAula: Math.trunc(parsedTiros)
       });
       if (!res.success) {
         showTopAlert(res.error || 'Erro ao registrar pane na arma.', 'error');
         return;
       }
       showTopAlert(
-        `${res.fraseRecibo} (Caixa "${res.caixaNome}" identificada automaticamente; ${res.tirosAcumuladosTotal} tiros acumulados para cômputo pós-manutenção MEAF).`,
+        `${res.fraseRecibo} (Caixa "${res.caixaNome}" identificada automaticamente; recibo separado ao Setor MEAF será gerado ao encerrar a aula).`,
         'success'
       );
       setShowPaneModal(false);
       setPaneSerial('');
       setPaneDesc('');
-      setPaneTirosAula(0);
+      setPaneTirosAulaInput('');
       await onRefresh();
     } finally {
       setPaneSubmitting(false);
     }
   };
 
+  const handleAddClosePaneDesktop = () => {
+    const target = activeWeaponSerials.find((w) => w.weaponKey === closePaneWeaponKey);
+    if (!target) {
+      showTopAlert('Selecione a arma pelo número de série.', 'warning');
+      return;
+    }
+    if (closePanesDraft.some((p) => p.weaponKey === target.weaponKey)) {
+      showTopAlert('Esta arma já foi adicionada à lista de PANE no encerramento.', 'warning');
+      return;
+    }
+    const trimmedTiros = closePaneTirosInput.trim();
+    const parsedTiros = Number(trimmedTiros);
+    if (!trimmedTiros || !Number.isFinite(parsedTiros) || parsedTiros < 0) {
+      showTopAlert('Informe a quantidade de tiros aproximados antes da pane.', 'warning');
+      return;
+    }
+    setClosePanesDraft((prev) => [
+      ...prev,
+      {
+        weaponKey: target.weaponKey,
+        remessaId: target.remessaId,
+        caixaId: target.caixaId,
+        weaponId: target.weaponId,
+        serial: target.serial,
+        label: `${target.label} (${target.caixaNome})`,
+        defeitoTipo: closePaneDefeito,
+        defeitoDescricao: closePaneDesc.trim(),
+        tirosNaAula: Math.trunc(parsedTiros)
+      }
+    ]);
+    setClosePaneWeaponKey('');
+    setClosePaneDesc('');
+    setClosePaneTirosInput('');
+  };
+
   const openCloseClassModal = () => {
     if (!activeLesson) return;
     setCloseTirosPorArma(activeLesson.tirosPorAluno || 0);
-    const hasBoxes = activeLessonRemessas.some((r) => (r.caixas || []).length > 0);
-    const hasNext = Boolean(activeLesson.nextLesson);
+    const hasBoxes = activeLessonRemessas.some(
+      (r) => r.tipoRecibo !== 'PANE_MANUTENCAO' && (r.caixas || []).some((c) => !c.devolvida)
+    );
+    const isLast = !activeLesson.nextLesson;
     const nextProfId = activeLesson.nextLesson?.professores.find((p) => p.id)?.id || '';
 
-    setCloseDestinoArmas(hasBoxes ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'NENHUM');
+    setCloseDestinoArmas(hasBoxes ? (isLast ? 'SETOR_MEAF' : 'PROXIMO_PROFESSOR') : 'NENHUM');
     setCloseLocalArmas('COFRE_ESTANDE');
-    setCloseNextProfArmasId(nextProfId);
+    setCloseNextProfArmasId(isLast ? '' : nextProfId);
 
     const faltososCount = (activeSession?.alunos || []).filter((a) => !a.presente).length;
     const initSobras: Record<string, number> = {};
-    let totalSuggested = 0;
+    const initDestByRm: Record<string, 'SETOR_MEAF' | 'PROXIMO_PROFESSOR'> = {};
     for (const r of activeAmmoRemessas) {
       for (const m of r.municoes || []) {
-        const calc = computeSuggestedAmmoReturn(m, activeLesson, faltososCount);
-        initSobras[m.id] = calc.suggested;
-        totalSuggested += calc.suggested;
+        const sug =
+          r.tipoRecibo === 'SOBRA_MUNICOES'
+            ? Math.max(0, Math.trunc(Number(m.quantidadeEnviada || 0)))
+            : computeSuggestedAmmoReturn(m, activeLesson, faltososCount).suggested;
+        initSobras[m.id] = sug;
+        initDestByRm[m.id] = isLast ? 'SETOR_MEAF' : 'PROXIMO_PROFESSOR';
       }
     }
     setSobraByRmId(initSobras);
-    setCloseDestinoSobra(
-      totalSuggested > 0 ? (hasNext ? 'PROXIMO_PROFESSOR' : 'SETOR_MEAF') : 'SEM_SOBRA'
-    );
-    setCloseNextProfSobraId(nextProfId);
+    setCloseDestinoByRmId(initDestByRm);
+    setCloseNextProfSobraId(isLast ? '' : nextProfId);
     setCloseMeafUserId('');
     setCloseOutgoingPassword('');
     setCloseObs('');
+    setClosePanesDraft([]);
+    setClosePaneWeaponKey('');
+    setClosePaneDefeito('Ejeção');
+    setClosePaneDesc('');
+    setClosePaneTirosInput('');
     setShowCloseModal(true);
   };
 
@@ -1658,87 +1851,151 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     [sobraByRmId]
   );
 
+  const anyDesktopAmmoToNextProf = useMemo(() => {
+    if (isActiveUltimaAulaDoDia) return false;
+    return activeAmmoRemessas.some((r) =>
+      (r.municoes || []).some((m) => {
+        const qtd = Math.max(0, Math.trunc(Number(sobraByRmId[m.id] || 0)));
+        return qtd > 0 && (closeDestinoByRmId[m.id] || 'SETOR_MEAF') === 'PROXIMO_PROFESSOR';
+      })
+    );
+  }, [activeAmmoRemessas, sobraByRmId, closeDestinoByRmId, isActiveUltimaAulaDoDia]);
+
+  const anyDesktopAmmoToMeaf = useMemo(() => {
+    return activeAmmoRemessas.some((r) =>
+      (r.municoes || []).some((m) => {
+        const qtd = Math.max(0, Math.trunc(Number(sobraByRmId[m.id] || 0)));
+        return qtd > 0 && (isActiveUltimaAulaDoDia || (closeDestinoByRmId[m.id] || 'SETOR_MEAF') === 'SETOR_MEAF');
+      })
+    );
+  }, [activeAmmoRemessas, sobraByRmId, closeDestinoByRmId, isActiveUltimaAulaDoDia]);
+
   const handleConfirmCloseClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeLesson) return;
-    const primaryRem = activeWeaponRemessa || activeLessonRemessas[0];
+    const primaryRem = activeWeaponRemessa || activeAmmoRemessas[0] || activeLessonRemessas[0];
     if (!primaryRem) {
       showTopAlert('Não há remessa ativa vinculada a esta aula para encerrar.', 'warning');
       return;
     }
     if (!closeOutgoingPassword.trim()) {
-      showTopAlert('Informe sua senha para assinar o fechamento da aula.', 'warning');
+      showTopAlert('Informe sua senha para assinar o encerramento da aula.', 'warning');
       return;
     }
 
-    const sobrasPayload: Array<{ remessaMunicaoId: string; quantidadeUtilizada: number; quantidadeSobra: number }> = [];
-    for (const r of activeAmmoRemessas) {
-      for (const m of r.municoes || []) {
-        const sobra = Math.min(Number(m.quantidadeEnviada || 0), Math.max(0, Math.trunc(Number(sobraByRmId[m.id] || 0))));
-        sobrasPayload.push({
-          remessaMunicaoId: m.id,
-          quantidadeUtilizada: Math.max(0, Number(m.quantidadeEnviada || 0) - sobra),
-          quantidadeSobra: sobra
-        });
-      }
-    }
+    const isLast = isActiveUltimaAulaDoDia;
+    const hasBoxesToReturn = activeLessonRemessas.some(
+      (r) => r.tipoRecibo !== 'PANE_MANUTENCAO' && (r.caixas || []).some((c) => !c.devolvida)
+    );
+    const effDestinoArmas = isLast
+      ? hasBoxesToReturn
+        ? 'SETOR_MEAF'
+        : 'NENHUM'
+      : hasBoxesToReturn
+        ? closeDestinoArmas
+        : 'NENHUM';
 
-    const effectiveDestinoSobra = totalSobraInformada > 0 ? closeDestinoSobra : 'SEM_SOBRA';
-    const hasBoxesToReturn = activeLessonRemessas.some((r) => (r.caixas || []).length > 0);
-    if (hasBoxesToReturn && closeDestinoArmas !== 'SETOR_MEAF' && closeDestinoArmas !== 'PROXIMO_PROFESSOR') {
+    if (hasBoxesToReturn && effDestinoArmas !== 'SETOR_MEAF' && effDestinoArmas !== 'PROXIMO_PROFESSOR') {
       showTopAlert(
         'Armas e materiais da aula devem obrigatoriamente ser devolvidos ao Setor MEAF ou transferidos para outro professor.',
         'warning'
       );
       return;
     }
-    if (hasBoxesToReturn && closeDestinoArmas === 'PROXIMO_PROFESSOR' && !closeNextProfArmasId) {
+    if (hasBoxesToReturn && effDestinoArmas === 'PROXIMO_PROFESSOR' && !closeNextProfArmasId) {
       showTopAlert('Selecione o professor que receberá as armas e materiais.', 'warning');
       return;
     }
-    if (totalSobraInformada > 0 && effectiveDestinoSobra === 'SEM_SOBRA') {
-      showTopAlert(
-        'Você informou sobra de munições! Escolha se a sobra será entregue EM MÃOS a outro professor ou devolvida ao Setor MEAF (Provisório CFTP).',
-        'warning'
-      );
+
+    const sobrasPayload: Array<{
+      remessaMunicaoId: string;
+      quantidadeUtilizada: number;
+      quantidadeSobra: number;
+      destino?: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF';
+      proximoProfessorId?: string;
+    }> = [];
+    let hasNextProfSobra = false;
+    let hasMeafSobra = false;
+    for (const r of activeAmmoRemessas) {
+      for (const m of r.municoes || []) {
+        const sobra = Math.min(Number(m.quantidadeEnviada || 0), Math.max(0, Math.trunc(Number(sobraByRmId[m.id] || 0))));
+        const lotDest: 'SETOR_MEAF' | 'PROXIMO_PROFESSOR' = isLast
+          ? 'SETOR_MEAF'
+          : closeDestinoByRmId[m.id] || 'SETOR_MEAF';
+        if (sobra > 0) {
+          if (lotDest === 'PROXIMO_PROFESSOR') hasNextProfSobra = true;
+          else hasMeafSobra = true;
+        }
+        sobrasPayload.push({
+          remessaMunicaoId: m.id,
+          quantidadeUtilizada: Math.max(0, Number(m.quantidadeEnviada || 0) - sobra),
+          quantidadeSobra: sobra,
+          ...(sobra > 0
+            ? {
+                destino: lotDest,
+                proximoProfessorId: lotDest === 'PROXIMO_PROFESSOR' ? closeNextProfSobraId || undefined : undefined
+              }
+            : {})
+        });
+      }
+    }
+
+    if (hasNextProfSobra && !closeNextProfSobraId) {
+      showTopAlert('Selecione o professor que receberá a sobra de munições repassada em mãos.', 'warning');
       return;
     }
-    if (totalSobraInformada > 0 && effectiveDestinoSobra === 'PROXIMO_PROFESSOR' && !closeNextProfSobraId) {
-      showTopAlert('Selecione o professor que receberá a sobra de munições em mãos.', 'warning');
-      return;
-    }
+
+    const effectiveDestinoSobra: 'PROXIMO_PROFESSOR' | 'SETOR_MEAF' | 'SEM_SOBRA' =
+      totalSobraInformada <= 0
+        ? 'SEM_SOBRA'
+        : hasNextProfSobra && !hasMeafSobra
+          ? 'PROXIMO_PROFESSOR'
+          : 'SETOR_MEAF';
 
     setClosingClass(true);
     try {
       const res = await storage.fecharAulaRemessa(primaryRem.id, {
         professorPassword: closeOutgoingPassword,
         tirosNaAulaPorArma: Math.max(0, Math.trunc(Number(closeTirosPorArma || 0))),
+        isUltimaAulaDoDia: isLast,
         weaponRemessaId: activeWeaponRemessa?.id,
         ammoRemessaIds: activeAmmoRemessas.map((r) => r.id),
-        destinoArmas: hasBoxesToReturn ? closeDestinoArmas : 'NENHUM',
+        destinoArmas: effDestinoArmas,
         localEntregaArmas: closeLocalArmas,
-        proximoProfessorArmasId: closeNextProfArmasId || undefined,
-        proximaAulaInfo: activeLesson.nextLesson
-          ? {
-              numeroAula: activeLesson.nextLesson.aulaNumero,
-              tituloAula: activeLesson.nextLesson.tituloAula,
-              dataAula: activeLesson.isoDate,
-              horarioInicio: activeLesson.nextLesson.horarioInicio,
-              horarioFim: activeLesson.nextLesson.horarioFim,
-              salaAula: activeLesson.nextLesson.sala,
-              turmaCodigo: activeLesson.nextLesson.turmaLabel,
-              professoresEquipeNomes: activeLesson.nextLesson.professores.map((p) => p.nome).join(', ')
-            }
-          : undefined,
+        proximoProfessorArmasId: effDestinoArmas === 'PROXIMO_PROFESSOR' ? closeNextProfArmasId || undefined : undefined,
+        proximaAulaInfo:
+          !isLast && activeLesson.nextLesson
+            ? {
+                numeroAula: activeLesson.nextLesson.aulaNumero,
+                tituloAula: activeLesson.nextLesson.tituloAula,
+                dataAula: activeLesson.isoDate,
+                horarioInicio: activeLesson.nextLesson.horarioInicio,
+                horarioFim: activeLesson.nextLesson.horarioFim,
+                salaAula: activeLesson.nextLesson.sala,
+                turmaCodigo: activeLesson.nextLesson.turmaLabel,
+                professoresEquipeNomes: activeLesson.nextLesson.professores.map((p) => p.nome).join(', ')
+              }
+            : undefined,
         meafReceiverUserId: closeMeafUserId || undefined,
         sobrasMunicoes: sobrasPayload,
         destinoSobra: effectiveDestinoSobra,
-        proximoProfessorSobraId: closeNextProfSobraId || undefined,
+        proximoProfessorSobraId: hasNextProfSobra ? closeNextProfSobraId || undefined : undefined,
+        panesNoEncerramento:
+          closePanesDraft.length > 0
+            ? closePanesDraft.map((p) => ({
+                remessaId: p.remessaId,
+                caixaId: p.caixaId,
+                weaponId: p.weaponId,
+                defeitoTipo: p.defeitoTipo,
+                defeitoDescricao: p.defeitoDescricao || undefined,
+                tirosNaAula: p.tirosNaAula
+              }))
+            : undefined,
         observacoesDevolucao: closeObs.trim() || undefined
       });
 
       if (!res.success) {
-        showTopAlert(res.error || 'Erro ao fechar aula.', 'error');
+        showTopAlert(res.error || 'Erro ao encerrar aula.', 'error');
         return;
       }
 
@@ -1748,7 +2005,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         if (!closeSessRes.success) {
           await onRefresh();
           showTopAlert(
-            closeSessRes.error || 'Ainda há material pendente de devolução antes de encerrar a aula.',
+            closeSessRes.error || 'Ainda há material ou pane pendente de guia/recibo antes de encerrar a aula.',
             'warning'
           );
           return;
@@ -1761,13 +2018,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
       const updatedRemessas = storage.getGestaoCursosRemessas();
       const generated = updatedRemessas.filter((r) => (res.generatedRemessaIds || []).includes(r.id));
       const notes: string[] = [];
+      if (res.paneRemessaId) {
+        notes.push('Recibo separado de armamento com PANE destinado ao Setor MEAF gerado.');
+      }
       if (res.pendingNextProfReceipt) {
         notes.push('O próximo professor deve logar na própria conta para assinar o recebimento.');
       }
       if (res.pendingMeafReceipt) {
         notes.push('A devolução aguarda login e assinatura de um usuário vinculado à unidade MEAF.');
       }
-      showTopAlert(`Aula fechada com sucesso!${notes.length > 0 ? ' ' + notes.join(' ') : ''}`, 'success');
+      showTopAlert(`Aula encerrada com sucesso!${notes.length > 0 ? ' ' + notes.join(' ') : ''}`, 'success');
 
       if (generated.length > 0) {
         setPrintRemessas(generated);
@@ -2248,14 +2508,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-bold text-amber-300">{rem.protocolo}</span>
-                            <span className="font-bold text-slate-100">
+                            <span className={`font-bold ${rem.tipoRecibo === 'PANE_MANUTENCAO' ? 'text-red-400' : 'text-slate-100'}`}>
                               {rem.tipoRecibo === 'ARMAS_MATERIAIS'
                                 ? 'Armas e Materiais'
                                 : rem.tipoRecibo === 'SOBRA_MUNICOES'
                                   ? 'Sobra de Munições (Em Mãos)'
-                                  : rem.tipoRecibo === 'MUNICOES'
-                                    ? 'Munições da Aula'
-                                    : 'Remessa Completa'}
+                                  : rem.tipoRecibo === 'PANE_MANUTENCAO'
+                                    ? 'Pane / Manutenção (Setor MEAF)'
+                                    : rem.tipoRecibo === 'MUNICOES'
+                                      ? 'Munições da Aula'
+                                      : 'Remessa Completa'}
                             </span>
                             {rem.localEntrega === 'COFRE_ESTANDE' && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px] font-bold">
@@ -2327,14 +2589,83 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </div>
               )}
 
-              {/* Assinatura / Confirmação de Início */}
-              {!isClosed && (() => {
-                const hasReceivedMaterial = activeLessonRemessas.some(
+              {/* Requisitos obrigatórios para iniciar a aula */}
+              {(() => {
+                const receivedRemsForReq = activeLessonRemessas.filter(
                   (r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA'
                 );
+                const reqPreview = evaluateRemessasForLessonRequirements(
+                  receivedRemsForReq.length > 0
+                    ? receivedRemsForReq
+                    : [...activeLessonRemessas, ...activeClaimablePreviousRemessas],
+                  activeLesson.requisitos
+                );
+                if (
+                  !reqPreview.details.weaponRequired &&
+                  reqPreview.details.magazinesRequired === 0 &&
+                  reqPreview.details.ammoRequired === 0
+                ) {
+                  return null;
+                }
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-2">
+                    <span className="font-mono uppercase text-[10px] font-bold text-slate-400">
+                      Requisitos obrigatórios:
+                    </span>
+                    {reqPreview.details.weaponRequired && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold border ${
+                          reqPreview.details.weaponOk
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                        }`}
+                      >
+                        {reqPreview.details.weaponOk ? '✓' : '!'} Arma: {activeLesson.requisitos.weaponSummaryLabel || 'Prevista'}
+                      </span>
+                    )}
+                    {reqPreview.details.magazinesRequired > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold border ${
+                          reqPreview.details.magazinesOk
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        }`}
+                      >
+                        {reqPreview.details.magazinesOk ? '✓' : '!'} Carregadores adicionais: {reqPreview.details.magazinesReceived}/{reqPreview.details.magazinesRequired}
+                      </span>
+                    )}
+                    {reqPreview.details.ammoRequired > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold border ${
+                          reqPreview.details.ammoOk
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        }`}
+                      >
+                        {reqPreview.details.ammoOk ? '✓' : '!'} Munição: {reqPreview.details.ammoReceived}/{reqPreview.details.ammoRequired} un.
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Assinatura / Confirmação de Início */}
+              {!isClosed && (() => {
+                const receivedRemsNow = activeLessonRemessas.filter(
+                  (r) => r.status === 'EM_AULA' || r.status === 'AULA_INICIADA'
+                );
+                const hasReceivedMaterial = receivedRemsNow.length > 0;
+                const reqCheckReceived = evaluateRemessasForLessonRequirements(
+                  receivedRemsNow,
+                  activeLesson.requisitos
+                );
+                const earlierOpenDesktop = !isStarted ? getEarlierOpenSessionForLesson(activeLesson) : null;
                 const needsReceiptToStart =
                   pendingSignRems.length > 0 || (!isStarted && activeClaimablePreviousRemessas.length > 0);
-                const blockedByNoMaterial = !isStarted && !needsReceiptToStart && !hasReceivedMaterial;
+                const blockedByNoMaterial =
+                  !isStarted &&
+                  (Boolean(earlierOpenDesktop) ||
+                    (!needsReceiptToStart && (!hasReceivedMaterial || !reqCheckReceived.ok)));
 
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
@@ -2357,13 +2688,15 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         <span>
                           {startingClass
                             ? 'Confirmando...'
-                            : blockedByNoMaterial
-                              ? 'Aguardando Material para Iniciar Aula'
-                              : needsReceiptToStart
-                                ? 'Abrir Recibo de Material, Assinar e Iniciar Aula'
-                                : isStarted
-                                  ? 'Atualizar Professores da Aula'
-                                  : 'Confirmar Professores e Iniciar Aula'}
+                            : earlierOpenDesktop
+                              ? `Aguardando encerrar Aula ${earlierOpenDesktop.numeroAula} (Turma ${earlierOpenDesktop.turmaCodigo})`
+                              : blockedByNoMaterial
+                                ? 'Aguardando Material Previsto para Iniciar'
+                                : needsReceiptToStart
+                                  ? 'Abrir Recibo de Material, Assinar e Iniciar Aula'
+                                  : isStarted
+                                    ? 'Atualizar Professores da Aula'
+                                    : 'Confirmar Professores e Iniciar Aula'}
                         </span>
                       </button>
                     </div>
@@ -2376,24 +2709,24 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                             setPaneSerial('');
                             setPaneDefeito('Ejeção');
                             setPaneDesc('');
-                            setPaneTirosAula(0);
+                            setPaneTirosAulaInput('');
                             setShowPaneModal(true);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 font-bold text-xs whitespace-nowrap transition"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/45 text-red-300 font-extrabold text-xs whitespace-nowrap transition"
                         >
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Reportar Pane / Defeito</span>
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>PANE</span>
                         </button>
                       )}
 
-                      {activeLessonRemessas.length > 0 ? (
+                      {activeLessonRemessas.length > 0 || activeAmmoRemessas.length > 0 ? (
                         <button
                           type="button"
                           onClick={openCloseClassModal}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs whitespace-nowrap transition"
                         >
                           <Square className="w-3.5 h-3.5" />
-                          <span>Devolver Material e Fechar Aula</span>
+                          <span>Encerrar Aula</span>
                         </button>
                       ) : activeSession?.status === 'ABERTA' ? (
                         <button
@@ -3404,15 +3737,17 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Tiros aprox. nesta aula (até a pane)
+                <label className="block text-xs font-semibold text-amber-300 mb-1">
+                  Tiros aprox. antes da pane *
                 </label>
                 <input
                   type="number"
                   min={0}
-                  value={paneTirosAula}
-                  onChange={(e) => setPaneTirosAula(Math.max(0, Math.trunc(Number(e.target.value || 0))))}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 tabular-nums focus:border-red-500 focus:outline-none"
+                  required
+                  value={paneTirosAulaInput}
+                  onChange={(e) => setPaneTirosAulaInput(e.target.value)}
+                  placeholder="Ex.: 25"
+                  className="w-full bg-slate-950 border border-amber-500/45 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 tabular-nums focus:border-red-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -3454,7 +3789,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         </div>
       )}
 
-      {/* MODAL FECHAR AULA (ARMAS/MATERIAIS + SOBRA DE MUNIÇÕES + TIROS ACUMULADOS) */}
+      {/* MODAL ENCERRAR AULA (PANES + ARMAS/MATERIAIS + SOBRA DE MUNIÇÕES POR LOTE + TIROS ACUMULADOS) */}
       {showCloseModal && activeLesson && (
         <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <form
@@ -3464,10 +3799,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-sm font-bold text-slate-100">
-                  Fechar Aula — Turma {activeLesson.turmaLabel} (Aula {activeLesson.aulaNumero})
+                  Encerrar Aula — Turma {activeLesson.turmaLabel} (Aula {activeLesson.aulaNumero})
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Informe o destino das armas/materiais e das sobras de munições para gerar os recibos oficiais.
+                  Defina a devolução de armas, materiais, munições e eventuais armas com PANE para gerar as guias oficiais.
                 </p>
               </div>
               <button
@@ -3480,8 +3815,139 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-5">
-              {/* Tiros por arma nesta aula (para acúmulo automático até retorno ao cofre) */}
-              {activeWeaponRemessa && (activeWeaponRemessa.caixas || []).length > 0 && (
+              {isActiveUltimaAulaDoDia && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-500/45 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Última aula do dia:</strong> todos os materiais, armas e sobras de munições (inclusive repassados de aulas anteriores ao longo do dia) devem ser devolvidos obrigatoriamente ao <strong>Setor MEAF</strong>.
+                  </span>
+                </div>
+              )}
+
+              {/* Seção PANE: Armas já registradas durante a aula + opção de marcar PANE no encerramento */}
+              {(() => {
+                const alreadyPanes = panes.filter((p) =>
+                  activeLessonRemessas.some((r) => r.id === p.remessaId)
+                );
+                const availWeaponsForPane = activeWeaponSerials.filter(
+                  (w) => !closePanesDraft.some((d) => d.weaponKey === w.weaponKey)
+                );
+                if (alreadyPanes.length === 0 && activeWeaponSerials.length === 0) return null;
+                return (
+                  <div className="bg-red-950/20 border border-red-500/40 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold text-red-300 flex items-center gap-1.5">
+                        <Wrench className="w-4 h-4" /> Armas com PANE / Manutenção (Recibo Separado → Setor MEAF)
+                      </h4>
+                      <span className="text-[10px] font-mono text-red-200/80">
+                        Separadas da caixa automaticamente
+                      </span>
+                    </div>
+
+                    {alreadyPanes.length > 0 && (
+                      <div className="space-y-1">
+                        {alreadyPanes.map((p) => (
+                          <div
+                            key={p.id}
+                            className="text-xs bg-slate-950/80 border border-red-500/30 rounded-lg px-3 py-1.5 text-red-200 font-mono"
+                          >
+                            Registrada na aula: S/N <strong>{p.numeroSerieArma}</strong> • {p.defeitoTipo} (~{p.tirosAulaPane} tiros antes da pane)
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {closePanesDraft.length > 0 && (
+                      <div className="space-y-1">
+                        {closePanesDraft.map((p) => (
+                          <div
+                            key={p.weaponKey}
+                            className="flex items-center justify-between gap-2 text-xs bg-slate-950/90 border border-red-500/45 rounded-lg px-3 py-1.5 text-red-200"
+                          >
+                            <span className="font-mono">
+                              S/N <strong>{p.serial}</strong> • {p.defeitoTipo} (~{p.tirosNaAula} tiros antes da pane)
+                              {p.defeitoDescricao ? ` — ${p.defeitoDescricao}` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClosePanesDraft((prev) => prev.filter((x) => x.weaponKey !== p.weaponKey))
+                              }
+                              className="text-slate-400 hover:text-red-400"
+                              title="Remover da lista de PANE"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {availWeaponsForPane.length > 0 && (
+                      <div className="space-y-2 pt-2 border-t border-red-500/20">
+                        <p className="text-[11px] text-slate-300">
+                          Acrescentar arma com PANE no encerramento (separa da caixa e envia para manutenção com recibo separado ao MEAF):
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <select
+                            value={closePaneWeaponKey}
+                            onChange={(e) => setClosePaneWeaponKey(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100"
+                          >
+                            <option value="">Selecionar S/N da arma...</option>
+                            {availWeaponsForPane.map((w) => (
+                              <option key={w.weaponKey} value={w.weaponKey}>
+                                S/N {w.serial} — {w.label} ({w.caixaNome})
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={closePaneDefeito}
+                            onChange={(e) => setClosePaneDefeito(e.target.value as GestaoCursosDefeitoTipo)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100"
+                          >
+                            {DEFEITOS_LISTA.map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min={0}
+                            value={closePaneTirosInput}
+                            onChange={(e) => setClosePaneTirosInput(e.target.value)}
+                            placeholder="Tiros aprox. antes *"
+                            className="bg-slate-950 border border-amber-500/45 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 tabular-nums"
+                          />
+                        </div>
+                        {closePaneWeaponKey && (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              maxLength={200}
+                              value={closePaneDesc}
+                              onChange={(e) => setClosePaneDesc(e.target.value)}
+                              placeholder="Descrição da pane (opcional)..."
+                              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleAddClosePaneDesktop}
+                              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold shrink-0"
+                            >
+                              + Adicionar PANE
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* 1. Destino das Armas e Materiais */}
+              {activeWeaponRemessa && (activeWeaponRemessa.caixas || []).some((c) => !c.devolvida) && (
                 <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
@@ -3512,21 +3978,26 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <button
                       type="button"
+                      disabled={isActiveUltimaAulaDoDia}
                       onClick={() => setCloseDestinoArmas('PROXIMO_PROFESSOR')}
-                      className={`p-3 rounded-xl border text-left text-xs transition ${
-                        closeDestinoArmas === 'PROXIMO_PROFESSOR'
+                      className={`p-3 rounded-xl border text-left text-xs transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                        !isActiveUltimaAulaDoDia && closeDestinoArmas === 'PROXIMO_PROFESSOR'
                           ? 'bg-amber-500/15 border-amber-500 text-slate-100'
                           : 'bg-slate-900 border-slate-800 text-slate-400'
                       }`}
                     >
                       <span className="font-bold block">Professor da Próxima Aula</span>
-                      <span className="text-[11px] opacity-80">Cofre do Estande ou Em Mãos</span>
+                      <span className="text-[11px] opacity-80">
+                        {isActiveUltimaAulaDoDia
+                          ? 'Indisponível na última aula do dia'
+                          : 'Cofre do Estande ou Em Mãos'}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setCloseDestinoArmas('SETOR_MEAF')}
                       className={`p-3 rounded-xl border text-left text-xs transition ${
-                        closeDestinoArmas === 'SETOR_MEAF'
+                        isActiveUltimaAulaDoDia || closeDestinoArmas === 'SETOR_MEAF'
                           ? 'bg-emerald-500/15 border-emerald-500 text-slate-100'
                           : 'bg-slate-900 border-slate-800 text-slate-400'
                       }`}
@@ -3536,7 +4007,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     </button>
                   </div>
 
-                  {closeDestinoArmas === 'PROXIMO_PROFESSOR' && (
+                  {!isActiveUltimaAulaDoDia && closeDestinoArmas === 'PROXIMO_PROFESSOR' && (
                     <div className="space-y-3 pt-2 border-t border-slate-800">
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -3601,7 +4072,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                         </p>
                       ) : (
                         <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                          O recibo será emitido com indicação <strong>&quot;EM MÃOS&quot;</strong>. Você não informa a senha de outro usuário — o próximo professor deverá logar no sistema com a própria conta para assinar o recebimento em <strong>Minhas Aulas</strong>.
+                          O recibo será emitido com indicação <strong>&quot;EM MÃOS&quot;</strong>. O próximo professor deverá logar no sistema com a própria conta para assinar o recebimento em <strong>Minhas Aulas</strong>.
                         </p>
                       )}
                     </div>
@@ -3609,31 +4080,45 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </div>
               )}
 
-              {/* 2. Sobras de Munições (NÃO podem ficar no cofre do estande!) */}
+              {/* 2. Sobras de Munições (destino independente por lote — inclusive sobras herdadas de aulas anteriores!) */}
               {activeAmmoRemessas.length > 0 && (
                 <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-3">
                   <h4 className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                    <Disc className="w-4 h-4" /> 2. Prestação de Contas e Sobras de Munições
+                    <Disc className="w-4 h-4" /> 2. Prestação de Contas e Sobras de Munições (por Lote)
                   </h4>
                   <p className="text-[11px] text-slate-400">
-                    Munições de sobra <strong>NÃO podem ser deixadas no cofre do estande</strong>: devem ser entregues <strong>Em Mãos</strong> ao professor da aula imediatamente posterior ou devolvidas ao setor físico MEAF (entra em <strong>Provisório CFTP</strong>).
+                    Você pode definir independentemente para cada lote de sobra (inclusive sobras trazidas da aula anterior) se será devolvido ao <strong>Setor MEAF</strong> (Provisório CFTP) ou entregue <strong>Em Mãos</strong> ao próximo professor.
                   </p>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {activeAmmoRemessas.flatMap((r) =>
                       (r.municoes || []).map((m) => {
                         const faltososCount = (activeSession?.alunos || []).filter((a) => !a.presente).length;
+                        const isCarriedOver = r.tipoRecibo === 'SOBRA_MUNICOES';
                         const calc = computeSuggestedAmmoReturn(m, activeLesson, faltososCount);
+                        const sobraVal = Math.max(0, Math.trunc(Number(sobraByRmId[m.id] || 0)));
+                        const lotDest = isActiveUltimaAulaDoDia
+                          ? 'SETOR_MEAF'
+                          : closeDestinoByRmId[m.id] || 'SETOR_MEAF';
                         return (
                           <div
                             key={m.id}
-                            className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs space-y-1.5"
+                            className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2.5 text-xs space-y-2"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-bold text-slate-100">{m.calibreNome}</span>
-                                <span className="text-slate-400 ml-2 font-mono">
-                                  Entregue: {m.quantidadeEnviada} un.
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    isCarriedOver
+                                      ? 'bg-cyan-500/15 border border-cyan-500/35 text-cyan-300'
+                                      : 'bg-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  {isCarriedOver ? 'Sobra herdada de aula anterior' : 'Munição desta aula'}
+                                </span>
+                                <span className="text-slate-400 font-mono text-[11px]">
+                                  Recebido: {m.quantidadeEnviada} un. ({r.protocolo})
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
@@ -3656,106 +4141,112 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                 />
                               </div>
                             </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-md px-2.5 py-1.5 font-mono">
-                              <span>
-                                Sugerido:{' '}
-                                <strong className="text-emerald-300">{calc.suggested} un.</strong> = (
-                                {calc.tirosPorAluno} tiros × {calc.faltososCount} falta(s) = {calc.faltososTiros}) + 10% (
-                                {calc.margem10Pct}) + arred. ({calc.qtdArredondada}) + seg. MEAF ({calc.margemExtraMeaf})
-                              </span>
-                              {(sobraByRmId[m.id] ?? 0) !== calc.suggested && (
+
+                            {!isCarriedOver && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 bg-slate-950/70 border border-slate-800/80 rounded-md px-2.5 py-1.5 font-mono">
+                                <span>
+                                  Sugerido:{' '}
+                                  <strong className="text-emerald-300">{calc.suggested} un.</strong> = (
+                                  {calc.tirosPorAluno} tiros × {calc.faltososCount} falta(s) = {calc.faltososTiros}) + 10% (
+                                  {calc.margem10Pct}) + arred. ({calc.qtdArredondada}) + seg. MEAF ({calc.margemExtraMeaf})
+                                </span>
+                                {(sobraByRmId[m.id] ?? 0) !== calc.suggested && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSobraByRmId((prev) => ({ ...prev, [m.id]: calc.suggested }))
+                                    }
+                                    className="text-amber-300 hover:text-amber-200 underline font-sans font-bold"
+                                  >
+                                    Usar sugestão
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {sobraVal > 0 && (
+                              <div className="grid grid-cols-2 gap-2 pt-1">
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setSobraByRmId((prev) => ({ ...prev, [m.id]: calc.suggested }))
+                                    setCloseDestinoByRmId((prev) => ({ ...prev, [m.id]: 'SETOR_MEAF' }))
                                   }
-                                  className="text-amber-300 hover:text-amber-200 underline font-sans font-bold"
+                                  className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-bold transition ${
+                                    lotDest === 'SETOR_MEAF'
+                                      ? 'bg-emerald-500/15 border-emerald-500 text-emerald-200'
+                                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                                  }`}
                                 >
-                                  Usar sugestão
+                                  Devolver ao Setor MEAF (Provisório CFTP)
                                 </button>
-                              )}
-                            </div>
+                                <button
+                                  type="button"
+                                  disabled={isActiveUltimaAulaDoDia}
+                                  onClick={() =>
+                                    setCloseDestinoByRmId((prev) => ({ ...prev, [m.id]: 'PROXIMO_PROFESSOR' }))
+                                  }
+                                  className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-bold transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                                    lotDest === 'PROXIMO_PROFESSOR'
+                                      ? 'bg-amber-500/15 border-amber-500 text-amber-200'
+                                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  Repassar ao Próximo Professor (Em Mãos)
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })
                     )}
                   </div>
 
-                  {totalSobraInformada > 0 && (
-                    <div className="space-y-3 pt-2 border-t border-slate-800">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCloseDestinoSobra('PROXIMO_PROFESSOR')}
-                          className={`p-3 rounded-xl border text-left text-xs ${
-                            closeDestinoSobra === 'PROXIMO_PROFESSOR'
-                              ? 'bg-amber-500/15 border-amber-500 text-slate-100'
-                              : 'bg-slate-900 border-slate-800 text-slate-400'
-                          }`}
+                  {anyDesktopAmmoToNextProf && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">
+                          Próximo Professor que receberá a sobra repassada (Em Mãos) *
+                        </label>
+                        <select
+                          required
+                          value={closeNextProfSobraId}
+                          onChange={(e) => setCloseNextProfSobraId(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
                         >
-                          <span className="font-bold block">Próximo Professor (Somente Em Mãos)</span>
-                          <span className="text-[11px] opacity-80">Gera recibo separado de sobra (assinatura obrigatória)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCloseDestinoSobra('SETOR_MEAF')}
-                          className={`p-3 rounded-xl border text-left text-xs ${
-                            closeDestinoSobra === 'SETOR_MEAF'
-                              ? 'bg-emerald-500/15 border-emerald-500 text-slate-100'
-                              : 'bg-slate-900 border-slate-800 text-slate-400'
-                          }`}
-                        >
-                          <span className="font-bold block">Devolver no Setor MEAF</span>
-                          <span className="text-[11px] opacity-80">Entra automaticamente no cofre Provisório CFTP</span>
-                        </button>
-                      </div>
-
-                      {closeDestinoSobra === 'PROXIMO_PROFESSOR' && (
-                        <div className="space-y-2.5">
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-300 mb-1">
-                              Próximo Professor (Recebe Em Mãos) *
-                            </label>
-                            <select
-                              required
-                              value={closeNextProfSobraId}
-                              onChange={(e) => setCloseNextProfSobraId(e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-                            >
-                              <option value="">Selecione o professor...</option>
-                              {activeLesson.nextLesson && activeLesson.nextLesson.professores.length > 0 && (
-                                <optgroup label="Professores da Próxima Aula">
-                                  {activeLesson.nextLesson.professores
-                                    .filter((p) => p.id)
-                                    .map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.nome}
-                                      </option>
-                                    ))}
-                                </optgroup>
-                              )}
-                              <optgroup label="Todos os Usuários">
-                                {allUsers.map((u) => (
-                                  <option key={u.id} value={u.id}>
-                                    {u.name} ({formatMasp(u.masp)})
+                          <option value="">Selecione o professor...</option>
+                          {activeLesson.nextLesson && activeLesson.nextLesson.professores.length > 0 && (
+                            <optgroup label="Professores da Próxima Aula">
+                              {activeLesson.nextLesson.professores
+                                .filter((p) => p.id)
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.nome}
                                   </option>
                                 ))}
-                              </optgroup>
-                            </select>
-                          </div>
-                          <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
-                            Será gerado um recibo separado de sobra de munições (<strong>Em Mãos</strong>). O próximo professor deverá logar no sistema com a própria conta para assinar o recebimento em <strong>Minhas Aulas</strong>.
-                          </p>
-                        </div>
-                      )}
+                            </optgroup>
+                          )}
+                          <optgroup label="Todos os Usuários">
+                            {allUsers.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({formatMasp(u.masp)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                      </div>
+                      <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg p-2.5">
+                        Será gerado recibo separado de sobra de munições (<strong>Em Mãos</strong>). Os lotes marcados para o Setor MEAF gerarão devolução própria ao <strong>Provisório CFTP</strong>.
+                      </p>
                     </div>
                   )}
                 </div>
               )}
 
               {/* 3. Encaminhamento para o Setor MEAF (sem senha de outro usuário — MEAF loga para assinar) */}
-              {(closeDestinoArmas === 'SETOR_MEAF' ||
-                (totalSobraInformada > 0 && closeDestinoSobra === 'SETOR_MEAF')) && (
+              {(isActiveUltimaAulaDoDia ||
+                closeDestinoArmas === 'SETOR_MEAF' ||
+                anyDesktopAmmoToMeaf ||
+                closePanesDraft.length > 0) && (
                 <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 space-y-3">
                   <h4 className="text-xs font-bold text-emerald-300">
                     Devolução no Setor Físico MEAF (Assinatura no login do usuário MEAF)
@@ -3778,16 +4269,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     </select>
                   </div>
                   <p className="text-[11px] text-emerald-200/90 leading-relaxed">
-                    Você não precisa informar a senha do servidor MEAF. Ao fechar a aula com a sua própria senha, a devolução ficará pendente até que um usuário vinculado à unidade <strong>MEAF</strong> faça login no sistema e confirme o recebimento (retornando armas/materiais ao cofre e alocando sobras no <strong>Provisório CFTP</strong>).
+                    Ao encerrar a aula com a sua própria senha, a guia de devolução (e eventual recibo separado de armamento com PANE) ficará pendente até que um usuário vinculado à unidade <strong>MEAF</strong> confirme o recebimento.
                   </p>
                 </div>
               )}
 
-              {/* Observações & Assinatura do Professor que fecha */}
+              {/* Observações & Assinatura do Professor que encerra */}
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Observações do fechamento (opcional)
+                    Observações do encerramento (opcional)
                   </label>
                   <input
                     type="text"
@@ -3799,7 +4290,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-amber-300 mb-1">
-                    Sua Senha ({currentUser.name}) para assinar o fechamento da aula *
+                    Sua Senha ({currentUser.name}) para assinar a guia e encerrar a aula *
                   </label>
                   <input
                     type="password"
@@ -3825,7 +4316,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 disabled={closingClass}
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
               >
-                {closingClass ? 'Fechando Aula...' : 'Confirmar Fechamento & Gerar Recibo'}
+                {closingClass ? 'Encerrando Aula...' : 'Gerar Guia e Encerrar Aula'}
               </button>
             </div>
           </form>
