@@ -215,106 +215,104 @@ function deriveLegacyCatFields(habs: CatHabilitacaoServer[]): {
 }
 
 let usuariosCatColumnsEnsured = false;
+let usuariosCatColumnsPromise: Promise<void> | null = null;
+
 async function ensureUsuariosCatColumns(pool: any): Promise<void> {
   if (usuariosCatColumnsEnsured) return;
-  try {
-    const [cols]: any = await pool.query(`
-      SELECT COLUMN_NAME
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE()
-        AND TABLE_NAME = 'USUARIOS'
-        AND COLUMN_NAME IN (
-          'CAT_FUNCAO_USUARIOS',
-          'CAT_AERONAVES_JSON',
-          'CAT_HABILITACOES_JSON',
-          'FOTO_URL_USUARIOS',
-          'NIVEL_PROFESSOR_USUARIOS',
-          'PROFESSOR_MATERIAS_JSON',
-          'PROFESSOR_ATIVO_CFTP',
-          'PROFESSOR_ATIVO_ITINERANTE',
-          'PROFESSOR_DISPONIVEL_CFTP',
-          'PROFESSOR_DISPONIVEL_ITINERANTE',
-          'PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON',
-          'HORA_AULA_TOTAL_USUARIOS'
-        )
-    `);
-    const existing = new Set((cols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
-    if (!existing.has('FOTO_URL_USUARIOS')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `FOTO_URL_USUARIOS` MEDIUMTEXT DEFAULT NULL AFTER `TELEFONE_USUARIOS`');
-    }
-    if (!existing.has('NIVEL_PROFESSOR_USUARIOS')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_PROFESSOR_USUARIOS` VARCHAR(4) NOT NULL DEFAULT \'03\' AFTER `DISCIPLINA_PROFESSOR_USUARIOS`');
-      try {
-        await pool.query(
-          "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '' OR NIVEL_PROFESSOR_USUARIOS = '04')"
-        );
-      } catch (migNivelErr) {
-        console.warn('Aviso ao definir padrão 03 para professores:', migNivelErr);
+  if (usuariosCatColumnsPromise) return usuariosCatColumnsPromise;
+
+  const safeAddColumn = async (existing: Set<string>, colName: string, alterSql: string): Promise<boolean> => {
+    const upper = colName.toUpperCase();
+    if (existing.has(upper)) return false;
+    try {
+      await pool.query(alterSql);
+      existing.add(upper);
+      return true;
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_FIELDNAME' || err?.errno === 1060) {
+        existing.add(upper);
+        return false;
       }
-    } else {
-      try {
-        await pool.query("UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE NIVEL_PROFESSOR_USUARIOS = '04'");
-      } catch {}
+      throw err;
     }
-    if (!existing.has('PROFESSOR_MATERIAS_JSON')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_MATERIAS_JSON` TEXT DEFAULT NULL');
-    }
-    if (!existing.has('PROFESSOR_ATIVO_CFTP')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_ATIVO_ITINERANTE')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_ATIVO_CTA')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CTA` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_DISPONIVEL_CFTP')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_DISPONIVEL_ITINERANTE')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_DISPONIVEL_CTA')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CTA` TINYINT(1) NOT NULL DEFAULT 1');
-    }
-    if (!existing.has('PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON` TEXT DEFAULT NULL');
-    }
-    if (!existing.has('PROFESSOR_CONFIG_POR_MATERIA_JSON')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_CONFIG_POR_MATERIA_JSON` MEDIUMTEXT DEFAULT NULL');
-    }
-    if (!existing.has('HORA_AULA_TOTAL_USUARIOS')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `HORA_AULA_TOTAL_USUARIOS` INT NOT NULL DEFAULT 0');
-    }
-    if (!existing.has('CAT_FUNCAO_USUARIOS')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_FUNCAO_USUARIOS` VARCHAR(64) DEFAULT NULL');
-    }
-    if (!existing.has('CAT_AERONAVES_JSON')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_AERONAVES_JSON` TEXT DEFAULT NULL');
-    }
-    if (!existing.has('CAT_HABILITACOES_JSON')) {
-      await pool.query('ALTER TABLE `USUARIOS` ADD COLUMN `CAT_HABILITACOES_JSON` TEXT DEFAULT NULL AFTER `CAT_AERONAVES_JSON`');
-      try {
-        const [legacyRows]: any = await pool.query(
-          'SELECT ID_USUARIOS, CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON FROM USUARIOS WHERE CAT_FUNCAO_USUARIOS IS NOT NULL AND (CAT_HABILITACOES_JSON IS NULL OR CAT_HABILITACOES_JSON = "")'
-        );
-        for (const r of legacyRows || []) {
-          const habs = sanitizeCatHabilitacoesServer(null, r.CAT_FUNCAO_USUARIOS, r.CAT_AERONAVES_JSON);
-          if (habs.length > 0) {
-            await pool.query(
-              'UPDATE USUARIOS SET CAT_HABILITACOES_JSON = ? WHERE ID_USUARIOS = ?',
-              [JSON.stringify(habs), r.ID_USUARIOS]
-            );
-          }
+  };
+
+  usuariosCatColumnsPromise = (async () => {
+    try {
+      const [cols]: any = await pool.query(`
+        SELECT COLUMN_NAME
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'USUARIOS'
+      `);
+      const existing = new Set<string>((cols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+
+      await safeAddColumn(existing, 'FOTO_URL_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `FOTO_URL_USUARIOS` MEDIUMTEXT DEFAULT NULL AFTER `TELEFONE_USUARIOS`');
+
+      const addedNivel = await safeAddColumn(
+        existing,
+        'NIVEL_PROFESSOR_USUARIOS',
+        "ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_PROFESSOR_USUARIOS` VARCHAR(4) NOT NULL DEFAULT '03' AFTER `DISCIPLINA_PROFESSOR_USUARIOS`"
+      );
+      if (addedNivel) {
+        try {
+          await pool.query(
+            "UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE EH_PROFESSOR_USUARIOS = 1 AND (NIVEL_PROFESSOR_USUARIOS IS NULL OR TRIM(NIVEL_PROFESSOR_USUARIOS) = '' OR NIVEL_PROFESSOR_USUARIOS = '04')"
+          );
+        } catch (migNivelErr) {
+          console.warn('Aviso ao definir padrão 03 para professores:', migNivelErr);
         }
-      } catch (migErr) {
-        console.warn('Aviso ao migrar habilitações CAT legadas:', migErr);
+      } else {
+        try {
+          await pool.query("UPDATE USUARIOS SET NIVEL_PROFESSOR_USUARIOS = '03' WHERE NIVEL_PROFESSOR_USUARIOS = '04'");
+        } catch {}
       }
+
+      await safeAddColumn(existing, 'PROFESSOR_MATERIAS_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_MATERIAS_JSON` TEXT DEFAULT NULL');
+      await safeAddColumn(existing, 'PROFESSOR_ATIVO_CFTP', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_ATIVO_ITINERANTE', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_ATIVO_CTA', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CTA` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_DISPONIVEL_CFTP', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_DISPONIVEL_ITINERANTE', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_DISPONIVEL_CTA', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_DISPONIVEL_CTA` TINYINT(1) NOT NULL DEFAULT 1');
+      await safeAddColumn(existing, 'PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON` TEXT DEFAULT NULL');
+      await safeAddColumn(existing, 'PROFESSOR_CONFIG_POR_MATERIA_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_CONFIG_POR_MATERIA_JSON` MEDIUMTEXT DEFAULT NULL');
+      await safeAddColumn(existing, 'HORA_AULA_TOTAL_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `HORA_AULA_TOTAL_USUARIOS` INT NOT NULL DEFAULT 0');
+      await safeAddColumn(existing, 'CAT_FUNCAO_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `CAT_FUNCAO_USUARIOS` VARCHAR(64) DEFAULT NULL');
+      await safeAddColumn(existing, 'CAT_AERONAVES_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `CAT_AERONAVES_JSON` TEXT DEFAULT NULL');
+
+      const addedCatHab = await safeAddColumn(
+        existing,
+        'CAT_HABILITACOES_JSON',
+        'ALTER TABLE `USUARIOS` ADD COLUMN `CAT_HABILITACOES_JSON` TEXT DEFAULT NULL AFTER `CAT_AERONAVES_JSON`'
+      );
+      if (addedCatHab) {
+        try {
+          const [legacyRows]: any = await pool.query(
+            'SELECT ID_USUARIOS, CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON FROM USUARIOS WHERE CAT_FUNCAO_USUARIOS IS NOT NULL AND (CAT_HABILITACOES_JSON IS NULL OR CAT_HABILITACOES_JSON = "")'
+          );
+          for (const r of legacyRows || []) {
+            const habs = sanitizeCatHabilitacoesServer(null, r.CAT_FUNCAO_USUARIOS, r.CAT_AERONAVES_JSON);
+            if (habs.length > 0) {
+              await pool.query(
+                'UPDATE USUARIOS SET CAT_HABILITACOES_JSON = ? WHERE ID_USUARIOS = ?',
+                [JSON.stringify(habs), r.ID_USUARIOS]
+              );
+            }
+          }
+        } catch (migErr) {
+          console.warn('Aviso ao migrar habilitações CAT legadas:', migErr);
+        }
+      }
+      usuariosCatColumnsEnsured = true;
+    } catch (err) {
+      console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL/PROFESSOR em USUARIOS:', err);
+    } finally {
+      usuariosCatColumnsPromise = null;
     }
-    usuariosCatColumnsEnsured = true;
-  } catch (err) {
-    console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL/PROFESSOR em USUARIOS:', err);
-  }
+  })();
+
+  return usuariosCatColumnsPromise;
 }
 
 function normalizeTeacherLevelServer(v?: unknown): '01' | '02' | '03' {

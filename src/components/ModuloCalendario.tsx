@@ -408,6 +408,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       isPolicialTeacherRestricted &&
       calendarViewMode !== 'minhas-aulas' &&
       calendarViewMode !== 'cftp' &&
+      calendarViewMode !== 'meu-relatorio' &&
       calendarViewMode !== 'desempenho'
     ) {
       setCalendarViewMode('minhas-aulas');
@@ -3147,34 +3148,30 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
             >
               Calendário CFTP
             </button>
-            {!isPolicialTeacherRestricted && (
-              <button
-                type="button"
-                onClick={handleOpenMeuRelatorio}
-                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                  calendarViewMode === 'meu-relatorio'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Meu Relatório</span>
-              </button>
-            )}
-            {!isPolicialTeacherRestricted && (
-              <button
-                type="button"
-                onClick={() => setCalendarViewMode('desempenho')}
-                className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
-                  calendarViewMode === 'desempenho'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Acompanhar desempenho</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleOpenMeuRelatorio}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                calendarViewMode === 'meu-relatorio'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Meu Relatório</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalendarViewMode('desempenho')}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
+                calendarViewMode === 'desempenho'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Acompanhar desempenho</span>
+            </button>
             {isCurrentUserMeaf && !isPolicialTeacherRestricted && (
               <button
                 type="button"
@@ -4077,7 +4074,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       )}
 
       {/* MODO MEU RELATÓRIO: QUANTIDADE DE AULAS E HORAS-AULA DO USUÁRIO LOGADO + IMPRESSÃO MENSAL */}
-      {calendarViewMode === 'meu-relatorio' && !isPolicialTeacherRestricted && (
+      {calendarViewMode === 'meu-relatorio' && (
         <div className="space-y-5">
           {/* Seleção do Curso CFTP e Filtro Opcional de Matéria */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">

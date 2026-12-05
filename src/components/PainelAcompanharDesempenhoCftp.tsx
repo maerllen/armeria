@@ -9,7 +9,8 @@ import {
   AlunoTurmaCftp,
   GestaoCursosAulaSessao,
   GestaoCursosAulaAlunoRegistro,
-  DEFAULT_SYSTEM_LOGO
+  DEFAULT_SYSTEM_LOGO,
+  getUserTeacherSubjects
 } from '../types';
 import { storage } from '../services/storage';
 import { normCftpTurmaKey, normalizeSubjectCode, normPersonName } from '../utils/cftpScheduleFormat';
@@ -246,10 +247,32 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   const aulasSessoes = storage.getGestaoCursosAulasSessoes();
   const alunosTurmaCftp = storage.getAlunosTurmaCftp();
 
+  const effectiveRole = currentUser?.activeRole || currentUser?.role;
+  const isPolicialTeamScoped = effectiveRole === 'Policial';
+
+  const normalizedAllowedSubjects = useMemo(() => {
+    const set = new Set<string>();
+    if (lockedSubject) {
+      const raw = String(lockedSubject).trim();
+      if (raw) set.add(normalizeSubjectCode(raw, raw));
+    }
+    if (isPolicialTeamScoped && currentUser?.isTeacher) {
+      for (const s of getUserTeacherSubjects(currentUser)) {
+        const clean = String(s || '').trim();
+        if (clean) set.add(normalizeSubjectCode(clean, clean));
+      }
+    }
+    return Array.from(set);
+  }, [lockedSubject, isPolicialTeamScoped, currentUser]);
+
   const normalizedLockedSubject = useMemo(() => {
-    const raw = String(lockedSubject || '').trim();
-    return raw ? normalizeSubjectCode(raw, raw) : '';
-  }, [lockedSubject]);
+    if (normalizedAllowedSubjects.length === 1) return normalizedAllowedSubjects[0];
+    if (!isPolicialTeamScoped && lockedSubject) {
+      const raw = String(lockedSubject).trim();
+      return raw ? normalizeSubjectCode(raw, raw) : '';
+    }
+    return '';
+  }, [normalizedAllowedSubjects, isPolicialTeamScoped, lockedSubject]);
 
   // Filtros do painel de acompanhamento
   const [selectedCourseId, setSelectedCourseId] = useState<string>('TODOS');
@@ -284,8 +307,164 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     return map;
   }, [cftpCourses]);
 
+  // Escopo estrito para usuários com perfil Policial: apenas equipes e turmas das quais faz parte
+  const policialScope = useMemo(() => {
+    const myTeamIds = new Set<string>();
+    const myTeamTurmaKeys = new Set<string>();
+    const myTeamTurmaSubjectKeys = new Set<string>();
+    const myCourseIds = new Set<string>();
+
+    if (!isPolicialTeamScoped) {
+      return { myTeamIds, myTeamTurmaKeys, myTeamTurmaSubjectKeys, myCourseIds };
+    }
+
+    const uid = String(currentUser?.id || '').trim();
+    const uNameNorm = normPersonName(currentUser?.name || '');
+    const allowedSubjSet = new Set(normalizedAllowedSubjects);
+
+    const matchesSubjectAllowance = (rawSubject?: string | null): boolean => {
+      if (allowedSubjSet.size === 0) return true;
+      const raw = String(rawSubject || '').trim().toUpperCase();
+      if (!raw || raw === 'GERAL') return true;
+      const norm = normalizeSubjectCode(raw, raw);
+      return allowedSubjSet.has(raw) || allowedSubjSet.has(norm);
+    };
+
+    const matchesNameInListText = (rawText?: string | null): boolean => {
+      if (!uNameNorm) return false;
+      const text = String(rawText || '').trim();
+      if (!text) return false;
+      const parts = text.split(/[,;/\n]+/).map((p) => p.replace(/^\s*\d{1,2}\s*[-–:.]\s*/, '').trim());
+      return parts.some((p) => p && normPersonName(p) === uNameNorm);
+    };
+
+    const isUserInEquipe = (eq?: EquipeProfessoresCursoFormacao): boolean => {
+      if (!eq) return false;
+      const idSlots = [
+        eq.equipe01Id,
+        eq.equipe02Id,
+        eq.equipe03Id,
+        eq.equipe04Id,
+        eq.equipe05Id,
+        eq.equipe06Id
+      ];
+      if (uid && idSlots.some((slotId) => String(slotId || '').trim() === uid)) {
+        return true;
+      }
+      const nameSlots = [
+        eq.equipe01,
+        eq.equipe02,
+        eq.equipe03,
+        eq.equipe04,
+        eq.equipe05,
+        eq.equipe06
+      ];
+      if (uNameNorm && nameSlots.some((slotName) => slotName && normPersonName(slotName) === uNameNorm)) {
+        return true;
+      }
+      return false;
+    };
+
+    const equipeById = new Map<string, EquipeProfessoresCursoFormacao>();
+    for (const eq of equipesCftpList) {
+      equipeById.set(eq.id, eq);
+      if (matchesSubjectAllowance(eq.materia) && isUserInEquipe(eq)) {
+        myTeamIds.add(eq.id);
+      }
+    }
+
+    for (const d of designacoesCftpList) {
+      if (!matchesSubjectAllowance(d.materia)) continue;
+      const linkedEq = d.equipeId ? equipeById.get(d.equipeId) : undefined;
+      const desigNameSlots = [d.equipe01, d.equipe02, d.equipe03, d.equipe04, d.equipe05, d.equipe06];
+      const inDesig =
+        (d.equipeId && myTeamIds.has(d.equipeId)) ||
+        isUserInEquipe(linkedEq) ||
+        (uNameNorm !== '' && desigNameSlots.some((slotName) => slotName && normPersonName(slotName) === uNameNorm));
+
+      if (!inDesig) continue;
+      if (d.equipeId) myTeamIds.add(d.equipeId);
+      const tk = normCftpTurmaKey(d.turma);
+      if (d.cursoId && tk) {
+        myCourseIds.add(d.cursoId);
+        myTeamTurmaKeys.add(`${d.cursoId}|${tk}`);
+        const sigNorm = normalizeSubjectCode(String(d.materia || ''), String(d.materia || ''));
+        if (sigNorm) {
+          myTeamTurmaSubjectKeys.add(`${d.cursoId}|${tk}|${sigNorm}`);
+        }
+      }
+    }
+
+    // Incluir também turmas de sessões em que o policial atuou diretamente (ex.: abertura ou permuta)
+    for (const sess of aulasSessoes) {
+      const siglaRaw = String(sess.siglaDisciplina || '').trim().toUpperCase() || 'GERAL';
+      if (!matchesSubjectAllowance(siglaRaw)) continue;
+      const actedInSess =
+        (uid !== '' && String(sess.abertaPorUserId || '').trim() === uid) ||
+        (uNameNorm !== '' && normPersonName(sess.abertaPorNome || '') === uNameNorm) ||
+        matchesNameInListText(sess.professoresConfirmados);
+      if (!actedInSess) continue;
+      const cursoId = sess.cursoId || `curso:${sess.cursoNome || 'geral'}`;
+      const tk = normCftpTurmaKey(sess.turmaCodigo);
+      if (cursoId && tk) {
+        myCourseIds.add(cursoId);
+        myTeamTurmaKeys.add(`${cursoId}|${tk}`);
+        const sigNorm = normalizeSubjectCode(siglaRaw, siglaRaw);
+        if (sigNorm) {
+          myTeamTurmaSubjectKeys.add(`${cursoId}|${tk}|${sigNorm}`);
+        }
+      }
+    }
+
+    return { myTeamIds, myTeamTurmaKeys, myTeamTurmaSubjectKeys, myCourseIds };
+  }, [isPolicialTeamScoped, currentUser, normalizedAllowedSubjects, equipesCftpList, designacoesCftpList, aulasSessoes]);
+
+  const scopedCftpCourses = useMemo(() => {
+    if (!isPolicialTeamScoped) return cftpCourses;
+    return cftpCourses.filter((c) => policialScope.myCourseIds.has(c.id));
+  }, [isPolicialTeamScoped, cftpCourses, policialScope]);
+
+  const scopedTurmasCftp = useMemo(() => {
+    if (!isPolicialTeamScoped) return turmasCftpList;
+    return turmasCftpList.filter((t) =>
+      policialScope.myTeamTurmaKeys.has(`${t.cursoId}|${normCftpTurmaKey(t.turma)}`)
+    );
+  }, [isPolicialTeamScoped, turmasCftpList, policialScope]);
+
+  const scopedAlunosTurmaCftp = useMemo(() => {
+    if (!isPolicialTeamScoped) return alunosTurmaCftp;
+    return alunosTurmaCftp.filter((a) =>
+      policialScope.myTeamTurmaKeys.has(`${a.cursoId}|${normCftpTurmaKey(a.turma)}`)
+    );
+  }, [isPolicialTeamScoped, alunosTurmaCftp, policialScope]);
+
+  const scopedEquipesCftp = useMemo(() => {
+    if (!isPolicialTeamScoped) return equipesCftpList;
+    return equipesCftpList.filter((eq) => policialScope.myTeamIds.has(eq.id));
+  }, [isPolicialTeamScoped, equipesCftpList, policialScope]);
+
+  useEffect(() => {
+    if (
+      selectedCourseId !== 'TODOS' &&
+      !scopedCftpCourses.some((c) => c.id === selectedCourseId)
+    ) {
+      setSelectedCourseId('TODOS');
+    }
+  }, [selectedCourseId, scopedCftpCourses]);
+
+  useEffect(() => {
+    if (
+      reportCourseId !== 'TODOS' &&
+      !scopedCftpCourses.some((c) => c.id === reportCourseId)
+    ) {
+      setReportCourseId('TODOS');
+    }
+  }, [reportCourseId, scopedCftpCourses]);
+
   // Resolver metadados completos (Curso, Sala/Turma e Equipe de Professores) para cada sessão gravada
   const enrichedSessions = useMemo<EnrichedSession[]>(() => {
+    const allowedSubjSet = new Set(normalizedAllowedSubjects);
+
     return aulasSessoes.map((sess) => {
       const course = sess.cursoId ? courseById.get(sess.cursoId) : undefined;
       const cursoId = sess.cursoId || course?.id || `curso:${sess.cursoNome || 'geral'}`;
@@ -309,8 +488,13 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       const candidates = designacoesCftpList.filter((d) => {
         if (sess.cursoId && d.cursoId !== sess.cursoId) return false;
         if (normCftpTurmaKey(d.turma) !== turmaKey) return false;
-        if (sigla !== 'GERAL' && String(d.materia || '').trim().toUpperCase() !== sigla) {
-          return false;
+        if (sigla !== 'GERAL') {
+          const dMat = String(d.materia || '').trim().toUpperCase();
+          const dMatNorm = normalizeSubjectCode(dMat, dMat);
+          const sigNorm = normalizeSubjectCode(sigla, sigla);
+          if (dMat !== sigla && dMatNorm !== sigNorm) {
+            return false;
+          }
         }
         return true;
       });
@@ -389,59 +573,56 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
         equipeProfessores
       };
     }).filter((item) => {
-      const isPolicialTeacherScope = Boolean(normalizedLockedSubject || (currentUser?.role === 'Policial' && currentUser?.isTeacher));
-      if (isPolicialTeacherScope) {
-        const s = item.sessao;
-        const uid = String(currentUser?.id || '').trim();
-        const uNameNorm = normPersonName(currentUser?.name || '');
-        let isTeamMember = false;
-        if (uid && s.abertaPorUserId === uid) isTeamMember = true;
-        if (uNameNorm && normPersonName(s.abertaPorNome || '') === uNameNorm) isTeamMember = true;
-        const profsConf = String(s.professoresConfirmados || '').toLowerCase();
-        if (uNameNorm && profsConf.includes(uNameNorm)) isTeamMember = true;
-        const eqProfs = String(item.equipeProfessores || '').toLowerCase();
-        if (uNameNorm && eqProfs.includes(uNameNorm)) isTeamMember = true;
-        
-        if (!isTeamMember) {
-          const matchedDesig = designacoesCftpList.find(d => {
-            if (s.cursoId && d.cursoId !== s.cursoId) return false;
-            if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
-            if (String(d.materia || '').trim().toUpperCase() !== item.sigla && item.sigla !== 'GERAL') return false;
-            return true;
-          });
-          if (matchedDesig) {
-            const eqObj = equipesCftpList.find(e => e.id === matchedDesig.equipeId);
-            const slots = [
-              matchedDesig.equipe01, matchedDesig.equipe02, matchedDesig.equipe03,
-              matchedDesig.equipe04, matchedDesig.equipe05, matchedDesig.equipe06,
-              eqObj?.equipe01, eqObj?.equipe02, eqObj?.equipe03, eqObj?.equipe04
-            ];
-            for (const slotName of slots) {
-              if (slotName && normPersonName(slotName) === uNameNorm) {
-                isTeamMember = true;
-                break;
-              }
-            }
-          }
+      const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
+      if (allowedSubjSet.size > 0 && item.sigla !== 'GERAL') {
+        if (!allowedSubjSet.has(item.sigla) && !allowedSubjSet.has(normItemSig)) {
+          return false;
         }
-        if (!isTeamMember) return false;
+      }
+
+      if (isPolicialTeamScoped) {
+        const gk = `${item.cursoId}|${item.turmaKey}`;
+        const gkSubj = `${item.cursoId}|${item.turmaKey}|${normItemSig}`;
+        const eqIdFromKey = item.equipeKey.startsWith('eq:') ? item.equipeKey.slice(3) : '';
+        if (eqIdFromKey && policialScope.myTeamIds.has(eqIdFromKey)) {
+          return true;
+        }
+        if (policialScope.myTeamTurmaSubjectKeys.has(gkSubj)) {
+          return true;
+        }
+        if (item.sigla === 'GERAL' && policialScope.myTeamTurmaKeys.has(gk)) {
+          return true;
+        }
+        return false;
       }
 
       if (!normalizedLockedSubject) return true;
-      const normItemSig = normalizeSubjectCode(item.sigla, item.sigla);
       return normItemSig === normalizedLockedSubject || item.sigla === normalizedLockedSubject;
     });
-  }, [aulasSessoes, courseById, turmasCftpList, designacoesCftpList, equipesCftpList, normalizedLockedSubject, currentUser]);
+  }, [
+    aulasSessoes,
+    courseById,
+    turmasCftpList,
+    designacoesCftpList,
+    equipesCftpList,
+    normalizedLockedSubject,
+    normalizedAllowedSubjects,
+    isPolicialTeamScoped,
+    policialScope
+  ]);
 
   // Lista de disciplinas disponíveis para filtro
   const availableSubjects = useMemo(() => {
     if (normalizedLockedSubject) return [normalizedLockedSubject];
     const set = new Set<string>();
+    for (const s of normalizedAllowedSubjects) {
+      if (s && s !== 'GERAL') set.add(s);
+    }
     for (const s of enrichedSessions) {
       if (s.sigla && s.sigla !== 'GERAL') set.add(s.sigla);
     }
     return Array.from(set).sort();
-  }, [enrichedSessions, normalizedLockedSubject]);
+  }, [enrichedSessions, normalizedLockedSubject, normalizedAllowedSubjects]);
 
   // Sessões filtradas pelo cabeçalho do painel
   const filteredSessions = useMemo(() => {
@@ -455,18 +636,17 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     });
   }, [enrichedSessions, selectedCourseId, selectedSubject]);
 
-  // Contagem de matriculados filtrada pelo curso selecionado
+  // Contagem de matriculados filtrada pelo curso selecionado (e apenas das turmas da equipe para Policial)
   const totalEnrolledInScope = useMemo(() => {
     if (selectedCourseId === 'TODOS') {
-      const relevantCourseIds = new Set(
-        cftpCourses.map((c) => c.id)
-      );
-      return alunosTurmaCftp.filter(
+      const relevantCourseIds = new Set(scopedCftpCourses.map((c) => c.id));
+      if (isPolicialTeamScoped && relevantCourseIds.size === 0) return 0;
+      return scopedAlunosTurmaCftp.filter(
         (a) => relevantCourseIds.size === 0 || relevantCourseIds.has(a.cursoId)
       ).length;
     }
-    return alunosTurmaCftp.filter((a) => a.cursoId === selectedCourseId).length;
-  }, [alunosTurmaCftp, cftpCourses, selectedCourseId]);
+    return scopedAlunosTurmaCftp.filter((a) => a.cursoId === selectedCourseId).length;
+  }, [scopedAlunosTurmaCftp, scopedCftpCourses, selectedCourseId, isPolicialTeamScoped]);
 
   // Métricas gerais do cabeçalho
   const overallMetrics = useMemo(
@@ -477,7 +657,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   // Agrupamento: POR CURSO DE FORMAÇÃO
   const rowsByCourse = useMemo<BreakdownRow[]>(() => {
     const courseIds = new Map<string, { name: string; code?: string }>();
-    for (const c of cftpCourses) {
+    for (const c of scopedCftpCourses) {
       if (selectedCourseId !== 'TODOS' && c.id !== selectedCourseId) continue;
       courseIds.set(c.id, { name: c.name || c.module, code: c.code });
     }
@@ -490,8 +670,8 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     const list: BreakdownRow[] = [];
     for (const [cid, info] of courseIds.entries()) {
       const sessForCourse = filteredSessions.filter((s) => s.cursoId === cid);
-      const enrolled = alunosTurmaCftp.filter((a) => a.cursoId === cid).length;
-      const turmasCount = turmasCftpList.filter((t) => t.cursoId === cid).length;
+      const enrolled = scopedAlunosTurmaCftp.filter((a) => a.cursoId === cid).length;
+      const turmasCount = scopedTurmasCftp.filter((t) => t.cursoId === cid).length;
       list.push({
         key: cid,
         title: info.name,
@@ -507,7 +687,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       });
     }
     return list.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
-  }, [cftpCourses, filteredSessions, alunosTurmaCftp, turmasCftpList, selectedCourseId]);
+  }, [scopedCftpCourses, filteredSessions, scopedAlunosTurmaCftp, scopedTurmasCftp, selectedCourseId]);
 
   // Agrupamento: POR SALA / TURMA
   const rowsBySala = useMemo<BreakdownRow[]>(() => {
@@ -523,8 +703,8 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       }
     >();
 
-    // Incluir também turmas cadastradas no curso filtrado (mesmo antes de abrir prova)
-    for (const t of turmasCftpList) {
+    // Incluir também turmas cadastradas no escopo filtrado (mesmo antes de abrir prova)
+    for (const t of scopedTurmasCftp) {
       if (selectedCourseId !== 'TODOS' && t.cursoId !== selectedCourseId) continue;
       const tk = normCftpTurmaKey(t.turma);
       const gk = `${t.cursoId}|${tk}`;
@@ -559,7 +739,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
 
     const list: BreakdownRow[] = [];
     for (const [gk, g] of groups.entries()) {
-      const enrolled = alunosTurmaCftp.filter(
+      const enrolled = scopedAlunosTurmaCftp.filter(
         (a) => a.cursoId === g.cursoId && normCftpTurmaKey(a.turma) === g.turmaKey
       ).length;
       const salasText = Array.from(g.salas).join(', ');
@@ -573,7 +753,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       });
     }
     return list.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { numeric: true }));
-  }, [turmasCftpList, filteredSessions, alunosTurmaCftp, courseById, selectedCourseId]);
+  }, [scopedTurmasCftp, filteredSessions, scopedAlunosTurmaCftp, courseById, selectedCourseId]);
 
   // Agrupamento: POR EQUIPE DE PROFESSORES
   const rowsByEquipe = useMemo<BreakdownRow[]>(() => {
@@ -588,8 +768,8 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       }
     >();
 
-    // Incluir equipes cadastradas no curso selecionado
-    for (const eq of equipesCftpList) {
+    // Incluir equipes cadastradas no escopo selecionado
+    for (const eq of scopedEquipesCftp) {
       if (selectedCourseId !== 'TODOS' && eq.cursoId !== selectedCourseId) continue;
       const eqMat = String(eq.materia || '').toUpperCase();
       const eqMatNorm = normalizeSubjectCode(eqMat, eqMat);
@@ -600,11 +780,18 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
         .filter(Boolean)
         .join(', ');
       const c = courseById.get(eq.cursoId);
+      const assignedTurmaKeys = new Set<string>();
+      for (const d of designacoesCftpList) {
+        if (d.equipeId !== eq.id) continue;
+        if (selectedCourseId !== 'TODOS' && d.cursoId !== selectedCourseId) continue;
+        const tk = normCftpTurmaKey(d.turma);
+        if (d.cursoId && tk) assignedTurmaKeys.add(`${d.cursoId}|${tk}`);
+      }
       groups.set(key, {
         equipeNome: eq.apelidoEquipe || 'Equipe',
         professores: members || 'Sem professores cadastrados',
         cursos: new Set(c?.name ? [c.name] : []),
-        turmaKeys: new Set<string>(),
+        turmaKeys: assignedTurmaKeys,
         sessions: []
       });
     }
@@ -631,7 +818,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       // Base de alunos das turmas atendidas por esta equipe
       let enrolled = 0;
       if (g.turmaKeys.size > 0) {
-        enrolled = alunosTurmaCftp.filter((a) =>
+        enrolled = scopedAlunosTurmaCftp.filter((a) =>
           g.turmaKeys.has(`${a.cursoId}|${normCftpTurmaKey(a.turma)}`)
         ).length;
       }
@@ -644,7 +831,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       });
     }
     return list.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { numeric: true }));
-  }, [equipesCftpList, filteredSessions, alunosTurmaCftp, courseById, selectedCourseId, selectedSubject]);
+  }, [scopedEquipesCftp, designacoesCftpList, filteredSessions, scopedAlunosTurmaCftp, courseById, selectedCourseId, selectedSubject]);
 
   const activeRows = useMemo(() => {
     const raw =
@@ -667,6 +854,14 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       if (reportCourseId !== 'TODOS' && r.cursoId !== reportCourseId) continue;
       map.set(r.key, r.title);
     }
+    for (const t of scopedTurmasCftp) {
+      if (reportCourseId !== 'TODOS' && t.cursoId !== reportCourseId) continue;
+      const tk = normCftpTurmaKey(t.turma);
+      const gk = `${t.cursoId}|${tk}`;
+      if (!map.has(gk)) {
+        map.set(gk, `Turma ${t.turma}`);
+      }
+    }
     for (const s of enrichedSessions) {
       if (reportCourseId !== 'TODOS' && s.cursoId !== reportCourseId) continue;
       const gk = `${s.cursoId}|${s.turmaKey}`;
@@ -677,11 +872,11 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     return Array.from(map.entries()).sort((a, b) =>
       a[1].localeCompare(b[1], 'pt-BR', { numeric: true })
     );
-  }, [rowsBySala, enrichedSessions, reportCourseId]);
+  }, [rowsBySala, scopedTurmasCftp, enrichedSessions, reportCourseId]);
 
   const reportEquipeOptions = useMemo(() => {
     const map = new Map<string, string>();
-    for (const eq of equipesCftpList) {
+    for (const eq of scopedEquipesCftp) {
       if (reportCourseId !== 'TODOS' && eq.cursoId !== reportCourseId) continue;
       if (normalizedLockedSubject) {
         const eqMat = String(eq.materia || '').toUpperCase();
@@ -699,11 +894,11 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
     return Array.from(map.entries()).sort((a, b) =>
       a[1].localeCompare(b[1], 'pt-BR', { numeric: true })
     );
-  }, [equipesCftpList, enrichedSessions, reportCourseId, normalizedLockedSubject]);
+  }, [scopedEquipesCftp, enrichedSessions, reportCourseId, normalizedLockedSubject]);
 
   const reportAlunoOptions = useMemo(() => {
     const map = new Map<string, { id: string; nome: string; masp: string; turma: string }>();
-    for (const a of alunosTurmaCftp) {
+    for (const a of scopedAlunosTurmaCftp) {
       if (reportCourseId !== 'TODOS' && a.cursoId !== reportCourseId) continue;
       map.set(a.id, {
         id: a.id,
@@ -736,7 +931,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
         );
       })
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  }, [alunosTurmaCftp, enrichedSessions, reportCourseId, reportStudentSearch]);
+  }, [scopedAlunosTurmaCftp, enrichedSessions, reportCourseId, reportStudentSearch]);
 
   // Dados filtrados para o Relatório de Aulas
   const reportFilteredEntries = useMemo(() => {
@@ -1284,7 +1479,9 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
             </h3>
           </div>
           <p className="text-xs text-slate-400">
-            Consolidado em tempo real de provas, aprovações, reprovações e recuperação por curso, sala/turma e equipe de professores.
+            {isPolicialTeamScoped
+              ? 'Exibindo apenas os dados das turmas em que você faz parte da equipe (provas, aprovações, reprovações e recuperação).'
+              : 'Consolidado em tempo real de provas, aprovações, reprovações e recuperação por curso, sala/turma e equipe de professores.'}
           </p>
         </div>
 
@@ -1295,8 +1492,10 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
             aria-label="Filtrar por Curso de Formação"
             className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none min-w-[200px]"
           >
-            <option value="TODOS">Todos os Cursos de Formação</option>
-            {cftpCourses.map((c) => (
+            <option value="TODOS">
+              {isPolicialTeamScoped ? 'Todos os Meus Cursos' : 'Todos os Cursos de Formação'}
+            </option>
+            {scopedCftpCourses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name || c.module} {c.code ? `(${c.code})` : ''}
               </option>
@@ -1417,7 +1616,9 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
               Nenhum dado encontrado para este filtro
             </p>
             <p className="text-xs text-slate-400">
-              Abra aulas e lance chamadas, provas ou recuperações em &quot;Minhas aulas&quot; para acompanhar o desempenho em tempo real.
+              {isPolicialTeamScoped
+                ? 'Nenhuma turma vinculada à sua equipe foi encontrada para este filtro. Assim que houver designação de equipe e lançamentos em "Minhas aulas", os dados aparecerão aqui.'
+                : 'Abra aulas e lance chamadas, provas ou recuperações em "Minhas aulas" para acompanhar o desempenho em tempo real.'}
             </p>
           </div>
         ) : (
@@ -1587,8 +1788,10 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
                     }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
                   >
-                    <option value="TODOS">Todos os Cursos</option>
-                    {cftpCourses.map((c) => (
+                    <option value="TODOS">
+                      {isPolicialTeamScoped ? 'Todos os Meus Cursos' : 'Todos os Cursos'}
+                    </option>
+                    {scopedCftpCourses.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name || c.module} {c.code ? `(${c.code})` : ''}
                       </option>
