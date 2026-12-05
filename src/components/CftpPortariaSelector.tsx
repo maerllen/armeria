@@ -2,16 +2,20 @@ import React, { useMemo, useState } from 'react';
 import {
   AcademyCourse,
   CftpPortariaProfessor,
+  Department,
   DesignacaoEquipeTurmaCftp,
   EquipeProfessoresCursoFormacao,
   GestaoCursosAulaSessao,
   GestaoCursosPermuta,
   TEACHER_LEVELS,
   TeacherLevel,
+  TeacherSubject,
+  Unit,
   User,
   normalizeTeacherLevel,
   getUserTeacherSubjects,
-  getAnnualHourColorClass
+  getAnnualHourColorClass,
+  isAcadepolDepartmentObj
 } from '../types';
 import {
   getLocalTodayIso,
@@ -41,6 +45,9 @@ interface CftpPortariaSelectorProps {
   designacoesEquipeCftp: DesignacaoEquipeTurmaCftp[];
   aulasSessoes: GestaoCursosAulaSessao[];
   permutas: GestaoCursosPermuta[];
+  currentUser?: User | null;
+  departments?: Department[];
+  units?: Unit[];
 }
 
 interface CandidateTeacherStats {
@@ -51,6 +58,8 @@ interface CandidateTeacherStats {
   otherPortarias: string[];
   hasOtherPortaria: boolean;
   portariaLabel: string;
+  subjects: TeacherSubject[];
+  unitName?: string;
 }
 
 function normalizeIsoDate(raw?: string | null): string {
@@ -75,6 +84,42 @@ function normalizeSlotOrder(rawHora: any): number {
   return 1;
 }
 
+function resolveUnitSubject(unit?: Unit | null, unitId?: string | null): TeacherSubject | null {
+  const uid = String(unitId || unit?.id || '').trim().toLowerCase();
+  const uname = String(unit?.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (
+    uid === 'unit-acad-meaf' ||
+    uid.includes('meaf') ||
+    /\bMEAF\b/.test(uname) ||
+    uname.includes('MANEJO E EMPREGO DE ARMAS') ||
+    uname.includes('ARMAMENTO E TIRO')
+  ) {
+    return 'MEAF';
+  }
+  if (
+    uid === 'unit-acad-tap' ||
+    uid.includes('-tap') ||
+    /\bTAP\b/.test(uname) ||
+    uname.includes('TECNICAS DE ABORDAGEM') ||
+    uname.includes('ABORDAGEM') ||
+    uname.includes('ACOES POLICIAIS')
+  ) {
+    return 'TAP';
+  }
+  if (
+    uid === 'unit-acad-dp' ||
+    uid.includes('-dp') ||
+    /\bDP\b/.test(uname) ||
+    uname.includes('DEFESA PESSOAL')
+  ) {
+    return 'DP';
+  }
+  return null;
+}
+
 export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
   enabled,
   onToggleEnabled,
@@ -88,7 +133,10 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
   equipesProfessoresCftp,
   designacoesEquipeCftp,
   aulasSessoes,
-  permutas
+  permutas,
+  currentUser,
+  departments = [],
+  units = []
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('TODAS');
@@ -97,9 +145,72 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
   const todayIso = useMemo(() => getLocalTodayIso(), []);
 
-  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor (somente ativos em CFTP)
+  // Identificar se o usuário logado está vinculado à Academia de Polícia Civil e quais matérias ele possui vínculo
+  const restrictedSubjects = useMemo<TeacherSubject[] | null>(() => {
+    if (!currentUser) return null;
+    const effectiveRole = currentUser.activeRole || currentUser.role;
+    if (effectiveRole === 'Geral') return null;
+
+    const userUnit = units.find((u) => u.id === currentUser.unitId);
+    const userDept =
+      departments.find((d) => d.id === currentUser.departmentId) ||
+      departments.find((d) => d.id === userUnit?.departmentId);
+
+    const uidLower = String(currentUser.unitId || '').trim().toLowerCase();
+    const unameNorm = String(userUnit?.name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+
+    const isAcadepolUser =
+      isAcadepolDepartmentObj(userDept, currentUser.departmentId || userUnit?.departmentId) ||
+      uidLower.startsWith('unit-acad') ||
+      uidLower.includes('acadepol') ||
+      uidLower.includes('meaf') ||
+      unameNorm.includes('ACADEMIA') ||
+      unameNorm.includes('ACADEPOL') ||
+      /\bMEAF\b/.test(unameNorm);
+
+    if (!isAcadepolUser) return null;
+
+    const found = new Set<TeacherSubject>();
+    const unitSubj = resolveUnitSubject(userUnit, currentUser.unitId);
+    if (unitSubj) found.add(unitSubj);
+
+    if (
+      currentUser.coordinatorSubject === 'MEAF' ||
+      currentUser.coordinatorSubject === 'TAP' ||
+      currentUser.coordinatorSubject === 'DP'
+    ) {
+      found.add(currentUser.coordinatorSubject);
+    }
+
+    for (const s of getUserTeacherSubjects(currentUser)) {
+      found.add(s);
+    }
+
+    return found.size > 0 ? Array.from(found) : null;
+  }, [currentUser, departments, units]);
+
+  const unitNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of units) {
+      if (u.id && u.name) map.set(u.id, u.name);
+    }
+    return map;
+  }, [units]);
+
+  // 1. Calcular aulas ministradas (2H por aula) e vínculo em outra portaria de CFTP para cada professor do sistema (somente ativos em CFTP e da mesma matéria quando usuário for da Acadepol)
   const candidates = useMemo<CandidateTeacherStats[]>(() => {
-    const teachers = allUsers.filter((u) => Boolean(u.isTeacher) && u.professorAtivoCftp !== false);
+    const teachers = allUsers.filter((u) => {
+      if (!u.isTeacher) return false;
+      if (u.professorAtivoCftp === false) return false;
+      if (restrictedSubjects && restrictedSubjects.length > 0) {
+        const uSubjs = getUserTeacherSubjects(u);
+        if (!restrictedSubjects.some((s) => uSubjs.includes(s))) return false;
+      }
+      return true;
+    });
     if (teachers.length === 0) return [];
 
     // Mapa auxiliar por id e por nome normalizado -> teacherId
@@ -287,6 +398,8 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
         const otherPortarias = otherPortariasByUserId.get(u.id) || [];
         const hasOtherPortaria = otherPortarias.length > 0;
         const portariaLabel = hasOtherPortaria ? otherPortarias.join(' • ') : 'Sem portaria';
+        const subjects = getUserTeacherSubjects(u);
+        const unitName = u.unitId ? unitNameById.get(u.unitId) : undefined;
         return {
           user: u,
           level,
@@ -294,11 +407,13 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
           horasMinistradas,
           otherPortarias,
           hasOtherPortaria,
-          portariaLabel
+          portariaLabel,
+          subjects,
+          unitName
         };
       })
       .sort((a, b) => {
-        // 1. Professores 01, depois 02, depois 03, depois 04
+        // 1. Professores 01, depois 02, depois 03
         const levelDiff = Number(a.level) - Number(b.level);
         if (levelDiff !== 0) return levelDiff;
         // 2. Menor número de aulas ministradas (horas) primeiro
@@ -319,13 +434,48 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
     aulasSessoes,
     permutas,
     editingCourseId,
-    todayIso
+    todayIso,
+    restrictedSubjects,
+    unitNameById
   ]);
+
+  const userByIdMap = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of allUsers) {
+      map.set(u.id, u);
+    }
+    return map;
+  }, [allUsers]);
+
+  const isSelectedProfInScope = (prof: CftpPortariaProfessor): boolean => {
+    if (!restrictedSubjects || restrictedSubjects.length === 0) return true;
+    const u = userByIdMap.get(prof.userId);
+    if (u) {
+      const uSubjs = getUserTeacherSubjects(u);
+      return restrictedSubjects.some((s) => uSubjs.includes(s));
+    }
+    const pSubj = String(prof.teacherSubject || '').trim().toUpperCase() as TeacherSubject;
+    return restrictedSubjects.includes(pSubj);
+  };
+
+  const visibleSelectedProfessors = useMemo(
+    () => selectedProfessors.filter(isSelectedProfInScope),
+    [selectedProfessors, restrictedSubjects, userByIdMap]
+  );
+
+  const otherSubjectSelectedCount = selectedProfessors.length - visibleSelectedProfessors.length;
 
   const selectedIdsSet = useMemo(
     () => new Set(selectedProfessors.map((p) => p.userId)),
     [selectedProfessors]
   );
+
+  const effectiveSubjectFilter =
+    restrictedSubjects && restrictedSubjects.length === 1
+      ? restrictedSubjects[0]
+      : (restrictedSubjects && restrictedSubjects.length > 1 && subjectFilter !== 'TODAS' && !restrictedSubjects.includes(subjectFilter as TeacherSubject)
+          ? 'TODAS'
+          : subjectFilter);
 
   const filteredCandidates = useMemo(() => {
     const q = searchQuery
@@ -334,26 +484,30 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
       .toLowerCase()
       .trim();
     return candidates.filter((c) => {
-      if (subjectFilter !== 'TODAS') {
-        const uSubjs = getUserTeacherSubjects(c.user);
+      if (effectiveSubjectFilter !== 'TODAS') {
+        const uSubjs = c.subjects;
         const uSubj = String(c.user.teacherSubject || '').trim().toUpperCase();
-        if (!uSubjs.includes(subjectFilter as any) && uSubj !== subjectFilter) return false;
+        if (!uSubjs.includes(effectiveSubjectFilter as TeacherSubject) && uSubj !== effectiveSubjectFilter) return false;
       }
       if (levelFilter !== 'TODOS' && c.level !== levelFilter) return false;
       if (onlyWithoutPortaria && c.hasOtherPortaria) return false;
       if (!q) return true;
-      const hay = `${c.level} ${c.user.name} ${c.user.masp || ''} ${getUserTeacherSubjects(c.user).join(' ')} ${c.user.teacherSubject || ''} ${c.portariaLabel}`
+      const hay = `${c.level} ${c.user.name} ${c.user.masp || ''} ${c.subjects.join(' ')} ${c.user.teacherSubject || ''} ${c.unitName || ''} ${c.portariaLabel}`
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [candidates, searchQuery, subjectFilter, levelFilter, onlyWithoutPortaria]);
+  }, [candidates, searchQuery, effectiveSubjectFilter, levelFilter, onlyWithoutPortaria]);
 
   const toggleProfessor = (cand: CandidateTeacherStats) => {
     if (selectedIdsSet.has(cand.user.id)) {
       onChangeSelectedProfessors(selectedProfessors.filter((p) => p.userId !== cand.user.id));
     } else {
+      const resolvedSubject =
+        restrictedSubjects && restrictedSubjects.length === 1
+          ? restrictedSubjects[0]
+          : (cand.user.teacherSubject || cand.subjects[0]);
       const next: CftpPortariaProfessor[] = [
         ...selectedProfessors,
         {
@@ -361,7 +515,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
           nome: cand.user.name,
           masp: cand.user.masp,
           teacherLevel: cand.level,
-          teacherSubject: cand.user.teacherSubject
+          teacherSubject: resolvedSubject
         }
       ].sort((a, b) => {
         const la = Number(normalizeTeacherLevel(a.teacherLevel));
@@ -375,6 +529,14 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
   const removeSelectedById = (userId: string) => {
     onChangeSelectedProfessors(selectedProfessors.filter((p) => p.userId !== userId));
+  };
+
+  const clearVisibleSelection = () => {
+    if (!restrictedSubjects || restrictedSubjects.length === 0) {
+      onChangeSelectedProfessors([]);
+    } else {
+      onChangeSelectedProfessors(selectedProfessors.filter((p) => !isSelectedProfInScope(p)));
+    }
   };
 
   const levelBadgeClass = (lvl: TeacherLevel) => {
@@ -398,11 +560,20 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             <Award className="w-4 h-4" />
           </div>
           <div>
-            <label className="block text-sm font-bold text-white">
-              Professores da portaria
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="block text-sm font-bold text-white">
+                Professores da portaria
+              </label>
+              {restrictedSubjects && restrictedSubjects.length > 0 && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300">
+                  Matéria: {restrictedSubjects.join(' / ')}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-400">
-              Selecione livremente os professores que comporão a portaria deste CFTP (sem limite de quantidade). Lista ordenada de 01 a 04, priorizando menor carga horária ministrada e docentes sem outra portaria.
+              {restrictedSubjects && restrictedSubjects.length > 0
+                ? `Exibindo todos os professores do sistema vinculados à matéria ${restrictedSubjects.join(' / ')} (ativos em CFTP), ordenados de 01 a 03 por menor carga horária ministrada.`
+                : 'Selecione livremente os professores que comporão a portaria deste CFTP (sem limite de quantidade). Lista ordenada de 01 a 03, priorizando menor carga horária ministrada e docentes sem outra portaria.'}
             </p>
           </div>
         </div>
@@ -449,20 +620,25 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             </div>
 
             <div className="md:col-span-7 flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2 text-[11px] text-slate-300">
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-1.5 flex-wrap">
                 <Users className="w-3.5 h-3.5 text-emerald-400" />
                 <span>
                   Selecionados na portaria:{' '}
                   <strong className="text-emerald-300 font-mono tabular-nums">
-                    {selectedProfessors.length}
+                    {visibleSelectedProfessors.length}
                   </strong>{' '}
                   professor(es) (sem limite)
                 </span>
+                {otherSubjectSelectedCount > 0 && (
+                  <span className="text-[10px] text-slate-400">
+                    (+ {otherSubjectSelectedCount} de outra(s) matéria(s) preservado(s))
+                  </span>
+                )}
               </span>
-              {selectedProfessors.length > 0 && (
+              {visibleSelectedProfessors.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => onChangeSelectedProfessors([])}
+                  onClick={clearVisibleSelection}
                   className="text-[11px] font-semibold text-red-400 hover:text-red-300 underline"
                 >
                   Limpar seleção
@@ -472,7 +648,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
           </div>
 
           {/* Chips dos professores selecionados na portaria */}
-          {selectedProfessors.length > 0 && (
+          {visibleSelectedProfessors.length > 0 && (
             <div className="bg-slate-900/60 border border-emerald-500/30 rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-emerald-300 uppercase tracking-wider">
@@ -483,7 +659,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {selectedProfessors.map((prof) => {
+                {visibleSelectedProfessors.map((prof) => {
                   const lvl = normalizeTeacherLevel(prof.teacherLevel);
                   const stat = candidates.find((c) => c.user.id === prof.userId);
                   return (
@@ -523,7 +699,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar professor, MASP ou portaria..."
+                placeholder="Buscar professor, MASP, lotação ou portaria..."
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
               />
             </div>
@@ -534,7 +710,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                 onChange={(e) => setLevelFilter(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
               >
-                <option value="TODOS">Todos (01 a 04)</option>
+                <option value="TODOS">Todos (01 a 03)</option>
                 {TEACHER_LEVELS.map((lvl) => (
                   <option key={lvl} value={lvl}>
                     Professor {lvl}
@@ -544,16 +720,38 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             </div>
 
             <div className="sm:col-span-2">
-              <select
-                value={subjectFilter}
-                onChange={(e) => setSubjectFilter(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
-              >
-                <option value="TODAS">Todas matérias</option>
-                <option value="MEAF">MEAF</option>
-                <option value="TAP">TAP</option>
-                <option value="DP">DP</option>
-              </select>
+              {restrictedSubjects && restrictedSubjects.length === 1 ? (
+                <div
+                  className="w-full bg-slate-900/80 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-amber-300 text-center"
+                  title="Exibindo somente professores vinculados à sua matéria"
+                >
+                  {restrictedSubjects[0]}
+                </div>
+              ) : restrictedSubjects && restrictedSubjects.length > 1 ? (
+                <select
+                  value={effectiveSubjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="TODAS">Minhas matérias ({restrictedSubjects.join(', ')})</option>
+                  {restrictedSubjects.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="TODAS">Todas matérias</option>
+                  <option value="MEAF">MEAF</option>
+                  <option value="TAP">TAP</option>
+                  <option value="DP">DP</option>
+                </select>
+              )}
             </div>
 
             <div className="sm:col-span-3">
@@ -569,7 +767,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             </div>
           </div>
 
-          {/* Lista ordenada de professores (01 -> 02 -> 03 -> 04, menor horas primeiro, sem portaria primeiro) */}
+          {/* Lista ordenada de professores (01 -> 02 -> 03, menor horas primeiro, sem portaria primeiro) */}
           {filteredCandidates.length === 0 ? (
             <div className="text-center py-6 text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-xl">
               Nenhum professor da academia encontrado com os filtros aplicados.
@@ -615,9 +813,15 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
                           {cand.user.name}
                         </span>
 
-                        {cand.user.teacherSubject && (
+                        {cand.subjects.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300 shrink-0">
-                            {cand.user.teacherSubject}
+                            {cand.subjects.join(' / ')}
+                          </span>
+                        )}
+
+                        {cand.unitName && (
+                          <span className="text-[10px] text-slate-400 truncate max-w-[180px]" title={cand.unitName}>
+                            ({cand.unitName})
                           </span>
                         )}
 

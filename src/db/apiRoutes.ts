@@ -5373,7 +5373,9 @@ async function validateAndSanitizeCftpPortaria(
     const placeholders = requestedIds.map(() => '?').join(', ');
     const [uRows]: any = await pool.query(
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
-              NIVEL_PROFESSOR_USUARIOS as teacher_level, DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject
+              NIVEL_PROFESSOR_USUARIOS as teacher_level,
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+              PROFESSOR_MATERIAS_JSON as teacher_subjects_json
        FROM USUARIOS
        WHERE ID_USUARIOS IN (${placeholders})`,
       requestedIds
@@ -5409,12 +5411,16 @@ async function validateAndSanitizeCftpPortaria(
     if (!u) continue;
     const rawLvl = String(u.teacher_level || '03').trim().padStart(2, '0');
     const teacherLevel = ['01', '02', '03', '04'].includes(rawLvl) ? rawLvl : '03';
+    const subjectsList = parseTeacherSubjectsServer(u.teacher_subjects_json, u.teacher_subject);
+    const resolvedSubject = u.teacher_subject
+      ? String(u.teacher_subject).trim().toUpperCase()
+      : subjectsList[0];
     sanitized.push({
       userId: String(u.id),
       nome: String(u.name || '').trim(),
       masp: u.masp ? String(u.masp).trim() : undefined,
       teacherLevel,
-      teacherSubject: u.teacher_subject ? String(u.teacher_subject).trim().toUpperCase() : undefined
+      teacherSubject: resolvedSubject || undefined
     });
   }
 

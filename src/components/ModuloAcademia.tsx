@@ -7048,12 +7048,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                     selectedProfessors={cftpPortariaProfessores}
                     onChangeSelectedProfessors={setCftpPortariaProfessores}
                     editingCourseId={cftpEditingId}
-                    allUsers={storage.getAllUsers().length > 0 ? storage.getAllUsers() : users}
+                    allUsers={storage.getAllUsersUnfiltered().length > 0 ? storage.getAllUsersUnfiltered() : users}
                     academyCourses={academyCourses}
                     equipesProfessoresCftp={equipesProfessoresCftp}
                     designacoesEquipeCftp={designacoesEquipeCftp}
                     aulasSessoes={storage.getGestaoCursosAulasSessoes()}
                     permutas={storage.getGestaoCursosPermutas()}
+                    currentUser={currentUser}
+                    departments={departments}
+                    units={units}
                   />
 
                   <div className="flex justify-end items-center gap-2 pt-3 border-t border-slate-800">
