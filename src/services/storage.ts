@@ -5626,6 +5626,25 @@ class StorageService {
     }
   }
 
+  public async reorderEquipesUnidade(
+    unitId: string,
+    orderedIds: string[]
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/equipes-unidade/reordenar', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unitId, orderedIds, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao reordenar equipes da unidade.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
   // Aeronaves da Unidade (Exclusivo Unidade CAT)
   public getAeronaves(): AeronaveUnidade[] {
     return this.state.aeronaves || [];

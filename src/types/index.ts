@@ -399,6 +399,7 @@ export interface EquipeUnidade {
   unitId: string;
   departmentId?: string;
   ativa?: boolean;
+  ordemExibicao?: number;
   criadoPorId?: string;
   criadoPorNome?: string;
   membros: EquipeUnidadeMembro[];

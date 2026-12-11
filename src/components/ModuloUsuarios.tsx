@@ -5,7 +5,7 @@ import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, format
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
-import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save } from 'lucide-react';
+import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -103,6 +103,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [equipeInternalSearch, setEquipeInternalSearch] = useState('');
   const [equipeExternalSearch, setEquipeExternalSearch] = useState('');
   const [savingEquipe, setSavingEquipe] = useState(false);
+  const [reorderingEquipes, setReorderingEquipes] = useState(false);
   const [equipeModalError, setEquipeModalError] = useState('');
 
   const handleSelectUnit = (targetUnitId: string) => {
@@ -1430,7 +1431,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__') return [];
     return allEquipesUnidade
       .filter(eq => eq.unitId === selectedUnitId)
-      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      .sort((a, b) => {
+        const ordA = Number(a.ordemExibicao ?? 0);
+        const ordB = Number(b.ordemExibicao ?? 0);
+        if (ordA !== ordB) return ordA - ordB;
+        return a.nome.localeCompare(b.nome, 'pt-BR');
+      });
   }, [allEquipesUnidade, selectedUnitId]);
 
   const userMatchesUnitFilters = (u: User) => {
@@ -1541,6 +1547,34 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeModalError(err.message || 'Erro ao salvar equipe.');
     } finally {
       setSavingEquipe(false);
+    }
+  };
+
+  const handleMoveEquipeOrder = async (equipeId: string, targetIndex: number) => {
+    if (!selectedUnitId || reorderingEquipes || unitEquipes.length < 2) return;
+    const currentIndex = unitEquipes.findIndex(e => e.id === equipeId);
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= unitEquipes.length || currentIndex === targetIndex) {
+      return;
+    }
+    const reordered = [...unitEquipes];
+    const [moved] = reordered.splice(currentIndex, 1);
+    reordered.splice(targetIndex, 0, moved);
+    const orderedIds = reordered.map(e => e.id);
+
+    setReorderingEquipes(true);
+    setErrorMsg('');
+    try {
+      const res = await storage.reorderEquipesUnidade(selectedUnitId, orderedIds);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao salvar a ordem de exibição das equipes.');
+        return;
+      }
+      setSuccessMsg('Ordem de exibição das equipes atualizada.');
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao reordenar equipes.');
+    } finally {
+      setReorderingEquipes(false);
     }
   };
 
@@ -2255,7 +2289,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {unitEquipes.map(eq => {
+                  {unitEquipes.map((eq, eqIdx) => {
                     const extCount = (eq.membros || []).filter(m => m.isExterno).length;
                     const isActiveFilter = equipeFilter === eq.id;
                     return (
@@ -2267,6 +2301,22 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             : 'bg-slate-950 border-slate-800 text-slate-200'
                         }`}
                       >
+                        {canManageUnitTeams && unitEquipes.length > 1 && (
+                          <select
+                            aria-label={`Ordem de exibição da equipe ${eq.nome}`}
+                            value={eqIdx}
+                            disabled={reorderingEquipes}
+                            onChange={(e) => handleMoveEquipeOrder(eq.id, Number(e.target.value))}
+                            title="Escolher ordem de exibição desta equipe"
+                            className="bg-slate-900 border border-slate-700 text-cyan-300 font-mono font-bold text-[10px] rounded-md px-1.5 py-0.5 focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                          >
+                            {unitEquipes.map((_, posIdx) => (
+                              <option key={posIdx} value={posIdx}>
+                                {posIdx + 1}º
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEquipeFilter(prev => (prev === eq.id ? '' : eq.id))}
@@ -2756,6 +2806,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   }
                   const extTotal = (eq.membros || []).filter(m => m.isExterno).length;
 
+                  const globalEqIdx = unitEquipes.findIndex(item => item.id === eq.id);
                   return (
                     <div key={eq.id} className="bg-slate-900 border border-cyan-500/30 rounded-2xl overflow-hidden shadow-sm">
                       <div className="bg-slate-950/80 px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -2763,6 +2814,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <span className="p-1.5 bg-cyan-500/15 border border-cyan-500/30 rounded-lg text-cyan-400">
                             <Users className="w-4 h-4" />
                           </span>
+                          {unitEquipes.length > 1 && globalEqIdx >= 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-300 font-mono text-[10px] font-bold">
+                              {globalEqIdx + 1}º
+                            </span>
+                          )}
                           <h4 className="text-sm font-bold text-slate-100">{eq.nome}</h4>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
                             {memberUsers.length} exibido(s) / {(eq.membros || []).length} integrante(s)
@@ -2774,7 +2830,43 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           )}
                         </div>
                         {canManageUnitTeams && (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {unitEquipes.length > 1 && !equipeFilter && globalEqIdx >= 0 && (
+                              <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-1.5 py-0.5">
+                                <span className="text-[10px] font-bold text-slate-400 uppercase px-1">Ordem:</span>
+                                <select
+                                  aria-label={`Posição da equipe ${eq.nome}`}
+                                  value={globalEqIdx}
+                                  disabled={reorderingEquipes}
+                                  onChange={(e) => handleMoveEquipeOrder(eq.id, Number(e.target.value))}
+                                  className="bg-slate-950 border border-slate-700 text-cyan-300 font-mono font-bold text-[11px] rounded px-1.5 py-0.5 focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                                >
+                                  {unitEquipes.map((_, posIdx) => (
+                                    <option key={posIdx} value={posIdx}>
+                                      {posIdx + 1}º
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={reorderingEquipes || globalEqIdx === 0}
+                                  onClick={() => handleMoveEquipeOrder(eq.id, globalEqIdx - 1)}
+                                  title="Mover equipe para cima"
+                                  className="p-1 text-slate-300 hover:text-cyan-300 hover:bg-slate-800 rounded transition disabled:opacity-30 disabled:cursor-not-allowed"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={reorderingEquipes || globalEqIdx === unitEquipes.length - 1}
+                                  onClick={() => handleMoveEquipeOrder(eq.id, globalEqIdx + 1)}
+                                  title="Mover equipe para baixo"
+                                  className="p-1 text-slate-300 hover:text-cyan-300 hover:bg-slate-800 rounded transition disabled:opacity-30 disabled:cursor-not-allowed"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleOpenEquipeModal(eq)}

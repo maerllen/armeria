@@ -835,7 +835,12 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     return storage
       .getEquipesUnidade()
       .filter(eq => eq.unitId === effectiveUnitId)
-      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      .sort((a, b) => {
+        const ordA = Number(a.ordemExibicao ?? 0);
+        const ordB = Number(b.ordemExibicao ?? 0);
+        if (ordA !== ordB) return ordA - ordB;
+        return a.nome.localeCompare(b.nome, 'pt-BR');
+      });
   }, [effectiveUnitId, dataVersion]);
 
   // Pool completo de operadores elegíveis da unidade: policiais lotados na unidade + membros externos das equipes da unidade

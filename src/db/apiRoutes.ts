@@ -18309,6 +18309,7 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`ATIVA\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`ORDEM_EXIBICAO\` INT NOT NULL DEFAULT 0,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -18345,6 +18346,11 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
     } else if (eqColSet.has('ID_EQUIPE')) {
       equipesUnidadeIdCol = 'ID_EQUIPE';
     }
+    if (!eqColSet.has('ORDEM_EXIBICAO')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ORDEM_EXIBICAO` INT NOT NULL DEFAULT 0');
+      } catch (_) {}
+    }
 
     const [memCols]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -18371,12 +18377,13 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   const params = equipeId ? [equipeId] : [];
   const [teamRows]: any = await pool.query(
     `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
+            COALESCE(e.ORDEM_EXIBICAO, 0) AS ORDEM_EXIBICAO,
             e.CRIADO_POR_ID, e.CRIADO_POR_NOME, e.DATA_CRIACAO, e.DATA_ATUALIZACAO,
             u.NOME_UNIDADES AS UNIDADE_NOME
      FROM EQUIPES_UNIDADE e
      LEFT JOIN UNIDADES u ON u.ID_UNIDADES = e.UNIDADE_ID
      ${whereClause}
-     ORDER BY e.NOME_EQUIPE ASC`,
+     ORDER BY COALESCE(e.ORDEM_EXIBICAO, 0) ASC, e.NOME_EQUIPE ASC`,
     params
   );
 
@@ -18426,6 +18433,7 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
     departmentId: String(t.DEPARTAMENTO_ID || ''),
     unitId: String(t.UNIDADE_ID || ''),
     unitName: String(t.UNIDADE_NOME || ''),
+    ordemExibicao: Number(t.ORDEM_EXIBICAO ?? 0),
     criadoPorId: String(t.CRIADO_POR_ID || ''),
     criadoPorNome: String(t.CRIADO_POR_NOME || ''),
     membros: byTeam.get(String(t.EQUIPE_PK)) || [],
@@ -18497,11 +18505,17 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe uma equipe chamada "${nome}" nesta unidade.` });
     }
 
+    const [maxOrdRows]: any = await pool.query(
+      'SELECT COALESCE(MAX(ORDEM_EXIBICAO), 0) AS maxOrd FROM EQUIPES_UNIDADE WHERE UNIDADE_ID = ?',
+      [unitId]
+    );
+    const nextOrdem = Number(maxOrdRows?.[0]?.maxOrd || 0) + 1;
+
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [equipeId, nome, targetDeptId, unitId, dbActor.id, dbActor.name]
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [equipeId, nome, targetDeptId, unitId, nextOrdem, dbActor.id, dbActor.name]
     );
 
     const membroUserIds = Array.from(
@@ -18540,6 +18554,74 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
 
     const created = await fetchEquipesUnidadeWithMembers(pool, equipeId);
     return res.status(201).json(created[0] || { id: equipeId, nome, unitId, membros: [] });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/equipes-unidade/reordenar', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    const { idCol } = await ensureEquipesUnidadeTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem reordenar equipes.' });
+    }
+
+    const unitId = String(b.unitId || '').trim();
+    const orderedIds = Array.isArray(b.orderedIds)
+      ? Array.from(new Set(b.orderedIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+
+    if (!unitId || orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Informe a unidade e a ordem das equipes.' });
+    }
+
+    if (!isGeral) {
+      let allowed = unitId === String(dbActor.unitId || '');
+      if (!allowed && dbActor.departmentId) {
+        const [uRows]: any = await pool.query(
+          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          [unitId]
+        );
+        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) {
+          allowed = true;
+        }
+      }
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não tem permissão para reordenar equipes desta unidade.' });
+      }
+    }
+
+    for (let idx = 0; idx < orderedIds.length; idx++) {
+      await pool.query(
+        `UPDATE EQUIPES_UNIDADE SET ORDEM_EXIBICAO = ? WHERE ${idCol} = ? AND UNIDADE_ID = ?`,
+        [idx + 1, orderedIds[idx], unitId]
+      );
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Reordenar Equipes da Unidade',
+      `Ordem de exibição das equipes da unidade ${unitId} atualizada por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    const list = await fetchEquipesUnidadeWithMembers(pool);
+    return res.json({ success: true, equipes: list.filter((e: any) => e.unitId === unitId) });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

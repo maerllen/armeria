@@ -1847,6 +1847,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`ATIVA\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`ORDEM_EXIBICAO\` INT NOT NULL DEFAULT 0,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1857,6 +1858,17 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+    try {
+      const [ordCheck]: any = await connection.query(
+        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPES_UNIDADE' AND COLUMN_NAME = 'ORDEM_EXIBICAO'`
+      );
+      if (Number(ordCheck?.[0]?.cnt || 0) === 0) {
+        await connection.query(
+          'ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ORDEM_EXIBICAO` INT NOT NULL DEFAULT 0'
+        );
+      }
+    } catch (_) {}
 
     await connection.query(`
       CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE_MEMBROS\` (
