@@ -35,10 +35,8 @@ import {
   VeiculoApreendidoBuscaItem,
   ArmaFogoUtilizadaOperacao,
   ArmaEletricaUtilizadaOperacao,
-  isCoeUnitName,
   getSystemLogo
 } from '../types';
-import { ImportarHistoricoCoreModal } from './ImportarHistoricoCoreModal';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
 import {
@@ -72,7 +70,6 @@ import {
   Crosshair,
   Zap,
   FileText,
-  FileSpreadsheet,
   Radio,
   Skull
 } from 'lucide-react';
@@ -627,11 +624,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 }) => {
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveDeptId = activeDeptId || currentUser.departmentId || '';
-  const isCoreOrCoeUnit = isCoeUnitName(activeUnitName);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showImportHistoricoModal, setShowImportHistoricoModal] = useState(false);
   const [feedback, setFeedbackState] = useState<{ id: number; type: 'success' | 'error'; message: string } | null>(null);
   const setFeedback = (fb: { type: 'success' | 'error'; message: string } | null) => {
     setFeedbackState(fb ? { ...fb, id: Date.now() + Math.random() } : null);
@@ -2020,18 +2015,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start">
-            {isCoreOrCoeUnit && !editingReport && (
-              <button
-                type="button"
-                onClick={() => setShowImportHistoricoModal(true)}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center space-x-1.5 border border-emerald-500/40 shadow transition"
-              >
-                <FileSpreadsheet className="w-4 h-4" />
-                <span>Importar Histórico</span>
-              </button>
-            )}
-            {editingReport && (
+          {editingReport && (
+            <div className="flex items-center gap-2 self-start">
               <button
                 type="button"
                 onClick={resetForm}
@@ -2040,8 +2025,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 <X className="w-3.5 h-3.5" />
                 <span>Cancelar Edição</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* 1. Data e Horários (ordem: Data da Saída da Base, Hora da Saída da Base, Data da Operação, Horário do Briefing) */}
@@ -4146,26 +4131,6 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           </button>
         </div>
       </div>
-
-      {isCoreOrCoeUnit && (
-        <ImportarHistoricoCoreModal
-          isOpen={showImportHistoricoModal}
-          onClose={() => setShowImportHistoricoModal(false)}
-          unitId={effectiveUnitId}
-          departmentId={effectiveDeptId || undefined}
-          unitName={activeUnitName}
-          allUsers={allUsers}
-          existingTeams={unitEquipes}
-          existingReports={allOpReports}
-          onImported={() => {
-            if (onSaved) onSaved();
-            setFeedback({
-              type: 'success',
-              message: 'Histórico de operações importado e vinculado à unidade com sucesso!'
-            });
-          }}
-        />
-      )}
     </div>
   );
 };
