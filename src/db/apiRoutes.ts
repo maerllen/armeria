@@ -18291,20 +18291,29 @@ apiRouter.put('/viaturas/:id', async (req: Request, res: Response) => {
 // MODULO: EQUIPES DA UNIDADE (COM MEMBROS INTERNOS E EXTERNOS)
 // =============================================================
 let equipesUnidadeTablesEnsured = false;
-async function ensureEquipesUnidadeTables(pool: any): Promise<void> {
-  if (equipesUnidadeTablesEnsured) return;
+let equipesUnidadeIdCol: 'ID_EQUIPE_UNIDADE' | 'ID_EQUIPE' = 'ID_EQUIPE_UNIDADE';
+let equipesMembroDateCol: 'DATA_CRIACAO' | 'DATA_INCLUSAO' = 'DATA_CRIACAO';
+
+async function ensureEquipesUnidadeTables(pool: any): Promise<{
+  idCol: 'ID_EQUIPE_UNIDADE' | 'ID_EQUIPE';
+  memberDateCol: 'DATA_CRIACAO' | 'DATA_INCLUSAO';
+}> {
+  if (equipesUnidadeTablesEnsured) {
+    return { idCol: equipesUnidadeIdCol, memberDateCol: equipesMembroDateCol };
+  }
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
-        \`ID_EQUIPE\` VARCHAR(64) NOT NULL,
+        \`ID_EQUIPE_UNIDADE\` VARCHAR(64) NOT NULL,
         \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`ATIVA\` TINYINT(1) NOT NULL DEFAULT 1,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        PRIMARY KEY (\`ID_EQUIPE\`),
+        PRIMARY KEY (\`ID_EQUIPE_UNIDADE\`),
         UNIQUE KEY \`uk_equipe_nome_unidade\` (\`NOME_EQUIPE\`, \`UNIDADE_ID\`),
         KEY \`idx_equipe_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
@@ -18317,7 +18326,7 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<void> {
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`USUARIO_ID\` VARCHAR(64) NOT NULL,
         \`EXTERNO\` TINYINT(1) NOT NULL DEFAULT 0,
-        \`DATA_INCLUSAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_MEMBRO\`),
         UNIQUE KEY \`uk_equipe_membro\` (\`EQUIPE_ID\`, \`USUARIO_ID\`),
         KEY \`idx_equipe_membro_usuario\` (\`USUARIO_ID\`),
@@ -18325,19 +18334,43 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<void> {
         KEY \`idx_equipe_membro_equipe\` (\`EQUIPE_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+
+    const [eqCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPES_UNIDADE'`
+    );
+    const eqColSet = new Set((eqCols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+    if (eqColSet.has('ID_EQUIPE_UNIDADE')) {
+      equipesUnidadeIdCol = 'ID_EQUIPE_UNIDADE';
+    } else if (eqColSet.has('ID_EQUIPE')) {
+      equipesUnidadeIdCol = 'ID_EQUIPE';
+    }
+
+    const [memCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPES_UNIDADE_MEMBROS'`
+    );
+    const memColSet = new Set((memCols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+    if (memColSet.has('DATA_CRIACAO')) {
+      equipesMembroDateCol = 'DATA_CRIACAO';
+    } else if (memColSet.has('DATA_INCLUSAO')) {
+      equipesMembroDateCol = 'DATA_INCLUSAO';
+    }
+
     equipesUnidadeTablesEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabelas EQUIPES_UNIDADE:', err);
   }
+  return { idCol: equipesUnidadeIdCol, memberDateCol: equipesMembroDateCol };
 }
 
 async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   await ensureUsuariosCatColumns(pool);
-  await ensureEquipesUnidadeTables(pool);
-  const whereClause = equipeId ? 'WHERE e.ID_EQUIPE = ?' : '';
+  const { idCol, memberDateCol } = await ensureEquipesUnidadeTables(pool);
+  const whereClause = equipeId ? `WHERE e.${idCol} = ?` : '';
   const params = equipeId ? [equipeId] : [];
   const [teamRows]: any = await pool.query(
-    `SELECT e.ID_EQUIPE, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
+    `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
             e.CRIADO_POR_ID, e.CRIADO_POR_NOME, e.DATA_CRIACAO, e.DATA_ATUALIZACAO,
             u.NOME_UNIDADES AS UNIDADE_NOME
      FROM EQUIPES_UNIDADE e
@@ -18349,7 +18382,7 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
 
   const memberWhere = equipeId ? 'WHERE m.EQUIPE_ID = ?' : '';
   const [memberRows]: any = await pool.query(
-    `SELECT m.ID_MEMBRO, m.EQUIPE_ID, m.UNIDADE_ID, m.USUARIO_ID, m.EXTERNO, m.DATA_INCLUSAO,
+    `SELECT m.ID_MEMBRO, m.EQUIPE_ID, m.UNIDADE_ID, m.USUARIO_ID, m.EXTERNO, m.${memberDateCol} AS DATA_MEMBRO,
             usr.NOME_USUARIOS AS USER_NAME,
             usr.MASP_USUARIOS AS USER_MASP,
             usr.CARGO_USUARIOS AS USER_CARGO,
@@ -18382,20 +18415,20 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
       userOriginUnitName: String(m.USER_ORIGIN_UNIT_NAME || ''),
       numeroOperador: sanitizeNumeroOperadorServer(m.NUMERO_OPERADOR) || undefined,
       isExterno,
-      addedAt: m.DATA_INCLUSAO ? new Date(m.DATA_INCLUSAO).toISOString() : undefined
+      addedAt: m.DATA_MEMBRO ? new Date(m.DATA_MEMBRO).toISOString() : undefined
     });
     byTeam.set(teamId, list);
   }
 
   return (teamRows || []).map((t: any) => ({
-    id: String(t.ID_EQUIPE),
+    id: String(t.EQUIPE_PK),
     nome: String(t.NOME_EQUIPE || ''),
     departmentId: String(t.DEPARTAMENTO_ID || ''),
     unitId: String(t.UNIDADE_ID || ''),
     unitName: String(t.UNIDADE_NOME || ''),
     criadoPorId: String(t.CRIADO_POR_ID || ''),
     criadoPorNome: String(t.CRIADO_POR_NOME || ''),
-    membros: byTeam.get(String(t.ID_EQUIPE)) || [],
+    membros: byTeam.get(String(t.EQUIPE_PK)) || [],
     createdAt: t.DATA_CRIACAO ? new Date(t.DATA_CRIACAO).toISOString() : undefined,
     updatedAt: t.DATA_ATUALIZACAO ? new Date(t.DATA_ATUALIZACAO).toISOString() : undefined
   }));
@@ -18455,8 +18488,9 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       }
     }
 
+    const { idCol } = await ensureEquipesUnidadeTables(pool);
     const [dup]: any = await pool.query(
-      'SELECT ID_EQUIPE FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? LIMIT 1',
+      `SELECT ${idCol} FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? LIMIT 1`,
       [nome, unitId]
     );
     if (dup && dup.length > 0) {
@@ -18465,7 +18499,7 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
 
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (ID_EQUIPE, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [equipeId, nome, targetDeptId, unitId, dbActor.id, dbActor.name]
     );
@@ -18520,7 +18554,7 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
 
     const pool = getPool();
-    await ensureEquipesUnidadeTables(pool);
+    const { idCol } = await ensureEquipesUnidadeTables(pool);
 
     const dbActor = await resolveDbActorForPolTreino(pool, actorId);
     if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
@@ -18534,7 +18568,7 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     }
 
     const [existingRows]: any = await pool.query(
-      'SELECT * FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ? LIMIT 1',
+      `SELECT * FROM EQUIPES_UNIDADE WHERE ${idCol} = ? LIMIT 1`,
       [id]
     );
     if (!existingRows || existingRows.length === 0) {
@@ -18561,14 +18595,14 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     if (!nome) return res.status(400).json({ error: 'Informe o nome da equipe.' });
 
     const [dup]: any = await pool.query(
-      'SELECT ID_EQUIPE FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? AND ID_EQUIPE <> ? LIMIT 1',
+      `SELECT ${idCol} FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? AND ${idCol} <> ? LIMIT 1`,
       [nome, unitId, id]
     );
     if (dup && dup.length > 0) {
       return res.status(409).json({ error: `Já existe outra equipe chamada "${nome}" nesta unidade.` });
     }
 
-    await pool.query('UPDATE EQUIPES_UNIDADE SET NOME_EQUIPE = ? WHERE ID_EQUIPE = ?', [nome, id]);
+    await pool.query(`UPDATE EQUIPES_UNIDADE SET NOME_EQUIPE = ? WHERE ${idCol} = ?`, [nome, id]);
 
     if (Array.isArray(b.membroUserIds)) {
       const membroUserIds = Array.from(
@@ -18617,7 +18651,7 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
     if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
 
     const pool = getPool();
-    await ensureEquipesUnidadeTables(pool);
+    const { idCol } = await ensureEquipesUnidadeTables(pool);
 
     const dbActor = await resolveDbActorForPolTreino(pool, actorId);
     if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
@@ -18631,7 +18665,7 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
     }
 
     const [existingRows]: any = await pool.query(
-      'SELECT * FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ? LIMIT 1',
+      `SELECT * FROM EQUIPES_UNIDADE WHERE ${idCol} = ? LIMIT 1`,
       [id]
     );
     if (!existingRows || existingRows.length === 0) {
@@ -18655,7 +18689,7 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
     }
 
     await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
-    await pool.query('DELETE FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ?', [id]);
+    await pool.query(`DELETE FROM EQUIPES_UNIDADE WHERE ${idCol} = ?`, [id]);
 
     await insertAuditLog(
       'Usuários',
@@ -26919,10 +26953,11 @@ apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: 
     };
 
     // 1. Load existing EQUIPES_UNIDADE for targetUnitId so we link real team IDs
+    const { idCol: eqIdCol } = await ensureEquipesUnidadeTables(pool);
     const teamByKey = new Map<string, { id: string; nome: string }>();
     try {
       const [eqRows]: any = await pool.query(
-        'SELECT ID_EQUIPE as id, NOME_EQUIPE as nome FROM EQUIPES_UNIDADE WHERE UNIDADE_ID = ?',
+        `SELECT ${eqIdCol} as id, NOME_EQUIPE as nome FROM EQUIPES_UNIDADE WHERE UNIDADE_ID = ?`,
         [targetUnitId]
       );
       for (const eq of eqRows || []) {
@@ -27050,7 +27085,7 @@ apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: 
             const newEqId = `eq-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
             try {
               await pool.query(
-                `INSERT INTO EQUIPES_UNIDADE (ID_EQUIPE, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
+                `INSERT INTO EQUIPES_UNIDADE (${eqIdCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
                  VALUES (?, ?, ?, ?, ?, ?)`,
                 [newEqId, nomeClean, targetDeptId, targetUnitId, dbActor.id, dbActor.name]
               );

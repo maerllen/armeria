@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoeUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -581,7 +581,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const formEffectiveUnitId = isRestrictedRegistrar ? currentUser.unitId : (unitId || currentUser.unitId);
   const formEffectiveUnit = units.find(u => u.id === formEffectiveUnitId);
   const isFormUnitCat = isCatUnitName(formEffectiveUnit?.name);
-  const isFormUnitCoe = isCoeUnitName(formEffectiveUnit?.name);
+  const isFormUnitCore = isCoreUnitName(formEffectiveUnit?.name);
   const allAeronaves = storage.getAeronaves();
   const allEquipesUnidade = storage.getEquipesUnidade();
   const allSystemUsersUnfiltered = useMemo(() => {
@@ -891,8 +891,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
         new Set(finalCatHabilitacoes.flatMap(h => h.aeronaveIds))
       );
 
-      const targetUnitIsCoe = isCoeUnitName(targetUnitObj?.name);
-      const cleanNumOp = targetUnitIsCoe ? numeroOperador.replace(/\D/g, '').slice(0, 2) : (editingUser?.numeroOperador || '');
+      const targetUnitIsCore = isCoreUnitName(targetUnitObj?.name);
+      const cleanNumOp = targetUnitIsCore ? numeroOperador.replace(/\D/g, '').slice(0, 2) : (editingUser?.numeroOperador || '');
 
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
@@ -3199,15 +3199,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </>
                 )}
 
-                {/* Número de Operador — Exclusivo Unidade COE (2 dígitos numéricos) */}
-                {isFormUnitCoe && (
+                {/* Número de Operador — Exclusivo Unidade CORE (2 dígitos numéricos) */}
+                {isFormUnitCore && (
                   <div className="sm:col-span-2 bg-amber-500/5 border border-amber-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider">
-                        Número de Operador (Unidade COE)
+                        Número de Operador (Unidade CORE)
                       </label>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Identificador numérico de 2 dígitos do operador da COE (ex.: 01, 14, 99).
+                        Identificador numérico de 2 dígitos do operador da CORE (ex.: 01, 14, 99).
                       </p>
                     </div>
                     <input

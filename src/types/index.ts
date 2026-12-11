@@ -364,6 +364,20 @@ export function isCoeUnitName(name?: string | null): boolean {
   );
 }
 
+export function isCoreUnitName(name?: string | null): boolean {
+  const norm = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!norm) return false;
+  return (
+    norm === 'CORE' ||
+    /\bCORE\b/.test(norm) ||
+    norm.includes('RECURSOS ESPECIAIS')
+  );
+}
+
 export interface EquipeUnidadeMembro {
   id?: string;
   equipeId: string;

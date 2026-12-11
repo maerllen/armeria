@@ -1842,15 +1842,16 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
     // 34D-1B. EQUIPES_UNIDADE e EQUIPES_UNIDADE_MEMBROS (Equipes por unidade, incluindo membros externos)
     await connection.query(`
       CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
-        \`ID_EQUIPE\` VARCHAR(64) NOT NULL,
+        \`ID_EQUIPE_UNIDADE\` VARCHAR(64) NOT NULL,
         \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`ATIVA\` TINYINT(1) NOT NULL DEFAULT 1,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        PRIMARY KEY (\`ID_EQUIPE\`),
+        PRIMARY KEY (\`ID_EQUIPE_UNIDADE\`),
         UNIQUE KEY \`uk_equipe_nome_unidade\` (\`NOME_EQUIPE\`, \`UNIDADE_ID\`),
         KEY \`idx_equipe_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
@@ -1864,7 +1865,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`USUARIO_ID\` VARCHAR(64) NOT NULL,
         \`EXTERNO\` TINYINT(1) NOT NULL DEFAULT 0,
-        \`DATA_INCLUSAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_MEMBRO\`),
         UNIQUE KEY \`uk_equipe_membro\` (\`EQUIPE_ID\`, \`USUARIO_ID\`),
         KEY \`idx_equipe_membro_usuario\` (\`USUARIO_ID\`),
