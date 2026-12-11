@@ -563,7 +563,7 @@ function parseOperadoresField(
     if (numPrefixMatch) {
       const num = normalizeOperatorNum(numPrefixMatch[1]);
       const nameHint = (numPrefixMatch[2] || '').trim();
-      const matched = byOpNumUnit.get(num) || byOpNumAll.get(num);
+      const matched = unitId ? byOpNumUnit.get(num) : (byOpNumUnit.get(num) || byOpNumAll.get(num));
       if (matched) {
         pushUnique({
           userId: matched.id,

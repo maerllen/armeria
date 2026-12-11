@@ -2485,6 +2485,8 @@ export interface RelatorioOperacaoPolicial {
   emailRegistroHistorico?: string;
   dataHoraCarimboHistorico?: string;
   operadoresRawHistorico?: string;
+  /** Flag em tempo de execução indicando que operadores históricos identificados pelo nº foram resgatados e aguardam persistência ao abrir */
+  operadoresSincronizacaoPendente?: boolean;
   criadorId: string;
   criadorNome: string;
   criadorMasp: string;

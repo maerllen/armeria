@@ -85,6 +85,10 @@ import {
   LessonExamTimeRule
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
+import {
+  buildUnitOperatorLookupFromFrontendState,
+  hydrateRelatorioOperacaoOperators
+} from '../utils/historicalOperatorHydration';
 
 export interface AppState {
   currentUser: User | null;
@@ -152,6 +156,20 @@ export interface AppState {
 }
 
 class StorageService {
+  private hydratedPolOpCache: {
+    rawReportsRef: RelatorioOperacaoPolicial[] | null;
+    usersRef: User[] | null;
+    equipesRef: EquipeUnidade[] | null;
+    unitsRef: Unit[] | null;
+    result: RelatorioOperacaoPolicial[];
+  } = {
+    rawReportsRef: null,
+    usersRef: null,
+    equipesRef: null,
+    unitsRef: null,
+    result: []
+  };
+
   private state: AppState = {
     currentUser: null,
     users: [],
@@ -5302,7 +5320,66 @@ class StorageService {
 
   // Relatórios de Operações Policial (Sinopse — Unidades não-COC)
   public getRelatoriosOperacoesPolicial(): RelatorioOperacaoPolicial[] {
-    return this.state.relatoriosOperacoesPolicial || [];
+    const rawList = this.state.relatoriosOperacoesPolicial || [];
+    const users = this.state.users || [];
+    const equipes = this.state.equipesUnidade || [];
+    const units = this.state.units || [];
+
+    if (
+      this.hydratedPolOpCache.rawReportsRef === rawList &&
+      this.hydratedPolOpCache.usersRef === users &&
+      this.hydratedPolOpCache.equipesRef === equipes &&
+      this.hydratedPolOpCache.unitsRef === units
+    ) {
+      return this.hydratedPolOpCache.result;
+    }
+
+    const lookup = buildUnitOperatorLookupFromFrontendState(users, equipes, units);
+    const hydratedList = rawList.map(rel => {
+      const res = hydrateRelatorioOperacaoOperators(rel, lookup);
+      if (res.changed) {
+        return {
+          ...res.report,
+          operadoresSincronizacaoPendente: true
+        };
+      }
+      return rel;
+    });
+
+    this.hydratedPolOpCache = {
+      rawReportsRef: rawList,
+      usersRef: users,
+      equipesRef: equipes,
+      unitsRef: units,
+      result: hydratedList
+    };
+    return hydratedList;
+  }
+
+  public async syncRelatorioOperacaoPolicialOperadores(
+    id: string
+  ): Promise<{ success: boolean; updated?: boolean; data?: RelatorioOperacaoPolicial; error?: string }> {
+    try {
+      if (!id || !this.state.currentUser?.id) return { success: false };
+      const res = await fetch(`/api/relatorios-operacoes-policial/${encodeURIComponent(id)}/sincronizar-operadores`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Erro ao sincronizar operadores do histórico.' };
+      }
+      if (data.data && Array.isArray(this.state.relatoriosOperacoesPolicial)) {
+        this.state.relatoriosOperacoesPolicial = this.state.relatoriosOperacoesPolicial.map(r =>
+          r.id === id ? { ...data.data, operadoresSincronizacaoPendente: false } : r
+        );
+        this.hydratedPolOpCache.rawReportsRef = null;
+      }
+      return { success: true, updated: Boolean(data.updated), data: data.data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
   }
 
   public getAllWeaponsForLookup(): Weapon[] {

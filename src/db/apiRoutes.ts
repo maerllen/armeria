@@ -14,6 +14,13 @@ import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
 } from '../server/lessonSchedulePdfAiExtractor';
+import {
+  buildUnitOperatorLookup,
+  hydrateRelatorioOperacaoOperators,
+  HydratableOperatorUser,
+  UnitOperatorLookup,
+  UnitTeamMemberLink
+} from '../utils/historicalOperatorHydration';
 import crypto from 'crypto';
 
 export const apiRouter = Router();
@@ -26094,6 +26101,77 @@ const POL_OP_SELECT_COLS = `
   DATE_FORMAT(DATA_ATUALIZACAO, '%Y-%m-%d %H:%i:%s') as updatedAt
 `;
 
+async function loadServerUnitOperatorLookup(pool: any): Promise<UnitOperatorLookup> {
+  const usersList: HydratableOperatorUser[] = [];
+  const teamMembersList: UnitTeamMemberLink[] = [];
+  const unitsList: Array<{ id: string; name: string }> = [];
+
+  try {
+    const [unitRows]: any = await pool.query(
+      'SELECT ID_UNIDADES as id, NOME_UNIDADES as name FROM UNIDADES'
+    );
+    for (const ur of unitRows || []) {
+      if (ur?.id) unitsList.push({ id: String(ur.id), name: String(ur.name || '') });
+    }
+  } catch (_) {}
+
+  try {
+    const [uRows]: any = await pool.query(
+      `SELECT
+        ID_USUARIOS as id,
+        NOME_USUARIOS as name,
+        MASP_USUARIOS as masp,
+        CARGO_USUARIOS as cargo,
+        UNIDADE_ID_USUARIOS as unitId,
+        NUMERO_OPERADOR_USUARIOS as numeroOperador
+      FROM USUARIOS`
+    );
+    for (const u of uRows || []) {
+      if (!u?.id) continue;
+      usersList.push({
+        id: String(u.id),
+        name: String(u.name || ''),
+        masp: String(u.masp || ''),
+        cargo: String(u.cargo || ''),
+        unitId: u.unitId ? String(u.unitId) : undefined,
+        numeroOperador: u.numeroOperador ? String(u.numeroOperador) : undefined
+      });
+    }
+  } catch (_) {}
+
+  try {
+    await ensureEquipesUnidadeTables(pool);
+    const [mRows]: any = await pool.query(
+      `SELECT
+        m.UNIDADE_ID as unitId,
+        m.USUARIO_ID as userId,
+        m.USUARIO_NOME as userName,
+        m.USUARIO_MASP as userMasp,
+        m.USUARIO_CARGO as userCargo,
+        m.USUARIO_UNIDADE_ORIGEM_ID as userOriginUnitId,
+        m.USUARIO_UNIDADE_ORIGEM_NOME as userOriginUnitName,
+        u.NUMERO_OPERADOR_USUARIOS as numeroOperador
+      FROM EQUIPES_UNIDADE_MEMBROS m
+      LEFT JOIN USUARIOS u ON u.ID_USUARIOS = m.USUARIO_ID`
+    );
+    for (const m of mRows || []) {
+      if (!m?.unitId || !m?.userId) continue;
+      teamMembersList.push({
+        unitId: String(m.unitId),
+        userId: String(m.userId),
+        userName: m.userName ? String(m.userName) : undefined,
+        userMasp: m.userMasp ? String(m.userMasp) : undefined,
+        userCargo: m.userCargo ? String(m.userCargo) : undefined,
+        userOriginUnitId: m.userOriginUnitId ? String(m.userOriginUnitId) : undefined,
+        userOriginUnitName: m.userOriginUnitName ? String(m.userOriginUnitName) : undefined,
+        numeroOperador: m.numeroOperador ? String(m.numeroOperador) : undefined
+      });
+    }
+  } catch (_) {}
+
+  return buildUnitOperatorLookup(usersList, teamMembersList, unitsList);
+}
+
 apiRouter.get('/relatorios-operacoes-policial', async (_req: Request, res: Response) => {
   try {
     const pool = getPool();
@@ -26101,7 +26179,101 @@ apiRouter.get('/relatorios-operacoes-policial', async (_req: Request, res: Respo
     const [rows]: any = await pool.query(
       `SELECT ${POL_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_POLICIAL ORDER BY DATA_OPERACAO DESC, DATA_CRIACAO DESC`
     );
-    return res.json((rows || []).map(mapPolOpRow));
+    const lookup = await loadServerUnitOperatorLookup(pool);
+    const mapped = (rows || []).map((row: any) => {
+      const base = mapPolOpRow(row);
+      const hydrated = hydrateRelatorioOperacaoOperators(base as any, lookup);
+      if (hydrated.changed) {
+        return { ...hydrated.report, operadoresSincronizacaoPendente: true };
+      }
+      return base;
+    });
+    return res.json(mapped);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/relatorios-operacoes-policial/:id/sincronizar-operadores', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const actor = (req.body && req.body.actor) || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) {
+      return res.status(401).json({ error: 'Usuário não autenticado.' });
+    }
+    if (!id) {
+      return res.status(400).json({ error: 'ID do relatório inválido.' });
+    }
+
+    const pool = getPool();
+    await ensureRelatoriosOperacoesPolicialTable(pool);
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) {
+      return res.status(403).json({ error: 'Usuário não encontrado ou sem permissão.' });
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT ${POL_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_POLICIAL WHERE ID_REL_OP_POL = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Relatório de operação não encontrado.' });
+    }
+
+    const base = mapPolOpRow(rows[0]);
+    const lookup = await loadServerUnitOperatorLookup(pool);
+    const hydrated = hydrateRelatorioOperacaoOperators(base as any, lookup);
+
+    const isGeralDb = dbActor.role === 'Geral' || (Array.isArray(dbActor.roles) && dbActor.roles.includes('Geral'));
+    const sameUnit = Boolean(base.unitId && dbActor.unitId && String(base.unitId) === String(dbActor.unitId));
+    const sameDept = Boolean(base.departmentId && dbActor.departmentId && String(base.departmentId) === String(dbActor.departmentId));
+    const isCreator = String(base.criadorId || '') === String(dbActor.id);
+    const isParticipant = (hydrated.report.operadores || []).some(o => String(o.userId) === String(dbActor.id));
+
+    let isUnitTeamMember = false;
+    if (!isGeralDb && !sameUnit && !sameDept && !isCreator && !isParticipant && base.unitId) {
+      try {
+        await ensureEquipesUnidadeTables(pool);
+        const [memCheck]: any = await pool.query(
+          'SELECT ID_MEMBRO FROM EQUIPES_UNIDADE_MEMBROS WHERE UNIDADE_ID = ? AND USUARIO_ID = ? LIMIT 1',
+          [base.unitId, dbActor.id]
+        );
+        isUnitTeamMember = Boolean(memCheck && memCheck.length > 0);
+      } catch (_) {}
+    }
+
+    if (!isGeralDb && !sameUnit && !sameDept && !isCreator && !isParticipant && !isUnitTeamMember) {
+      return res.status(403).json({ error: 'Sem permissão para sincronizar operadores deste relatório.' });
+    }
+
+    if (hydrated.changed) {
+      if (hydrated.viaturasChanged) {
+        await pool.query(
+          'UPDATE RELATORIOS_OPERACOES_POLICIAL SET OPERADORES_JSON = ?, VIATURAS_JSON = ? WHERE ID_REL_OP_POL = ?',
+          [
+            JSON.stringify(hydrated.report.operadores || []),
+            JSON.stringify(hydrated.report.viaturas || []),
+            id
+          ]
+        );
+      } else {
+        await pool.query(
+          'UPDATE RELATORIOS_OPERACOES_POLICIAL SET OPERADORES_JSON = ? WHERE ID_REL_OP_POL = ?',
+          [JSON.stringify(hydrated.report.operadores || []), id]
+        );
+      }
+    }
+
+    return res.json({
+      success: true,
+      updated: hydrated.changed,
+      matchedCount: hydrated.matchedCount,
+      data: {
+        ...hydrated.report,
+        operadoresSincronizacaoPendente: false
+      }
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -27048,11 +27220,11 @@ apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: 
       }
     } catch (_) {}
 
-    // 2. Load USUARIOS for authoritative linking by NUMERO_OPERADOR_USUARIOS and name
+    // 2. Load USUARIOS + EQUIPES_UNIDADE_MEMBROS for authoritative unit-scoped linking by NUMERO_OPERADOR_USUARIOS
     const userByOpNumUnit = new Map<string, any>();
-    const userByOpNumAll = new Map<string, any>();
     const unitUsersList: any[] = [];
     const allUsersList: any[] = [];
+    const userByIdMap = new Map<string, any>();
     try {
       const [uRows]: any = await pool.query(
         `SELECT
@@ -27066,17 +27238,26 @@ apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: 
       );
       for (const u of uRows || []) {
         allUsersList.push(u);
+        userByIdMap.set(String(u.id), u);
         if (String(u.unitId || '') === targetUnitId) {
           unitUsersList.push(u);
         }
         const n = normOpNum(u.numeroOperador);
-        if (n) {
-          if (String(u.unitId || '') === targetUnitId && !userByOpNumUnit.has(n)) {
-            userByOpNumUnit.set(n, u);
-          }
-          if (!userByOpNumAll.has(n)) {
-            userByOpNumAll.set(n, u);
-          }
+        if (n && String(u.unitId || '') === targetUnitId && !userByOpNumUnit.has(n)) {
+          userByOpNumUnit.set(n, u);
+        }
+      }
+      // Also include external members assigned to teams of targetUnitId (secondary priority within the unit)
+      const [memRows]: any = await pool.query(
+        'SELECT USUARIO_ID as userId FROM EQUIPES_UNIDADE_MEMBROS WHERE UNIDADE_ID = ?',
+        [targetUnitId]
+      );
+      for (const mr of memRows || []) {
+        const u = userByIdMap.get(String(mr.userId || ''));
+        if (!u) continue;
+        const n = normOpNum(u.numeroOperador);
+        if (n && !userByOpNumUnit.has(n)) {
+          userByOpNumUnit.set(n, u);
         }
       }
     } catch (_) {}
@@ -27196,7 +27377,7 @@ apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: 
           const opNum = normOpNum(op?.numeroOperador);
           let dbUser: any = null;
           if (opNum) {
-            dbUser = userByOpNumUnit.get(opNum) || userByOpNumAll.get(opNum) || null;
+            dbUser = userByOpNumUnit.get(opNum) || null;
           }
           if (!dbUser && op?.userId && !String(op.userId).startsWith('hist-')) {
             dbUser = allUsersList.find(u => String(u.id) === String(op.userId)) || null;

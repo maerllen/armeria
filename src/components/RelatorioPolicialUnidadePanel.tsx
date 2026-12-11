@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   User,
   Department,
@@ -1949,6 +1949,34 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const syncedHistoricalOpSigRef = useRef<Map<string, string>>(new Map());
+
+  const syncHistoricalOpIfNeeded = (rel?: RelatorioOperacaoPolicial | null) => {
+    if (!rel?.id || !rel.operadoresSincronizacaoPendente) return;
+    const sig = (rel.operadores || [])
+      .map(o => `${o.userId}:${o.numeroOperador || ''}`)
+      .join('|');
+    if (syncedHistoricalOpSigRef.current.get(rel.id) === sig) return;
+    syncedHistoricalOpSigRef.current.set(rel.id, sig);
+    storage
+      .syncRelatorioOperacaoPolicialOperadores(rel.id)
+      .then(res => {
+        if (!res.success) {
+          syncedHistoricalOpSigRef.current.delete(rel.id);
+          return;
+        }
+        if (res.updated) {
+          setLocalVersion(v => v + 1);
+          if (res.data) {
+            setViewModalOpReport(prev => (prev?.id === rel.id ? res.data! : prev));
+          }
+        }
+      })
+      .catch(() => {
+        syncedHistoricalOpSigRef.current.delete(rel.id);
+      });
+  };
+
   const toggleExpandOpItem = (id: string) => {
     setExpandedOpIds(prev => ({ ...prev, [id]: !prev[id] }));
   };
@@ -1958,6 +1986,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   };
 
   const handleStartEditOp = (rel: RelatorioOperacaoPolicial) => {
+    syncHistoricalOpIfNeeded(rel);
     setFeedback(null);
     setEditingOpReport(rel);
     setSubTab('OPERACOES');
@@ -3674,7 +3703,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() => toggleExpandOpItem(rel.id)}
+                                onClick={() => {
+                                  if (!isExpanded) syncHistoricalOpIfNeeded(rel);
+                                  toggleExpandOpItem(rel.id);
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <span>{isExpanded ? 'Fechar' : 'Abrir'}</span>
@@ -3687,7 +3719,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() => setViewModalOpReport(rel)}
+                                onClick={() => {
+                                  syncHistoricalOpIfNeeded(rel);
+                                  setViewModalOpReport(rel);
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <Eye className="w-3.5 h-3.5" />
@@ -3707,7 +3742,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  syncHistoricalOpIfNeeded(rel);
                                   printRelatorioOperacaoPolicial(
                                     rel,
                                     units,
@@ -3715,8 +3751,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     activeUnitName,
                                     activeDeptName,
                                     currentUser
-                                  )
-                                }
+                                  );
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <Printer className="w-3.5 h-3.5" />
@@ -3924,8 +3960,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                       >
                                         <span className="text-slate-200">
                                           <span className="font-semibold">{op.name}</span>
+                                          {op.numeroOperador && (
+                                            <span className="text-[10px] text-amber-300 font-mono font-bold"> [Op. {op.numeroOperador}]</span>
+                                          )}
                                           {op.cargo && (
                                             <span className="text-[10px] text-slate-400"> • {op.cargo}</span>
+                                          )}
+                                          {op.masp && (
+                                            <span className="text-[10px] text-slate-400 font-mono"> • MASP: {formatMasp(op.masp)}</span>
                                           )}
                                           {op.userId === rel.criadorId && (
                                             <span className="text-[10px] text-cyan-300 font-bold"> (Digitador)</span>
@@ -4721,7 +4763,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() => toggleExpandUnitItem(itemKey)}
+                                onClick={() => {
+                                  if (!isExpanded) syncHistoricalOpIfNeeded(rel);
+                                  toggleExpandUnitItem(itemKey);
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <span>{isExpanded ? 'Fechar' : 'Abrir'}</span>
@@ -4730,7 +4775,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() => setViewModalOpReport(rel)}
+                                onClick={() => {
+                                  syncHistoricalOpIfNeeded(rel);
+                                  setViewModalOpReport(rel);
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <Eye className="w-3.5 h-3.5" />
@@ -4739,7 +4787,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  syncHistoricalOpIfNeeded(rel);
                                   printRelatorioOperacaoPolicial(
                                     rel,
                                     units,
@@ -4747,8 +4796,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     activeUnitName,
                                     activeDeptName,
                                     currentUser
-                                  )
-                                }
+                                  );
+                                }}
                                 className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] flex items-center space-x-1 transition"
                               >
                                 <Printer className="w-3.5 h-3.5" />
@@ -4924,8 +4973,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                       >
                                         <span className="text-slate-200">
                                           <span className="font-semibold">{op.name}</span>
+                                          {op.numeroOperador && (
+                                            <span className="text-[10px] text-amber-300 font-mono font-bold"> [Op. {op.numeroOperador}]</span>
+                                          )}
                                           {op.cargo && (
                                             <span className="text-[10px] text-slate-400"> • {op.cargo}</span>
+                                          )}
+                                          {op.masp && (
+                                            <span className="text-[10px] text-slate-400 font-mono"> • MASP: {formatMasp(op.masp)}</span>
                                           )}
                                           {op.userId === rel.criadorId && (
                                             <span className="text-[10px] text-cyan-300 font-bold"> (Digitador)</span>
@@ -5428,7 +5483,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                               className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2"
                             >
                               <div>
-                                <p className="font-bold text-slate-100">{op.name}</p>
+                                <p className="font-bold text-slate-100">
+                                  {op.name}
+                                  {op.numeroOperador && (
+                                    <span className="ml-1.5 text-[10px] font-mono text-amber-300">
+                                      [Op. {op.numeroOperador}]
+                                    </span>
+                                  )}
+                                </p>
                                 <p className="text-[11px] text-slate-300">{op.cargo || 'Policial Civil'}</p>
                                 <p className="text-[10px] text-slate-400 font-mono">
                                   MASP: {op.masp ? formatMasp(op.masp) : 'N/A'}
