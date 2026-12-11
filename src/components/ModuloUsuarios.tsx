@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoeUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -90,9 +90,20 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [cargoFilter, setCargoFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [accessFilter, setAccessFilter] = useState<'todos' | 'sim' | 'nao'>('todos');
+  const [equipeFilter, setEquipeFilter] = useState<string>('');
   const [showUserModal, setShowUserModal] = useState(false);
   const [showCourseManagementModal, setShowCourseManagementModal] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
+
+  // Equipes da Unidade modal states
+  const [showEquipeModal, setShowEquipeModal] = useState(false);
+  const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
+  const [equipeNomeInput, setEquipeNomeInput] = useState('');
+  const [equipeMembroIds, setEquipeMembroIds] = useState<string[]>([]);
+  const [equipeInternalSearch, setEquipeInternalSearch] = useState('');
+  const [equipeExternalSearch, setEquipeExternalSearch] = useState('');
+  const [savingEquipe, setSavingEquipe] = useState(false);
+  const [equipeModalError, setEquipeModalError] = useState('');
 
   const handleSelectUnit = (targetUnitId: string) => {
     setSelectedUnitId(targetUnitId);
@@ -100,11 +111,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setCargoFilter('');
     setRoleFilter('');
     setAccessFilter('todos');
+    setEquipeFilter('');
   };
   const [maspRaw, setMaspRaw] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [cargo, setCargo] = useState<UserCargo>('INVESTIGADOR');
+  const [numeroOperador, setNumeroOperador] = useState('');
   const [role, setRole] = useState<UserRole>('Policial');
   const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(['Policial']);
   const [deptId, setDeptId] = useState('');
@@ -170,7 +183,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [deleteTargetUser, setDeleteTargetUser] = useState<{ type: 'user' | 'course'; id: string; name: string } | null>(null);
+  const [deleteTargetUser, setDeleteTargetUser] = useState<{ type: 'user' | 'course' | 'equipe'; id: string; name: string } | null>(null);
 
   // Excel Import states
   const [showExcelImportModal, setShowExcelImportModal] = useState(false);
@@ -568,7 +581,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const formEffectiveUnitId = isRestrictedRegistrar ? currentUser.unitId : (unitId || currentUser.unitId);
   const formEffectiveUnit = units.find(u => u.id === formEffectiveUnitId);
   const isFormUnitCat = isCatUnitName(formEffectiveUnit?.name);
+  const isFormUnitCoe = isCoeUnitName(formEffectiveUnit?.name);
   const allAeronaves = storage.getAeronaves();
+  const allEquipesUnidade = storage.getEquipesUnidade();
+  const allSystemUsersUnfiltered = useMemo(() => {
+    const raw = storage.getAllUsersUnfiltered();
+    return raw && raw.length > 0 ? raw : users;
+  }, [users]);
+  const allSystemUnitsUnfiltered = useMemo(() => {
+    const raw = storage.getAllUnits();
+    return raw && raw.length > 0 ? raw : units;
+  }, [units]);
+  const canManageUnitTeams = isGeral || isAdministrador || isArmeiro;
   const catUnitAeronaves = isFormUnitCat && formEffectiveUnitId
     ? allAeronaves.filter(a => a.unitId === formEffectiveUnitId)
     : [];
@@ -661,6 +685,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       } else {
         setCargo('INVESTIGADOR');
       }
+      setNumeroOperador((usr.numeroOperador || '').replace(/\D/g, '').slice(0, 2));
       setRole(usr.role);
       const userRoles = usr.roles && usr.roles.length > 0 ? usr.roles : [usr.role];
       setSelectedRoles(userRoles);
@@ -694,6 +719,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setName('');
       setPhone('');
       setCargo('INVESTIGADOR');
+      setNumeroOperador('');
       setRole('Policial');
       setSelectedRoles(['Policial']);
       const activeSelectedUnit =
@@ -865,12 +891,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
         new Set(finalCatHabilitacoes.flatMap(h => h.aeronaveIds))
       );
 
+      const targetUnitIsCoe = isCoeUnitName(targetUnitObj?.name);
+      const cleanNumOp = targetUnitIsCoe ? numeroOperador.replace(/\D/g, '').slice(0, 2) : (editingUser?.numeroOperador || '');
+
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
           masp: cleanMaspInput,
           name: name.trim(),
           phone: cleanPhone(phone),
           cargo,
+          numeroOperador: cleanNumOp || undefined,
           role: primaryRole,
           roles: selectedRoles,
           departmentId: targetDeptId,
@@ -905,6 +935,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           masp: cleanMaspInput,
           phone: cleanPhone(phone),
           cargo,
+          numeroOperador: cleanNumOp || undefined,
           role: primaryRole,
           roles: selectedRoles,
           departmentId: targetDeptId,
@@ -970,6 +1001,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
       if (deleteTargetUser.type === 'user') {
         await storage.deleteUser(deleteTargetUser.id);
         setSuccessMsg(`Policial excluído com sucesso.`);
+      } else if (deleteTargetUser.type === 'equipe') {
+        const res = await storage.deleteEquipeUnidade(deleteTargetUser.id);
+        if (!res.success) {
+          setErrorMsg(res.error || 'Erro ao excluir equipe.');
+          return;
+        }
+        setSuccessMsg(`Equipe excluída com sucesso.`);
       } else {
         await storage.deleteCourse(deleteTargetUser.id);
         setSuccessMsg(`Curso excluído com sucesso.`);
@@ -1388,38 +1426,125 @@ export const UserModule: React.FC<UserModuleProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [usersInSelectedUnit]);
 
-  const filteredUnitUsers = useMemo(() => {
+  const unitEquipes = useMemo(() => {
+    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__') return [];
+    return allEquipesUnidade
+      .filter(eq => eq.unitId === selectedUnitId)
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [allEquipesUnidade, selectedUnitId]);
+
+  const userMatchesUnitFilters = (u: User) => {
     const term = searchTerm.toLowerCase().trim();
-    return usersInSelectedUnit.filter(u => {
-      if (term) {
-        const maspFmt = formatMasp(u.masp).toLowerCase();
-        const matchesText =
-          u.name.toLowerCase().includes(term) ||
-          u.masp.toLowerCase().includes(term) ||
-          maspFmt.includes(term) ||
-          (u.cargo || '').toLowerCase().includes(term);
-        if (!matchesText) return false;
+    if (term) {
+      const maspFmt = formatMasp(u.masp).toLowerCase();
+      const matchesText =
+        u.name.toLowerCase().includes(term) ||
+        u.masp.toLowerCase().includes(term) ||
+        maspFmt.includes(term) ||
+        (u.cargo || '').toLowerCase().includes(term) ||
+        (u.numeroOperador || '').toLowerCase().includes(term);
+      if (!matchesText) return false;
+    }
+
+    if (cargoFilter) {
+      if ((u.cargo || '').trim().toUpperCase() !== cargoFilter.trim().toUpperCase()) {
+        return false;
       }
+    }
 
-      if (cargoFilter) {
-        if ((u.cargo || '').trim().toUpperCase() !== cargoFilter.trim().toUpperCase()) {
-          return false;
-        }
-      }
+    if (roleFilter) {
+      const uRoles = u.roles && u.roles.length > 0 ? u.roles : [u.role];
+      if (!uRoles.includes(roleFilter as UserRole)) return false;
+    }
 
-      if (roleFilter) {
-        const uRoles = u.roles && u.roles.length > 0 ? u.roles : [u.role];
-        if (!uRoles.includes(roleFilter as UserRole)) return false;
-      }
+    if (accessFilter === 'sim' && !u.hasSystemAccess) return false;
+    if (accessFilter === 'nao' && u.hasSystemAccess) return false;
 
-      if (accessFilter === 'sim' && !u.hasSystemAccess) return false;
-      if (accessFilter === 'nao' && u.hasSystemAccess) return false;
+    return true;
+  };
 
-      return true;
-    });
+  const filteredUnitUsers = useMemo(() => {
+    return usersInSelectedUnit.filter(userMatchesUnitFilters);
   }, [usersInSelectedUnit, searchTerm, cargoFilter, roleFilter, accessFilter]);
 
-  const hasActiveUnitFilters = Boolean(searchTerm.trim() || cargoFilter || roleFilter || accessFilter !== 'todos');
+  const allUsersByIdMap = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of allSystemUsersUnfiltered) map.set(u.id, u);
+    for (const u of users) map.set(u.id, u);
+    return map;
+  }, [allSystemUsersUnfiltered, users]);
+
+  const unitUsersAssignedToAnyEquipeIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const eq of unitEquipes) {
+      for (const m of eq.membros || []) {
+        set.add(m.userId);
+      }
+    }
+    return set;
+  }, [unitEquipes]);
+
+  const usersWithoutEquipeFiltered = useMemo(() => {
+    return filteredUnitUsers.filter(u => !unitUsersAssignedToAnyEquipeIds.has(u.id));
+  }, [filteredUnitUsers, unitUsersAssignedToAnyEquipeIds]);
+
+  const handleOpenEquipeModal = (equipe?: EquipeUnidade) => {
+    setEquipeModalError('');
+    setEquipeInternalSearch('');
+    setEquipeExternalSearch('');
+    if (equipe) {
+      setEditingEquipe(equipe);
+      setEquipeNomeInput(equipe.nome);
+      setEquipeMembroIds((equipe.membros || []).map(m => m.userId));
+    } else {
+      setEditingEquipe(null);
+      setEquipeNomeInput('');
+      setEquipeMembroIds([]);
+    }
+    setShowEquipeModal(true);
+  };
+
+  const handleToggleEquipeMembro = (uid: string) => {
+    setEquipeMembroIds(prev => (prev.includes(uid) ? prev.filter(id => id !== uid) : [...prev, uid]));
+  };
+
+  const handleSaveEquipeModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEquipeModalError('');
+    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__') return;
+    const cleanNome = equipeNomeInput.trim();
+    if (!cleanNome) {
+      setEquipeModalError('Informe o nome da equipe.');
+      return;
+    }
+    setSavingEquipe(true);
+    try {
+      const res = editingEquipe
+        ? await storage.updateEquipeUnidade(editingEquipe.id, {
+            nome: cleanNome,
+            membroUserIds: equipeMembroIds
+          })
+        : await storage.saveEquipeUnidade({
+            nome: cleanNome,
+            unitId: selectedUnitId,
+            departmentId: selectedUnitObj?.departmentId || currentUser.departmentId,
+            membroUserIds: equipeMembroIds
+          });
+      if (!res.success) {
+        setEquipeModalError(res.error || 'Erro ao salvar equipe.');
+        return;
+      }
+      setShowEquipeModal(false);
+      setSuccessMsg(editingEquipe ? `Equipe "${cleanNome}" atualizada com sucesso.` : `Equipe "${cleanNome}" criada com sucesso.`);
+      onRefresh();
+    } catch (err: any) {
+      setEquipeModalError(err.message || 'Erro ao salvar equipe.');
+    } finally {
+      setSavingEquipe(false);
+    }
+  };
+
+  const hasActiveUnitFilters = Boolean(searchTerm.trim() || cargoFilter || roleFilter || accessFilter !== 'todos' || equipeFilter);
 
   return (
     <div className="space-y-6">
@@ -2098,7 +2223,101 @@ export const UserModule: React.FC<UserModuleProps> = ({
             )}
           </div>
 
-          {/* Barra de Filtros: Busca, Cargo, Perfil e Acesso */}
+          {/* Painel de Equipes da Unidade (após selecionar uma unidade válida) */}
+          {selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center space-x-2">
+                    <Shield className="w-4 h-4" />
+                    <span>Equipes da Unidade ({unitEquipes.length})</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Crie equipes na unidade e associe policiais desta unidade ou policiais externos de outras unidades. Os usuários abaixo são organizados por equipe.
+                  </p>
+                </div>
+                {canManageUnitTeams && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEquipeModal()}
+                    className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl shadow transition flex items-center space-x-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Nova Equipe</span>
+                  </button>
+                )}
+              </div>
+
+              {unitEquipes.length === 0 ? (
+                <div className="text-xs text-slate-500 italic bg-slate-950/50 border border-slate-800/80 rounded-xl px-3.5 py-3">
+                  Nenhuma equipe cadastrada nesta unidade ainda.
+                  {canManageUnitTeams ? ' Clique em "Nova Equipe" para organizar os policiais por equipe ou vincular integrantes externos.' : ''}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {unitEquipes.map(eq => {
+                    const extCount = (eq.membros || []).filter(m => m.isExterno).length;
+                    const isActiveFilter = equipeFilter === eq.id;
+                    return (
+                      <div
+                        key={eq.id}
+                        className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition ${
+                          isActiveFilter
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setEquipeFilter(prev => (prev === eq.id ? '' : eq.id))}
+                          className="flex items-center gap-1.5 font-bold hover:text-cyan-300 transition"
+                          title="Clique para filtrar por esta equipe"
+                        >
+                          <span>{eq.nome}</span>
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-300 font-mono">
+                            {(eq.membros || []).length}
+                          </span>
+                          {extCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-semibold">
+                              +{extCount} ext.
+                            </span>
+                          )}
+                        </button>
+                        {canManageUnitTeams && (
+                          <div className="flex items-center gap-1 pl-1 border-l border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEquipeModal(eq)}
+                              className="p-1 text-slate-400 hover:text-amber-400 rounded transition"
+                              title="Editar Equipe e Integrantes"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTargetUser({
+                                  type: 'equipe',
+                                  id: eq.id,
+                                  name: `a equipe "${eq.nome}"`
+                                })
+                              }
+                              className="p-1 text-slate-400 hover:text-red-400 rounded transition"
+                              title="Excluir Equipe"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Barra de Filtros: Busca, Cargo, Perfil, Acesso e Equipe */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center space-x-2 text-xs font-bold text-amber-400 uppercase tracking-wider">
@@ -2113,6 +2332,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     setCargoFilter('');
                     setRoleFilter('');
                     setAccessFilter('todos');
+                    setEquipeFilter('');
                   }}
                   className="text-xs text-amber-400 hover:underline font-semibold"
                 >
@@ -2121,11 +2341,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               {/* Busca por Nome ou MASP */}
               <div>
                 <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                  Nome ou MASP
+                  Nome, MASP ou Nº Op.
                 </label>
                 <div className="relative">
                   <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
@@ -2133,7 +2353,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Buscar nome ou MASP..."
+                    placeholder="Buscar nome, MASP ou nº..."
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -2192,249 +2412,437 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <option value="nao">Acesso Bloqueado (NÃO)</option>
                 </select>
               </div>
+
+              {/* Filtro por Equipe */}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                  Equipe
+                </label>
+                <select
+                  value={equipeFilter}
+                  onChange={(e) => setEquipeFilter(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                >
+                  <option value="">Todas as Equipes</option>
+                  {unitEquipes.map(eq => (
+                    <option key={eq.id} value={eq.id}>
+                      {eq.nome} ({(eq.membros || []).length})
+                    </option>
+                  ))}
+                  <option value="__SEM_EQUIPE__">Sem Equipe Definida</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          {/* Tabela de Cadastrados da Unidade Selecionada */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-300">
-                <thead className="bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Policial / MASP</th>
-                    <th className="py-3 px-4">Cargo</th>
-                    <th className="py-3 px-4">Perfil</th>
-                    <th className="py-3 px-4">Unidade</th>
-                    <th className="py-3 px-4 text-center">Acesso</th>
-                    <th className="py-3 px-4">Permissões Especiais</th>
-                    <th className="py-3 px-4">Cursos Habilitados</th>
-                    {!isPolicial && <th className="py-3 px-4 text-right">Ações</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {filteredUnitUsers.length === 0 ? (
-                    <tr>
-                      <td colSpan={isPolicial ? 7 : 8} className="py-8 text-center text-slate-500 italic">
-                        {usersInSelectedUnit.length === 0
-                          ? 'Nenhum policial cadastrado nesta unidade.'
-                          : 'Nenhum policial encontrado com os filtros selecionados (cargo, perfil ou acesso).'}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredUnitUsers.map((usr) => {
-                      const u = units.find(un => un.id === usr.unitId);
+          {/* Renderização separada por Equipes (e seção Sem Equipe Definida) */}
+          {(() => {
+            const renderUserTableRow = (usr: User, isExternalMember = false, keyPrefix = '') => {
+              const u = allSystemUnitsUnfiltered.find(un => un.id === usr.unitId) || units.find(un => un.id === usr.unitId);
+              const canEditThisUser = !isPolicial && (!isExternalMember || isGeral);
+              return (
+                <tr key={`${keyPrefix}${usr.id}`} className="hover:bg-slate-800/40 transition">
+                  {/* Name & MASP */}
+                  <td className="py-3 px-4">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-100 text-sm">{usr.name}</span>
+                      {usr.numeroOperador && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-black">
+                          Op. {usr.numeroOperador}
+                        </span>
+                      )}
+                      {isExternalMember && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px] font-bold">
+                          Externo
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-amber-400">
+                      MASP: {formatMasp(usr.masp)}
+                    </div>
+                  </td>
 
+                  {/* Cargo */}
+                  <td className="py-3 px-4">
+                    <span className="bg-slate-800 text-slate-200 px-2 py-1 rounded font-medium">
+                      {usr.cargo}
+                    </span>
+                  </td>
+
+                  {/* Role */}
+                  <td className="py-3 px-4">
+                    <div className="flex flex-wrap gap-1">
+                      {(usr.roles && usr.roles.length > 0 ? usr.roles : [usr.role]).map((r) => (
+                        <span
+                          key={r}
+                          className={`px-2 py-0.5 rounded font-bold border text-[11px] ${
+                            r === 'Geral'
+                              ? 'bg-purple-950 text-purple-300 border-purple-800'
+                              : r === 'Administrador'
+                              ? 'bg-blue-950 text-blue-300 border-blue-800'
+                              : r === 'Armeiro'
+                              ? 'bg-amber-950 text-amber-300 border-amber-800'
+                              : r === 'Explosivista'
+                              ? 'bg-orange-950 text-orange-300 border-orange-800'
+                              : r === 'operador_canino'
+                              ? 'bg-teal-950 text-teal-300 border-teal-800'
+                              : 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                          }`}
+                        >
+                          {r === 'operador_canino' ? 'Operador Canino' : r}
+                        </span>
+                      ))}
+                    </div>
+                    {usr.isTeacher && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <span className="bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold">
+                          Prof ({usr.teacherSubject || 'MEAF'}) • {normalizeTeacherLevel(usr.teacherLevel)}
+                        </span>
+                        {usr.professorSigla && (
+                          <span className="bg-slate-950 text-amber-300 border border-slate-700 px-1.5 py-0.5 rounded text-[10px] font-mono font-black">
+                            [{usr.professorSigla}]
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </td>
+
+                  {/* Unit */}
+                  <td className="py-3 px-4 text-slate-300">
+                    <div className="font-semibold text-slate-200">{u ? u.name : 'N/A'}</div>
+                    {isExternalMember && (
+                      <div className="text-[10px] text-indigo-300 font-medium">
+                        Unidade de origem (vinculado à equipe)
+                      </div>
+                    )}
+                  </td>
+
+                  {/* System Access */}
+                  <td className="py-3 px-4 text-center">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        usr.hasSystemAccess
+                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                          : 'bg-red-950 text-red-400 border border-red-800'
+                      }`}
+                    >
+                      {usr.hasSystemAccess ? 'SIM' : 'NÃO'}
+                    </span>
+                  </td>
+
+                  {/* Special Move Permissions */}
+                  <td className="py-3 px-4 space-y-1">
+                    <div className="text-[10px]">
+                      Munição: {' '}
+                      <span className={usr.canMoveAmmunition ? 'text-emerald-400 font-bold' : 'text-slate-500'}>
+                        {usr.canMoveAmmunition ? 'Sim' : 'Não'}
+                      </span>
+                    </div>
+                    <div className="text-[10px]">
+                      Armas: {' '}
+                      <span className={usr.canMoveWeapons ? 'text-emerald-400 font-bold' : 'text-slate-500'}>
+                        {usr.canMoveWeapons ? 'Sim' : 'Não'}
+                      </span>
+                    </div>
+                    <div className="text-[10px]">
+                      Abrangência: {' '}
+                      <span className={`font-semibold ${usr.managementScope === 'department' ? 'text-amber-400' : 'text-slate-400'}`}>
+                        {usr.managementScope === 'department' ? 'Departamento' : 'Unidade'}
+                      </span>
+                    </div>
+                    {canAssignCourseCoordinator && usr.isCourseCoordinator && (
+                      <div className="text-[10px] text-amber-300 font-semibold">
+                        Coord. Curso: {usr.coordinatorSubject || 'MEAF'}
+                      </div>
+                    )}
+                    {canAssignManageFormacao && usr.canManageFormacaoCourses && (
+                      <div className="text-[10px] text-sky-400 font-semibold">
+                        Gerir Formação: Sim
+                      </div>
+                    )}
+                    {canAssignManageContinuado && usr.canManageContinuadoCourses && (
+                      <div className="text-[10px] text-indigo-400 font-semibold">
+                        Gerir Continuada: Sim
+                      </div>
+                    )}
+                    {canAssignCreateCourses && usr.canCreateAcademyCourses && (
+                      <div className="text-[10px] text-emerald-400 font-semibold">
+                        Criar Cursos: Sim
+                      </div>
+                    )}
+                    {(() => {
+                      const catHabs = getUserCatHabilitacoes(usr);
+                      if (catHabs.length === 0) return null;
                       return (
-                        <tr key={usr.id} className="hover:bg-slate-800/40 transition">
-                          {/* Name & MASP */}
-                          <td className="py-3 px-4">
-                            <div className="font-bold text-slate-100 text-sm">{usr.name}</div>
-                            <div className="text-[11px] font-mono text-amber-400">
-                              MASP: {formatMasp(usr.masp)}
-                            </div>
-                          </td>
-
-                          {/* Cargo */}
-                          <td className="py-3 px-4">
-                            <span className="bg-slate-800 text-slate-200 px-2 py-1 rounded font-medium">
-                              {usr.cargo}
-                            </span>
-                          </td>
-
-                          {/* Role */}
-                          <td className="py-3 px-4">
-                            <div className="flex flex-wrap gap-1">
-                              {(usr.roles && usr.roles.length > 0 ? usr.roles : [usr.role]).map((r) => (
-                                <span
-                                  key={r}
-                                  className={`px-2 py-0.5 rounded font-bold border text-[11px] ${
-                                    r === 'Geral'
-                                      ? 'bg-purple-950 text-purple-300 border-purple-800'
-                                      : r === 'Administrador'
-                                      ? 'bg-blue-950 text-blue-300 border-blue-800'
-                                      : r === 'Armeiro'
-                                      ? 'bg-amber-950 text-amber-300 border-amber-800'
-                                      : r === 'Explosivista'
-                                      ? 'bg-orange-950 text-orange-300 border-orange-800'
-                                      : r === 'operador_canino'
-                                      ? 'bg-teal-950 text-teal-300 border-teal-800'
-                                      : 'bg-emerald-950 text-emerald-300 border-emerald-800'
-                                  }`}
-                                >
-                                  {r === 'operador_canino' ? 'Operador Canino' : r}
-                                </span>
-                              ))}
-                            </div>
-                            {usr.isTeacher && (
-                              <div className="mt-1 flex flex-wrap items-center gap-1">
-                                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold">
-                                  Prof ({usr.teacherSubject || 'MEAF'}) • {normalizeTeacherLevel(usr.teacherLevel)}
-                                </span>
-                                {usr.professorSigla && (
-                                  <span className="bg-slate-950 text-amber-300 border border-slate-700 px-1.5 py-0.5 rounded text-[10px] font-mono font-black">
-                                    [{usr.professorSigla}]
+                        <div className="mt-1 space-y-0.5">
+                          {catHabs.map(hab => {
+                            const aeroLabels = hab.aeronaveIds
+                              .map(aid => {
+                                const aero = allAeronaves.find(a => a.id === aid);
+                                return aero ? `${aero.prefixo} (${aero.tipo})` : null;
+                              })
+                              .filter(Boolean);
+                            return (
+                              <div
+                                key={hab.funcao}
+                                className="text-[10px] text-sky-300 flex items-start gap-1 leading-tight"
+                              >
+                                <Plane className="w-3 h-3 shrink-0 mt-0.5 text-sky-400" />
+                                <span>
+                                  <strong className="font-semibold text-sky-200">
+                                    {getCatFuncaoShortLabel(hab.funcao)}:
+                                  </strong>{' '}
+                                  <span className="font-mono text-cyan-300">
+                                    {aeroLabels.length > 0
+                                      ? aeroLabels.join(', ')
+                                      : hab.aeronaveIds.length > 0
+                                        ? `${hab.aeronaveIds.length} aeronave(s)`
+                                        : 'Sem aeronave vinculada'}
                                   </span>
-                                )}
+                                </span>
                               </div>
-                            )}
-                          </td>
-
-                          {/* Unit */}
-                          <td className="py-3 px-4 text-slate-300">
-                            <div className="font-semibold text-slate-200">{u ? u.name : 'N/A'}</div>
-                          </td>
-
-                          {/* System Access */}
-                          <td className="py-3 px-4 text-center">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                usr.hasSystemAccess
-                                  ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                                  : 'bg-red-950 text-red-400 border border-red-800'
-                              }`}
-                            >
-                              {usr.hasSystemAccess ? 'SIM' : 'NÃO'}
-                            </span>
-                          </td>
-
-                          {/* Special Move Permissions */}
-                          <td className="py-3 px-4 space-y-1">
-                            <div className="text-[10px]">
-                              Munição: {' '}
-                              <span className={usr.canMoveAmmunition ? 'text-emerald-400 font-bold' : 'text-slate-500'}>
-                                {usr.canMoveAmmunition ? 'Sim' : 'Não'}
-                              </span>
-                            </div>
-                            <div className="text-[10px]">
-                              Armas: {' '}
-                              <span className={usr.canMoveWeapons ? 'text-emerald-400 font-bold' : 'text-slate-500'}>
-                                {usr.canMoveWeapons ? 'Sim' : 'Não'}
-                              </span>
-                            </div>
-                            <div className="text-[10px]">
-                              Abrangência: {' '}
-                              <span className={`font-semibold ${usr.managementScope === 'department' ? 'text-amber-400' : 'text-slate-400'}`}>
-                                {usr.managementScope === 'department' ? 'Departamento' : 'Unidade'}
-                              </span>
-                            </div>
-                            {canAssignCourseCoordinator && usr.isCourseCoordinator && (
-                              <div className="text-[10px] text-amber-300 font-semibold">
-                                Coord. Curso: {usr.coordinatorSubject || 'MEAF'}
-                              </div>
-                            )}
-                            {canAssignManageFormacao && usr.canManageFormacaoCourses && (
-                              <div className="text-[10px] text-sky-400 font-semibold">
-                                Gerir Formação: Sim
-                              </div>
-                            )}
-                            {canAssignManageContinuado && usr.canManageContinuadoCourses && (
-                              <div className="text-[10px] text-indigo-400 font-semibold">
-                                Gerir Continuada: Sim
-                              </div>
-                            )}
-                            {canAssignCreateCourses && usr.canCreateAcademyCourses && (
-                              <div className="text-[10px] text-emerald-400 font-semibold">
-                                Criar Cursos: Sim
-                              </div>
-                            )}
-                            {(() => {
-                              const catHabs = getUserCatHabilitacoes(usr);
-                              if (catHabs.length === 0) return null;
-                              return (
-                                <div className="mt-1 space-y-0.5">
-                                  {catHabs.map(hab => {
-                                    const aeroLabels = hab.aeronaveIds
-                                      .map(aid => {
-                                        const aero = allAeronaves.find(a => a.id === aid);
-                                        return aero ? `${aero.prefixo} (${aero.tipo})` : null;
-                                      })
-                                      .filter(Boolean);
-                                    return (
-                                      <div
-                                        key={hab.funcao}
-                                        className="text-[10px] text-sky-300 flex items-start gap-1 leading-tight"
-                                      >
-                                        <Plane className="w-3 h-3 shrink-0 mt-0.5 text-sky-400" />
-                                        <span>
-                                          <strong className="font-semibold text-sky-200">
-                                            {getCatFuncaoShortLabel(hab.funcao)}:
-                                          </strong>{' '}
-                                          <span className="font-mono text-cyan-300">
-                                            {aeroLabels.length > 0
-                                              ? aeroLabels.join(', ')
-                                              : hab.aeronaveIds.length > 0
-                                                ? `${hab.aeronaveIds.length} aeronave(s)`
-                                                : 'Sem aeronave vinculada'}
-                                          </span>
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              );
-                            })()}
-                          </td>
-
-                          {/* Courses */}
-                          <td className="py-3 px-4">
-                            <div className="flex flex-wrap gap-1 max-w-xs">
-                              {usr.courses.length === 0 ? (
-                                <span className="text-slate-500 italic text-[11px]">Nenhum</span>
-                              ) : (
-                                usr.courses.map((uc, i) => {
-                                  const cObj = courses.find(c => c.id === uc.courseId);
-                                  const expired = isCourseExpired(uc.completionDate);
-
-                                  return (
-                                    <span
-                                      key={i}
-                                      className={`px-2 py-0.5 rounded text-[10px] font-mono border font-semibold flex items-center space-x-1 ${
-                                        expired
-                                          ? 'bg-red-600 text-white border-red-500'
-                                          : 'bg-slate-950 text-amber-400 border-slate-800'
-                                      }`}
-                                      title={expired ? 'Curso Vencido (> 2 anos)' : 'Curso Válido'}
-                                    >
-                                      <span>{cObj ? cObj.name : uc.courseId}</span>
-                                      {expired && <AlertTriangle className="w-3 h-3 text-white inline" />}
-                                    </span>
-                                  );
-                                })
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Actions */}
-                          {!isPolicial && (
-                            <td className="py-3 px-4 text-right">
-                              <div className="flex items-center justify-end space-x-2">
-                                <button
-                                  onClick={() => handleOpenUserModal(usr)}
-                                  className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
-                                  title="Editar Policial"
-                                >
-                                  <Edit2 className="w-4 h-4" />
-                                </button>
-                                {isGeral && (
-                                  <button
-                                    onClick={() => handleDeleteUser(usr)}
-                                    className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
-                                    title="Excluir Policial"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          )}
-                        </tr>
+                            );
+                          })}
+                        </div>
                       );
-                    })
+                    })()}
+                  </td>
+
+                  {/* Courses */}
+                  <td className="py-3 px-4">
+                    <div className="flex flex-wrap gap-1 max-w-xs">
+                      {(usr.courses || []).length === 0 ? (
+                        <span className="text-slate-500 italic text-[11px]">Nenhum</span>
+                      ) : (
+                        (usr.courses || []).map((uc, i) => {
+                          const cObj = courses.find(c => c.id === uc.courseId);
+                          const expired = isCourseExpired(uc.completionDate);
+
+                          return (
+                            <span
+                              key={i}
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono border font-semibold flex items-center space-x-1 ${
+                                expired
+                                  ? 'bg-red-600 text-white border-red-500'
+                                  : 'bg-slate-950 text-amber-400 border-slate-800'
+                              }`}
+                              title={expired ? 'Curso Vencido (> 2 anos)' : 'Curso Válido'}
+                            >
+                              <span>{cObj ? cObj.name : uc.courseId}</span>
+                              {expired && <AlertTriangle className="w-3 h-3 text-white inline" />}
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
+                  </td>
+
+                  {/* Actions */}
+                  {!isPolicial && (
+                    <td className="py-3 px-4 text-right">
+                      <div className="flex items-center justify-end space-x-2">
+                        {canEditThisUser ? (
+                          <>
+                            <button
+                              onClick={() => handleOpenUserModal(usr)}
+                              className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
+                              title="Editar Policial"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            {isGeral && (
+                              <button
+                                onClick={() => handleDeleteUser(usr)}
+                                className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
+                                title="Excluir Policial"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-[10px] text-slate-500 italic">Vínculo externo</span>
+                        )}
+                      </div>
+                    </td>
                   )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                </tr>
+              );
+            };
+
+            const tableHeader = (
+              <thead className="bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                <tr>
+                  <th className="py-3 px-4">Policial / MASP</th>
+                  <th className="py-3 px-4">Cargo</th>
+                  <th className="py-3 px-4">Perfil</th>
+                  <th className="py-3 px-4">Unidade</th>
+                  <th className="py-3 px-4 text-center">Acesso</th>
+                  <th className="py-3 px-4">Permissões Especiais</th>
+                  <th className="py-3 px-4">Cursos Habilitados</th>
+                  {!isPolicial && <th className="py-3 px-4 text-right">Ações</th>}
+                </tr>
+              </thead>
+            );
+
+            // Se não houver equipes criadas na unidade (ou for Sem Unidade), exibe a tabela única padrão
+            if (selectedUnitId === '__SEM_UNIDADE__' || unitEquipes.length === 0) {
+              return (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs text-slate-300">
+                      {tableHeader}
+                      <tbody className="divide-y divide-slate-800/60">
+                        {filteredUnitUsers.length === 0 ? (
+                          <tr>
+                            <td colSpan={isPolicial ? 7 : 8} className="py-8 text-center text-slate-500 italic">
+                              {usersInSelectedUnit.length === 0
+                                ? 'Nenhum policial cadastrado nesta unidade.'
+                                : 'Nenhum policial encontrado com os filtros selecionados (cargo, perfil ou acesso).'}
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredUnitUsers.map(usr => renderUserTableRow(usr, false, 'unit-'))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            }
+
+            // Exibição agrupada por Equipe + seção Sem Equipe Definida
+            const visibleEquipes = equipeFilter
+              ? equipeFilter === '__SEM_EQUIPE__'
+                ? []
+                : unitEquipes.filter(eq => eq.id === equipeFilter)
+              : unitEquipes;
+            const showUnassignedSection = !equipeFilter || equipeFilter === '__SEM_EQUIPE__';
+
+            return (
+              <div className="space-y-5">
+                {visibleEquipes.map(eq => {
+                  const memberUsers: Array<{ user: User; isExterno: boolean }> = [];
+                  for (const m of eq.membros || []) {
+                    const resolved = allUsersByIdMap.get(m.userId);
+                    if (resolved) {
+                      if (userMatchesUnitFilters(resolved)) {
+                        memberUsers.push({ user: resolved, isExterno: resolved.unitId !== selectedUnitId });
+                      }
+                    } else {
+                      const fallbackUser: User = {
+                        id: m.userId,
+                        name: m.userName || 'Policial',
+                        masp: m.userMasp || '',
+                        phone: '',
+                        cargo: (m.userCargo as UserCargo) || 'INVESTIGADOR',
+                        numeroOperador: m.numeroOperador,
+                        role: 'Policial',
+                        roles: ['Policial'],
+                        departmentId: '',
+                        unitId: m.userOriginUnitId || '',
+                        password: '',
+                        mustChangePassword: false,
+                        createdAt: m.createdAt || '',
+                        canMoveAmmunition: false,
+                        canMoveWeapons: false,
+                        hasSystemAccess: true,
+                        courses: []
+                      };
+                      if (userMatchesUnitFilters(fallbackUser)) {
+                        memberUsers.push({ user: fallbackUser, isExterno: m.isExterno });
+                      }
+                    }
+                  }
+                  const extTotal = (eq.membros || []).filter(m => m.isExterno).length;
+
+                  return (
+                    <div key={eq.id} className="bg-slate-900 border border-cyan-500/30 rounded-2xl overflow-hidden shadow-sm">
+                      <div className="bg-slate-950/80 px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="p-1.5 bg-cyan-500/15 border border-cyan-500/30 rounded-lg text-cyan-400">
+                            <Users className="w-4 h-4" />
+                          </span>
+                          <h4 className="text-sm font-bold text-slate-100">{eq.nome}</h4>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                            {memberUsers.length} exibido(s) / {(eq.membros || []).length} integrante(s)
+                          </span>
+                          {extTotal > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                              {extTotal} externo(s)
+                            </span>
+                          )}
+                        </div>
+                        {canManageUnitTeams && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEquipeModal(eq)}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition"
+                            >
+                              <Edit2 className="w-3 h-3 text-amber-400" />
+                              <span>Gerenciar Integrantes</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs text-slate-300">
+                          {tableHeader}
+                          <tbody className="divide-y divide-slate-800/60">
+                            {memberUsers.length === 0 ? (
+                              <tr>
+                                <td colSpan={isPolicial ? 7 : 8} className="py-6 text-center text-slate-500 italic">
+                                  {(eq.membros || []).length === 0
+                                    ? 'Nenhum integrante vinculado a esta equipe ainda.'
+                                    : 'Nenhum integrante desta equipe corresponde aos filtros aplicados.'}
+                                </td>
+                              </tr>
+                            ) : (
+                              memberUsers.map(({ user: uItem, isExterno }) =>
+                                renderUserTableRow(uItem, isExterno, `eq-${eq.id}-`)
+                              )
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {showUnassignedSection && (
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                    <div className="bg-slate-950/60 px-5 py-3 border-b border-slate-800 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                          Policiais da Unidade Sem Equipe Definida
+                        </h4>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">
+                          {usersWithoutEquipeFiltered.length}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs text-slate-300">
+                        {tableHeader}
+                        <tbody className="divide-y divide-slate-800/60">
+                          {usersWithoutEquipeFiltered.length === 0 ? (
+                            <tr>
+                              <td colSpan={isPolicial ? 7 : 8} className="py-6 text-center text-slate-500 italic">
+                                Todos os policiais exibidos desta unidade já pertencem a uma equipe.
+                              </td>
+                            </tr>
+                          ) : (
+                            usersWithoutEquipeFiltered.map(usr => renderUserTableRow(usr, false, 'noeq-'))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2789,6 +3197,29 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       </select>
                     </div>
                   </>
+                )}
+
+                {/* Número de Operador — Exclusivo Unidade COE (2 dígitos numéricos) */}
+                {isFormUnitCoe && (
+                  <div className="sm:col-span-2 bg-amber-500/5 border border-amber-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider">
+                        Número de Operador (Unidade COE)
+                      </label>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Identificador numérico de 2 dígitos do operador da COE (ex.: 01, 14, 99).
+                      </p>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={numeroOperador}
+                      onChange={(e) => setNumeroOperador(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                      maxLength={2}
+                      placeholder="00"
+                      className="w-28 bg-slate-950 border border-amber-500/40 rounded-xl px-3.5 py-2 text-center font-mono text-base font-black text-amber-300 tracking-widest focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
                 )}
 
                 {/* Configuração Operacional — Unidade CAT (Múltiplas Funções e Aeronaves por Função) */}
@@ -3979,6 +4410,240 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 {addProfSaving ? 'Vinculando...' : 'Confirmar e Vincular Professor'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Criar / Editar Equipe da Unidade */}
+      {showEquipeModal && selectedUnitObj && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-2xl shadow-2xl my-8 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                  <Users className="w-5 h-5 text-cyan-400" />
+                  <span>{editingEquipe ? `Editar Equipe — ${editingEquipe.nome}` : `Nova Equipe — ${selectedUnitObj.name}`}</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Inclua policiais da unidade ou policiais externos de outras unidades. Um usuário pode pertencer a equipes de mais de uma unidade.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEquipeModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {equipeModalError && (
+              <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-300 font-semibold">
+                {equipeModalError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEquipeModal} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                  Nome da Equipe *
+                </label>
+                <input
+                  type="text"
+                  value={equipeNomeInput}
+                  onChange={(e) => setEquipeNomeInput(e.target.value.slice(0, 120))}
+                  placeholder="Ex.: Equipe Alfa, Equipe Bravo, Esquadrão Antibombas..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                  required
+                />
+              </div>
+
+              {/* Policiais da própria unidade */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                    Policiais de {selectedUnitObj.name} ({usersInSelectedUnit.length})
+                  </label>
+                  <input
+                    type="text"
+                    value={equipeInternalSearch}
+                    onChange={(e) => setEquipeInternalSearch(e.target.value)}
+                    placeholder="Filtrar policiais da unidade..."
+                    className="w-56 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div className="max-h-48 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                  {usersInSelectedUnit
+                    .filter(u => {
+                      const t = equipeInternalSearch.trim().toLowerCase();
+                      if (!t) return true;
+                      return u.name.toLowerCase().includes(t) || u.masp.includes(t) || (u.numeroOperador || '').includes(t);
+                    })
+                    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                    .map(u => {
+                      const checked = equipeMembroIds.includes(u.id);
+                      return (
+                        <label
+                          key={u.id}
+                          className={`flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-slate-900/70 transition ${
+                            checked ? 'bg-cyan-500/10' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleEquipeMembro(u.id)}
+                              className="w-4 h-4 rounded border-slate-600 text-cyan-500 bg-slate-900"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-100 truncate">
+                                {u.name}
+                                {u.numeroOperador ? ` [Op. ${u.numeroOperador}]` : ''}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                MASP {formatMasp(u.masp)} • {u.cargo}
+                              </div>
+                            </div>
+                          </div>
+                          {checked && <span className="text-[10px] font-bold text-cyan-400 shrink-0">Selecionado</span>}
+                        </label>
+                      );
+                    })}
+                  {usersInSelectedUnit.length === 0 && (
+                    <p className="p-3 text-xs text-slate-500 italic text-center">
+                      Nenhum policial vinculado diretamente a esta unidade.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Inserir Policial Externo (outra unidade) */}
+              <div className="bg-indigo-500/5 border border-indigo-500/30 rounded-xl p-3.5 space-y-2.5">
+                <div>
+                  <label className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Inserir Policial Externo (de outra unidade)</span>
+                  </label>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    O policial continua na unidade de origem, aparece nesta equipe e poderá criar relatórios para {selectedUnitObj.name} e ver relatórios em que for citado.
+                  </p>
+                </div>
+
+                <input
+                  type="text"
+                  value={equipeExternalSearch}
+                  onChange={(e) => setEquipeExternalSearch(e.target.value)}
+                  placeholder="Digite nome ou MASP para buscar policial de outra unidade..."
+                  className="w-full bg-slate-950 border border-indigo-500/30 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-400"
+                />
+
+                {equipeExternalSearch.trim().length >= 2 && (
+                  <div className="max-h-40 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                    {(() => {
+                      const q = equipeExternalSearch.trim().toLowerCase();
+                      const candidates = allSystemUsersUnfiltered
+                        .filter(u => u.unitId !== selectedUnitId && !equipeMembroIds.includes(u.id))
+                        .filter(u =>
+                          u.name.toLowerCase().includes(q) ||
+                          u.masp.toLowerCase().includes(q) ||
+                          formatMasp(u.masp).toLowerCase().includes(q)
+                        )
+                        .slice(0, 15);
+                      if (candidates.length === 0) {
+                        return (
+                          <p className="p-3 text-xs text-slate-500 italic text-center">
+                            Nenhum policial externo encontrado para &ldquo;{equipeExternalSearch}&rdquo;.
+                          </p>
+                        );
+                      }
+                      return candidates.map(u => {
+                        const originUnit = allSystemUnitsUnfiltered.find(un => un.id === u.unitId);
+                        return (
+                          <div key={u.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-100 truncate">{u.name}</div>
+                              <div className="text-[10px] text-slate-400 font-mono truncate">
+                                MASP {formatMasp(u.masp)} • {u.cargo} • Origem: {originUnit?.name || 'Outra unidade'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleToggleEquipeMembro(u.id);
+                                setEquipeExternalSearch('');
+                              }}
+                              className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-bold shrink-0"
+                            >
+                              + Adicionar
+                            </button>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
+
+                {/* Lista de membros externos selecionados */}
+                {(() => {
+                  const externalSelected = equipeMembroIds
+                    .map(uid => allUsersByIdMap.get(uid))
+                    .filter((u): u is User => Boolean(u && u.unitId !== selectedUnitId));
+                  if (externalSelected.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[10px] font-bold uppercase text-indigo-300">
+                        Integrantes Externos Selecionados ({externalSelected.length}):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {externalSelected.map(u => {
+                          const originUnit = allSystemUnitsUnfiltered.find(un => un.id === u.unitId);
+                          return (
+                            <span
+                              key={u.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs"
+                            >
+                              <span className="font-bold">{u.name}</span>
+                              <span className="text-[10px] text-indigo-300">({originUnit?.name || 'Externa'})</span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEquipeMembro(u.id)}
+                                className="text-indigo-300 hover:text-red-300"
+                                title="Remover da equipe"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                <span className="text-xs text-slate-400">
+                  Total selecionado: <strong className="text-cyan-300">{equipeMembroIds.length} integrante(s)</strong>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowEquipeModal(false)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-slate-200"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEquipe}
+                    className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-5 py-2 rounded-xl disabled:opacity-50"
+                  >
+                    {savingEquipe ? 'Salvando...' : editingEquipe ? 'Salvar Equipe' : 'Criar Equipe'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

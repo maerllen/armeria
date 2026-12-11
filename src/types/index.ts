@@ -154,6 +154,7 @@ export interface User {
   catFuncao?: CatFuncaoUsuario;
   catAeronaveIds?: string[];
   catHabilitacoes?: CatHabilitacaoUsuario[];
+  numeroOperador?: string; // 2 dígitos numéricos (Unidade COE)
   createdAt: string;
 }
 
@@ -344,6 +345,51 @@ export function isCatUnitName(name?: string | null): boolean {
     .trim();
   if (!norm) return false;
   return norm === 'CAT' || /\bCAT\b/.test(norm);
+}
+
+export function isCoeUnitName(name?: string | null): boolean {
+  const norm = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!norm) return false;
+  return (
+    norm === 'COE' ||
+    /\bCOE\b/.test(norm) ||
+    norm === 'CORE' ||
+    /\bCORE\b/.test(norm) ||
+    norm.includes('OPERACOES ESPECIAIS') ||
+    norm.includes('RECURSOS ESPECIAIS')
+  );
+}
+
+export interface EquipeUnidadeMembro {
+  id?: string;
+  equipeId: string;
+  unitId: string;
+  userId: string;
+  isExterno: boolean;
+  userName?: string;
+  userMasp?: string;
+  userCargo?: string;
+  userOriginUnitId?: string;
+  userOriginUnitName?: string;
+  numeroOperador?: string;
+  createdAt?: string;
+}
+
+export interface EquipeUnidade {
+  id: string;
+  nome: string;
+  unitId: string;
+  departmentId?: string;
+  ativa?: boolean;
+  criadoPorId?: string;
+  criadoPorNome?: string;
+  membros: EquipeUnidadeMembro[];
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export const DEFAULT_SYSTEM_LOGO = '/assets/aistudio/Distintivo_da_Pol_cia_Civil_de_Minas_Gerais_15bab05c.png';
@@ -2016,6 +2062,7 @@ export interface ViaturaUnidade {
   id: string;
   placa: string; // Máscara AAA-XAXX
   descricao: string; // Marca e modelo da viatura
+  ocupacaoMaxima: number; // Padrão 5
   departmentId?: string;
   unitId: string;
   criadoPorId?: string;
@@ -2120,10 +2167,29 @@ export interface MunicipioOperacaoPolicial {
   municipio: string;
 }
 
+export interface ViaturaOperacaoPolicialOperador {
+  userId: string;
+  name: string;
+  masp: string;
+  cargo?: string;
+  unitId?: string;
+  unitName?: string;
+  numeroOperador?: string;
+  isExterno?: boolean;
+}
+
 export interface ViaturaOperacaoPolicial {
   id: string;
   placa: string;
   descricao: string;
+  ocupacaoMaxima?: number;
+  operadores?: ViaturaOperacaoPolicialOperador[];
+}
+
+export interface EquipeEmpregadaOperacao {
+  id: string;
+  nome: string;
+  unitId?: string;
 }
 
 export interface OperadorOperacaoPolicial {
@@ -2133,6 +2199,7 @@ export interface OperadorOperacaoPolicial {
   cargo?: string;
   unitId?: string;
   unitName?: string;
+  numeroOperador?: string;
   isCreator?: boolean;
   signed: boolean;
   signedAt?: string | null;
@@ -2140,7 +2207,123 @@ export interface OperadorOperacaoPolicial {
 }
 
 export type AcionamentoViaOperacao = 'CEPOLC' | 'CHEFIA' | 'SEI' | 'OUTROS';
-export type TipoAtendimentoOperacao = 'Operação prevista' | 'Operação extraordinária' | 'Emergencial';
+export type TipoAtendimentoOperacao =
+  | 'Operacional'
+  | 'Administrativo'
+  | 'Operacional / Administrativo'
+  | 'Operação prevista'
+  | 'Operação extraordinária'
+  | 'Emergencial'
+  | string;
+
+export type TipoAtendimentoCategoriaCore = 'Operacional' | 'Administrativo';
+
+export type TipoAtendimentoOperacionalSub = 'Operação' | 'Escolta' | 'Explosivos';
+
+export type TipoAtendimentoEscoltaSub =
+  | 'Segurança de eventos oficiais'
+  | 'Escolta de Dignitários'
+  | 'Escolta de armamentos'
+  | 'Escolta de presos'
+  | 'Escolta de bens apreendidos'
+  | 'Escolta de drogas apreendidas';
+
+export type TipoAtendimentoExplosivosSub =
+  | 'Transporte'
+  | 'Destruição'
+  | 'Destruição no local'
+  | 'Arrecadação';
+
+export type TipoAtendimentoAdministrativoSub =
+  | 'Ações sociais'
+  | 'Entrega de armas'
+  | 'Entrega de viaturas'
+  | 'ACADEPOL'
+  | 'Apresentação e demonstração da CORE'
+  | 'Inauguração de Unidades Policiais'
+  | 'Palestras'
+  | 'Seminários'
+  | 'Participações de eventos de outros órgãos'
+  | 'Velório'
+  | 'Escolta para incineração de drogas';
+
+export const TIPOS_ATENDIMENTO_CATEGORIAS_CORE: readonly TipoAtendimentoCategoriaCore[] = [
+  'Operacional',
+  'Administrativo'
+] as const;
+
+export const TIPOS_ATENDIMENTO_OPERACIONAL_OPCOES: readonly TipoAtendimentoOperacionalSub[] = [
+  'Operação',
+  'Escolta',
+  'Explosivos'
+] as const;
+
+export const TIPOS_ATENDIMENTO_ESCOLTA_OPCOES: readonly TipoAtendimentoEscoltaSub[] = [
+  'Segurança de eventos oficiais',
+  'Escolta de Dignitários',
+  'Escolta de armamentos',
+  'Escolta de presos',
+  'Escolta de bens apreendidos',
+  'Escolta de drogas apreendidas'
+] as const;
+
+export const TIPOS_ATENDIMENTO_EXPLOSIVOS_OPCOES: readonly TipoAtendimentoExplosivosSub[] = [
+  'Transporte',
+  'Destruição',
+  'Destruição no local',
+  'Arrecadação'
+] as const;
+
+export const TIPOS_ATENDIMENTO_ADMINISTRATIVO_OPCOES: readonly TipoAtendimentoAdministrativoSub[] = [
+  'Ações sociais',
+  'Entrega de armas',
+  'Entrega de viaturas',
+  'ACADEPOL',
+  'Apresentação e demonstração da CORE',
+  'Inauguração de Unidades Policiais',
+  'Palestras',
+  'Seminários',
+  'Participações de eventos de outros órgãos',
+  'Velório',
+  'Escolta para incineração de drogas'
+] as const;
+
+export interface TipoAtendimentoEstruturadoOperacao {
+  categorias: TipoAtendimentoCategoriaCore[];
+  operacionalOpcoes: TipoAtendimentoOperacionalSub[];
+  escoltaOpcoes: TipoAtendimentoEscoltaSub[];
+  explosivosOpcoes: TipoAtendimentoExplosivosSub[];
+  administrativoOpcoes: TipoAtendimentoAdministrativoSub[];
+}
+
+export function formatTipoAtendimentoEstruturadoResumo(
+  est?: TipoAtendimentoEstruturadoOperacao | null,
+  fallback?: string
+): string {
+  if (!est || !Array.isArray(est.categorias) || est.categorias.length === 0) {
+    return fallback || 'Operacional';
+  }
+  const parts: string[] = [];
+  if (est.categorias.includes('Operacional')) {
+    const opSubParts: string[] = [];
+    for (const sub of est.operacionalOpcoes || []) {
+      if (sub === 'Escolta' && (est.escoltaOpcoes || []).length > 0) {
+        opSubParts.push(`Escolta (${est.escoltaOpcoes.join(', ')})`);
+      } else if (sub === 'Explosivos' && (est.explosivosOpcoes || []).length > 0) {
+        opSubParts.push(`Explosivos (${est.explosivosOpcoes.join(', ')})`);
+      } else {
+        opSubParts.push(sub);
+      }
+    }
+    parts.push(opSubParts.length > 0 ? `Operacional: ${opSubParts.join('; ')}` : 'Operacional');
+  }
+  if (est.categorias.includes('Administrativo')) {
+    const admList = est.administrativoOpcoes || [];
+    parts.push(admList.length > 0 ? `Administrativo: ${admList.join(', ')}` : 'Administrativo');
+  }
+  return parts.join(' | ') || fallback || 'Operacional';
+}
+
 export type MaterialArrecadadoBusca = 'ARMA' | 'DROGA' | 'ELETRÔNICOS' | 'VEÍCULOS' | 'MENOR' | 'OUTROS';
 export type TipoCriseOperacao = 'DISTÚRBIO' | 'SUICÍDIO' | 'OUTROS';
 
@@ -2242,9 +2425,10 @@ export interface ArmaEletricaUtilizadaOperacao {
 
 export interface RelatorioOperacaoPolicial {
   id: string;
-  dataOperacao: string; // YYYY-MM-DD
-  horaSaidaBase: string; // HH:mm
-  horaOperacao: string; // HH:mm
+  dataSaidaBase?: string; // YYYY-MM-DD (DATA DA SAÍDA DA BASE)
+  dataOperacao: string; // YYYY-MM-DD (DATA DA OPERAÇÃO)
+  horaSaidaBase: string; // HH:mm (HORA DA SAÍDA DA BASE)
+  horaOperacao: string; // HH:mm (HORÁRIO DO BRIEFING)
   estadoOperacao: string; // UF padrão MG
   municipioOperacao: string;
   apenasUmMunicipio: boolean;
@@ -2253,11 +2437,15 @@ export interface RelatorioOperacaoPolicial {
   operadores: OperadorOperacaoPolicial[];
   acionamentoVia: AcionamentoViaOperacao;
   acionamentoOutrosDescricao?: string;
+  acionamentoObservacoes?: string; // Campo não obrigatório aberto para todas as opções de acionamento
   tipoAtendimento: TipoAtendimentoOperacao;
+  tiposAtendimentoEstruturado?: TipoAtendimentoEstruturadoOperacao;
   departamentosApoio: string[];
   descricaoApoio?: string;
   descricaoEmergencia?: string;
   sinopse: string; // Máx 1000 caracteres
+  reds?: string; // Até 25 caracteres (apenas números e traço -)
+  equipesEmpregadas?: EquipeEmpregadaOperacao[];
   detalhesAdicionais: DetalheAdicionalOperacao;
   utilizouArmaFogoOuEletrica: boolean;
   utilizouArmaFogo: boolean;

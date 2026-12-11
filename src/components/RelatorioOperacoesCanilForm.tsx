@@ -173,6 +173,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [editingViaturaId, setEditingViaturaId] = useState<string | null>(null);
   const [viaturaDescricaoInput, setViaturaDescricaoInput] = useState<string>('');
   const [viaturaPlacaInput, setViaturaPlacaInput] = useState<string>('');
+  const [viaturaOcupacaoInput, setViaturaOcupacaoInput] = useState<number>(5);
   const [viaturaTargetUnitId, setViaturaTargetUnitId] = useState<string>(() => currentUser.unitId || defaultUnitId || '');
   const [viaturaModalError, setViaturaModalError] = useState<string | null>(null);
   const [viaturaModalSuccess, setViaturaModalSuccess] = useState<string | null>(null);
@@ -458,6 +459,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setEditingViaturaId(null);
     setViaturaDescricaoInput('');
     setViaturaPlacaInput('');
+    setViaturaOcupacaoInput(5);
     setConfirmDeleteViaturaId(null);
     setViaturaTargetUnitId(currentUser.unitId || defaultUnitId || units[0]?.id || '');
     setShowViaturaModal(true);
@@ -469,6 +471,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setEditingViaturaId(v.id);
     setViaturaDescricaoInput(v.descricao);
     setViaturaPlacaInput(formatPlacaViatura(v.placa));
+    setViaturaOcupacaoInput(Math.max(1, Number(v.ocupacaoMaxima) || 5));
     setConfirmDeleteViaturaId(null);
   };
 
@@ -476,6 +479,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setEditingViaturaId(null);
     setViaturaDescricaoInput('');
     setViaturaPlacaInput('');
+    setViaturaOcupacaoInput(5);
     setViaturaModalError(null);
   };
 
@@ -486,6 +490,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
 
     const desc = viaturaDescricaoInput.trim();
     const placa = formatPlacaViatura(viaturaPlacaInput);
+    const ocupacaoMaxima = Math.max(1, Math.min(50, Math.floor(Number(viaturaOcupacaoInput) || 5)));
 
     if (!desc) {
       setViaturaModalError('Informe a descrição (marca e modelo) da viatura.');
@@ -507,11 +512,13 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     const res = editingViaturaId
       ? await storage.updateViatura(editingViaturaId, {
           descricao: desc,
-          placa
+          placa,
+          ocupacaoMaxima
         })
       : await storage.saveViatura({
           descricao: desc,
           placa,
+          ocupacaoMaxima,
           unitId: manageableUnitId,
           departmentId: targetUnitObj?.departmentId || currentUser.departmentId || ''
         });
@@ -536,6 +543,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setEditingViaturaId(null);
     setViaturaDescricaoInput('');
     setViaturaPlacaInput('');
+    setViaturaOcupacaoInput(5);
     onViaturasChanged();
   };
 
@@ -1867,6 +1875,23 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                    Ocupação Máxima (pessoas) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={viaturaOcupacaoInput}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setViaturaOcupacaoInput(Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1);
+                    }}
+                    className="w-32 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono font-bold focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+
                 <p className="text-[10px] text-slate-400">
                   Padrão obrigatório da placa: <span className="font-mono text-amber-300 font-bold">AAA-XAXX</span> — onde{' '}
                   <strong className="text-slate-200">A</strong> aceita somente letras maiúsculas e{' '}
@@ -1912,6 +1937,9 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                           <div className="flex items-center space-x-2.5 min-w-0">
                             <span className="font-mono font-black text-amber-300 bg-slate-900 border border-slate-700 px-2 py-0.5 rounded shrink-0">
                               {v.placa}
+                            </span>
+                            <span className="text-[10px] font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 rounded shrink-0">
+                              Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)}
                             </span>
                             <span className="font-semibold text-slate-200 truncate">{v.descricao}</span>
                           </div>

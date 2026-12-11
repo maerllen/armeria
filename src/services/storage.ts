@@ -59,6 +59,7 @@ import {
   RelatorioOperacaoCat,
   ViaturaUnidade,
   AeronaveUnidade,
+  EquipeUnidade,
   CautelaArma,
   CautelaMunicao,
   AmmoTransfer,
@@ -135,6 +136,7 @@ export interface AppState {
   relatoriosOperacoesCat: RelatorioOperacaoCat[];
   viaturas: ViaturaUnidade[];
   aeronaves: AeronaveUnidade[];
+  equipesUnidade: EquipeUnidade[];
   cautelasArmas: CautelaArma[];
   cautelasMunicoes: CautelaMunicao[];
   explosivoTransfers: ExplosivoTransfer[];
@@ -202,6 +204,7 @@ class StorageService {
     relatoriosOperacoesCat: [],
     viaturas: [],
     aeronaves: [],
+    equipesUnidade: [],
     cautelasArmas: [],
     cautelasMunicoes: [],
     weaponCustodyHistory: [],
@@ -479,6 +482,7 @@ class StorageService {
         { url: '/api/users', apply: (d) => { if (Array.isArray(d)) this.state.users = d; } },
         { url: '/api/departments', apply: (d) => { if (Array.isArray(d)) this.state.departments = d; } },
         { url: '/api/units', apply: (d) => { if (Array.isArray(d)) this.state.units = d; } },
+        { url: '/api/equipes-unidade', apply: (d) => { if (Array.isArray(d)) this.state.equipesUnidade = d; } },
         { url: '/api/vault-spaces', apply: (d) => { if (Array.isArray(d)) this.state.vaultSpaces = d; } },
         { url: '/api/audit-logs', apply: (d) => { if (Array.isArray(d)) this.state.auditLogs = d; } }
       ],
@@ -645,6 +649,7 @@ class StorageService {
         relatoriosOperacoesCatRes,
         viaturasRes,
         aeronavesRes,
+        equipesUnidadeRes,
         cautelasArmasRes,
         cautelasMunicoesRes,
         materialTransfersRes,
@@ -705,6 +710,7 @@ class StorageService {
         fetchSync('/api/relatorios-operacoes-cat'),
         fetchSync('/api/viaturas'),
         fetchSync('/api/aeronaves'),
+        fetchSync('/api/equipes-unidade'),
         fetchSync('/api/cautelas-armas'),
         fetchSync('/api/cautelas-municoes'),
         fetchSync('/api/material-transfers'),
@@ -766,6 +772,7 @@ class StorageService {
       this.state.relatoriosOperacoesCat = relatoriosOperacoesCatRes || [];
       this.state.viaturas = viaturasRes || [];
       this.state.aeronaves = aeronavesRes || [];
+      this.state.equipesUnidade = Array.isArray(equipesUnidadeRes) ? equipesUnidadeRes : [];
       this.state.cautelasArmas = cautelasArmasRes || [];
       this.state.cautelasMunicoes = cautelasMunicoesRes || [];
       this.state.weaponCustodyHistory = weaponCustodyHistoryRes || [];
@@ -5507,6 +5514,70 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir viatura.' };
+      await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  // Equipes da Unidade (com suporte a membros internos e externos)
+  public getEquipesUnidade(): EquipeUnidade[] {
+    return this.state.equipesUnidade || [];
+  }
+
+  public async saveEquipeUnidade(payload: {
+    nome: string;
+    unitId: string;
+    departmentId?: string;
+    membroUserIds: string[];
+  }): Promise<{ success: boolean; error?: string; data?: EquipeUnidade }> {
+    try {
+      const res = await fetch('/api/equipes-unidade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao criar equipe da unidade.' };
+      await this.refreshFromServer();
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async updateEquipeUnidade(
+    id: string,
+    payload: {
+      nome: string;
+      membroUserIds: string[];
+    }
+  ): Promise<{ success: boolean; error?: string; data?: EquipeUnidade }> {
+    try {
+      const res = await fetch(`/api/equipes-unidade/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar equipe da unidade.' };
+      await this.refreshFromServer();
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteEquipeUnidade(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/equipes-unidade/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir equipe da unidade.' };
       await this.refreshFromServer();
       return { success: true };
     } catch (err: any) {

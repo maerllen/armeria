@@ -13,6 +13,7 @@ import {
   UnidadeParticipanteTreinamento,
   DisparoRealArmaItem,
   isCatUnitName,
+  formatTipoAtendimentoEstruturadoResumo,
   getSystemLogo
 } from '../types';
 import {
@@ -408,12 +409,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     ).length;
   }, [myReports, currentUser.id]);
 
-  // Operation reports related to the current user (creator or listed operator)
+  // Operation reports related to the current user (creator, listed operator, or inside any viatura — across ALL units)
   const myOpReports = useMemo(() => {
     return allOpReports.filter(rel => {
       const isCreator = rel.criadorId === currentUser.id;
       const isListed = (rel.operadores || []).some(op => op.userId === currentUser.id);
-      return isCreator || isListed;
+      const isInViatura = (rel.viaturas || []).some(v =>
+        (v.operadores || []).some(op => op.userId === currentUser.id)
+      );
+      return isCreator || isListed || isInViatura;
     });
   }, [allOpReports, currentUser.id]);
 
@@ -486,9 +490,13 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
       if (q) {
         const munExtra = (rel.outrosMunicipios || []).map(m => `${m.municipio} ${m.uf}`).join(' ');
-        const opNames = (rel.operadores || []).map(o => `${o.name} ${o.masp} ${o.cargo || ''}`).join(' ');
-        const vtrText = (rel.viaturas || []).map(v => `${v.placa} ${v.descricao}`).join(' ');
+        const opNames = (rel.operadores || []).map(o => `${o.name} ${o.masp} ${o.cargo || ''} ${o.numeroOperador || ''}`).join(' ');
+        const vtrText = (rel.viaturas || [])
+          .map(v => `${v.placa} ${v.descricao} ${(v.operadores || []).map(o => `${o.name} ${o.masp}`).join(' ')}`)
+          .join(' ');
         const deptApoio = (rel.departamentosApoio || []).join(' ');
+        const equipesTxt = (rel.equipesEmpregadas || []).map(eq => eq.nome).join(' ');
+        const tipoAtendTxt = formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento);
         const detObj = rel.detalhesAdicionais || {};
         const detalhesTxt = [
           detObj.mandadoPrisao?.ativo ? `Mandado de Prisão ${formatMandadoPrisaoResumo(detObj.mandadoPrisao)}` : '',
@@ -498,7 +506,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .filter(Boolean)
           .join(' ');
         const hay = normalizeText(
-          `${formatDateBr(rel.dataOperacao)} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${rel.tipoAtendimento} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
+          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.unitName || ''} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
         );
         if (!hay.includes(q)) return false;
       }
@@ -602,6 +610,16 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       for (const o of rel.operadores || []) {
         if (o.userId && !map.has(o.userId)) {
           map.set(o.userId, { id: o.userId, name: o.name, masp: o.masp || '' });
+        }
+      }
+    }
+    if (effectiveUnitId) {
+      for (const eq of storage.getEquipesUnidade()) {
+        if (eq.unitId !== effectiveUnitId) continue;
+        for (const m of eq.membros || []) {
+          if (m.userId && !map.has(m.userId)) {
+            map.set(m.userId, { id: m.userId, name: m.userName, masp: m.userMasp || '' });
+          }
         }
       }
     }
@@ -846,7 +864,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       if (unitOperatorId) {
         const matchOp =
           rel.criadorId === unitOperatorId ||
-          (rel.operadores || []).some(o => o.userId === unitOperatorId);
+          (rel.operadores || []).some(o => o.userId === unitOperatorId) ||
+          (rel.viaturas || []).some(v => (v.operadores || []).some(o => o.userId === unitOperatorId));
         if (!matchOp) return false;
       }
       if (selectedUnitViaturaOpt) {
@@ -858,9 +877,13 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       }
       if (q) {
         const munExtra = (rel.outrosMunicipios || []).map(m => `${m.municipio} ${m.uf}`).join(' ');
-        const opNames = (rel.operadores || []).map(o => `${o.name} ${o.masp} ${o.cargo || ''}`).join(' ');
-        const vtrText = (rel.viaturas || []).map(v => `${v.placa} ${v.descricao}`).join(' ');
+        const opNames = (rel.operadores || []).map(o => `${o.name} ${o.masp} ${o.cargo || ''} ${o.numeroOperador || ''}`).join(' ');
+        const vtrText = (rel.viaturas || [])
+          .map(v => `${v.placa} ${v.descricao} ${(v.operadores || []).map(o => `${o.name} ${o.masp}`).join(' ')}`)
+          .join(' ');
         const deptApoio = (rel.departamentosApoio || []).join(' ');
+        const equipesTxt = (rel.equipesEmpregadas || []).map(eq => eq.nome).join(' ');
+        const tipoAtendTxt = formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento);
         const detObj = rel.detalhesAdicionais || {};
         const detalhesTxt = [
           detObj.mandadoPrisao?.ativo ? `Mandado de Prisão ${formatMandadoPrisaoResumo(detObj.mandadoPrisao)}` : '',
@@ -870,7 +893,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .filter(Boolean)
           .join(' ');
         const hay = normalizeText(
-          `${formatDateBr(rel.dataOperacao)} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${rel.tipoAtendimento} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
+          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
         );
         if (!hay.includes(q)) return false;
       }
@@ -1257,14 +1280,41 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                 extras.length > 0
                   ? `<div style="margin-top:4px;font-size:9px;color:#334155;"><strong>Detalhes:</strong> ${escapeHtmlText(extras.join(' | '))}</div>`
                   : '';
+              const tipoResumoPrint = formatTipoAtendimentoEstruturadoResumo(
+                rel.tiposAtendimentoEstruturado,
+                rel.tipoAtendimento
+              );
+              const obsAcionHtml = rel.acionamentoObservacoes
+                ? `<br/><span style="font-size:8.5px;color:#475569;">Obs.: ${escapeHtmlText(rel.acionamentoObservacoes)}</span>`
+                : '';
+              const redsInlineHtml = rel.reds
+                ? `<div style="margin-top:3px;font-size:9px;font-family:monospace;color:#0f172a;"><strong>REDS:</strong> ${escapeHtmlText(rel.reds)}</div>`
+                : '';
+              const eqInlineHtml =
+                (rel.equipesEmpregadas || []).length > 0
+                  ? `<div style="margin-top:2px;font-size:9px;color:#334155;"><strong>Equipes:</strong> ${(rel.equipesEmpregadas || [])
+                      .map(eq => escapeHtmlText(eq.nome))
+                      .join(', ')}</div>`
+                  : '';
+              const vtrsPrintDetailed =
+                (rel.viaturas || []).length > 0
+                  ? (rel.viaturas || [])
+                      .map(v => {
+                        const ops = (v.operadores || [])
+                          .map(o => `${escapeHtmlText(o.name)}${o.numeroOperador ? ` [Op.${escapeHtmlText(o.numeroOperador)}]` : ''}`)
+                          .join(', ');
+                        return `<div><strong>${escapeHtmlText(v.placa)}</strong>${ops ? `<br/><span style="font-size:8.5px;color:#475569;">${ops}</span>` : ''}</div>`;
+                      })
+                      .join('')
+                  : vtrsHtml;
               return `
                 <tr>
-                  <td style="font-family:monospace;white-space:nowrap;">${escapeHtmlText(formatDateBr(rel.dataOperacao))}<br/><span style="font-size:9px;color:#475569;">${escapeHtmlText(rel.horarioOperacao)}</span></td>
+                  <td style="font-family:monospace;white-space:nowrap;">Saída: ${escapeHtmlText(formatDateBr(rel.dataSaidaBase || rel.dataOperacao))} ${escapeHtmlText(rel.horaSaidaBase || '')}<br/>Op.: ${escapeHtmlText(formatDateBr(rel.dataOperacao))}<br/><span style="font-size:9px;color:#475569;">Briefing: ${escapeHtmlText(rel.horaOperacao || '')}</span></td>
                   <td>${muns.map(m => escapeHtmlText(m)).join('<br/>')}</td>
-                  <td><strong>${escapeHtmlText(rel.tipoAtendimento)}</strong><br/><span style="font-size:9px;color:#475569;">Via: ${escapeHtmlText(rel.acionamentoVia)}</span>${deptApoioTxt}</td>
-                  <td>${vtrsHtml}</td>
+                  <td><strong>${escapeHtmlText(tipoResumoPrint)}</strong><br/><span style="font-size:9px;color:#475569;">Via: ${escapeHtmlText(rel.acionamentoVia)}</span>${obsAcionHtml}${deptApoioTxt}</td>
+                  <td>${vtrsPrintDetailed}</td>
                   <td>${opsHtml || escapeHtmlText(rel.criadorNome)}</td>
-                  <td style="white-space:pre-wrap;word-break:break-word;">${escapeHtmlText(rel.sinopse)}${extrasHtml}</td>
+                  <td style="white-space:pre-wrap;word-break:break-word;">${escapeHtmlText(rel.sinopse)}${redsInlineHtml}${eqInlineHtml}${extrasHtml}</td>
                 </tr>`;
             })
             .join('')}
@@ -3299,14 +3349,24 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   {formatDateBr(rel.dataOperacao)}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-mono">
-                                  {rel.horaSaidaBase} → {rel.horaOperacao}
+                                  Saída {formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} {rel.horaSaidaBase} • Briefing {rel.horaOperacao}
                                 </span>
+                                {rel.unitId && effectiveUnitId && rel.unitId !== effectiveUnitId && rel.unitName && (
+                                  <span className="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/40 text-purple-300 text-[10px] font-bold">
+                                    Unidade: {rel.unitName}
+                                  </span>
+                                )}
                                 <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
                                   {municipiosLabel}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
-                                  {rel.tipoAtendimento}
+                                  {formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento)}
                                 </span>
+                                {rel.reds && (
+                                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-200 font-mono text-[10px] font-bold">
+                                    REDS: {rel.reds}
+                                  </span>
+                                )}
                                 {rel.houveObito && (
                                   <span className="px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 text-[10px] font-bold inline-flex items-center space-x-1">
                                     <Skull className="w-3 h-3" />
@@ -3454,32 +3514,60 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
                                     Acionamento via
                                   </span>
-                                  <span className="text-slate-100 font-semibold">
+                                  <span className="text-slate-100 font-semibold block">
                                     {rel.acionamentoVia}
                                     {rel.acionamentoVia === 'OUTROS' && rel.acionamentoOutrosDescricao
                                       ? ` — ${rel.acionamentoOutrosDescricao}`
                                       : ''}
                                   </span>
+                                  {rel.acionamentoObservacoes && (
+                                    <span className="block text-[10px] text-slate-400 mt-0.5">
+                                      Obs.: {rel.acionamentoObservacoes}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    Viaturas ({(rel.viaturas || []).length})
+                                    Viaturas e Componentes ({(rel.viaturas || []).length})
                                   </span>
-                                  <span className="text-slate-100 font-mono text-[11px]">
-                                    {(rel.viaturas || []).length > 0
-                                      ? rel.viaturas.map(v => `${v.placa} (${v.descricao})`).join(' • ')
-                                      : 'Nenhuma informada'}
-                                  </span>
+                                  {(rel.viaturas || []).length > 0 ? (
+                                    <div className="space-y-1 mt-0.5">
+                                      {rel.viaturas.map(v => (
+                                        <div key={v.id} className="text-[11px] text-slate-200">
+                                          <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                                          {v.descricao && <span className="text-slate-400"> ({v.descricao})</span>}
+                                          {(v.operadores || []).length > 0 && (
+                                            <span className="block text-[10px] text-cyan-300 pl-2">
+                                              {(v.operadores || [])
+                                                .map(o => `${o.name}${o.numeroOperador ? ` [Op. ${o.numeroOperador}]` : ''}${o.isExterno ? ' (Externo)' : ''}`)
+                                                .join(', ')}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400 text-[11px]">Nenhuma informada</span>
+                                  )}
                                 </div>
-                                <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5">
+                                <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    Apoio / Emergência
+                                    REDS / Equipes Empregadas
                                   </span>
-                                  <span className="text-slate-200 text-[11px]">
-                                    {rel.tipoAtendimento === 'Emergencial'
-                                      ? rel.descricaoEmergencia || '-'
-                                      : (rel.departamentosApoio || []).join(', ') || '-'}
+                                  <span className="block text-slate-200 text-[11px] font-mono">
+                                    REDS: {rel.reds || '-'}
                                   </span>
+                                  <span className="block text-cyan-200 text-[11px]">
+                                    Equipes:{' '}
+                                    {(rel.equipesEmpregadas || []).length > 0
+                                      ? (rel.equipesEmpregadas || []).map(eq => eq.nome).join(', ')
+                                      : '-'}
+                                  </span>
+                                  {(rel.departamentosApoio || []).length > 0 && (
+                                    <span className="block text-slate-400 text-[10px]">
+                                      Apoio: {(rel.departamentosApoio || []).join(', ')}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
@@ -4246,14 +4334,19 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   {formatDateBr(rel.dataOperacao)}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-mono">
-                                  {rel.horaSaidaBase} → {rel.horaOperacao}
+                                  Saída {formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} {rel.horaSaidaBase} • Briefing {rel.horaOperacao}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
                                   {municipiosLabel}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
-                                  {rel.tipoAtendimento}
+                                  {formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento)}
                                 </span>
+                                {rel.reds && (
+                                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-200 font-mono text-[10px] font-bold">
+                                    REDS: {rel.reds}
+                                  </span>
+                                )}
                                 {rel.houveObito && (
                                   <span className="px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 text-[10px] font-bold inline-flex items-center space-x-1">
                                     <Skull className="w-3 h-3" />
@@ -4349,32 +4442,60 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
                                     Acionamento via
                                   </span>
-                                  <span className="text-slate-100 font-semibold">
+                                  <span className="text-slate-100 font-semibold block">
                                     {rel.acionamentoVia}
                                     {rel.acionamentoVia === 'OUTROS' && rel.acionamentoOutrosDescricao
                                       ? ` — ${rel.acionamentoOutrosDescricao}`
                                       : ''}
                                   </span>
+                                  {rel.acionamentoObservacoes && (
+                                    <span className="block text-[10px] text-slate-400 mt-0.5">
+                                      Obs.: {rel.acionamentoObservacoes}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    Viaturas ({(rel.viaturas || []).length})
+                                    Viaturas e Componentes ({(rel.viaturas || []).length})
                                   </span>
-                                  <span className="text-slate-100 font-mono text-[11px]">
-                                    {(rel.viaturas || []).length > 0
-                                      ? rel.viaturas.map(v => `${v.placa} (${v.descricao})`).join(' • ')
-                                      : 'Nenhuma informada'}
-                                  </span>
+                                  {(rel.viaturas || []).length > 0 ? (
+                                    <div className="space-y-1 mt-0.5">
+                                      {rel.viaturas.map(v => (
+                                        <div key={v.id} className="text-[11px] text-slate-200">
+                                          <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                                          {v.descricao && <span className="text-slate-400"> ({v.descricao})</span>}
+                                          {(v.operadores || []).length > 0 && (
+                                            <span className="block text-[10px] text-cyan-300 pl-2">
+                                              {(v.operadores || [])
+                                                .map(o => `${o.name}${o.numeroOperador ? ` [Op. ${o.numeroOperador}]` : ''}${o.isExterno ? ' (Externo)' : ''}`)
+                                                .join(', ')}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400 text-[11px]">Nenhuma informada</span>
+                                  )}
                                 </div>
-                                <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5">
+                                <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    Apoio / Emergência
+                                    REDS / Equipes Empregadas
                                   </span>
-                                  <span className="text-slate-200 text-[11px]">
-                                    {rel.tipoAtendimento === 'Emergencial'
-                                      ? rel.descricaoEmergencia || '-'
-                                      : (rel.departamentosApoio || []).join(', ') || '-'}
+                                  <span className="block text-slate-200 text-[11px] font-mono">
+                                    REDS: {rel.reds || '-'}
                                   </span>
+                                  <span className="block text-cyan-200 text-[11px]">
+                                    Equipes:{' '}
+                                    {(rel.equipesEmpregadas || []).length > 0
+                                      ? (rel.equipesEmpregadas || []).map(eq => eq.nome).join(', ')
+                                      : '-'}
+                                  </span>
+                                  {(rel.departamentosApoio || []).length > 0 && (
+                                    <span className="block text-slate-400 text-[10px]">
+                                      Apoio: {(rel.departamentosApoio || []).join(', ')}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
@@ -4711,10 +4832,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between sticky top-0 bg-slate-900 z-10">
               <div>
                 <h3 className="text-sm font-black uppercase text-slate-100">
-                  Sinopse de Operação — {viewModalOpReport.tipoAtendimento}
+                  Sinopse de Operação — {formatTipoAtendimentoEstruturadoResumo(viewModalOpReport.tiposAtendimentoEstruturado, viewModalOpReport.tipoAtendimento)}
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {formatDateBr(viewModalOpReport.dataOperacao)} • Saída {viewModalOpReport.horaSaidaBase} • Operação{' '}
+                  Saída {formatDateBr(viewModalOpReport.dataSaidaBase || viewModalOpReport.dataOperacao)}{' '}
+                  {viewModalOpReport.horaSaidaBase} • Operação {formatDateBr(viewModalOpReport.dataOperacao)} • Briefing{' '}
                   {viewModalOpReport.horaOperacao} • {viewModalOpReport.unitName || activeUnitName}
                 </p>
               </div>
@@ -4762,13 +4884,21 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                             ? ` — ${viewModalOpReport.acionamentoOutrosDescricao}`
                             : ''}
                         </span>
+                        {viewModalOpReport.acionamentoObservacoes && (
+                          <span className="block text-[11px] text-slate-300 mt-1">
+                            Obs.: {viewModalOpReport.acionamentoObservacoes}
+                          </span>
+                        )}
                       </div>
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
                           Tipo de Atendimento
                         </span>
                         <span className="font-bold text-cyan-300 block mt-0.5">
-                          {viewModalOpReport.tipoAtendimento}
+                          {formatTipoAtendimentoEstruturadoResumo(
+                            viewModalOpReport.tiposAtendimentoEstruturado,
+                            viewModalOpReport.tipoAtendimento
+                          )}
                         </span>
                         {viewModalOpReport.tipoAtendimento !== 'Emergencial' &&
                           (viewModalOpReport.departamentosApoio || []).length > 0 && (
@@ -4789,19 +4919,60 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                             </span>
                           )}
                       </div>
-                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
-                          Viaturas ({(viewModalOpReport.viaturas || []).length})
+                          REDS e Equipes Empregadas
                         </span>
-                        <div className="mt-1 space-y-1">
+                        <div className="text-[11px] text-slate-200 font-mono">
+                          <span className="text-slate-400">REDS: </span>
+                          <span className="font-bold text-amber-200">{viewModalOpReport.reds || '-'}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-200">
+                          <span className="text-slate-400">Equipes: </span>
+                          <span className="font-semibold text-cyan-200">
+                            {(viewModalOpReport.equipesEmpregadas || []).length > 0
+                              ? (viewModalOpReport.equipesEmpregadas || []).map(eq => eq.nome).join(' • ')
+                              : '-'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 sm:col-span-2">
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">
+                          Viaturas e Operadores ({(viewModalOpReport.viaturas || []).length})
+                        </span>
+                        <div className="mt-1.5 space-y-2">
                           {(viewModalOpReport.viaturas || []).length === 0 ? (
                             <span className="text-slate-500">Nenhuma informada</span>
                           ) : (
                             viewModalOpReport.viaturas.map(v => (
-                              <div key={v.id} className="text-[11px] text-slate-200 flex items-center space-x-1.5">
-                                <Car className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                <span className="font-mono font-bold">{v.placa}</span>
-                                <span className="text-slate-400">— {v.descricao}</span>
+                              <div
+                                key={v.id}
+                                className="text-[11px] text-slate-200 bg-slate-900/70 border border-slate-800 rounded-lg p-2 space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center space-x-1.5">
+                                    <Car className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span className="font-mono font-bold text-amber-200">{v.placa}</span>
+                                    <span className="text-slate-400">— {v.descricao}</span>
+                                  </div>
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {(v.operadores || []).length}/{Number(v.ocupacaoMaxima) || 5} ocup.
+                                  </span>
+                                </div>
+                                {(v.operadores || []).length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {(v.operadores || []).map(o => (
+                                      <span
+                                        key={o.userId}
+                                        className="px-2 py-0.5 rounded bg-slate-950 border border-cyan-500/30 text-cyan-200 text-[10px] font-semibold"
+                                      >
+                                        {o.name}
+                                        {o.numeroOperador ? ` [Op. ${o.numeroOperador}]` : ''}
+                                        {o.isExterno ? ' (Externo)' : ''}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             ))
                           )}

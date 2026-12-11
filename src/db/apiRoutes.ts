@@ -278,6 +278,7 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
       await safeAddColumn(existing, 'PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON` TEXT DEFAULT NULL');
       await safeAddColumn(existing, 'PROFESSOR_CONFIG_POR_MATERIA_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_CONFIG_POR_MATERIA_JSON` MEDIUMTEXT DEFAULT NULL');
       await safeAddColumn(existing, 'HORA_AULA_TOTAL_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `HORA_AULA_TOTAL_USUARIOS` INT NOT NULL DEFAULT 0');
+      await safeAddColumn(existing, 'NUMERO_OPERADOR_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `NUMERO_OPERADOR_USUARIOS` VARCHAR(2) DEFAULT NULL AFTER `CARGO_USUARIOS`');
       await safeAddColumn(existing, 'CAT_FUNCAO_USUARIOS', 'ALTER TABLE `USUARIOS` ADD COLUMN `CAT_FUNCAO_USUARIOS` VARCHAR(64) DEFAULT NULL');
       await safeAddColumn(existing, 'CAT_AERONAVES_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `CAT_AERONAVES_JSON` TEXT DEFAULT NULL');
 
@@ -321,6 +322,12 @@ function normalizeTeacherLevelServer(v?: unknown): '01' | '02' | '03' {
     return clean;
   }
   return '03';
+}
+
+function sanitizeNumeroOperadorServer(v?: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  const digits = String(v).replace(/\D/g, '').slice(0, 2);
+  return digits.length > 0 ? digits : null;
 }
 
 function parseJsonStringArrayServer(raw: any): string[] {
@@ -532,6 +539,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             CAT_FUNCAO_USUARIOS as cat_funcao,
             CAT_AERONAVES_JSON as cat_aeronaves_json,
             CAT_HABILITACOES_JSON as cat_habilitacoes_json,
+            NUMERO_OPERADOR_USUARIOS as numero_operador,
             DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
             DATA_CRIACAO_USUARIOS as created_at
           FROM USUARIOS WHERE MASP_USUARIOS = ?
@@ -643,6 +651,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       phone: dbUser.phone || '',
       fotoUrl: dbUser.foto_url || null,
       cargo: dbUser.cargo,
+      numeroOperador: sanitizeNumeroOperadorServer(dbUser.numero_operador) || undefined,
       role: dbUser.role,
       roles: userRoles,
       activeRole: activeRole,
@@ -951,6 +960,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           CAT_FUNCAO_USUARIOS as cat_funcao,
           CAT_AERONAVES_JSON as cat_aeronaves_json,
           CAT_HABILITACOES_JSON as cat_habilitacoes_json,
+          NUMERO_OPERADOR_USUARIOS as numero_operador,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
           DATA_CRIACAO_USUARIOS as created_at
         FROM USUARIOS ORDER BY DATA_CRIACAO_USUARIOS ASC
@@ -1022,6 +1032,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         phone: u.phone || '',
         fotoUrl: u.foto_url || null,
         cargo: u.cargo,
+        numeroOperador: sanitizeNumeroOperadorServer(u.numero_operador) || undefined,
         role: u.role,
         roles: parseUserRoles(u.roles_json, u.role),
         departmentId: u.department_id || '',
@@ -1082,7 +1093,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
 apiRouter.post('/users', async (req: Request, res: Response) => {
   try {
     const {
-      masp, name, phone, cargo, role, roles, departmentId, unitId, managementScope,
+      masp, name, phone, cargo, numeroOperador, role, roles, departmentId, unitId, managementScope,
       canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
       professorSigla, professor_sigla,
       isCourseCoordinator, coordinatorSubject, canManageFormacaoCourses, canManageContinuadoCourses, canCreateAcademyCourses,
@@ -1091,6 +1102,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       courses, actor
     } = req.body;
     const cleanMasp = (masp || '').replace(/\D/g, '');
+    const finalNumeroOperador = sanitizeNumeroOperadorServer(numeroOperador);
     const siglaProf = professorSigla || professor_sigla || null;
     const userRoles = parseUserRoles(roles, role);
     const rolesJson = JSON.stringify(userRoles);
@@ -1202,9 +1214,9 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           PODE_GERIR_CONTINUADO_USUARIOS, PODE_CRIAR_CURSOS_USUARIOS,
           PODE_CRIAR_BAIAS_ANIMAIS_USUARIOS, PODE_CADASTRAR_MED_CANIL_USUARIOS,
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
-          CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON,
+          CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON, NUMERO_OPERADOR_USUARIOS,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -1236,7 +1248,8 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           finalCanViewAllCanilReports ? 1 : 0,
           finalCatFuncao,
           finalCatAeronavesJson,
-          finalCatHabilitacoesJson
+          finalCatHabilitacoesJson,
+          finalNumeroOperador
         ]
       );
     } catch {
@@ -1285,6 +1298,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       name,
       phone: phone || '',
       cargo,
+      numeroOperador: finalNumeroOperador || undefined,
       role,
       roles: userRoles,
       departmentId,
@@ -1590,6 +1604,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           CAT_FUNCAO_USUARIOS as cat_funcao,
           CAT_AERONAVES_JSON as cat_aeronaves_json,
           CAT_HABILITACOES_JSON as cat_habilitacoes_json,
+          NUMERO_OPERADOR_USUARIOS as numero_operador,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password
         FROM USUARIOS WHERE ID_USUARIOS = ?
       `, [id]);
@@ -1776,6 +1791,11 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       }
     }
 
+    const nextNumeroOperador =
+      updates.numeroOperador !== undefined
+        ? sanitizeNumeroOperadorServer(updates.numeroOperador)
+        : sanitizeNumeroOperadorServer(rows[0].numero_operador);
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -1783,6 +1803,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           NOME_USUARIOS = COALESCE(?, NOME_USUARIOS),
           TELEFONE_USUARIOS = COALESCE(?, TELEFONE_USUARIOS),
           CARGO_USUARIOS = COALESCE(?, CARGO_USUARIOS),
+          NUMERO_OPERADOR_USUARIOS = ?,
           PERFIL_USUARIOS = COALESCE(?, PERFIL_USUARIOS),
           ROLES_USUARIOS = COALESCE(?, ROLES_USUARIOS),
           DEPARTAMENTO_ID_USUARIOS = COALESCE(?, DEPARTAMENTO_ID_USUARIOS),
@@ -1814,6 +1835,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.name ?? null,
           updates.phone ?? null,
           updates.cargo ?? null,
+          nextNumeroOperador,
           updates.role ?? null,
           rolesJson,
           updates.departmentId ?? null,
@@ -17922,6 +17944,7 @@ async function ensureViaturasUnidadeTable(pool: any): Promise<void> {
         \`ID_VIATURA\` VARCHAR(64) NOT NULL,
         \`PLACA_VIATURA\` VARCHAR(8) NOT NULL,
         \`DESCRICAO_VIATURA\` VARCHAR(160) NOT NULL,
+        \`OCUPACAO_MAXIMA\` INT NOT NULL DEFAULT 5,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
@@ -17934,6 +17957,20 @@ async function ensureViaturasUnidadeTable(pool: any): Promise<void> {
         KEY \`idx_viatura_placa\` (\`PLACA_VIATURA\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    try {
+      const [colRows]: any = await pool.query(
+        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'VIATURAS_UNIDADE' AND COLUMN_NAME = 'OCUPACAO_MAXIMA'`
+      );
+      if (Number(colRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(
+          'ALTER TABLE `VIATURAS_UNIDADE` ADD COLUMN `OCUPACAO_MAXIMA` INT NOT NULL DEFAULT 5 AFTER `DESCRICAO_VIATURA`'
+        );
+      }
+      await pool.query(
+        'UPDATE `VIATURAS_UNIDADE` SET `OCUPACAO_MAXIMA` = 5 WHERE `OCUPACAO_MAXIMA` IS NULL OR `OCUPACAO_MAXIMA` <= 0'
+      );
+    } catch (_) {}
     viaturasUnidadeTableEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabela VIATURAS_UNIDADE:', err);
@@ -17953,11 +17990,18 @@ function getActorRolesSet(actor: any): Set<string> {
   return set;
 }
 
+function sanitizeOcupacaoMaximaServer(v: unknown, fallback = 5): number {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(50, Math.floor(n));
+}
+
 function mapViaturaRow(r: any) {
   return {
     id: r.ID_VIATURA,
     placa: r.PLACA_VIATURA,
     descricao: r.DESCRICAO_VIATURA,
+    ocupacaoMaxima: sanitizeOcupacaoMaximaServer(r.OCUPACAO_MAXIMA, 5),
     departmentId: r.DEPARTAMENTO_ID || '',
     unitId: r.UNIDADE_ID || '',
     criadoPorId: r.CRIADO_POR_ID || '',
@@ -17976,6 +18020,7 @@ apiRouter.get('/viaturas', async (_req: Request, res: Response) => {
         ID_VIATURA,
         PLACA_VIATURA,
         DESCRICAO_VIATURA,
+        OCUPACAO_MAXIMA,
         DEPARTAMENTO_ID,
         UNIDADE_ID,
         CRIADO_POR_ID,
@@ -18075,18 +18120,20 @@ apiRouter.post('/viaturas', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe uma viatura cadastrada com a placa ${placa} nesta unidade.` });
     }
 
+    const ocupacaoMaxima = sanitizeOcupacaoMaximaServer(b.ocupacaoMaxima, 5);
+
     await pool.query(
       `INSERT INTO VIATURAS_UNIDADE (
-        ID_VIATURA, PLACA_VIATURA, DESCRICAO_VIATURA,
+        ID_VIATURA, PLACA_VIATURA, DESCRICAO_VIATURA, OCUPACAO_MAXIMA,
         DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, placa, descricao, departmentId, unitId, dbActor.id || null, dbActor.name || null]
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, placa, descricao, ocupacaoMaxima, departmentId, unitId, dbActor.id || null, dbActor.name || null]
     );
 
     await insertAuditLog(
       'Relatórios',
       'Cadastrar Viatura',
-      `Viatura ${placa} (${descricao}) cadastrada na unidade ${unitId}`,
+      `Viatura ${placa} (${descricao}, máx. ${ocupacaoMaxima} ocup.) cadastrada na unidade ${unitId}`,
       actor,
       req.ip
     );
@@ -18102,6 +18149,7 @@ apiRouter.post('/viaturas', async (req: Request, res: Response) => {
             id,
             placa,
             descricao,
+            ocupacaoMaxima,
             departmentId: departmentId || '',
             unitId,
             criadoPorId: dbActor.id || '',
@@ -18211,15 +18259,20 @@ apiRouter.put('/viaturas/:id', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe outra viatura com a placa ${placa} nesta unidade.` });
     }
 
+    const ocupacaoMaxima =
+      b.ocupacaoMaxima !== undefined
+        ? sanitizeOcupacaoMaximaServer(b.ocupacaoMaxima, sanitizeOcupacaoMaximaServer(existing.OCUPACAO_MAXIMA, 5))
+        : sanitizeOcupacaoMaximaServer(existing.OCUPACAO_MAXIMA, 5);
+
     await pool.query(
-      'UPDATE VIATURAS_UNIDADE SET PLACA_VIATURA = ?, DESCRICAO_VIATURA = ?, UNIDADE_ID = ?, DEPARTAMENTO_ID = ? WHERE ID_VIATURA = ?',
-      [placa, descricao, targetUnitId, targetDeptId, id]
+      'UPDATE VIATURAS_UNIDADE SET PLACA_VIATURA = ?, DESCRICAO_VIATURA = ?, OCUPACAO_MAXIMA = ?, UNIDADE_ID = ?, DEPARTAMENTO_ID = ? WHERE ID_VIATURA = ?',
+      [placa, descricao, ocupacaoMaxima, targetUnitId, targetDeptId, id]
     );
 
     await insertAuditLog(
       'Relatórios',
       'Editar Viatura',
-      `Viatura ${id} atualizada para ${placa} (${descricao})`,
+      `Viatura ${id} atualizada para ${placa} (${descricao}, máx. ${ocupacaoMaxima} ocup.)`,
       actor,
       req.ip
     );
@@ -18229,6 +18282,390 @@ apiRouter.put('/viaturas/:id', async (req: Request, res: Response) => {
       [id]
     );
     return res.json(updatedRows && updatedRows[0] ? mapViaturaRow(updatedRows[0]) : { success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// =============================================================
+// MODULO: EQUIPES DA UNIDADE (COM MEMBROS INTERNOS E EXTERNOS)
+// =============================================================
+let equipesUnidadeTablesEnsured = false;
+async function ensureEquipesUnidadeTables(pool: any): Promise<void> {
+  if (equipesUnidadeTablesEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
+        \`ID_EQUIPE\` VARCHAR(64) NOT NULL,
+        \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_EQUIPE\`),
+        UNIQUE KEY \`uk_equipe_nome_unidade\` (\`NOME_EQUIPE\`, \`UNIDADE_ID\`),
+        KEY \`idx_equipe_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE_MEMBROS\` (
+        \`ID_MEMBRO\` VARCHAR(64) NOT NULL,
+        \`EQUIPE_ID\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`USUARIO_ID\` VARCHAR(64) NOT NULL,
+        \`EXTERNO\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`DATA_INCLUSAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_MEMBRO\`),
+        UNIQUE KEY \`uk_equipe_membro\` (\`EQUIPE_ID\`, \`USUARIO_ID\`),
+        KEY \`idx_equipe_membro_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_equipe_membro_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_equipe_membro_equipe\` (\`EQUIPE_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    equipesUnidadeTablesEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao verificar tabelas EQUIPES_UNIDADE:', err);
+  }
+}
+
+async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
+  await ensureUsuariosCatColumns(pool);
+  await ensureEquipesUnidadeTables(pool);
+  const whereClause = equipeId ? 'WHERE e.ID_EQUIPE = ?' : '';
+  const params = equipeId ? [equipeId] : [];
+  const [teamRows]: any = await pool.query(
+    `SELECT e.ID_EQUIPE, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
+            e.CRIADO_POR_ID, e.CRIADO_POR_NOME, e.DATA_CRIACAO, e.DATA_ATUALIZACAO,
+            u.NOME_UNIDADES AS UNIDADE_NOME
+     FROM EQUIPES_UNIDADE e
+     LEFT JOIN UNIDADES u ON u.ID_UNIDADES = e.UNIDADE_ID
+     ${whereClause}
+     ORDER BY e.NOME_EQUIPE ASC`,
+    params
+  );
+
+  const memberWhere = equipeId ? 'WHERE m.EQUIPE_ID = ?' : '';
+  const [memberRows]: any = await pool.query(
+    `SELECT m.ID_MEMBRO, m.EQUIPE_ID, m.UNIDADE_ID, m.USUARIO_ID, m.EXTERNO, m.DATA_INCLUSAO,
+            usr.NOME_USUARIOS AS USER_NAME,
+            usr.MASP_USUARIOS AS USER_MASP,
+            usr.CARGO_USUARIOS AS USER_CARGO,
+            usr.UNIDADE_ID_USUARIOS AS USER_ORIGIN_UNIT_ID,
+            usr.NUMERO_OPERADOR_USUARIOS AS NUMERO_OPERADOR,
+            ou.NOME_UNIDADES AS USER_ORIGIN_UNIT_NAME
+     FROM EQUIPES_UNIDADE_MEMBROS m
+     INNER JOIN USUARIOS usr ON usr.ID_USUARIOS = m.USUARIO_ID
+     LEFT JOIN UNIDADES ou ON ou.ID_UNIDADES = usr.UNIDADE_ID_USUARIOS
+     ${memberWhere}
+     ORDER BY usr.NOME_USUARIOS ASC`,
+    params
+  );
+
+  const byTeam = new Map<string, any[]>();
+  for (const m of memberRows || []) {
+    const teamId = String(m.EQUIPE_ID);
+    const list = byTeam.get(teamId) || [];
+    const originUnitId = String(m.USER_ORIGIN_UNIT_ID || '');
+    const isExterno = originUnitId !== String(m.UNIDADE_ID || '');
+    list.push({
+      id: String(m.ID_MEMBRO),
+      equipeId: teamId,
+      unitId: String(m.UNIDADE_ID),
+      userId: String(m.USUARIO_ID),
+      userName: String(m.USER_NAME || ''),
+      userMasp: String(m.USER_MASP || ''),
+      userCargo: String(m.USER_CARGO || ''),
+      userOriginUnitId: originUnitId,
+      userOriginUnitName: String(m.USER_ORIGIN_UNIT_NAME || ''),
+      numeroOperador: sanitizeNumeroOperadorServer(m.NUMERO_OPERADOR) || undefined,
+      isExterno,
+      addedAt: m.DATA_INCLUSAO ? new Date(m.DATA_INCLUSAO).toISOString() : undefined
+    });
+    byTeam.set(teamId, list);
+  }
+
+  return (teamRows || []).map((t: any) => ({
+    id: String(t.ID_EQUIPE),
+    nome: String(t.NOME_EQUIPE || ''),
+    departmentId: String(t.DEPARTAMENTO_ID || ''),
+    unitId: String(t.UNIDADE_ID || ''),
+    unitName: String(t.UNIDADE_NOME || ''),
+    criadoPorId: String(t.CRIADO_POR_ID || ''),
+    criadoPorNome: String(t.CRIADO_POR_NOME || ''),
+    membros: byTeam.get(String(t.ID_EQUIPE)) || [],
+    createdAt: t.DATA_CRIACAO ? new Date(t.DATA_CRIACAO).toISOString() : undefined,
+    updatedAt: t.DATA_ATUALIZACAO ? new Date(t.DATA_ATUALIZACAO).toISOString() : undefined
+  }));
+}
+
+apiRouter.get('/equipes-unidade', async (_req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    const list = await fetchEquipesUnidadeWithMembers(pool);
+    return res.json(list);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureEquipesUnidadeTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem criar equipes na unidade.' });
+    }
+
+    const nome = String(b.nome || '').trim().slice(0, 120);
+    if (!nome) return res.status(400).json({ error: 'Informe o nome da equipe.' });
+
+    const unitId = String(b.unitId || dbActor.unitId || '').trim().slice(0, 64);
+    if (!unitId) return res.status(400).json({ error: 'Selecione a unidade da equipe.' });
+
+    const [uRows]: any = await pool.query(
+      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [unitId]
+    );
+    if (!uRows || uRows.length === 0) {
+      return res.status(404).json({ error: 'Unidade selecionada não encontrada.' });
+    }
+    const targetDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES || b.departmentId || dbActor.departmentId || '').trim() || null;
+
+    if (!isGeral) {
+      const sameUnit = unitId === String(dbActor.unitId || '');
+      const sameDept = Boolean(dbActor.departmentId) && Boolean(targetDeptId) && targetDeptId === String(dbActor.departmentId);
+      if (!sameUnit && !sameDept) {
+        return res.status(403).json({ error: 'Você só pode gerenciar equipes de unidades vinculadas ao seu departamento.' });
+      }
+    }
+
+    const [dup]: any = await pool.query(
+      'SELECT ID_EQUIPE FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? LIMIT 1',
+      [nome, unitId]
+    );
+    if (dup && dup.length > 0) {
+      return res.status(409).json({ error: `Já existe uma equipe chamada "${nome}" nesta unidade.` });
+    }
+
+    const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    await pool.query(
+      `INSERT INTO EQUIPES_UNIDADE (ID_EQUIPE, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [equipeId, nome, targetDeptId, unitId, dbActor.id, dbActor.name]
+    );
+
+    const membroUserIds = Array.from(
+      new Set(
+        (Array.isArray(b.membroUserIds) ? b.membroUserIds : [])
+          .map((uid: any) => String(uid || '').trim())
+          .filter(Boolean)
+      )
+    );
+
+    if (membroUserIds.length > 0) {
+      const placeholders = membroUserIds.map(() => '?').join(',');
+      const [validUsers]: any = await pool.query(
+        `SELECT ID_USUARIOS, UNIDADE_ID_USUARIOS FROM USUARIOS WHERE ID_USUARIOS IN (${placeholders})`,
+        membroUserIds
+      );
+      for (const vu of validUsers || []) {
+        const uid = String(vu.ID_USUARIOS);
+        const isExt = String(vu.UNIDADE_ID_USUARIOS || '') !== unitId ? 1 : 0;
+        const memId = `eqm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        await pool.query(
+          `INSERT INTO EQUIPES_UNIDADE_MEMBROS (ID_MEMBRO, EQUIPE_ID, UNIDADE_ID, USUARIO_ID, EXTERNO)
+           VALUES (?, ?, ?, ?, ?)`,
+          [memId, equipeId, unitId, uid, isExt]
+        );
+      }
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Criar Equipe da Unidade',
+      `Equipe "${nome}" criada na unidade ${uRows[0].NOME_UNIDADES || unitId} com ${membroUserIds.length} integrante(s)`,
+      actor,
+      req.ip
+    );
+
+    const created = await fetchEquipesUnidadeWithMembers(pool, equipeId);
+    return res.status(201).json(created[0] || { id: equipeId, nome, unitId, membros: [] });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureEquipesUnidadeTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem editar equipes da unidade.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Equipe não encontrada.' });
+    }
+    const existing = existingRows[0];
+    const unitId = String(existing.UNIDADE_ID || '');
+
+    if (!isGeral) {
+      let allowed = unitId === String(dbActor.unitId || '') || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+      if (!allowed && dbActor.departmentId) {
+        const [uRows]: any = await pool.query(
+          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          [unitId]
+        );
+        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      }
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não tem permissão para editar equipes desta unidade.' });
+      }
+    }
+
+    const nome = String(b.nome || existing.NOME_EQUIPE || '').trim().slice(0, 120);
+    if (!nome) return res.status(400).json({ error: 'Informe o nome da equipe.' });
+
+    const [dup]: any = await pool.query(
+      'SELECT ID_EQUIPE FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? AND ID_EQUIPE <> ? LIMIT 1',
+      [nome, unitId, id]
+    );
+    if (dup && dup.length > 0) {
+      return res.status(409).json({ error: `Já existe outra equipe chamada "${nome}" nesta unidade.` });
+    }
+
+    await pool.query('UPDATE EQUIPES_UNIDADE SET NOME_EQUIPE = ? WHERE ID_EQUIPE = ?', [nome, id]);
+
+    if (Array.isArray(b.membroUserIds)) {
+      const membroUserIds = Array.from(
+        new Set(b.membroUserIds.map((uid: any) => String(uid || '').trim()).filter(Boolean))
+      );
+      await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
+      if (membroUserIds.length > 0) {
+        const placeholders = membroUserIds.map(() => '?').join(',');
+        const [validUsers]: any = await pool.query(
+          `SELECT ID_USUARIOS, UNIDADE_ID_USUARIOS FROM USUARIOS WHERE ID_USUARIOS IN (${placeholders})`,
+          membroUserIds
+        );
+        for (const vu of validUsers || []) {
+          const uid = String(vu.ID_USUARIOS);
+          const isExt = String(vu.UNIDADE_ID_USUARIOS || '') !== unitId ? 1 : 0;
+          const memId = `eqm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          await pool.query(
+            `INSERT INTO EQUIPES_UNIDADE_MEMBROS (ID_MEMBRO, EQUIPE_ID, UNIDADE_ID, USUARIO_ID, EXTERNO)
+             VALUES (?, ?, ?, ?, ?)`,
+            [memId, id, unitId, uid, isExt]
+          );
+        }
+      }
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Editar Equipe da Unidade',
+      `Equipe "${nome}" (${id}) atualizada por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    const updated = await fetchEquipesUnidadeWithMembers(pool, id);
+    return res.json(updated[0] || { id, nome, unitId, membros: [] });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actor = req.body?.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureEquipesUnidadeTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem excluir equipes.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Equipe não encontrada.' });
+    }
+    const existing = existingRows[0];
+    const unitId = String(existing.UNIDADE_ID || '');
+
+    if (!isGeral) {
+      let allowed = unitId === String(dbActor.unitId || '') || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+      if (!allowed && dbActor.departmentId) {
+        const [uRows]: any = await pool.query(
+          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          [unitId]
+        );
+        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      }
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não tem permissão para excluir equipes desta unidade.' });
+      }
+    }
+
+    await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
+    await pool.query('DELETE FROM EQUIPES_UNIDADE WHERE ID_EQUIPE = ?', [id]);
+
+    await insertAuditLog(
+      'Usuários',
+      'Excluir Equipe da Unidade',
+      `Equipe "${existing.NOME_EQUIPE}" (${id}) excluída por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -24556,6 +24993,35 @@ const POL_OP_ALLOWED_TIPO_ATENDIMENTO = new Set([
   'Operação extraordinária',
   'Emergencial'
 ]);
+const POL_OP_ALLOWED_CATS = new Set(['Operacional', 'Administrativo']);
+const POL_OP_ALLOWED_OP_SUBS = new Set(['Operação', 'Escolta', 'Explosivos']);
+const POL_OP_ALLOWED_ESCOLTA_SUBS = new Set([
+  'Segurança de eventos oficiais',
+  'Escolta de Dignitários',
+  'Escolta de armamentos',
+  'Escolta de presos',
+  'Escolta de bens apreendidos',
+  'Escolta de drogas apreendidas'
+]);
+const POL_OP_ALLOWED_EXPLOSIVOS_SUBS = new Set([
+  'Transporte',
+  'Destruição',
+  'Destruição no local',
+  'Arrecadação'
+]);
+const POL_OP_ALLOWED_ADM_SUBS = new Set([
+  'Ações sociais',
+  'Entrega de armas',
+  'Entrega de viaturas',
+  'ACADEPOL',
+  'Apresentação e demonstração da CORE',
+  'Inauguração de Unidades Policiais',
+  'Palestras',
+  'Seminários',
+  'Participações de eventos de outros órgãos',
+  'Velório',
+  'Escolta para incineração de drogas'
+]);
 const POL_OP_ALLOWED_DEPTS_APOIO = new Set([
   'COE',
   '1º Belo Horizonte',
@@ -24618,6 +25084,7 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`RELATORIOS_OPERACOES_POLICIAL\` (
         \`ID_REL_OP_POL\` VARCHAR(64) NOT NULL,
+        \`DATA_SAIDA_BASE\` VARCHAR(10) DEFAULT NULL,
         \`DATA_OPERACAO\` VARCHAR(10) NOT NULL,
         \`HORA_SAIDA_BASE\` VARCHAR(5) NOT NULL DEFAULT '06:00',
         \`HORA_OPERACAO\` VARCHAR(5) NOT NULL DEFAULT '06:00',
@@ -24629,11 +25096,15 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         \`OPERADORES_JSON\` LONGTEXT NOT NULL,
         \`ACIONAMENTO_VIA\` ENUM('CEPOLC', 'CHEFIA', 'SEI', 'OUTROS') NOT NULL DEFAULT 'CEPOLC',
         \`ACIONAMENTO_OUTROS_DESC\` VARCHAR(250) DEFAULT NULL,
-        \`TIPO_ATENDIMENTO\` ENUM('Operação prevista', 'Operação extraordinária', 'Emergencial') NOT NULL DEFAULT 'Operação prevista',
+        \`ACIONAMENTO_OBSERVACOES\` VARCHAR(250) DEFAULT NULL,
+        \`TIPO_ATENDIMENTO\` VARCHAR(255) NOT NULL DEFAULT 'Operacional',
+        \`TIPOS_ATENDIMENTO_JSON\` LONGTEXT DEFAULT NULL,
         \`DEPARTAMENTOS_APOIO_JSON\` LONGTEXT DEFAULT NULL,
         \`DESCRICAO_APOIO\` VARCHAR(250) DEFAULT NULL,
         \`DESCRICAO_EMERGENCIA\` VARCHAR(250) DEFAULT NULL,
         \`SINOPSE\` TEXT NOT NULL,
+        \`REDS\` VARCHAR(25) DEFAULT NULL,
+        \`EQUIPES_EMPREGADAS_JSON\` LONGTEXT DEFAULT NULL,
         \`DETALHES_ADICIONAIS_JSON\` LONGTEXT DEFAULT NULL,
         \`UTILIZOU_ARMA\` TINYINT(1) NOT NULL DEFAULT 0,
         \`UTILIZOU_ARMA_FOGO\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -24659,13 +25130,33 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         KEY \`idx_rel_op_pol_criador\` (\`CRIADOR_ID\`),
         KEY \`idx_rel_op_pol_unit\` (\`UNIDADE_ID\`),
         KEY \`idx_rel_op_pol_dept\` (\`DEPARTAMENTO_ID\`),
-        KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`),
+        KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`(100)),
         KEY \`idx_rel_op_pol_obito\` (\`HOUVE_OBITO\`),
         KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
     const colsToCheck: Array<{ name: string; ddl: string }> = [
+      {
+        name: 'DATA_SAIDA_BASE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_SAIDA_BASE` VARCHAR(10) DEFAULT NULL AFTER `ID_REL_OP_POL`'
+      },
+      {
+        name: 'ACIONAMENTO_OBSERVACOES',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ACIONAMENTO_OBSERVACOES` VARCHAR(250) DEFAULT NULL AFTER `ACIONAMENTO_OUTROS_DESC`'
+      },
+      {
+        name: 'TIPOS_ATENDIMENTO_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `TIPOS_ATENDIMENTO_JSON` LONGTEXT DEFAULT NULL AFTER `TIPO_ATENDIMENTO`'
+      },
+      {
+        name: 'REDS',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `REDS` VARCHAR(25) DEFAULT NULL AFTER `SINOPSE`'
+      },
+      {
+        name: 'EQUIPES_EMPREGADAS_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `EQUIPES_EMPREGADAS_JSON` LONGTEXT DEFAULT NULL AFTER `REDS`'
+      },
       {
         name: 'QUANTIDADE_OBITOS',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `QUANTIDADE_OBITOS` INT NOT NULL DEFAULT 0 AFTER `HOUVE_OBITO`'
@@ -24694,6 +25185,15 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         }
       } catch (_) {}
     }
+
+    try {
+      await pool.query(
+        "ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` MODIFY COLUMN `TIPO_ATENDIMENTO` VARCHAR(255) NOT NULL DEFAULT 'Operacional'"
+      );
+      await pool.query(
+        "UPDATE `RELATORIOS_OPERACOES_POLICIAL` SET `DATA_SAIDA_BASE` = `DATA_OPERACAO` WHERE `DATA_SAIDA_BASE` IS NULL OR TRIM(`DATA_SAIDA_BASE`) = ''"
+      );
+    } catch (_) {}
 
     relatoriosOperacoesPolicialEnsured = true;
   } catch (err) {
@@ -24731,19 +25231,153 @@ function sanitizePolOpMunicipios(
   return out;
 }
 
-function sanitizePolOpViaturas(raw: any): Array<{ id: string; placa: string; descricao: string }> {
+function sanitizePolOpViaturas(raw: any, ocupacaoByVtrId?: Map<string, number>) {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
-  const out: Array<{ id: string; placa: string; descricao: string }> = [];
+  const out: Array<{
+    id: string;
+    placa: string;
+    descricao: string;
+    ocupacaoMaxima: number;
+    operadores: Array<{
+      userId: string;
+      name: string;
+      masp: string;
+      cargo?: string;
+      unitId?: string;
+      unitName?: string;
+      numeroOperador?: string;
+    }>;
+  }> = [];
   for (const v of raw) {
     const id = String(v?.id || '').trim().slice(0, 64);
     const placa = String(v?.placa || '').trim().toUpperCase().slice(0, 16);
     const descricao = String(v?.descricao || '').trim().slice(0, 160);
     if (!id || !placa || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, placa, descricao });
+    const ocupacaoMaxima = sanitizeOcupacaoMaximaServer(
+      ocupacaoByVtrId?.get(id) ?? v?.ocupacaoMaxima,
+      5
+    );
+    const opSeen = new Set<string>();
+    const vOperadores: Array<{
+      userId: string;
+      name: string;
+      masp: string;
+      cargo?: string;
+      unitId?: string;
+      unitName?: string;
+      numeroOperador?: string;
+    }> = [];
+    if (Array.isArray(v?.operadores)) {
+      for (const op of v.operadores) {
+        const userId = String(op?.userId || '').trim().slice(0, 64);
+        const name = String(op?.name || '').trim().slice(0, 255);
+        if (!userId || !name || opSeen.has(userId)) continue;
+        if (vOperadores.length >= ocupacaoMaxima) break;
+        opSeen.add(userId);
+        vOperadores.push({
+          userId,
+          name,
+          masp: String(op?.masp || '').trim().slice(0, 32),
+          cargo: String(op?.cargo || '').trim().slice(0, 128) || undefined,
+          unitId: String(op?.unitId || '').trim().slice(0, 64) || undefined,
+          unitName: String(op?.unitName || '').trim().slice(0, 255) || undefined,
+          numeroOperador: sanitizeNumeroOperadorServer(op?.numeroOperador) || undefined
+        });
+      }
+    }
+    out.push({ id, placa, descricao, ocupacaoMaxima, operadores: vOperadores });
   }
   return out;
+}
+
+function sanitizePolOpTiposAtendimentoEstruturado(raw: any) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const filterSet = (arr: any, allowed: Set<string>): string[] =>
+    Array.from(
+      new Set(
+        (Array.isArray(arr) ? arr : [])
+          .map((x: any) => String(x || '').trim())
+          .filter((x: string) => allowed.has(x))
+      )
+    );
+
+  const categorias = filterSet(src.categorias, POL_OP_ALLOWED_CATS);
+  const operacionalSubtipos = categorias.includes('Operacional')
+    ? filterSet(src.operacionalSubtipos, POL_OP_ALLOWED_OP_SUBS)
+    : [];
+  const escoltaSubtipos = operacionalSubtipos.includes('Escolta')
+    ? filterSet(src.escoltaSubtipos, POL_OP_ALLOWED_ESCOLTA_SUBS)
+    : [];
+  const explosivosSubtipos = operacionalSubtipos.includes('Explosivos')
+    ? filterSet(src.explosivosSubtipos, POL_OP_ALLOWED_EXPLOSIVOS_SUBS)
+    : [];
+  const administrativoSubtipos = categorias.includes('Administrativo')
+    ? filterSet(src.administrativoSubtipos, POL_OP_ALLOWED_ADM_SUBS)
+    : [];
+
+  return {
+    categorias,
+    operacionalSubtipos,
+    escoltaSubtipos,
+    explosivosSubtipos,
+    administrativoSubtipos
+  };
+}
+
+function formatPolOpTipoAtendimentoSummaryServer(est: ReturnType<typeof sanitizePolOpTiposAtendimentoEstruturado>): string {
+  const parts: string[] = [];
+  if (est.categorias.includes('Operacional')) {
+    const opParts: string[] = [];
+    if (est.operacionalSubtipos.includes('Operação')) opParts.push('Operação');
+    if (est.operacionalSubtipos.includes('Escolta')) {
+      opParts.push(
+        est.escoltaSubtipos.length > 0
+          ? `Escolta (${est.escoltaSubtipos.join(', ')})`
+          : 'Escolta'
+      );
+    }
+    if (est.operacionalSubtipos.includes('Explosivos')) {
+      opParts.push(
+        est.explosivosSubtipos.length > 0
+          ? `Explosivos (${est.explosivosSubtipos.join(', ')})`
+          : 'Explosivos'
+      );
+    }
+    parts.push(opParts.length > 0 ? `Operacional: ${opParts.join('; ')}` : 'Operacional');
+  }
+  if (est.categorias.includes('Administrativo')) {
+    parts.push(
+      est.administrativoSubtipos.length > 0
+        ? `Administrativo: ${est.administrativoSubtipos.join(', ')}`
+        : 'Administrativo'
+    );
+  }
+  return parts.join(' | ').slice(0, 255);
+}
+
+function sanitizePolOpEquipesEmpregadas(raw: any): Array<{ id: string; nome: string; unitId?: string }> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: Array<{ id: string; nome: string; unitId?: string }> = [];
+  for (const eq of raw) {
+    const id = String(eq?.id || '').trim().slice(0, 64);
+    const nome = String(eq?.nome || '').trim().slice(0, 120);
+    if (!id || !nome || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      nome,
+      unitId: String(eq?.unitId || '').trim().slice(0, 64) || undefined
+    });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
+function sanitizeRedsServer(v: unknown): string {
+  return String(v || '').replace(/[^0-9-]/g, '').slice(0, 25);
 }
 
 function sanitizePolOpOperadores(
@@ -25134,8 +25768,20 @@ function mapPolOpRow(r: any) {
     };
   });
 
+  const tiposAtendimentoEstruturado = r.tiposAtendimentoJson
+    ? sanitizePolOpTiposAtendimentoEstruturado(safeParse(r.tiposAtendimentoJson, null))
+    : undefined;
+  const hasEstruturado = Boolean(tiposAtendimentoEstruturado && tiposAtendimentoEstruturado.categorias.length > 0);
+  const rawTipo = String(r.tipoAtendimento || '').trim();
+  const tipoAtendimento = rawTipo || (hasEstruturado ? formatPolOpTipoAtendimentoSummaryServer(tiposAtendimentoEstruturado!) : 'Operação prevista');
+  const acionamentoObservacoes =
+    r.acionamentoObservacoes !== undefined && r.acionamentoObservacoes !== null && String(r.acionamentoObservacoes).trim() !== ''
+      ? String(r.acionamentoObservacoes)
+      : (r.acionamentoOutrosDesc ? String(r.acionamentoOutrosDesc) : '');
+
   return {
     id: String(r.id),
+    dataSaidaBase: String(r.dataSaidaBase || r.dataOperacao || '').slice(0, 10),
     dataOperacao: String(r.dataOperacao || '').slice(0, 10),
     horaSaidaBase: String(r.horaSaidaBase || '06:00').slice(0, 5),
     horaOperacao: String(r.horaOperacao || '06:00').slice(0, 5),
@@ -25147,15 +25793,17 @@ function mapPolOpRow(r: any) {
     operadores,
     acionamentoVia: POL_OP_ALLOWED_ACIONAMENTO.has(r.acionamentoVia) ? r.acionamentoVia : 'CEPOLC',
     acionamentoOutrosDescricao: r.acionamentoOutrosDesc ? String(r.acionamentoOutrosDesc) : '',
-    tipoAtendimento: POL_OP_ALLOWED_TIPO_ATENDIMENTO.has(r.tipoAtendimento)
-      ? r.tipoAtendimento
-      : 'Operação prevista',
+    acionamentoObservacoes,
+    tipoAtendimento,
+    tiposAtendimentoEstruturado: hasEstruturado ? tiposAtendimentoEstruturado : undefined,
     departamentosApoio: Array.isArray(safeParse(r.departamentosApoioJson, []))
       ? safeParse(r.departamentosApoioJson, [])
       : [],
     descricaoApoio: r.descricaoApoio ? String(r.descricaoApoio) : '',
     descricaoEmergencia: r.descricaoEmergencia ? String(r.descricaoEmergencia) : '',
     sinopse: String(r.sinopse || ''),
+    reds: r.reds ? String(r.reds) : '',
+    equipesEmpregadas: Array.isArray(safeParse(r.equipesEmpregadasJson, [])) ? safeParse(r.equipesEmpregadasJson, []) : [],
     detalhesAdicionais: safeParse(r.detalhesAdicionaisJson, {}),
     utilizouArmaFogoOuEletrica: Boolean(r.utilizouArma),
     utilizouArmaFogo: Boolean(r.utilizouArmaFogo),
@@ -25181,6 +25829,7 @@ function mapPolOpRow(r: any) {
 
 const POL_OP_SELECT_COLS = `
   ID_REL_OP_POL as id,
+  DATA_SAIDA_BASE as dataSaidaBase,
   DATA_OPERACAO as dataOperacao,
   HORA_SAIDA_BASE as horaSaidaBase,
   HORA_OPERACAO as horaOperacao,
@@ -25192,11 +25841,15 @@ const POL_OP_SELECT_COLS = `
   OPERADORES_JSON as operadoresJson,
   ACIONAMENTO_VIA as acionamentoVia,
   ACIONAMENTO_OUTROS_DESC as acionamentoOutrosDesc,
+  ACIONAMENTO_OBSERVACOES as acionamentoObservacoes,
   TIPO_ATENDIMENTO as tipoAtendimento,
+  TIPOS_ATENDIMENTO_JSON as tiposAtendimentoJson,
   DEPARTAMENTOS_APOIO_JSON as departamentosApoioJson,
   DESCRICAO_APOIO as descricaoApoio,
   DESCRICAO_EMERGENCIA as descricaoEmergencia,
   SINOPSE as sinopse,
+  REDS as reds,
+  EQUIPES_EMPREGADAS_JSON as equipesEmpregadasJson,
   DETALHES_ADICIONAIS_JSON as detalhesAdicionaisJson,
   UTILIZOU_ARMA as utilizouArma,
   UTILIZOU_ARMA_FOGO as utilizouArmaFogo,
@@ -25252,6 +25905,8 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     const todayBr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
     const rawDate = String(body.dataOperacao || '').trim();
     const dataOperacao = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayBr;
+    const rawDateSaida = String(body.dataSaidaBase || '').trim();
+    const dataSaidaBase = /^\d{4}-\d{2}-\d{2}$/.test(rawDateSaida) ? rawDateSaida : dataOperacao;
 
     const timeRx = /^\d{2}:\d{2}$/;
     const horaSaidaBase = timeRx.test(String(body.horaSaidaBase || '').trim())
@@ -25282,21 +25937,32 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     if (!POL_OP_ALLOWED_ACIONAMENTO.has(acionamentoVia)) {
       return res.status(400).json({ error: 'Informe uma opção válida para Acionamento via.' });
     }
-    const acionamentoOutrosDescricao =
-      acionamentoVia === 'OUTROS'
-        ? String(body.acionamentoOutrosDescricao || '').trim().slice(0, 250)
-        : '';
-    if (acionamentoVia === 'OUTROS' && !acionamentoOutrosDescricao) {
-      return res.status(400).json({ error: 'Informe a descrição de Outros no acionamento (até 250 caracteres).' });
-    }
+    const acionamentoObservacoes = String(body.acionamentoObservacoes ?? body.acionamentoOutrosDescricao ?? '').trim().slice(0, 250);
+    const acionamentoOutrosDescricao = acionamentoVia === 'OUTROS' ? acionamentoObservacoes : '';
 
-    const tipoAtendimento = String(body.tipoAtendimento || '').trim();
-    if (!POL_OP_ALLOWED_TIPO_ATENDIMENTO.has(tipoAtendimento)) {
-      return res.status(400).json({ error: 'Selecione um Tipo de atendimento válido.' });
+    const tiposEstruturado = sanitizePolOpTiposAtendimentoEstruturado(body.tiposAtendimentoEstruturado);
+    const isStructuredMode = tiposEstruturado.categorias.length > 0;
+    let tipoAtendimento = String(body.tipoAtendimento || '').trim();
+    if (isStructuredMode) {
+      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos uma opção em Operacional (Operação, Escolta ou Explosivos).' });
+      }
+      if (tiposEstruturado.operacionalSubtipos.includes('Escolta') && tiposEstruturado.escoltaSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos um tipo de Escolta.' });
+      }
+      if (tiposEstruturado.operacionalSubtipos.includes('Explosivos') && tiposEstruturado.explosivosSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos um tipo de atuação em Explosivos.' });
+      }
+      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos uma opção em Administrativo.' });
+      }
+      tipoAtendimento = formatPolOpTipoAtendimentoSummaryServer(tiposEstruturado) || 'Operacional';
+    } else if (!POL_OP_ALLOWED_TIPO_ATENDIMENTO.has(tipoAtendimento)) {
+      return res.status(400).json({ error: 'Selecione ao menos um Tipo de atendimento válido (Operacional e/ou Administrativo).' });
     }
 
     const departamentosApoio =
-      tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária'
+      !isStructuredMode && (tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária')
         ? Array.from(
             new Set(
               (Array.isArray(body.departamentosApoio) ? body.departamentosApoio : [])
@@ -25306,6 +25972,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
           )
         : [];
     if (
+      !isStructuredMode &&
       (tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária') &&
       departamentosApoio.length === 0
     ) {
@@ -25313,18 +25980,18 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     }
 
     const descricaoApoio =
-      tipoAtendimento === 'Operação extraordinária'
+      !isStructuredMode && tipoAtendimento === 'Operação extraordinária'
         ? String(body.descricaoApoio || '').trim().slice(0, 250)
         : '';
-    if (tipoAtendimento === 'Operação extraordinária' && !descricaoApoio) {
+    if (!isStructuredMode && tipoAtendimento === 'Operação extraordinária' && !descricaoApoio) {
       return res.status(400).json({ error: 'Informe a Descrição do Apoio (até 250 caracteres).' });
     }
 
     const descricaoEmergencia =
-      tipoAtendimento === 'Emergencial'
+      !isStructuredMode && tipoAtendimento === 'Emergencial'
         ? String(body.descricaoEmergencia || '').trim().slice(0, 250)
         : '';
-    if (tipoAtendimento === 'Emergencial' && !descricaoEmergencia) {
+    if (!isStructuredMode && tipoAtendimento === 'Emergencial' && !descricaoEmergencia) {
       return res.status(400).json({ error: 'Informe a Descrição da Emergência (até 250 caracteres).' });
     }
 
@@ -25335,6 +26002,8 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     if (sinopse.length > 1000) {
       return res.status(400).json({ error: 'A Sinopse da operação não pode exceder 1000 caracteres.' });
     }
+    const reds = sanitizeRedsServer(body.reds);
+    const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
 
     const houveObito = Boolean(body.houveObito);
     const quantidadeObitos = houveObito
@@ -25368,20 +26037,64 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     }
 
     const unitId = String(body.unitId || dbActor.unitId || '').trim().slice(0, 64) || null;
-    const departmentId = String(dbActor.departmentId || body.departmentId || '').trim().slice(0, 64) || null;
+    let departmentId = String(dbActor.departmentId || body.departmentId || '').trim().slice(0, 64) || null;
     let unitName = String(body.unitName || '').trim().slice(0, 255) || null;
-    if (!unitName && unitId) {
+    const isGeralDb = dbActor.role === 'Geral' || dbActor.roles.includes('Geral');
+
+    if (unitId) {
       try {
         const [uRows]: any = await pool.query(
-          'SELECT NOME_UNIDADES as name FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          'SELECT NOME_UNIDADES as name, DEPARTAMENTO_ID_UNIDADES as deptId FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
           [unitId]
         );
-        if (uRows && uRows.length > 0) unitName = String(uRows[0].name || '');
+        if (uRows && uRows.length > 0) {
+          if (!unitName) unitName = String(uRows[0].name || '');
+          const targetDept = String(uRows[0].deptId || '').trim();
+          if (targetDept) departmentId = targetDept;
+
+          if (!isGeralDb && unitId !== String(dbActor.unitId || '')) {
+            const sameDept = Boolean(dbActor.departmentId) && targetDept === String(dbActor.departmentId);
+            let isMemberOfUnitTeam = false;
+            if (!sameDept) {
+              try {
+                await ensureEquipesUnidadeTables(pool);
+                const [memCheck]: any = await pool.query(
+                  'SELECT ID_MEMBRO FROM EQUIPES_UNIDADE_MEMBROS WHERE UNIDADE_ID = ? AND USUARIO_ID = ? LIMIT 1',
+                  [unitId, dbActor.id]
+                );
+                isMemberOfUnitTeam = Boolean(memCheck && memCheck.length > 0);
+              } catch (_) {}
+            }
+            if (!sameDept && !isMemberOfUnitTeam) {
+              return res.status(403).json({
+                error: 'Você só pode criar relatórios na sua unidade, em unidades do seu departamento ou em unidades onde integra uma equipe.'
+              });
+            }
+          }
+        }
       } catch (_) {}
     }
 
-    const viaturas = sanitizePolOpViaturas(body.viaturas);
-    const operadores = sanitizePolOpOperadores(body.operadores, {
+    const ocupacaoMap = new Map<string, number>();
+    if (unitId) {
+      try {
+        await ensureViaturasUnidadeTable(pool);
+        const [vRows]: any = await pool.query(
+          'SELECT ID_VIATURA, OCUPACAO_MAXIMA FROM VIATURAS_UNIDADE WHERE UNIDADE_ID = ?',
+          [unitId]
+        );
+        for (const vr of vRows || []) {
+          ocupacaoMap.set(String(vr.ID_VIATURA), sanitizeOcupacaoMaximaServer(vr.OCUPACAO_MAXIMA, 5));
+        }
+      } catch (_) {}
+    }
+
+    const viaturas = sanitizePolOpViaturas(body.viaturas, ocupacaoMap);
+    const mergedRawOps = [
+      ...(Array.isArray(body.operadores) ? body.operadores : []),
+      ...viaturas.flatMap(v => v.operadores || [])
+    ];
+    const operadores = sanitizePolOpOperadores(mergedRawOps, {
       id: dbActor.id,
       name: dbActor.name,
       masp: dbActor.masp,
@@ -25423,6 +26136,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     await pool.query(
       `INSERT INTO RELATORIOS_OPERACOES_POLICIAL (
         ID_REL_OP_POL,
+        DATA_SAIDA_BASE,
         DATA_OPERACAO,
         HORA_SAIDA_BASE,
         HORA_OPERACAO,
@@ -25434,11 +26148,15 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         OPERADORES_JSON,
         ACIONAMENTO_VIA,
         ACIONAMENTO_OUTROS_DESC,
+        ACIONAMENTO_OBSERVACOES,
         TIPO_ATENDIMENTO,
+        TIPOS_ATENDIMENTO_JSON,
         DEPARTAMENTOS_APOIO_JSON,
         DESCRICAO_APOIO,
         DESCRICAO_EMERGENCIA,
         SINOPSE,
+        REDS,
+        EQUIPES_EMPREGADAS_JSON,
         DETALHES_ADICIONAIS_JSON,
         UTILIZOU_ARMA,
         UTILIZOU_ARMA_FOGO,
@@ -25458,9 +26176,10 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         UNIDADE_ID,
         UNIDADE_NOME,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
+        dataSaidaBase,
         dataOperacao,
         horaSaidaBase,
         horaOperacao,
@@ -25472,11 +26191,15 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         JSON.stringify(operadores),
         acionamentoVia,
         acionamentoOutrosDescricao || null,
+        acionamentoObservacoes || null,
         tipoAtendimento,
+        isStructuredMode ? JSON.stringify(tiposEstruturado) : null,
         JSON.stringify(departamentosApoio),
         descricaoApoio || null,
         descricaoEmergencia || null,
         sinopse,
+        reds || null,
+        equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
         JSON.stringify(detalhesAdicionais),
         utilizouArma ? 1 : 0,
         utilizouArmaFogo ? 1 : 0,
@@ -25564,10 +26287,18 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     } catch {
       existingOperadores = [];
     }
+    let existingViaturas: any[] = [];
+    try {
+      const parsed = existing.viaturasJson ? JSON.parse(existing.viaturasJson) : [];
+      if (Array.isArray(parsed)) existingViaturas = parsed;
+    } catch {
+      existingViaturas = [];
+    }
 
     const isCitedUser =
       String(existing.criadorId) === dbActor.id ||
-      existingOperadores.some((op: any) => String(op?.userId) === dbActor.id);
+      existingOperadores.some((op: any) => String(op?.userId) === dbActor.id) ||
+      existingViaturas.some((v: any) => Array.isArray(v?.operadores) && v.operadores.some((o: any) => String(o?.userId) === dbActor.id));
 
     if (!isCitedUser && !isGeralDb) {
       return res.status(403).json({
@@ -25578,6 +26309,8 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     const timeRx = /^\d{2}:\d{2}$/;
     const rawDate = String(body.dataOperacao || existing.dataOperacao || '').trim();
     const dataOperacao = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : String(existing.dataOperacao).slice(0, 10);
+    const rawDateSaida = String(body.dataSaidaBase || existing.dataSaidaBase || dataOperacao).trim();
+    const dataSaidaBase = /^\d{4}-\d{2}-\d{2}$/.test(rawDateSaida) ? rawDateSaida : dataOperacao;
     const horaSaidaBase = timeRx.test(String(body.horaSaidaBase || '').trim())
       ? String(body.horaSaidaBase).trim()
       : String(existing.horaSaidaBase || '06:00');
@@ -25606,21 +26339,32 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     if (!POL_OP_ALLOWED_ACIONAMENTO.has(acionamentoVia)) {
       return res.status(400).json({ error: 'Informe uma opção válida para Acionamento via.' });
     }
-    const acionamentoOutrosDescricao =
-      acionamentoVia === 'OUTROS'
-        ? String(body.acionamentoOutrosDescricao || '').trim().slice(0, 250)
-        : '';
-    if (acionamentoVia === 'OUTROS' && !acionamentoOutrosDescricao) {
-      return res.status(400).json({ error: 'Informe a descrição de Outros no acionamento.' });
-    }
+    const acionamentoObservacoes = String(body.acionamentoObservacoes ?? body.acionamentoOutrosDescricao ?? '').trim().slice(0, 250);
+    const acionamentoOutrosDescricao = acionamentoVia === 'OUTROS' ? acionamentoObservacoes : '';
 
-    const tipoAtendimento = String(body.tipoAtendimento || '').trim();
-    if (!POL_OP_ALLOWED_TIPO_ATENDIMENTO.has(tipoAtendimento)) {
-      return res.status(400).json({ error: 'Selecione um Tipo de atendimento válido.' });
+    const tiposEstruturado = sanitizePolOpTiposAtendimentoEstruturado(body.tiposAtendimentoEstruturado);
+    const isStructuredMode = tiposEstruturado.categorias.length > 0;
+    let tipoAtendimento = String(body.tipoAtendimento || '').trim();
+    if (isStructuredMode) {
+      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos uma opção em Operacional (Operação, Escolta ou Explosivos).' });
+      }
+      if (tiposEstruturado.operacionalSubtipos.includes('Escolta') && tiposEstruturado.escoltaSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos um tipo de Escolta.' });
+      }
+      if (tiposEstruturado.operacionalSubtipos.includes('Explosivos') && tiposEstruturado.explosivosSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos um tipo de atuação em Explosivos.' });
+      }
+      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoSubtipos.length === 0) {
+        return res.status(400).json({ error: 'Selecione ao menos uma opção em Administrativo.' });
+      }
+      tipoAtendimento = formatPolOpTipoAtendimentoSummaryServer(tiposEstruturado) || 'Operacional';
+    } else if (!POL_OP_ALLOWED_TIPO_ATENDIMENTO.has(tipoAtendimento)) {
+      return res.status(400).json({ error: 'Selecione ao menos um Tipo de atendimento válido (Operacional e/ou Administrativo).' });
     }
 
     const departamentosApoio =
-      tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária'
+      !isStructuredMode && (tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária')
         ? Array.from(
             new Set(
               (Array.isArray(body.departamentosApoio) ? body.departamentosApoio : [])
@@ -25630,6 +26374,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
           )
         : [];
     if (
+      !isStructuredMode &&
       (tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária') &&
       departamentosApoio.length === 0
     ) {
@@ -25637,18 +26382,18 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     }
 
     const descricaoApoio =
-      tipoAtendimento === 'Operação extraordinária'
+      !isStructuredMode && tipoAtendimento === 'Operação extraordinária'
         ? String(body.descricaoApoio || '').trim().slice(0, 250)
         : '';
-    if (tipoAtendimento === 'Operação extraordinária' && !descricaoApoio) {
+    if (!isStructuredMode && tipoAtendimento === 'Operação extraordinária' && !descricaoApoio) {
       return res.status(400).json({ error: 'Informe a Descrição do Apoio.' });
     }
 
     const descricaoEmergencia =
-      tipoAtendimento === 'Emergencial'
+      !isStructuredMode && tipoAtendimento === 'Emergencial'
         ? String(body.descricaoEmergencia || '').trim().slice(0, 250)
         : '';
-    if (tipoAtendimento === 'Emergencial' && !descricaoEmergencia) {
+    if (!isStructuredMode && tipoAtendimento === 'Emergencial' && !descricaoEmergencia) {
       return res.status(400).json({ error: 'Informe a Descrição da Emergência.' });
     }
 
@@ -25656,6 +26401,8 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     if (!sinopse || sinopse.length > 1000) {
       return res.status(400).json({ error: 'A Sinopse é obrigatória e deve ter no máximo 1000 caracteres.' });
     }
+    const reds = sanitizeRedsServer(body.reds);
+    const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
 
     const houveObito = Boolean(body.houveObito);
     const quantidadeObitos = houveObito
@@ -25690,9 +26437,27 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
       if (op?.userId) existingOpMap.set(String(op.userId), op);
     }
 
-    const viaturas = sanitizePolOpViaturas(body.viaturas);
+    const ocupacaoMap = new Map<string, number>();
+    if (existing.unitId) {
+      try {
+        await ensureViaturasUnidadeTable(pool);
+        const [vRows]: any = await pool.query(
+          'SELECT ID_VIATURA, OCUPACAO_MAXIMA FROM VIATURAS_UNIDADE WHERE UNIDADE_ID = ?',
+          [existing.unitId]
+        );
+        for (const vr of vRows || []) {
+          ocupacaoMap.set(String(vr.ID_VIATURA), sanitizeOcupacaoMaximaServer(vr.OCUPACAO_MAXIMA, 5));
+        }
+      } catch (_) {}
+    }
+
+    const viaturas = sanitizePolOpViaturas(body.viaturas, ocupacaoMap);
+    const mergedRawOps = [
+      ...(Array.isArray(body.operadores) ? body.operadores : []),
+      ...viaturas.flatMap(v => v.operadores || [])
+    ];
     const operadores = sanitizePolOpOperadores(
-      body.operadores,
+      mergedRawOps,
       {
         id: String(existing.criadorId),
         name: String(existing.criadorNome),
@@ -25742,7 +26507,8 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
 
     await pool.query(
       `UPDATE RELATORIOS_OPERACOES_POLICIAL
-       SET DATA_OPERACAO = ?,
+       SET DATA_SAIDA_BASE = ?,
+           DATA_OPERACAO = ?,
            HORA_SAIDA_BASE = ?,
            HORA_OPERACAO = ?,
            ESTADO_OPERACAO = ?,
@@ -25753,11 +26519,15 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            OPERADORES_JSON = ?,
            ACIONAMENTO_VIA = ?,
            ACIONAMENTO_OUTROS_DESC = ?,
+           ACIONAMENTO_OBSERVACOES = ?,
            TIPO_ATENDIMENTO = ?,
+           TIPOS_ATENDIMENTO_JSON = ?,
            DEPARTAMENTOS_APOIO_JSON = ?,
            DESCRICAO_APOIO = ?,
            DESCRICAO_EMERGENCIA = ?,
            SINOPSE = ?,
+           REDS = ?,
+           EQUIPES_EMPREGADAS_JSON = ?,
            DETALHES_ADICIONAIS_JSON = ?,
            UTILIZOU_ARMA = ?,
            UTILIZOU_ARMA_FOGO = ?,
@@ -25771,6 +26541,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            SINOPSES_OBITOS_JSON = ?
        WHERE ID_REL_OP_POL = ?`,
       [
+        dataSaidaBase,
         dataOperacao,
         horaSaidaBase,
         horaOperacao,
@@ -25782,11 +26553,15 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
         JSON.stringify(operadores),
         acionamentoVia,
         acionamentoOutrosDescricao || null,
+        acionamentoObservacoes || null,
         tipoAtendimento,
+        isStructuredMode ? JSON.stringify(tiposEstruturado) : null,
         JSON.stringify(departamentosApoio),
         descricaoApoio || null,
         descricaoEmergencia || null,
         sinopse,
+        reds || null,
+        equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
         JSON.stringify(detalhesAdicionais),
         utilizouArma ? 1 : 0,
         utilizouArmaFogo ? 1 : 0,
@@ -25913,7 +26688,7 @@ apiRouter.delete('/relatorios-operacoes-policial/:id', async (req: Request, res:
     }
 
     const [rows]: any = await pool.query(
-      `SELECT ID_REL_OP_POL, DATA_OPERACAO, MUNICIPIO_OPERACAO, CRIADOR_ID, OPERADORES_JSON, ARMAS_FOGO_JSON,
+      `SELECT ID_REL_OP_POL, DATA_OPERACAO, MUNICIPIO_OPERACAO, CRIADOR_ID, OPERADORES_JSON, VIATURAS_JSON, ARMAS_FOGO_JSON,
               DATE_FORMAT(DATA_CRIACAO, '%Y-%m-%d %H:%i:%s') as createdAt
        FROM RELATORIOS_OPERACOES_POLICIAL
        WHERE ID_REL_OP_POL = ? LIMIT 1`,
@@ -25940,10 +26715,18 @@ apiRouter.delete('/relatorios-operacoes-policial/:id', async (req: Request, res:
     } catch {
       operadores = [];
     }
+    let delViaturas: any[] = [];
+    try {
+      const parsed = row.VIATURAS_JSON ? JSON.parse(row.VIATURAS_JSON) : [];
+      if (Array.isArray(parsed)) delViaturas = parsed;
+    } catch {
+      delViaturas = [];
+    }
 
     const isCited =
       String(row.CRIADOR_ID) === dbActor.id ||
-      operadores.some((op: any) => String(op?.userId) === dbActor.id);
+      operadores.some((op: any) => String(op?.userId) === dbActor.id) ||
+      delViaturas.some((v: any) => Array.isArray(v?.operadores) && v.operadores.some((o: any) => String(o?.userId) === dbActor.id));
     if (!isCited && !isGeralDb) {
       return res.status(403).json({ error: 'Apenas usuários citados no relatório (ou perfil Geral) podem excluí-lo.' });
     }
@@ -27563,6 +28346,7 @@ async function loadFormattedUserByIdForBiometrics(pool: any, userId: string): Pr
         CAT_FUNCAO_USUARIOS as cat_funcao,
         CAT_AERONAVES_JSON as cat_aeronaves_json,
         CAT_HABILITACOES_JSON as cat_habilitacoes_json,
+        NUMERO_OPERADOR_USUARIOS as numero_operador,
         DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
         DATA_CRIACAO_USUARIOS as created_at
       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
@@ -27626,6 +28410,7 @@ async function loadFormattedUserByIdForBiometrics(pool: any, userId: string): Pr
     phone: dbUser.phone || '',
     fotoUrl: dbUser.foto_url || null,
     cargo: dbUser.cargo,
+    numeroOperador: sanitizeNumeroOperadorServer(dbUser.numero_operador) || undefined,
     role: dbUser.role,
     roles: userRoles,
     activeRole: dbUser.role,

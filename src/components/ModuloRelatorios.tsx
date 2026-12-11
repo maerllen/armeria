@@ -96,6 +96,7 @@ interface ReportUnitButton {
   departmentName: string;
   isCoc: boolean;
   realUnitId?: string;
+  isExternalTeamUnit?: boolean;
 }
 
 const isCocUnitRecord = (unit?: Unit | null): boolean => {
@@ -277,6 +278,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     (deptId && allDepartments.find(d => d.id === deptId)?.name) || deptId || '-';
 
   // Botões de Unidade: COC (lógica integral dos relatórios do Canil) + 1 botão para cada unidade acessível
+  // Inclui também unidades externas onde o policial foi inserido em uma equipe (módulo Usuários)
   const reportUnitButtons = useMemo<ReportUnitButton[]>(() => {
     const accessibleRaw = isGeral
       ? allUnits
@@ -284,14 +286,39 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       ? allUnits.filter(u => u.departmentId === currentUser.departmentId)
       : allUnits.filter(u => u.id === currentUser.unitId);
 
+    const accessibleIds = new Set(accessibleRaw.map(u => u.id));
+
+    const externalTeamUnitIds = new Set<string>();
+    for (const eq of storage.getEquipesUnidade()) {
+      if (!eq.unitId || accessibleIds.has(eq.unitId)) continue;
+      if ((eq.membros || []).some(m => m.userId === currentUser.id)) {
+        externalTeamUnitIds.add(eq.unitId);
+      }
+    }
+
     const mapped: ReportUnitButton[] = accessibleRaw.map(u => ({
       id: u.id,
       name: u.name,
       departmentId: u.departmentId || '',
       departmentName: getDeptName(u.departmentId),
       isCoc: isCocUnitRecord(u),
-      realUnitId: u.id
+      realUnitId: u.id,
+      isExternalTeamUnit: false
     }));
+
+    for (const extUnitId of externalTeamUnitIds) {
+      const u = allUnits.find(unit => unit.id === extUnitId);
+      if (!u) continue;
+      mapped.push({
+        id: u.id,
+        name: u.name,
+        departmentId: u.departmentId || '',
+        departmentName: getDeptName(u.departmentId),
+        isCoc: isCocUnitRecord(u),
+        realUnitId: u.id,
+        isExternalTeamUnit: true
+      });
+    }
 
     const hasCocInAccessible = mapped.some(b => b.isCoc);
     const canSeeCocButton = hasCocInAccessible || isOperadorCanino || isGeral || isAdministradorRole || hasCanilAccess;
@@ -309,6 +336,9 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
 
     return mapped.sort((a, b) => {
       if (a.isCoc !== b.isCoc) return a.isCoc ? -1 : 1;
+      if (Boolean(a.isExternalTeamUnit) !== Boolean(b.isExternalTeamUnit)) {
+        return a.isExternalTeamUnit ? 1 : -1;
+      }
       return a.name.localeCompare(b.name, 'pt-BR');
     });
   }, [
@@ -318,8 +348,10 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     isDeptScoped,
     isOperadorCanino,
     hasCanilAccess,
+    currentUser.id,
     currentUser.departmentId,
-    currentUser.unitId
+    currentUser.unitId,
+    dataVersion
   ]);
 
   const activeUnitButton = useMemo<ReportUnitButton | undefined>(() => {
@@ -2589,6 +2621,17 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                   <Building2 className="w-4 h-4 shrink-0" />
                 )}
                 <span>{btn.isCoc ? 'COC' : btn.name}</span>
+                {btn.isExternalTeamUnit && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                      isSelected
+                        ? 'bg-slate-950/20 text-slate-950'
+                        : 'bg-purple-500/20 border border-purple-500/40 text-purple-300'
+                    }`}
+                  >
+                    Externo
+                  </span>
+                )}
                 {isGeral && !btn.isCoc && btn.departmentName && btn.departmentName !== '-' && (
                   <span
                     className={`text-[10px] font-medium ${

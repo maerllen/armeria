@@ -6,9 +6,23 @@ import {
   RelatorioOperacaoPolicial,
   MunicipioOperacaoPolicial,
   ViaturaOperacaoPolicial,
+  ViaturaOperacaoPolicialOperador,
+  EquipeEmpregadaOperacao,
   OperadorOperacaoPolicial,
   AcionamentoViaOperacao,
   TipoAtendimentoOperacao,
+  TipoAtendimentoCategoriaCore,
+  TipoAtendimentoOperacionalSub,
+  TipoAtendimentoEscoltaSub,
+  TipoAtendimentoExplosivosSub,
+  TipoAtendimentoAdministrativoSub,
+  TipoAtendimentoEstruturadoOperacao,
+  TIPOS_ATENDIMENTO_CATEGORIAS_CORE,
+  TIPOS_ATENDIMENTO_OPERACIONAL_OPCOES,
+  TIPOS_ATENDIMENTO_ESCOLTA_OPCOES,
+  TIPOS_ATENDIMENTO_EXPLOSIVOS_OPCOES,
+  TIPOS_ATENDIMENTO_ADMINISTRATIVO_OPCOES,
+  formatTipoAtendimentoEstruturadoResumo,
   MaterialArrecadadoBusca,
   TipoCriseOperacao,
   TipoArmaApreendidaBusca,
@@ -303,9 +317,50 @@ export function printRelatorioOperacaoPolicial(
   const viaturasHtml =
     (rel.viaturas || []).length > 0
       ? (rel.viaturas || [])
-          .map(v => `${escapeHtmlText(v.placa)}${v.descricao ? ` — ${escapeHtmlText(v.descricao)}` : ''}`)
-          .join('<br/>')
+          .map(v => {
+            const opsVtr = Array.isArray(v.operadores) ? v.operadores : [];
+            const opsText =
+              opsVtr.length > 0
+                ? `<div style="margin-top:2px;margin-left:10px;font-size:10.5px;font-weight:500;color:#334155;">Componentes (${opsVtr.length}/${Number(v.ocupacaoMaxima) || 5}): ${opsVtr
+                    .map(op => {
+                      const numOp = op.numeroOperador ? ` [Op. ${escapeHtmlText(op.numeroOperador)}]` : '';
+                      const extTag = op.isExterno ? ' (Externo)' : '';
+                      return `${escapeHtmlText(op.name)}${numOp}${extTag}`;
+                    })
+                    .join(', ')}</div>`
+                : '';
+            return `<div style="margin-bottom:4px;"><strong>${escapeHtmlText(v.placa)}</strong>${
+              v.descricao ? ` — ${escapeHtmlText(v.descricao)}` : ''
+            }${opsText}</div>`;
+          })
+          .join('')
       : 'Nenhuma viatura informada';
+
+  const tipoAtendimentoDisplay = formatTipoAtendimentoEstruturadoResumo(
+    rel.tiposAtendimentoEstruturado,
+    rel.tipoAtendimento
+  );
+
+  const equipesEmpregadasHtml =
+    (rel.equipesEmpregadas || []).length > 0
+      ? `
+        <div class="info-box full">
+          <div class="info-label">Equipe(s) Empregada(s)</div>
+          <div class="info-value">${(rel.equipesEmpregadas || [])
+            .map(eq => escapeHtmlText(eq.nome))
+            .join(' • ')}</div>
+        </div>
+      `
+      : '';
+
+  const redsHtml = rel.reds
+    ? `
+        <div class="info-box">
+          <div class="info-label">REDS</div>
+          <div class="info-value" style="font-family:monospace;">${escapeHtmlText(rel.reds)}</div>
+        </div>
+      `
+    : '';
 
   const apoioHtml =
     rel.tipoAtendimento === 'Operação prevista' || rel.tipoAtendimento === 'Operação extraordinária'
@@ -431,7 +486,9 @@ export function printRelatorioOperacaoPolicial(
           return `
             <div class="sig-card">
               <div class="sig-line"></div>
-              <div class="sig-name">${escapeHtmlText(op.name)}</div>
+              <div class="sig-name">${escapeHtmlText(op.name)}${
+                op.numeroOperador ? ` <span style="font-family:monospace;font-size:11px;color:#334155;">[Op. ${escapeHtmlText(op.numeroOperador)}]</span>` : ''
+              }</div>
               <div class="sig-cargo">${escapeHtmlText(op.cargo || 'Policial Civil')}</div>
               <div class="sig-masp">MASP: ${escapeHtmlText(op.masp ? formatMasp(op.masp) : 'N/A')}</div>
               <div class="sig-status ${eff.signed ? 'signed' : 'pending'}">${statusText}</div>
@@ -482,7 +539,7 @@ export function printRelatorioOperacaoPolicial(
         <div class="header-text">
           <h1>Polícia Civil de Minas Gerais — Sinopse de Operação</h1>
           <p>${escapeHtmlText(deptLabel)} • Unidade: ${escapeHtmlText(unitLabel)}</p>
-          <p>Data da Operação: ${escapeHtmlText(formatDateBr(rel.dataOperacao))} • Saída da Base: ${escapeHtmlText(rel.horaSaidaBase)} • Hora da Operação: ${escapeHtmlText(rel.horaOperacao)}</p>
+          <p>Data Saída Base: ${escapeHtmlText(formatDateBr(rel.dataSaidaBase || rel.dataOperacao))} • Hora Saída Base: ${escapeHtmlText(rel.horaSaidaBase)} • Data Operação: ${escapeHtmlText(formatDateBr(rel.dataOperacao))} • Horário do Briefing: ${escapeHtmlText(rel.horaOperacao)}</p>
         </div>
       </div>
 
@@ -498,15 +555,22 @@ export function printRelatorioOperacaoPolicial(
               ? ` — ${escapeHtmlText(rel.acionamentoOutrosDescricao)}`
               : ''
           }</div>
+          ${
+            rel.acionamentoObservacoes
+              ? `<div style="margin-top:3px;font-size:10.5px;color:#334155;"><strong>Observações:</strong> ${escapeHtmlText(rel.acionamentoObservacoes)}</div>`
+              : ''
+          }
         </div>
-        <div class="info-box">
+        <div class="info-box ${redsHtml ? '' : 'full'}">
           <div class="info-label">Tipo de Atendimento</div>
-          <div class="info-value">${escapeHtmlText(rel.tipoAtendimento)}</div>
+          <div class="info-value">${escapeHtmlText(tipoAtendimentoDisplay)}</div>
         </div>
-        <div class="info-box">
-          <div class="info-label">Viatura(s) Empregada(s)</div>
+        ${redsHtml}
+        <div class="info-box full">
+          <div class="info-label">Viatura(s) Empregada(s) e Componentes</div>
           <div class="info-value" style="font-weight:600;font-size:11px;">${viaturasHtml}</div>
         </div>
+        ${equipesEmpregadasHtml}
         ${apoioHtml}
       </div>
 
@@ -552,9 +616,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   // Editing target
   const [editingReport, setEditingReport] = useState<RelatorioOperacaoPolicial | null>(null);
 
-  // 1. Data e Horários
-  const [dataOperacao, setDataOperacao] = useState<string>(() => getTodayBrasilia());
+  // 1. Data e Horários (ordem: Data Saída Base, Hora Saída Base, Data Operação, Horário do Briefing)
+  const [dataSaidaBase, setDataSaidaBase] = useState<string>(() => getTodayBrasilia());
   const [horaSaidaBase, setHoraSaidaBase] = useState<string>('06:00');
+  const [dataOperacao, setDataOperacao] = useState<string>(() => getTodayBrasilia());
   const [horaOperacao, setHoraOperacao] = useState<string>('06:00');
 
   // 2. Localização (Estado padrão MG + Município + Outros municípios)
@@ -569,7 +634,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const [loadingMunExtra, setLoadingMunExtra] = useState<boolean>(false);
   const [extraMunicipio, setExtraMunicipio] = useState<string>('');
 
-  // 3. Viaturas e Operadores da Unidade
+  // 3. Viaturas e Operadores da Unidade (associados por viatura, respeitando ocupação máxima)
   const [viaturasSelecionadas, setViaturasSelecionadas] = useState<ViaturaOperacaoPolicial[]>([]);
   const [operadoresSelecionados, setOperadoresSelecionados] = useState<OperadorOperacaoPolicial[]>(() => [
     {
@@ -577,8 +642,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       name: currentUser.name,
       masp: currentUser.masp || '',
       cargo: currentUser.cargo || '',
-      unitId: effectiveUnitId,
+      unitId: currentUser.unitId || effectiveUnitId,
       unitName: activeUnitName,
+      numeroOperador: currentUser.numeroOperador || undefined,
       isCreator: true,
       signed: true,
       signedAt: new Date().toISOString()
@@ -586,16 +652,26 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   ]);
   const [operatorSearch, setOperatorSearch] = useState<string>('');
 
-  // 4. Acionamento & Tipo de Atendimento
+  // 4. Acionamento & Tipo de Atendimento (multi-seleção estruturada)
   const [acionamentoVia, setAcionamentoVia] = useState<AcionamentoViaOperacao>('CEPOLC');
   const [acionamentoOutrosDescricao, setAcionamentoOutrosDescricao] = useState<string>('');
-  const [tipoAtendimento, setTipoAtendimento] = useState<TipoAtendimentoOperacao>('Operação prevista');
+  const [acionamentoObservacoes, setAcionamentoObservacoes] = useState<string>('');
+  const [tiposAtendimentoEstruturado, setTiposAtendimentoEstruturado] = useState<TipoAtendimentoEstruturadoOperacao>({
+    categorias: ['Operacional'],
+    operacionalOpcoes: [],
+    escoltaOpcoes: [],
+    explosivosOpcoes: [],
+    administrativoOpcoes: []
+  });
+  const [tipoAtendimento, setTipoAtendimento] = useState<TipoAtendimentoOperacao>('Operacional');
   const [departamentosApoio, setDepartamentosApoio] = useState<string[]>([]);
   const [descricaoApoio, setDescricaoApoio] = useState<string>('');
   const [descricaoEmergencia, setDescricaoEmergencia] = useState<string>('');
 
-  // 5. Sinopse
+  // 5. Sinopse, REDS e Equipes Empregadas
   const [sinopse, setSinopse] = useState<string>('');
+  const [reds, setReds] = useState<string>('');
+  const [equipesEmpregadas, setEquipesEmpregadas] = useState<EquipeEmpregadaOperacao[]>([]);
 
   // 6. Detalhe Adicional (múltiplo)
   const [hasMandadoPrisao, setHasMandadoPrisao] = useState<boolean>(false);
@@ -703,14 +779,15 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
   const allOpReports = useMemo(() => storage.getRelatoriosOperacoesPolicial(), [dataVersion, nowMs > 0]);
 
-  // Editable reports within 3-day window where current user is cited
+  // Editable reports within 3-day window where current user is cited (including inside viaturas[].operadores)
   const editableReports3Days = useMemo(() => {
     return allOpReports.filter(rel => {
       const rem = getPolOpRemainingEditMs(rel.createdAt, nowMs);
       if (rem <= 0) return false;
       const isCited =
         rel.criadorId === currentUser.id ||
-        (rel.operadores || []).some(op => op.userId === currentUser.id);
+        (rel.operadores || []).some(op => op.userId === currentUser.id) ||
+        (rel.viaturas || []).some(v => (v.operadores || []).some(op => op.userId === currentUser.id));
       return isCited;
     });
   }, [allOpReports, nowMs, currentUser.id]);
@@ -727,6 +804,79 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     return set;
   }, [estadoOperacao, municipioOperacao, outrosMunicipios]);
 
+  // Equipes cadastradas na unidade ativa (módulo Usuários)
+  const unitEquipes = useMemo(() => {
+    if (!effectiveUnitId) return [];
+    return storage
+      .getEquipesUnidade()
+      .filter(eq => eq.unitId === effectiveUnitId)
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [effectiveUnitId, dataVersion]);
+
+  // Pool completo de operadores elegíveis da unidade: policiais lotados na unidade + membros externos das equipes da unidade
+  const eligibleUnitOperators = useMemo(() => {
+    const allUnfiltered = storage.getAllUsersUnfiltered();
+    const basePool = allUnfiltered.length > 0 ? allUnfiltered : allUsers;
+    const byId = new Map<string, User & { isExterno?: boolean; originUnitName?: string }>();
+
+    const unitNameById = new Map(units.map(u => [u.id, u.name]));
+
+    for (const u of basePool) {
+      if (!u?.id) continue;
+      if (!effectiveUnitId || u.unitId === effectiveUnitId) {
+        byId.set(u.id, { ...u, isExterno: false, originUnitName: unitNameById.get(u.unitId || '') || activeUnitName });
+      }
+    }
+
+    // Adiciona membros externos vinculados a qualquer equipe desta unidade
+    for (const eq of unitEquipes) {
+      for (const m of eq.membros || []) {
+        if (!m?.userId || byId.has(m.userId)) continue;
+        const found = basePool.find(u => u.id === m.userId);
+        if (found) {
+          byId.set(found.id, {
+            ...found,
+            isExterno: found.unitId !== effectiveUnitId,
+            originUnitName: m.userOriginUnitName || unitNameById.get(found.unitId || '') || 'Outra Unidade'
+          });
+        } else {
+          byId.set(m.userId, {
+            id: m.userId,
+            name: m.userName || 'Policial',
+            masp: m.userMasp || '',
+            phone: '',
+            cargo: (m.userCargo || 'INVESTIGADOR') as User['cargo'],
+            departmentId: '',
+            unitId: m.userOriginUnitId || '',
+            numeroOperador: m.numeroOperador,
+            password: '',
+            mustChangePassword: false,
+            createdAt: m.createdAt || '',
+            role: 'Policial',
+            roles: ['Policial'],
+            canMoveAmmunition: false,
+            canMoveWeapons: false,
+            hasSystemAccess: true,
+            courses: [],
+            isExterno: m.isExterno !== false,
+            originUnitName: m.userOriginUnitName || unitNameById.get(m.userOriginUnitId || '') || 'Outra Unidade'
+          });
+        }
+      }
+    }
+
+    // Garante que o usuário atual (ex.: membro externo ou Admin Geral) apareça se aplicável
+    if (currentUser?.id && !byId.has(currentUser.id)) {
+      byId.set(currentUser.id, {
+        ...currentUser,
+        isExterno: Boolean(effectiveUnitId && currentUser.unitId && currentUser.unitId !== effectiveUnitId),
+        originUnitName: unitNameById.get(currentUser.unitId || '') || activeUnitName
+      });
+    }
+
+    return Array.from(byId.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+  }, [allUsers, units, effectiveUnitId, activeUnitName, unitEquipes, currentUser, dataVersion]);
+
   // Unit viaturas available (excluding already selected)
   const availableViaturas = useMemo(() => {
     const selectedIds = new Set(viaturasSelecionadas.map(v => v.id));
@@ -736,22 +886,19 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       .sort((a, b) => a.placa.localeCompare(b.placa, 'pt-BR'));
   }, [viaturasSelecionadas, effectiveUnitId, dataVersion]);
 
-  // Unit operators available (excluding already selected)
+  // Unit operators available for optional additional operators (excluding already in operadoresSelecionados)
   const availableUnitOperators = useMemo(() => {
     const selectedIds = new Set(operadoresSelecionados.map(o => o.userId));
     const q = normalizeText(operatorSearch);
-    return allUsers
-      .filter(u => {
-        if (!u?.id || selectedIds.has(u.id)) return false;
-        if (effectiveUnitId && u.unitId !== effectiveUnitId) return false;
-        if (q) {
-          const hay = normalizeText(`${u.name} ${u.masp} ${u.cargo}`);
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
-  }, [allUsers, operadoresSelecionados, effectiveUnitId, operatorSearch]);
+    return eligibleUnitOperators.filter(u => {
+      if (!u?.id || selectedIds.has(u.id)) return false;
+      if (q) {
+        const hay = normalizeText(`${u.name} ${u.masp} ${u.cargo} ${u.numeroOperador || ''} ${u.originUnitName || ''}`);
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [eligibleUnitOperators, operadoresSelecionados, operatorSearch]);
 
   // Available support departments (excluding already selected)
   const availableDeptsApoio = useMemo(() => {
@@ -855,8 +1002,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
   const resetForm = () => {
     setEditingReport(null);
-    setDataOperacao(getTodayBrasilia());
+    setDataSaidaBase(getTodayBrasilia());
     setHoraSaidaBase('06:00');
+    setDataOperacao(getTodayBrasilia());
     setHoraOperacao('06:00');
     setEstadoOperacao('MG');
     setMunicipioOperacao('');
@@ -871,8 +1019,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         name: currentUser.name,
         masp: currentUser.masp || '',
         cargo: currentUser.cargo || '',
-        unitId: effectiveUnitId,
+        unitId: currentUser.unitId || effectiveUnitId,
         unitName: activeUnitName,
+        numeroOperador: currentUser.numeroOperador || undefined,
         isCreator: true,
         signed: true,
         signedAt: new Date().toISOString()
@@ -881,11 +1030,21 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setOperatorSearch('');
     setAcionamentoVia('CEPOLC');
     setAcionamentoOutrosDescricao('');
-    setTipoAtendimento('Operação prevista');
+    setAcionamentoObservacoes('');
+    setTiposAtendimentoEstruturado({
+      categorias: ['Operacional'],
+      operacionalOpcoes: [],
+      escoltaOpcoes: [],
+      explosivosOpcoes: [],
+      administrativoOpcoes: []
+    });
+    setTipoAtendimento('Operacional');
     setDepartamentosApoio([]);
     setDescricaoApoio('');
     setDescricaoEmergencia('');
     setSinopse('');
+    setReds('');
+    setEquipesEmpregadas([]);
     setHasMandadoPrisao(false);
     setQuantidadeAlvosStr('1');
     setQuantidadePresosStr('1');
@@ -936,22 +1095,56 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const populateFormForEdit = (rel: RelatorioOperacaoPolicial) => {
     setFeedback(null);
     setEditingReport(rel);
-    setDataOperacao(String(rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
+    const dataOpClean = String(rel.dataOperacao || getTodayBrasilia()).slice(0, 10);
+    setDataSaidaBase(String(rel.dataSaidaBase || dataOpClean).slice(0, 10));
     setHoraSaidaBase(rel.horaSaidaBase || '06:00');
+    setDataOperacao(dataOpClean);
     setHoraOperacao(rel.horaOperacao || '06:00');
     setEstadoOperacao(rel.estadoOperacao || 'MG');
     setMunicipioOperacao(rel.municipioOperacao || '');
     setApenasUmMunicipio(rel.apenasUmMunicipio !== false);
     setOutrosMunicipios(Array.isArray(rel.outrosMunicipios) ? rel.outrosMunicipios : []);
-    setViaturasSelecionadas(Array.isArray(rel.viaturas) ? rel.viaturas : []);
+    const allViaturasCatalog = storage.getViaturas();
+    setViaturasSelecionadas(
+      Array.isArray(rel.viaturas)
+        ? rel.viaturas.map(v => {
+            const cat = allViaturasCatalog.find(c => c.id === v.id);
+            return {
+              ...v,
+              ocupacaoMaxima: Math.max(1, Number(v.ocupacaoMaxima || cat?.ocupacaoMaxima) || 5),
+              operadores: Array.isArray(v.operadores) ? v.operadores : []
+            };
+          })
+        : []
+    );
     setOperadoresSelecionados(Array.isArray(rel.operadores) ? rel.operadores : []);
     setAcionamentoVia(rel.acionamentoVia || 'CEPOLC');
     setAcionamentoOutrosDescricao(rel.acionamentoOutrosDescricao || '');
-    setTipoAtendimento(rel.tipoAtendimento || 'Operação prevista');
+    setAcionamentoObservacoes(rel.acionamentoObservacoes || '');
+    if (rel.tiposAtendimentoEstruturado && Array.isArray(rel.tiposAtendimentoEstruturado.categorias) && rel.tiposAtendimentoEstruturado.categorias.length > 0) {
+      setTiposAtendimentoEstruturado({
+        categorias: [...rel.tiposAtendimentoEstruturado.categorias],
+        operacionalOpcoes: [...(rel.tiposAtendimentoEstruturado.operacionalOpcoes || [])],
+        escoltaOpcoes: [...(rel.tiposAtendimentoEstruturado.escoltaOpcoes || [])],
+        explosivosOpcoes: [...(rel.tiposAtendimentoEstruturado.explosivosOpcoes || [])],
+        administrativoOpcoes: [...(rel.tiposAtendimentoEstruturado.administrativoOpcoes || [])]
+      });
+    } else {
+      setTiposAtendimentoEstruturado({
+        categorias: ['Operacional'],
+        operacionalOpcoes: ['Operação'],
+        escoltaOpcoes: [],
+        explosivosOpcoes: [],
+        administrativoOpcoes: []
+      });
+    }
+    setTipoAtendimento(rel.tipoAtendimento || 'Operacional');
     setDepartamentosApoio(Array.isArray(rel.departamentosApoio) ? rel.departamentosApoio : []);
     setDescricaoApoio(rel.descricaoApoio || '');
     setDescricaoEmergencia(rel.descricaoEmergencia || '');
     setSinopse(rel.sinopse || '');
+    setReds(rel.reds || '');
+    setEquipesEmpregadas(Array.isArray(rel.equipesEmpregadas) ? rel.equipesEmpregadas : []);
 
     const det = rel.detalhesAdicionais || {};
     setHasMandadoPrisao(Boolean(det.mandadoPrisao?.ativo));
@@ -1016,10 +1209,99 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     if (!viaturaId) return;
     const v = storage.getViaturas().find(item => item.id === viaturaId);
     if (!v || viaturasSelecionadas.some(x => x.id === v.id)) return;
-    setViaturasSelecionadas(prev => [...prev, { id: v.id, placa: v.placa, descricao: v.descricao }]);
+    setViaturasSelecionadas(prev => [
+      ...prev,
+      {
+        id: v.id,
+        placa: v.placa,
+        descricao: v.descricao,
+        ocupacaoMaxima: Math.max(1, Number(v.ocupacaoMaxima) || 5),
+        operadores: []
+      }
+    ]);
   };
 
-  const handleAddOperator = (u: User) => {
+  const handleAddOperatorToViatura = (viaturaId: string, userId: string) => {
+    if (!viaturaId || !userId) return;
+    const u = eligibleUnitOperators.find(item => item.id === userId);
+    if (!u) return;
+
+    let added = false;
+    setViaturasSelecionadas(prev =>
+      prev.map(v => {
+        if (v.id !== viaturaId) return v;
+        const currentOps = Array.isArray(v.operadores) ? v.operadores : [];
+        const maxCap = Math.max(1, Number(v.ocupacaoMaxima) || 5);
+        if (currentOps.length >= maxCap) return v;
+        if (currentOps.some(op => op.userId === u.id)) return v;
+        added = true;
+        const nextOp: ViaturaOperacaoPolicialOperador = {
+          userId: u.id,
+          name: u.name,
+          masp: u.masp || '',
+          cargo: u.cargo || '',
+          unitId: u.unitId || effectiveUnitId,
+          unitName: u.originUnitName || activeUnitName,
+          numeroOperador: u.numeroOperador || undefined,
+          isExterno: Boolean(u.isExterno)
+        };
+        return { ...v, operadores: [...currentOps, nextOp] };
+      })
+    );
+
+    if (added) {
+      setOperadoresSelecionados(prev => {
+        if (prev.some(op => op.userId === u.id)) return prev;
+        return [
+          ...prev,
+          {
+            userId: u.id,
+            name: u.name,
+            masp: u.masp || '',
+            cargo: u.cargo || '',
+            unitId: u.unitId || effectiveUnitId,
+            unitName: u.originUnitName || activeUnitName,
+            numeroOperador: u.numeroOperador || undefined,
+            isCreator: false,
+            signed: false,
+            signedAt: null
+          }
+        ];
+      });
+    }
+  };
+
+  const handleRemoveOperatorFromViatura = (viaturaId: string, userId: string) => {
+    setViaturasSelecionadas(prev => {
+      const updated = prev.map(v =>
+        v.id === viaturaId
+          ? { ...v, operadores: (v.operadores || []).filter(op => op.userId !== userId) }
+          : v
+      );
+      const stillInAnotherViatura = updated.some(v => (v.operadores || []).some(op => op.userId === userId));
+      if (!stillInAnotherViatura) {
+        setOperadoresSelecionados(ops => ops.filter(op => op.userId !== userId || op.isCreator));
+      }
+      return updated;
+    });
+  };
+
+  const handleRemoveViatura = (viaturaId: string) => {
+    setViaturasSelecionadas(prev => {
+      const removing = prev.find(v => v.id === viaturaId);
+      const remaining = prev.filter(v => v.id !== viaturaId);
+      if (removing?.operadores?.length) {
+        const remainingIds = new Set(remaining.flatMap(v => (v.operadores || []).map(op => op.userId)));
+        const removedIds = new Set(removing.operadores.map(op => op.userId));
+        setOperadoresSelecionados(ops =>
+          ops.filter(op => op.isCreator || !removedIds.has(op.userId) || remainingIds.has(op.userId))
+        );
+      }
+      return remaining;
+    });
+  };
+
+  const handleAddOperator = (u: User & { isExterno?: boolean; originUnitName?: string }) => {
     if (operadoresSelecionados.some(op => op.userId === u.id)) return;
     setOperadoresSelecionados(prev => [
       ...prev,
@@ -1029,12 +1311,70 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         masp: u.masp || '',
         cargo: u.cargo || '',
         unitId: u.unitId || effectiveUnitId,
-        unitName: activeUnitName,
+        unitName: u.originUnitName || activeUnitName,
+        numeroOperador: u.numeroOperador || undefined,
         isCreator: false,
         signed: false,
         signedAt: null
       }
     ]);
+  };
+
+  // Helpers multi-seleção Tipo de Atendimento (permite mais de uma opção em cada nível)
+  const toggleTipoCategoria = (cat: TipoAtendimentoCategoriaCore) => {
+    setTiposAtendimentoEstruturado(prev => {
+      const exists = prev.categorias.includes(cat);
+      const nextCats = exists ? prev.categorias.filter(c => c !== cat) : [...prev.categorias, cat];
+      return {
+        categorias: nextCats,
+        operacionalOpcoes: nextCats.includes('Operacional') ? prev.operacionalOpcoes : [],
+        escoltaOpcoes: nextCats.includes('Operacional') ? prev.escoltaOpcoes : [],
+        explosivosOpcoes: nextCats.includes('Operacional') ? prev.explosivosOpcoes : [],
+        administrativoOpcoes: nextCats.includes('Administrativo') ? prev.administrativoOpcoes : []
+      };
+    });
+  };
+
+  const toggleOperacionalSub = (sub: TipoAtendimentoOperacionalSub) => {
+    setTiposAtendimentoEstruturado(prev => {
+      const exists = prev.operacionalOpcoes.includes(sub);
+      const nextSubs = exists
+        ? prev.operacionalOpcoes.filter(s => s !== sub)
+        : [...prev.operacionalOpcoes, sub];
+      return {
+        ...prev,
+        operacionalOpcoes: nextSubs,
+        escoltaOpcoes: nextSubs.includes('Escolta') ? prev.escoltaOpcoes : [],
+        explosivosOpcoes: nextSubs.includes('Explosivos') ? prev.explosivosOpcoes : []
+      };
+    });
+  };
+
+  const toggleEscoltaSub = (sub: TipoAtendimentoEscoltaSub) => {
+    setTiposAtendimentoEstruturado(prev => ({
+      ...prev,
+      escoltaOpcoes: prev.escoltaOpcoes.includes(sub)
+        ? prev.escoltaOpcoes.filter(s => s !== sub)
+        : [...prev.escoltaOpcoes, sub]
+    }));
+  };
+
+  const toggleExplosivosSub = (sub: TipoAtendimentoExplosivosSub) => {
+    setTiposAtendimentoEstruturado(prev => ({
+      ...prev,
+      explosivosOpcoes: prev.explosivosOpcoes.includes(sub)
+        ? prev.explosivosOpcoes.filter(s => s !== sub)
+        : [...prev.explosivosOpcoes, sub]
+    }));
+  };
+
+  const toggleAdministrativoSub = (sub: TipoAtendimentoAdministrativoSub) => {
+    setTiposAtendimentoEstruturado(prev => ({
+      ...prev,
+      administrativoOpcoes: prev.administrativoOpcoes.includes(sub)
+        ? prev.administrativoOpcoes.filter(s => s !== sub)
+        : [...prev.administrativoOpcoes, sub]
+    }));
   };
 
   const handleAddArmaFogo = () => {
@@ -1093,6 +1433,13 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const handleSave = async (shouldPrint: boolean) => {
     setFeedback(null);
 
+    if (!dataSaidaBase || !horaSaidaBase || !dataOperacao || !horaOperacao) {
+      setFeedback({
+        type: 'error',
+        message: 'Preencha Data da Saída da Base, Hora da Saída da Base, Data da Operação e Horário do Briefing.'
+      });
+      return;
+    }
     if (!municipioOperacao) {
       setFeedback({ type: 'error', message: 'Selecione o município da operação.' });
       return;
@@ -1104,27 +1451,61 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       });
       return;
     }
+    for (const v of viaturasSelecionadas) {
+      const maxCap = Math.max(1, Number(v.ocupacaoMaxima) || 5);
+      if ((v.operadores || []).length > maxCap) {
+        setFeedback({
+          type: 'error',
+          message: `A viatura ${v.placa} ultrapassou a ocupação máxima de ${maxCap} pessoa(s).`
+        });
+        return;
+      }
+    }
     if (acionamentoVia === 'OUTROS' && !acionamentoOutrosDescricao.trim()) {
       setFeedback({ type: 'error', message: 'Informe a Descrição de Outros no acionamento.' });
       return;
     }
+    if (tiposAtendimentoEstruturado.categorias.length === 0) {
+      setFeedback({ type: 'error', message: 'Selecione ao menos um Tipo de Atendimento (Operacional e/ou Administrativo).' });
+      return;
+    }
     if (
-      (tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária') &&
-      departamentosApoio.length === 0
+      tiposAtendimentoEstruturado.categorias.includes('Operacional') &&
+      tiposAtendimentoEstruturado.operacionalOpcoes.length === 0
     ) {
-      setFeedback({ type: 'error', message: 'Selecione ao menos um Departamento de Apoio.' });
+      setFeedback({
+        type: 'error',
+        message: 'Selecione ao menos uma opção em Operacional (Operação, Escolta e/ou Explosivos).'
+      });
       return;
     }
-    if (tipoAtendimento === 'Operação extraordinária' && !descricaoApoio.trim()) {
-      setFeedback({ type: 'error', message: 'Informe a Descrição do Apoio.' });
+    if (
+      tiposAtendimentoEstruturado.operacionalOpcoes.includes('Escolta') &&
+      tiposAtendimentoEstruturado.escoltaOpcoes.length === 0
+    ) {
+      setFeedback({ type: 'error', message: 'Selecione ao menos um tipo de Escolta.' });
       return;
     }
-    if (tipoAtendimento === 'Emergencial' && !descricaoEmergencia.trim()) {
-      setFeedback({ type: 'error', message: 'Informe a Descrição da Emergência.' });
+    if (
+      tiposAtendimentoEstruturado.operacionalOpcoes.includes('Explosivos') &&
+      tiposAtendimentoEstruturado.explosivosOpcoes.length === 0
+    ) {
+      setFeedback({ type: 'error', message: 'Selecione ao menos um tipo de atendimento com Explosivos.' });
+      return;
+    }
+    if (
+      tiposAtendimentoEstruturado.categorias.includes('Administrativo') &&
+      tiposAtendimentoEstruturado.administrativoOpcoes.length === 0
+    ) {
+      setFeedback({ type: 'error', message: 'Selecione ao menos uma opção em Administrativo.' });
       return;
     }
     if (!sinopse.trim()) {
       setFeedback({ type: 'error', message: 'Preencha a Sinopse da operação.' });
+      return;
+    }
+    if (reds && !/^[0-9-]{1,25}$/.test(reds)) {
+      setFeedback({ type: 'error', message: 'O campo REDS aceita apenas números e traço (-), com até 25 caracteres.' });
       return;
     }
     const alvosNum = Math.max(1, Math.min(99, parseInt(quantidadeAlvosStr || '0', 10) || 0));
@@ -1222,7 +1603,13 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       }
     }
 
+    const tipoAtendimentoResumo = formatTipoAtendimentoEstruturadoResumo(
+      tiposAtendimentoEstruturado,
+      tipoAtendimento
+    );
+
     const payload: Partial<RelatorioOperacaoPolicial> = {
+      dataSaidaBase,
       dataOperacao,
       horaSaidaBase,
       horaOperacao,
@@ -1234,14 +1621,15 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       operadores: operadoresSelecionados,
       acionamentoVia,
       acionamentoOutrosDescricao: acionamentoVia === 'OUTROS' ? acionamentoOutrosDescricao.trim() : '',
-      tipoAtendimento,
-      departamentosApoio:
-        tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária'
-          ? departamentosApoio
-          : [],
-      descricaoApoio: tipoAtendimento === 'Operação extraordinária' ? descricaoApoio.trim() : '',
-      descricaoEmergencia: tipoAtendimento === 'Emergencial' ? descricaoEmergencia.trim() : '',
+      acionamentoObservacoes: acionamentoObservacoes.trim().slice(0, MAX_DESC_CURTA),
+      tipoAtendimento: tipoAtendimentoResumo,
+      tiposAtendimentoEstruturado,
+      departamentosApoio: [],
+      descricaoApoio: '',
+      descricaoEmergencia: '',
       sinopse: sinopse.trim(),
+      reds: reds.replace(/[^0-9-]/g, '').slice(0, 25),
+      equipesEmpregadas,
       detalhesAdicionais: {
         ...(hasMandadoPrisao
           ? {
@@ -1592,8 +1980,34 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           )}
         </div>
 
-        {/* 1. Data e Horários */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+        {/* 1. Data e Horários (ordem: Data da Saída da Base, Hora da Saída da Base, Data da Operação, Horário do Briefing) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+              <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Data da Saída da Base *</span>
+            </label>
+            <input
+              type="date"
+              value={dataSaidaBase}
+              onChange={e => setDataSaidaBase(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+              <Clock className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Hora da Saída da Base *</span>
+            </label>
+            <input
+              type="time"
+              value={horaSaidaBase}
+              onChange={e => setHoraSaidaBase(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Calendar className="w-3.5 h-3.5 text-amber-400" />
@@ -1609,21 +2023,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
-              <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Hora de Saída da Base *</span>
-            </label>
-            <input
-              type="time"
-              value={horaSaidaBase}
-              onChange={e => setHoraSaidaBase(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
-            />
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>Hora da Operação *</span>
+              <span>Horário do Briefing *</span>
             </label>
             <input
               type="time"
@@ -1797,69 +2198,161 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           )}
         </div>
 
-        {/* 3. Viaturas & Operadores da Unidade (sem limites, sem duplicação) */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-          {/* Viaturas */}
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
+        {/* 3. Viaturas Associadas a Operadores da Unidade */}
+        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
               <span className="flex items-center space-x-1.5 text-[11px] font-bold text-amber-400 uppercase">
                 <Car className="w-4 h-4" />
-                <span>Viaturas da Unidade</span>
+                <span>Viaturas e Operadores da Unidade</span>
               </span>
-              <span className="text-[10px] font-mono text-slate-400">
-                {viaturasSelecionadas.length} selecionada(s)
-              </span>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Selecione cada viatura empregada e associe os operadores que estavam nela (respeitando a ocupação máxima de cada viatura).
+              </p>
             </div>
-
-            <select
-              value=""
-              onChange={e => handleAddViatura(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
-            >
-              <option value="">
-                {availableViaturas.length > 0
-                  ? '+ Selecionar viatura da unidade...'
-                  : 'Nenhuma viatura disponível para adicionar'}
-              </option>
-              {availableViaturas.map(v => (
-                <option key={v.id} value={v.id}>
-                  {v.placa} — {v.descricao}
-                </option>
-              ))}
-            </select>
-
-            {viaturasSelecionadas.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {viaturasSelecionadas.map(v => (
-                  <span
-                    key={v.id}
-                    className="inline-flex items-center space-x-1.5 bg-slate-900 border border-amber-500/40 text-amber-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
-                  >
-                    <Car className="w-3 h-3 text-amber-400" />
-                    <span className="font-mono font-bold">{v.placa}</span>
-                    {v.descricao && <span className="text-slate-300 font-normal">• {v.descricao}</span>}
-                    <button
-                      type="button"
-                      onClick={() => setViaturasSelecionadas(prev => prev.filter(x => x.id !== v.id))}
-                      className="text-slate-400 hover:text-red-400"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+              {viaturasSelecionadas.length} viatura(s) • {operadoresSelecionados.length} operador(es)
+            </span>
           </div>
 
-          {/* Operadores */}
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+          <select
+            value=""
+            onChange={e => handleAddViatura(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
+          >
+            <option value="">
+              {availableViaturas.length > 0
+                ? '+ Adicionar viatura da unidade...'
+                : 'Nenhuma viatura disponível para adicionar'}
+            </option>
+            {availableViaturas.map(v => (
+              <option key={v.id} value={v.id}>
+                {v.placa} — {v.descricao} (Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)} ocupantes)
+              </option>
+            ))}
+          </select>
+
+          {viaturasSelecionadas.length > 0 && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {viaturasSelecionadas.map(v => {
+                const opsVtr = Array.isArray(v.operadores) ? v.operadores : [];
+                const maxCap = Math.max(1, Number(v.ocupacaoMaxima) || 5);
+                const isFull = opsVtr.length >= maxCap;
+                const assignedIdsThisVtr = new Set(opsVtr.map(o => o.userId));
+                const assignedInOtherVtr = new Set(
+                  viaturasSelecionadas
+                    .filter(other => other.id !== v.id)
+                    .flatMap(other => (other.operadores || []).map(o => o.userId))
+                );
+                const candidates = eligibleUnitOperators.filter(u => !assignedIdsThisVtr.has(u.id));
+
+                return (
+                  <div
+                    key={v.id}
+                    className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <Car className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-amber-200 text-xs">{v.placa}</span>
+                          {v.descricao && (
+                            <span className="text-slate-300 text-[11px] ml-1.5 truncate">• {v.descricao}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                            isFull
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-slate-950 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {opsVtr.length} / {maxCap} ocup.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveViatura(v.id)}
+                          className="text-slate-400 hover:text-red-400 p-1"
+                          title="Remover viatura"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {opsVtr.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {opsVtr.map(op => (
+                          <span
+                            key={op.userId}
+                            className="inline-flex items-center space-x-1.5 bg-slate-950 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <span>{op.name}</span>
+                            {op.numeroOperador && (
+                              <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[9px] font-bold">
+                                Op. {op.numeroOperador}
+                              </span>
+                            )}
+                            {op.isExterno && (
+                              <span className="px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold uppercase">
+                                Externo
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveOperatorFromViatura(v.id, op.userId)}
+                              className="text-slate-400 hover:text-red-400"
+                              title="Remover operador desta viatura"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 italic">
+                        Nenhum operador associado a esta viatura ainda.
+                      </p>
+                    )}
+
+                    <select
+                      value=""
+                      disabled={isFull}
+                      onChange={e => handleAddOperatorToViatura(v.id, e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                    >
+                      <option value="">
+                        {isFull
+                          ? `Ocupação máxima atingida (${maxCap} pessoas)`
+                          : `+ Associar operador à viatura ${v.placa}...`}
+                      </option>
+                      {candidates.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                          {u.numeroOperador ? ` [Op. ${u.numeroOperador}]` : ''}
+                          {u.masp ? ` — MASP ${formatMasp(u.masp)}` : ''}
+                          {u.isExterno ? ` (Externo — ${u.originUnitName || 'Outra Unidade'})` : ''}
+                          {assignedInOtherVtr.has(u.id) ? ' [já em outra viatura]' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Consolidado de Operadores da Operação (assinaturas e operadores sem viatura) */}
+          <div className="pt-3 border-t border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="flex items-center space-x-1.5 text-[11px] font-bold text-cyan-400 uppercase">
-                <Users className="w-4 h-4" />
-                <span>Operadores da Unidade</span>
+              <span className="flex items-center space-x-1.5 text-[10px] font-bold text-cyan-400 uppercase">
+                <Users className="w-3.5 h-3.5" />
+                <span>Operadores Participantes / Assinaturas ({operadoresSelecionados.length})</span>
               </span>
-              <span className="text-[10px] font-mono text-slate-400">
-                {operadoresSelecionados.length} selecionado(s)
+              <span className="text-[10px] text-slate-400">
+                Preenchido automaticamente pelas viaturas (você também pode incluir operadores sem viatura)
               </span>
             </div>
 
@@ -1870,6 +2363,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   className="inline-flex items-center space-x-1.5 bg-slate-900 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                 >
                   <span>{op.name}</span>
+                  {op.numeroOperador && (
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono">
+                      Op. {op.numeroOperador}
+                    </span>
+                  )}
                   {op.isCreator && (
                     <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase">
                       Digitador
@@ -1878,9 +2376,15 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   {!op.isCreator && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setOperadoresSelecionados(prev => prev.filter(x => x.userId !== op.userId))
-                      }
+                      onClick={() => {
+                        setOperadoresSelecionados(prev => prev.filter(x => x.userId !== op.userId));
+                        setViaturasSelecionadas(prev =>
+                          prev.map(v => ({
+                            ...v,
+                            operadores: (v.operadores || []).filter(o => o.userId !== op.userId)
+                          }))
+                        );
+                      }}
                       className="text-slate-400 hover:text-red-400"
                     >
                       <X className="w-3 h-3" />
@@ -1896,22 +2400,29 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 type="text"
                 value={operatorSearch}
                 onChange={e => setOperatorSearch(e.target.value)}
-                placeholder="Filtrar operadores da unidade por nome ou MASP..."
+                placeholder="Adicionar operador adicional (sem viatura) por nome, MASP ou nº de operador..."
                 className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl pl-8 pr-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
               />
             </div>
 
-            {availableUnitOperators.length > 0 && (
+            {operatorSearch.trim().length > 0 && availableUnitOperators.length > 0 && (
               <div className="max-h-36 overflow-y-auto bg-slate-900/70 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
                 {availableUnitOperators.map(u => (
                   <button
                     key={u.id}
                     type="button"
-                    onClick={() => handleAddOperator(u)}
+                    onClick={() => {
+                      handleAddOperator(u);
+                      setOperatorSearch('');
+                    }}
                     className="w-full text-left px-3 py-1.5 hover:bg-cyan-500/10 flex items-center justify-between gap-2 transition"
                   >
                     <div className="min-w-0">
-                      <span className="font-semibold text-slate-100 block truncate">{u.name}</span>
+                      <span className="font-semibold text-slate-100 block truncate">
+                        {u.name}
+                        {u.numeroOperador ? ` [Op. ${u.numeroOperador}]` : ''}
+                        {u.isExterno ? ` — Externo (${u.originUnitName || 'Outra Unidade'})` : ''}
+                      </span>
                       <span className="text-[10px] font-mono text-slate-400">
                         {u.cargo || 'Policial'} • MASP: {u.masp ? formatMasp(u.masp) : 'N/A'}
                       </span>
@@ -1924,13 +2435,14 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           </div>
         </div>
 
-        {/* 4. Acionamento & Tipo de Atendimento */}
+        {/* 4. Acionamento & Tipo de Atendimento (Multi-seleção em cada nível) */}
         <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
           <div className="flex items-center space-x-2 text-amber-400 font-bold uppercase text-[11px] tracking-wider">
             <Radio className="w-4 h-4" />
             <span>Acionamento e Tipo de Atendimento</span>
           </div>
 
+          {/* Acionamento Via + Observações (para todas as opções) */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <label className="block text-[10px] font-bold text-slate-400 uppercase">
@@ -1973,69 +2485,398 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
               )}
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-[10px] font-bold text-slate-400 uppercase">
-                Tipo de Atendimento *
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-bold text-slate-400 uppercase">
+                  Observações (não obrigatório)
+                </label>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {acionamentoObservacoes.length} / {MAX_DESC_CURTA}
+                </span>
+              </div>
+              <input
+                type="text"
+                maxLength={MAX_DESC_CURTA}
+                value={acionamentoObservacoes}
+                onChange={e => setAcionamentoObservacoes(e.target.value.slice(0, MAX_DESC_CURTA))}
+                placeholder={`Observações sobre o acionamento via ${acionamentoVia} (opcional)...`}
+                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+          </div>
+
+          {/* Tipo de Atendimento — Multi-seleção hierárquica */}
+          <div className="pt-3 border-t border-slate-800 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="block text-[10px] font-bold text-slate-300 uppercase">
+                Tipo de Atendimento * (pode selecionar mais de uma opção em cada nível)
               </label>
+              <span className="text-[10px] text-cyan-300 font-semibold">
+                {formatTipoAtendimentoEstruturadoResumo(tiposAtendimentoEstruturado, 'Selecione...')}
+              </span>
+            </div>
+
+            {/* Nível 1: Operacional / Administrativo */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
               <select
-                value={tipoAtendimento}
+                value=""
                 onChange={e => {
-                  const next = e.target.value as TipoAtendimentoOperacao;
-                  setTipoAtendimento(next);
-                  if (next === 'Emergencial') {
-                    setDepartamentosApoio([]);
-                    setDescricaoApoio('');
-                  } else {
-                    setDescricaoEmergencia('');
-                    if (next === 'Operação prevista') setDescricaoApoio('');
+                  const val = e.target.value as TipoAtendimentoCategoriaCore;
+                  if (val && !tiposAtendimentoEstruturado.categorias.includes(val)) {
+                    toggleTipoCategoria(val);
                   }
                 }}
                 className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
               >
-                <option value="Operação prevista">Operação prevista</option>
-                <option value="Operação extraordinária">Operação extraordinária</option>
-                <option value="Emergencial">Emergencial</option>
+                <option value="">+ Selecionar Tipo de Atendimento...</option>
+                {TIPOS_ATENDIMENTO_CATEGORIAS_CORE.map(cat => (
+                  <option
+                    key={cat}
+                    value={cat}
+                    disabled={tiposAtendimentoEstruturado.categorias.includes(cat)}
+                  >
+                    {cat}{tiposAtendimentoEstruturado.categorias.includes(cat) ? ' (selecionado)' : ''}
+                  </option>
+                ))}
               </select>
-            </div>
-          </div>
 
-          {/* Condicional: Departamento de Apoio (Operação prevista ou extraordinária) */}
-          {(tipoAtendimento === 'Operação prevista' || tipoAtendimento === 'Operação extraordinária') && (
-            <div className="pt-3 border-t border-slate-800 space-y-3">
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-1">
-                  Departamento de Apoio (pode selecionar mais de um) *
-                </label>
+              <div className="flex flex-wrap gap-2">
+                {TIPOS_ATENDIMENTO_CATEGORIAS_CORE.map(cat => {
+                  const active = tiposAtendimentoEstruturado.categorias.includes(cat);
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => toggleTipoCategoria(cat)}
+                      className={`px-3.5 py-2 rounded-xl border font-bold text-xs transition ${
+                        active
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {active ? '✓ ' : ''}{cat}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Nível 2 — Operacional (Operação, Escolta, Explosivos) */}
+            {tiposAtendimentoEstruturado.categorias.includes('Operacional') && (
+              <div className="bg-slate-900/80 border border-amber-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-amber-300 uppercase">
+                    Operacional — Selecione uma ou mais opções *
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {tiposAtendimentoEstruturado.operacionalOpcoes.length} selecionada(s)
+                  </span>
+                </div>
+
                 <select
                   value=""
                   onChange={e => {
-                    const val = e.target.value;
-                    if (val && !departamentosApoio.includes(val)) {
-                      setDepartamentosApoio(prev => [...prev, val]);
+                    const val = e.target.value as TipoAtendimentoOperacionalSub;
+                    if (val && !tiposAtendimentoEstruturado.operacionalOpcoes.includes(val)) {
+                      toggleOperacionalSub(val);
                     }
                   }}
-                  className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-400"
                 >
-                  <option value="">+ Selecionar departamento de apoio...</option>
-                  {availableDeptsApoio.map(dept => (
-                    <option key={dept} value={dept}>
-                      {dept}
+                  <option value="">+ Selecionar opção Operacional...</option>
+                  {TIPOS_ATENDIMENTO_OPERACIONAL_OPCOES.map(opt => (
+                    <option
+                      key={opt}
+                      value={opt}
+                      disabled={tiposAtendimentoEstruturado.operacionalOpcoes.includes(opt)}
+                    >
+                      {opt}{tiposAtendimentoEstruturado.operacionalOpcoes.includes(opt) ? ' (selecionado)' : ''}
                     </option>
                   ))}
                 </select>
-              </div>
 
-              {departamentosApoio.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
-                  {departamentosApoio.map(d => (
-                    <span
-                      key={d}
-                      className="inline-flex items-center space-x-1.5 bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                  {TIPOS_ATENDIMENTO_OPERACIONAL_OPCOES.map(opt => {
+                    const active = tiposAtendimentoEstruturado.operacionalOpcoes.includes(opt);
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => toggleOperacionalSub(opt)}
+                        className={`px-3 py-1.5 rounded-lg border font-bold text-[11px] transition ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}{opt}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Nível 3 — Escolta */}
+                {tiposAtendimentoEstruturado.operacionalOpcoes.includes('Escolta') && (
+                  <div className="bg-slate-950/80 border border-cyan-500/30 rounded-xl p-3 space-y-2.5">
+                    <span className="block text-[10px] font-bold text-cyan-300 uppercase">
+                      Escolta — Selecione uma ou mais opções *
+                    </span>
+                    <select
+                      value=""
+                      onChange={e => {
+                        const val = e.target.value as TipoAtendimentoEscoltaSub;
+                        if (val && !tiposAtendimentoEstruturado.escoltaOpcoes.includes(val)) {
+                          toggleEscoltaSub(val);
+                        }
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
                     >
-                      <span>{d}</span>
+                      <option value="">+ Selecionar tipo de Escolta...</option>
+                      {TIPOS_ATENDIMENTO_ESCOLTA_OPCOES.map(opt => (
+                        <option
+                          key={opt}
+                          value={opt}
+                          disabled={tiposAtendimentoEstruturado.escoltaOpcoes.includes(opt)}
+                        >
+                          {opt}{tiposAtendimentoEstruturado.escoltaOpcoes.includes(opt) ? ' (selecionado)' : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    {tiposAtendimentoEstruturado.escoltaOpcoes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {tiposAtendimentoEstruturado.escoltaOpcoes.map(opt => (
+                          <span
+                            key={opt}
+                            className="inline-flex items-center space-x-1.5 bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <span>{opt}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleEscoltaSub(opt)}
+                              className="hover:text-red-400"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Nível 3 — Explosivos */}
+                {tiposAtendimentoEstruturado.operacionalOpcoes.includes('Explosivos') && (
+                  <div className="bg-slate-950/80 border border-orange-500/30 rounded-xl p-3 space-y-2.5">
+                    <span className="block text-[10px] font-bold text-orange-300 uppercase">
+                      Explosivos — Selecione uma ou mais opções *
+                    </span>
+                    <select
+                      value=""
+                      onChange={e => {
+                        const val = e.target.value as TipoAtendimentoExplosivosSub;
+                        if (val && !tiposAtendimentoEstruturado.explosivosOpcoes.includes(val)) {
+                          toggleExplosivosSub(val);
+                        }
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-orange-400"
+                    >
+                      <option value="">+ Selecionar tipo de atendimento com Explosivos...</option>
+                      {TIPOS_ATENDIMENTO_EXPLOSIVOS_OPCOES.map(opt => (
+                        <option
+                          key={opt}
+                          value={opt}
+                          disabled={tiposAtendimentoEstruturado.explosivosOpcoes.includes(opt)}
+                        >
+                          {opt}{tiposAtendimentoEstruturado.explosivosOpcoes.includes(opt) ? ' (selecionado)' : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    {tiposAtendimentoEstruturado.explosivosOpcoes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {tiposAtendimentoEstruturado.explosivosOpcoes.map(opt => (
+                          <span
+                            key={opt}
+                            className="inline-flex items-center space-x-1.5 bg-orange-500/15 border border-orange-500/40 text-orange-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <span>{opt}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleExplosivosSub(opt)}
+                              className="hover:text-red-400"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Nível 2 — Administrativo */}
+            {tiposAtendimentoEstruturado.categorias.includes('Administrativo') && (
+              <div className="bg-slate-900/80 border border-indigo-500/30 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-indigo-300 uppercase">
+                    Administrativo — Selecione uma ou mais opções *
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {tiposAtendimentoEstruturado.administrativoOpcoes.length} selecionada(s)
+                  </span>
+                </div>
+
+                <select
+                  value=""
+                  onChange={e => {
+                    const val = e.target.value as TipoAtendimentoAdministrativoSub;
+                    if (val && !tiposAtendimentoEstruturado.administrativoOpcoes.includes(val)) {
+                      toggleAdministrativoSub(val);
+                    }
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-indigo-400"
+                >
+                  <option value="">+ Selecionar opção Administrativa...</option>
+                  {TIPOS_ATENDIMENTO_ADMINISTRATIVO_OPCOES.map(opt => (
+                    <option
+                      key={opt}
+                      value={opt}
+                      disabled={tiposAtendimentoEstruturado.administrativoOpcoes.includes(opt)}
+                    >
+                      {opt}{tiposAtendimentoEstruturado.administrativoOpcoes.includes(opt) ? ' (selecionado)' : ''}
+                    </option>
+                  ))}
+                </select>
+
+                {tiposAtendimentoEstruturado.administrativoOpcoes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tiposAtendimentoEstruturado.administrativoOpcoes.map(opt => (
+                      <span
+                        key={opt}
+                        className="inline-flex items-center space-x-1.5 bg-indigo-500/15 border border-indigo-500/40 text-indigo-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        <span>{opt}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleAdministrativoSub(opt)}
+                          className="hover:text-red-400"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 5. Sinopse da Operação (1000 caracteres), REDS e Equipes Empregadas */}
+        <div className="space-y-4 text-xs">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="flex items-center space-x-1.5 text-[11px] font-bold text-slate-200 uppercase tracking-wider">
+                <FileText className="w-4 h-4 text-amber-400" />
+                <span>Sinopse da Operação *</span>
+              </label>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  sinopse.length >= MAX_SINOPSE ? 'text-red-400' : 'text-slate-400'
+                }`}
+              >
+                {sinopse.length} / {MAX_SINOPSE} caracteres
+              </span>
+            </div>
+            <textarea
+              rows={4}
+              maxLength={MAX_SINOPSE}
+              value={sinopse}
+              onChange={e => setSinopse(e.target.value.slice(0, MAX_SINOPSE))}
+              placeholder="Descreva os detalhes e o desenrolar da operação..."
+              className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl p-3.5 text-xs focus:outline-none focus:border-amber-500 resize-y"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* REDS */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-bold text-slate-300 uppercase">
+                  REDS
+                </label>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {reds.length} / 25
+                </span>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={25}
+                value={reds}
+                onChange={e => setReds(e.target.value.replace(/[^0-9-]/g, '').slice(0, 25))}
+                placeholder="Ex.: 2026-012345678-001"
+                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+              />
+              <p className="text-[10px] text-slate-500">
+                Aceita apenas números e traço (-), até 25 caracteres.
+              </p>
+            </div>
+
+            {/* Equipes Empregadas */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-bold text-slate-300 uppercase">
+                  Equipes Empregadas
+                </label>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {equipesEmpregadas.length} selecionada(s)
+                </span>
+              </div>
+              <select
+                value=""
+                onChange={e => {
+                  const eqId = e.target.value;
+                  if (!eqId) return;
+                  const found = unitEquipes.find(eq => eq.id === eqId);
+                  if (found && !equipesEmpregadas.some(x => x.id === found.id)) {
+                    setEquipesEmpregadas(prev => [
+                      ...prev,
+                      { id: found.id, nome: found.nome, unitId: found.unitId }
+                    ]);
+                  }
+                }}
+                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
+              >
+                <option value="">
+                  {unitEquipes.length > 0
+                    ? '+ Selecionar equipe empregada...'
+                    : 'Nenhuma equipe cadastrada na unidade (módulo Usuários)'}
+                </option>
+                {unitEquipes
+                  .filter(eq => !equipesEmpregadas.some(sel => sel.id === eq.id))
+                  .map(eq => (
+                    <option key={eq.id} value={eq.id}>
+                      {eq.nome} ({(eq.membros || []).length} integrante(s))
+                    </option>
+                  ))}
+              </select>
+
+              {equipesEmpregadas.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {equipesEmpregadas.map(eq => (
+                    <span
+                      key={eq.id}
+                      className="inline-flex items-center space-x-1.5 bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                    >
+                      <Users className="w-3 h-3 text-cyan-400" />
+                      <span>{eq.nome}</span>
                       <button
                         type="button"
-                        onClick={() => setDepartamentosApoio(prev => prev.filter(x => x !== d))}
+                        onClick={() => setEquipesEmpregadas(prev => prev.filter(x => x.id !== eq.id))}
                         className="hover:text-red-400"
                       >
                         <X className="w-3 h-3" />
@@ -2044,76 +2885,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   ))}
                 </div>
               )}
-
-              {tipoAtendimento === 'Operação extraordinária' && (
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold text-cyan-300 uppercase">
-                      Descrição do Apoio *
-                    </label>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {descricaoApoio.length} / {MAX_DESC_CURTA}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    maxLength={MAX_DESC_CURTA}
-                    value={descricaoApoio}
-                    onChange={e => setDescricaoApoio(e.target.value.slice(0, MAX_DESC_CURTA))}
-                    placeholder="Descreva o apoio extraordinário prestado..."
-                    className="w-full bg-slate-900 border border-cyan-500/40 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
-                  />
-                </div>
-              )}
             </div>
-          )}
-
-          {/* Condicional: Descrição da Emergência */}
-          {tipoAtendimento === 'Emergencial' && (
-            <div className="pt-3 border-t border-slate-800 space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] font-bold text-red-300 uppercase">
-                  Descrição da Emergência *
-                </label>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {descricaoEmergencia.length} / {MAX_DESC_CURTA}
-                </span>
-              </div>
-              <input
-                type="text"
-                maxLength={MAX_DESC_CURTA}
-                value={descricaoEmergencia}
-                onChange={e => setDescricaoEmergencia(e.target.value.slice(0, MAX_DESC_CURTA))}
-                placeholder="Descreva a situação emergencial atendida..."
-                className="w-full bg-slate-900 border border-red-500/40 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-red-400"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* 5. Sinopse da Operação (1000 caracteres) */}
-        <div className="space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <label className="flex items-center space-x-1.5 text-[11px] font-bold text-slate-200 uppercase tracking-wider">
-              <FileText className="w-4 h-4 text-amber-400" />
-              <span>Sinopse da Operação *</span>
-            </label>
-            <span
-              className={`font-mono text-[11px] font-bold ${
-                sinopse.length >= MAX_SINOPSE ? 'text-red-400' : 'text-slate-400'
-              }`}
-            >
-              {sinopse.length} / {MAX_SINOPSE} caracteres
-            </span>
           </div>
-          <textarea
-            rows={4}
-            maxLength={MAX_SINOPSE}
-            value={sinopse}
-            onChange={e => setSinopse(e.target.value.slice(0, MAX_SINOPSE))}
-            placeholder="Descreva os detalhes e o desenrolar da operação..."
-            className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl p-3.5 text-xs focus:outline-none focus:border-amber-500 resize-y"
-          />
         </div>
 
         {/* 6. Detalhe Adicional (múltipla escolha progressiva) */}

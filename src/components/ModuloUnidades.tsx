@@ -43,6 +43,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [viaturaPlaca, setViaturaPlaca] = useState('');
   const [viaturaDescricao, setViaturaDescricao] = useState('');
   const [viaturaUnitId, setViaturaUnitId] = useState('');
+  const [viaturaOcupacaoMaxima, setViaturaOcupacaoMaxima] = useState<number>(5);
   const [selectedUnitIdForViaturas, setSelectedUnitIdForViaturas] = useState<string | null>(null);
   const [savingViatura, setSavingViatura] = useState(false);
 
@@ -191,11 +192,13 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setViaturaPlaca(formatPlacaViatura(viatura.placa));
       setViaturaDescricao(viatura.descricao || '');
       setViaturaUnitId(viatura.unitId || '');
+      setViaturaOcupacaoMaxima(Math.max(1, Number(viatura.ocupacaoMaxima) || 5));
     } else {
       setEditingViatura(null);
       setViaturaPlaca('');
       setViaturaDescricao('');
       setViaturaUnitId(presetUnitId || currentUser.unitId || visibleUnits[0]?.id || '');
+      setViaturaOcupacaoMaxima(5);
     }
     setShowViaturaModal(true);
   };
@@ -219,6 +222,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setErrorMsg('Selecione a unidade à qual a viatura pertence.');
       return;
     }
+    const parsedOcupacao = Math.max(1, Math.min(50, Math.floor(Number(viaturaOcupacaoMaxima) || 5)));
 
     const targetUnit = units.find(u => u.id === viaturaUnitId);
     setSavingViatura(true);
@@ -226,6 +230,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       const payload: Partial<ViaturaUnidade> = {
         placa: formattedPlaca,
         descricao: cleanDesc.slice(0, 160),
+        ocupacaoMaxima: parsedOcupacao,
         unitId: viaturaUnitId,
         departmentId: targetUnit?.departmentId || currentUser.departmentId
       };
@@ -730,7 +735,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                             <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
                               {v.placa}
                             </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-semibold truncate max-w-[180px]">
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                              Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)} ocup.
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-semibold truncate max-w-[160px]">
                               {selectedUnitForViaturas.name}
                             </span>
                           </div>
@@ -1156,6 +1164,27 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
                   required
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                  Ocupação Máxima (pessoas) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={viaturaOcupacaoMaxima}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    setViaturaOcupacaoMaxima(Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1);
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                  required
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Padrão do sistema: 5 ocupantes. Define o limite de operadores que podem ser alocados nesta viatura no relatório de operações.
+                </p>
               </div>
 
               <div className="pt-2 flex justify-end space-x-3">

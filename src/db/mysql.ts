@@ -195,6 +195,9 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       if (!existingUserCols.has('HORA_AULA_TOTAL_USUARIOS')) {
         await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`HORA_AULA_TOTAL_USUARIOS\` INT NOT NULL DEFAULT 0 AFTER \`PROFESSOR_CONFIG_POR_MATERIA_JSON\``);
       }
+      if (!existingUserCols.has('NUMERO_OPERADOR_USUARIOS')) {
+        await connection.query(`ALTER TABLE \`USUARIOS\` ADD COLUMN \`NUMERO_OPERADOR_USUARIOS\` VARCHAR(2) DEFAULT NULL AFTER \`CARGO_USUARIOS\``);
+      }
 
       await connection.query(`
         UPDATE \`USUARIOS\`
@@ -1807,6 +1810,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`ID_VIATURA\` VARCHAR(64) NOT NULL,
         \`PLACA_VIATURA\` VARCHAR(8) NOT NULL,
         \`DESCRICAO_VIATURA\` VARCHAR(160) NOT NULL,
+        \`OCUPACAO_MAXIMA\` INT NOT NULL DEFAULT 5,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
@@ -1817,6 +1821,55 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         UNIQUE KEY \`uk_viatura_placa_unidade\` (\`PLACA_VIATURA\`, \`UNIDADE_ID\`),
         KEY \`idx_viatura_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_viatura_placa\` (\`PLACA_VIATURA\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    try {
+      const [vtrCol]: any = await connection.query(
+        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'VIATURAS_UNIDADE' AND COLUMN_NAME = 'OCUPACAO_MAXIMA'`
+      );
+      if (Number(vtrCol?.[0]?.cnt || 0) === 0) {
+        await connection.query(
+          'ALTER TABLE `VIATURAS_UNIDADE` ADD COLUMN `OCUPACAO_MAXIMA` INT NOT NULL DEFAULT 5 AFTER `DESCRICAO_VIATURA`'
+        );
+      }
+      await connection.query(
+        'UPDATE `VIATURAS_UNIDADE` SET `OCUPACAO_MAXIMA` = 5 WHERE `OCUPACAO_MAXIMA` IS NULL OR `OCUPACAO_MAXIMA` <= 0'
+      );
+    } catch (_) {}
+
+    // 34D-1B. EQUIPES_UNIDADE e EQUIPES_UNIDADE_MEMBROS (Equipes por unidade, incluindo membros externos)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
+        \`ID_EQUIPE\` VARCHAR(64) NOT NULL,
+        \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_EQUIPE\`),
+        UNIQUE KEY \`uk_equipe_nome_unidade\` (\`NOME_EQUIPE\`, \`UNIDADE_ID\`),
+        KEY \`idx_equipe_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE_MEMBROS\` (
+        \`ID_MEMBRO\` VARCHAR(64) NOT NULL,
+        \`EQUIPE_ID\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`USUARIO_ID\` VARCHAR(64) NOT NULL,
+        \`EXTERNO\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`DATA_INCLUSAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_MEMBRO\`),
+        UNIQUE KEY \`uk_equipe_membro\` (\`EQUIPE_ID\`, \`USUARIO_ID\`),
+        KEY \`idx_equipe_membro_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_equipe_membro_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_equipe_membro_equipe\` (\`EQUIPE_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
@@ -1878,6 +1931,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
     await connection.query(`
       CREATE TABLE IF NOT EXISTS \`RELATORIOS_OPERACOES_POLICIAL\` (
         \`ID_REL_OP_POL\` VARCHAR(64) NOT NULL,
+        \`DATA_SAIDA_BASE\` VARCHAR(10) DEFAULT NULL,
         \`DATA_OPERACAO\` VARCHAR(10) NOT NULL,
         \`HORA_SAIDA_BASE\` VARCHAR(5) NOT NULL DEFAULT '06:00',
         \`HORA_OPERACAO\` VARCHAR(5) NOT NULL DEFAULT '06:00',
@@ -1889,11 +1943,15 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`OPERADORES_JSON\` LONGTEXT NOT NULL,
         \`ACIONAMENTO_VIA\` ENUM('CEPOLC', 'CHEFIA', 'SEI', 'OUTROS') NOT NULL DEFAULT 'CEPOLC',
         \`ACIONAMENTO_OUTROS_DESC\` VARCHAR(250) DEFAULT NULL,
-        \`TIPO_ATENDIMENTO\` ENUM('Operação prevista', 'Operação extraordinária', 'Emergencial') NOT NULL DEFAULT 'Operação prevista',
+        \`ACIONAMENTO_OBSERVACOES\` VARCHAR(250) DEFAULT NULL,
+        \`TIPO_ATENDIMENTO\` VARCHAR(255) NOT NULL DEFAULT 'Operacional',
+        \`TIPOS_ATENDIMENTO_JSON\` LONGTEXT DEFAULT NULL,
         \`DEPARTAMENTOS_APOIO_JSON\` LONGTEXT DEFAULT NULL,
         \`DESCRICAO_APOIO\` VARCHAR(250) DEFAULT NULL,
         \`DESCRICAO_EMERGENCIA\` VARCHAR(250) DEFAULT NULL,
         \`SINOPSE\` TEXT NOT NULL,
+        \`REDS\` VARCHAR(25) DEFAULT NULL,
+        \`EQUIPES_EMPREGADAS_JSON\` LONGTEXT DEFAULT NULL,
         \`DETALHES_ADICIONAIS_JSON\` LONGTEXT DEFAULT NULL,
         \`UTILIZOU_ARMA\` TINYINT(1) NOT NULL DEFAULT 0,
         \`UTILIZOU_ARMA_FOGO\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -1919,14 +1977,34 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_rel_op_pol_criador\` (\`CRIADOR_ID\`),
         KEY \`idx_rel_op_pol_unit\` (\`UNIDADE_ID\`),
         KEY \`idx_rel_op_pol_dept\` (\`DEPARTAMENTO_ID\`),
-        KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`),
+        KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`(100)),
         KEY \`idx_rel_op_pol_obito\` (\`HOUVE_OBITO\`),
         KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // Migração idempotente das colunas de múltiplos óbitos em bancos já existentes
+    // Migração idempotente das colunas de múltiplos óbitos e novos campos CORE em bancos já existentes
     const obitoColsToEnsure: Array<{ name: string; ddl: string }> = [
+      {
+        name: 'DATA_SAIDA_BASE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_SAIDA_BASE` VARCHAR(10) DEFAULT NULL AFTER `ID_REL_OP_POL`'
+      },
+      {
+        name: 'ACIONAMENTO_OBSERVACOES',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ACIONAMENTO_OBSERVACOES` VARCHAR(250) DEFAULT NULL AFTER `ACIONAMENTO_OUTROS_DESC`'
+      },
+      {
+        name: 'TIPOS_ATENDIMENTO_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `TIPOS_ATENDIMENTO_JSON` LONGTEXT DEFAULT NULL AFTER `TIPO_ATENDIMENTO`'
+      },
+      {
+        name: 'REDS',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `REDS` VARCHAR(25) DEFAULT NULL AFTER `SINOPSE`'
+      },
+      {
+        name: 'EQUIPES_EMPREGADAS_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `EQUIPES_EMPREGADAS_JSON` LONGTEXT DEFAULT NULL AFTER `REDS`'
+      },
       {
         name: 'QUANTIDADE_OBITOS',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `QUANTIDADE_OBITOS` INT NOT NULL DEFAULT 0 AFTER `HOUVE_OBITO`'
@@ -1955,6 +2033,14 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         }
       } catch (_) {}
     }
+    try {
+      await connection.query(
+        "ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` MODIFY COLUMN `TIPO_ATENDIMENTO` VARCHAR(255) NOT NULL DEFAULT 'Operacional'"
+      );
+      await connection.query(
+        "UPDATE `RELATORIOS_OPERACOES_POLICIAL` SET `DATA_SAIDA_BASE` = `DATA_OPERACAO` WHERE `DATA_SAIDA_BASE` IS NULL OR TRIM(`DATA_SAIDA_BASE`) = ''"
+      );
+    } catch (_) {}
 
     // 34G. RELATORIOS_OPERACOES_CAT (Relatório de Operações exclusivo da Unidade CAT)
     await connection.query(`
