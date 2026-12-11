@@ -5389,6 +5389,47 @@ class StorageService {
     }
   }
 
+  public async importarHistoricoOperacoesCore(params: {
+    unitId: string;
+    departmentId?: string;
+    unitName?: string;
+    autoCreateTeams?: boolean;
+    rows: any[];
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    importedCount?: number;
+    skippedDuplicatesCount?: number;
+    linkedOperatorsCount?: number;
+    totalOperatorsCount?: number;
+    createdTeams?: string[];
+    errors?: string[];
+  }> {
+    try {
+      const res = await fetch('/api/relatorios-operacoes-policial/importar-historico', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Erro ao importar histórico de operações.' };
+      }
+      await this.refreshFromServer();
+      return {
+        success: true,
+        importedCount: data.importedCount ?? 0,
+        skippedDuplicatesCount: data.skippedDuplicatesCount ?? 0,
+        linkedOperatorsCount: data.linkedOperatorsCount ?? 0,
+        totalOperatorsCount: data.totalOperatorsCount ?? 0,
+        createdTeams: Array.isArray(data.createdTeams) ? data.createdTeams : [],
+        errors: Array.isArray(data.errors) ? data.errors : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
   // Relatórios de Operações da Unidade CAT
   public getRelatoriosOperacoesCat(): RelatorioOperacaoCat[] {
     return this.state.relatoriosOperacoesCat || [];

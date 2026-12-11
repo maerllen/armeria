@@ -25116,6 +25116,18 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         \`MESMA_SINOPSE_OBITO\` TINYINT(1) NOT NULL DEFAULT 1,
         \`SINOPSE_OBITO\` TEXT DEFAULT NULL,
         \`SINOPSES_OBITOS_JSON\` LONGTEXT DEFAULT NULL,
+        \`ORIGEM_IMPORTACAO\` VARCHAR(40) DEFAULT NULL,
+        \`IMPORT_HASH\` VARCHAR(64) DEFAULT NULL,
+        \`ENDERECO_FATO\` VARCHAR(400) DEFAULT NULL,
+        \`UNIDADE_SOLICITANTE\` VARCHAR(180) DEFAULT NULL,
+        \`GENERO_HISTORICO\` VARCHAR(120) DEFAULT NULL,
+        \`TIPO_HISTORICO\` VARCHAR(180) DEFAULT NULL,
+        \`HOUVE_FLAGRANTE\` TINYINT(1) DEFAULT NULL,
+        \`UTILIZOU_DRONE\` TINYINT(1) DEFAULT NULL,
+        \`QUANTIDADE_PRESOS_HISTORICO\` INT DEFAULT NULL,
+        \`EMAIL_REGISTRO_HISTORICO\` VARCHAR(180) DEFAULT NULL,
+        \`DATA_HORA_CARIMBO_HISTORICO\` DATETIME DEFAULT NULL,
+        \`OPERADORES_RAW_HISTORICO\` TEXT DEFAULT NULL,
         \`CRIADOR_ID\` VARCHAR(64) NOT NULL,
         \`CRIADOR_NOME\` VARCHAR(255) NOT NULL,
         \`CRIADOR_MASP\` VARCHAR(32) NOT NULL DEFAULT '',
@@ -25132,7 +25144,9 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         KEY \`idx_rel_op_pol_dept\` (\`DEPARTAMENTO_ID\`),
         KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`(100)),
         KEY \`idx_rel_op_pol_obito\` (\`HOUVE_OBITO\`),
-        KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`)
+        KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`),
+        KEY \`idx_rel_op_pol_import_hash\` (\`UNIDADE_ID\`, \`IMPORT_HASH\`),
+        KEY \`idx_rel_op_pol_origem\` (\`ORIGEM_IMPORTACAO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
@@ -25168,6 +25182,54 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
       {
         name: 'SINOPSES_OBITOS_JSON',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `SINOPSES_OBITOS_JSON` LONGTEXT DEFAULT NULL AFTER `SINOPSE_OBITO`'
+      },
+      {
+        name: 'ORIGEM_IMPORTACAO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ORIGEM_IMPORTACAO` VARCHAR(40) DEFAULT NULL AFTER `SINOPSES_OBITOS_JSON`'
+      },
+      {
+        name: 'IMPORT_HASH',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `IMPORT_HASH` VARCHAR(64) DEFAULT NULL AFTER `ORIGEM_IMPORTACAO`'
+      },
+      {
+        name: 'ENDERECO_FATO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ENDERECO_FATO` VARCHAR(400) DEFAULT NULL AFTER `MUNICIPIO_OPERACAO`'
+      },
+      {
+        name: 'UNIDADE_SOLICITANTE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `UNIDADE_SOLICITANTE` VARCHAR(180) DEFAULT NULL AFTER `ACIONAMENTO_OBSERVACOES`'
+      },
+      {
+        name: 'GENERO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `GENERO_HISTORICO` VARCHAR(120) DEFAULT NULL AFTER `TIPOS_ATENDIMENTO_JSON`'
+      },
+      {
+        name: 'TIPO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `TIPO_HISTORICO` VARCHAR(180) DEFAULT NULL AFTER `GENERO_HISTORICO`'
+      },
+      {
+        name: 'HOUVE_FLAGRANTE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HOUVE_FLAGRANTE` TINYINT(1) DEFAULT NULL AFTER `DETALHES_ADICIONAIS_JSON`'
+      },
+      {
+        name: 'UTILIZOU_DRONE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `UTILIZOU_DRONE` TINYINT(1) DEFAULT NULL AFTER `HOUVE_FLAGRANTE`'
+      },
+      {
+        name: 'QUANTIDADE_PRESOS_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `QUANTIDADE_PRESOS_HISTORICO` INT DEFAULT NULL AFTER `UTILIZOU_DRONE`'
+      },
+      {
+        name: 'EMAIL_REGISTRO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `EMAIL_REGISTRO_HISTORICO` VARCHAR(180) DEFAULT NULL AFTER `IMPORT_HASH`'
+      },
+      {
+        name: 'DATA_HORA_CARIMBO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_HORA_CARIMBO_HISTORICO` DATETIME DEFAULT NULL AFTER `EMAIL_REGISTRO_HISTORICO`'
+      },
+      {
+        name: 'OPERADORES_RAW_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `OPERADORES_RAW_HISTORICO` TEXT DEFAULT NULL AFTER `DATA_HORA_CARIMBO_HISTORICO`'
       }
     ];
     for (const col of colsToCheck) {
@@ -25185,6 +25247,21 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         }
       } catch (_) {}
     }
+
+    try {
+      const [idxCheck]: any = await pool.query(
+        `SELECT COUNT(*) AS cnt
+         FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'RELATORIOS_OPERACOES_POLICIAL'
+           AND INDEX_NAME = 'idx_rel_op_pol_import_hash'`
+      );
+      if (Number(idxCheck?.[0]?.cnt || 0) === 0) {
+        await pool.query(
+          'CREATE INDEX `idx_rel_op_pol_import_hash` ON `RELATORIOS_OPERACOES_POLICIAL` (`UNIDADE_ID`, `IMPORT_HASH`)'
+        );
+      }
+    } catch (_) {}
 
     try {
       await pool.query(
@@ -25815,6 +25892,23 @@ function mapPolOpRow(r: any) {
     mesmaSinopseObito: r.mesmaSinopseObito === undefined || r.mesmaSinopseObito === null ? true : Boolean(r.mesmaSinopseObito),
     sinopseObito: r.sinopseObito ? String(r.sinopseObito) : '',
     sinopsesObitos: Array.isArray(safeParse(r.sinopsesObitosJson, [])) ? safeParse(r.sinopsesObitosJson, []) : [],
+    origemImportacao: r.origemImportacao ? String(r.origemImportacao) : undefined,
+    importHash: r.importHash ? String(r.importHash) : undefined,
+    enderecoFato: r.enderecoFato ? String(r.enderecoFato) : undefined,
+    unidadeSolicitante: r.unidadeSolicitante ? String(r.unidadeSolicitante) : undefined,
+    generoHistorico: r.generoHistorico ? String(r.generoHistorico) : undefined,
+    tipoHistorico: r.tipoHistorico ? String(r.tipoHistorico) : undefined,
+    houveFlagrante:
+      r.houveFlagrante === null || r.houveFlagrante === undefined ? null : Boolean(Number(r.houveFlagrante)),
+    utilizouDrone:
+      r.utilizouDrone === null || r.utilizouDrone === undefined ? null : Boolean(Number(r.utilizouDrone)),
+    quantidadePresosHistorico:
+      r.quantidadePresosHistorico === null || r.quantidadePresosHistorico === undefined
+        ? null
+        : Number(r.quantidadePresosHistorico),
+    emailRegistroHistorico: r.emailRegistroHistorico ? String(r.emailRegistroHistorico) : undefined,
+    dataHoraCarimboHistorico: r.dataHoraCarimboHistorico ? String(r.dataHoraCarimboHistorico) : undefined,
+    operadoresRawHistorico: r.operadoresRawHistorico ? String(r.operadoresRawHistorico) : undefined,
     criadorId: String(r.criadorId || ''),
     criadorNome: String(r.criadorNome || ''),
     criadorMasp: String(r.criadorMasp || ''),
@@ -25835,6 +25929,7 @@ const POL_OP_SELECT_COLS = `
   HORA_OPERACAO as horaOperacao,
   ESTADO_OPERACAO as estadoOperacao,
   MUNICIPIO_OPERACAO as municipioOperacao,
+  ENDERECO_FATO as enderecoFato,
   APENAS_UM_MUNICIPIO as apenasUmMunicipio,
   OUTROS_MUNICIPIOS_JSON as outrosMunicipiosJson,
   VIATURAS_JSON as viaturasJson,
@@ -25842,8 +25937,11 @@ const POL_OP_SELECT_COLS = `
   ACIONAMENTO_VIA as acionamentoVia,
   ACIONAMENTO_OUTROS_DESC as acionamentoOutrosDesc,
   ACIONAMENTO_OBSERVACOES as acionamentoObservacoes,
+  UNIDADE_SOLICITANTE as unidadeSolicitante,
   TIPO_ATENDIMENTO as tipoAtendimento,
   TIPOS_ATENDIMENTO_JSON as tiposAtendimentoJson,
+  GENERO_HISTORICO as generoHistorico,
+  TIPO_HISTORICO as tipoHistorico,
   DEPARTAMENTOS_APOIO_JSON as departamentosApoioJson,
   DESCRICAO_APOIO as descricaoApoio,
   DESCRICAO_EMERGENCIA as descricaoEmergencia,
@@ -25851,6 +25949,9 @@ const POL_OP_SELECT_COLS = `
   REDS as reds,
   EQUIPES_EMPREGADAS_JSON as equipesEmpregadasJson,
   DETALHES_ADICIONAIS_JSON as detalhesAdicionaisJson,
+  HOUVE_FLAGRANTE as houveFlagrante,
+  UTILIZOU_DRONE as utilizouDrone,
+  QUANTIDADE_PRESOS_HISTORICO as quantidadePresosHistorico,
   UTILIZOU_ARMA as utilizouArma,
   UTILIZOU_ARMA_FOGO as utilizouArmaFogo,
   ARMAS_FOGO_JSON as armasFogoJson,
@@ -25861,6 +25962,11 @@ const POL_OP_SELECT_COLS = `
   MESMA_SINOPSE_OBITO as mesmaSinopseObito,
   SINOPSE_OBITO as sinopseObito,
   SINOPSES_OBITOS_JSON as sinopsesObitosJson,
+  ORIGEM_IMPORTACAO as origemImportacao,
+  IMPORT_HASH as importHash,
+  EMAIL_REGISTRO_HISTORICO as emailRegistroHistorico,
+  DATE_FORMAT(DATA_HORA_CARIMBO_HISTORICO, '%Y-%m-%d %H:%i:%s') as dataHoraCarimboHistorico,
+  OPERADORES_RAW_HISTORICO as operadoresRawHistorico,
   CRIADOR_ID as criadorId,
   CRIADOR_NOME as criadorNome,
   CRIADOR_MASP as criadorMasp,
@@ -26754,6 +26860,449 @@ apiRouter.delete('/relatorios-operacoes-policial/:id', async (req: Request, res:
     );
 
     return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/relatorios-operacoes-policial/importar-historico', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const actor = body.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) {
+      return res.status(401).json({ error: 'Usuário não autenticado.' });
+    }
+
+    const pool = getPool();
+    await ensureRelatoriosOperacoesPolicialTable(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) {
+      return res.status(403).json({ error: 'Usuário não encontrado ou sem permissão.' });
+    }
+
+    const isGeralDb = dbActor.role === 'Geral' || (Array.isArray(dbActor.roles) && dbActor.roles.includes('Geral'));
+    const targetUnitId = String(body.unitId || dbActor.unitId || '').trim();
+    const targetDeptId = String(body.departmentId || dbActor.departmentId || '').trim() || null;
+    const targetUnitName = String(body.unitName || '').trim().slice(0, 255) || null;
+
+    if (!targetUnitId) {
+      return res.status(400).json({ error: 'Unidade de destino obrigatória para importar histórico.' });
+    }
+    if (!isGeralDb && dbActor.unitId && targetUnitId !== dbActor.unitId) {
+      return res.status(403).json({ error: 'Você só pode importar histórico de operações para a sua própria unidade.' });
+    }
+
+    const rowsInput = Array.isArray(body.rows) ? body.rows : [];
+    if (rowsInput.length === 0) {
+      return res.status(400).json({ error: 'Nenhum registro válido enviado para importação.' });
+    }
+    if (rowsInput.length > 2000) {
+      return res.status(400).json({ error: 'Limite máximo de 2.000 registros por importação.' });
+    }
+
+    const autoCreateTeams = body.autoCreateTeams !== false;
+
+    const normalizeKey = (s: unknown) =>
+      String(s ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const normOpNum = (s: unknown) => {
+      const d = String(s ?? '').replace(/\D/g, '');
+      if (!d) return '';
+      return d.length === 1 ? `0${d}` : d;
+    };
+
+    // 1. Load existing EQUIPES_UNIDADE for targetUnitId so we link real team IDs
+    const teamByKey = new Map<string, { id: string; nome: string }>();
+    try {
+      const [eqRows]: any = await pool.query(
+        'SELECT ID_EQUIPE as id, NOME_EQUIPE as nome FROM EQUIPES_UNIDADE WHERE UNIDADE_ID = ?',
+        [targetUnitId]
+      );
+      for (const eq of eqRows || []) {
+        const k = normalizeKey(eq.nome);
+        if (k) teamByKey.set(k, { id: String(eq.id), nome: String(eq.nome) });
+      }
+    } catch (_) {}
+
+    // 2. Load USUARIOS for authoritative linking by NUMERO_OPERADOR_USUARIOS and name
+    const userByOpNumUnit = new Map<string, any>();
+    const userByOpNumAll = new Map<string, any>();
+    const unitUsersList: any[] = [];
+    const allUsersList: any[] = [];
+    try {
+      const [uRows]: any = await pool.query(
+        `SELECT
+          ID_USUARIOS as id,
+          NOME_USUARIOS as name,
+          MASP_USUARIOS as masp,
+          CARGO_USUARIOS as cargo,
+          UNIDADE_ID_USUARIOS as unitId,
+          NUMERO_OPERADOR_USUARIOS as numeroOperador
+        FROM USUARIOS`
+      );
+      for (const u of uRows || []) {
+        allUsersList.push(u);
+        if (String(u.unitId || '') === targetUnitId) {
+          unitUsersList.push(u);
+        }
+        const n = normOpNum(u.numeroOperador);
+        if (n) {
+          if (String(u.unitId || '') === targetUnitId && !userByOpNumUnit.has(n)) {
+            userByOpNumUnit.set(n, u);
+          }
+          if (!userByOpNumAll.has(n)) {
+            userByOpNumAll.set(n, u);
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. Load existing IMPORT_HASH for targetUnitId for O(1) duplicate prevention
+    const existingHashes = new Set<string>();
+    try {
+      const [hRows]: any = await pool.query(
+        'SELECT IMPORT_HASH FROM RELATORIOS_OPERACOES_POLICIAL WHERE UNIDADE_ID = ? AND IMPORT_HASH IS NOT NULL',
+        [targetUnitId]
+      );
+      for (const h of hRows || []) {
+        if (h.IMPORT_HASH) existingHashes.add(String(h.IMPORT_HASH));
+      }
+    } catch (_) {}
+
+    const createdTeams: string[] = [];
+    let importedCount = 0;
+    let skippedDuplicatesCount = 0;
+    let linkedOperatorsCount = 0;
+    let totalOperatorsCount = 0;
+    const errors: string[] = [];
+
+    for (let idx = 0; idx < rowsInput.length; idx++) {
+      const item = rowsInput[idx] || {};
+      const rowLabel = `Linha ${Number(item.rowNumber) || idx + 2}`;
+
+      try {
+        const importHash = String(item.importHash || '').replace(/[^a-fA-F0-9]/g, '').slice(0, 64);
+        if (importHash && existingHashes.has(importHash)) {
+          skippedDuplicatesCount++;
+          continue;
+        }
+
+        const rawDate = String(item.dataOperacao || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+          errors.push(`${rowLabel}: data da operação inválida.`);
+          continue;
+        }
+        const dataOperacao = rawDate;
+        const rawDateSaida = String(item.dataSaidaBase || '').trim();
+        const dataSaidaBase = /^\d{4}-\d{2}-\d{2}$/.test(rawDateSaida) ? rawDateSaida : dataOperacao;
+        const horaSaidaBase = /^\d{2}:\d{2}$/.test(String(item.horaSaidaBase || '').trim())
+          ? String(item.horaSaidaBase).trim()
+          : '00:00';
+        const horaOperacao = /^\d{2}:\d{2}$/.test(String(item.horaOperacao || '').trim())
+          ? String(item.horaOperacao).trim()
+          : '00:00';
+
+        const estadoOperacao = String(item.estadoOperacao || 'MG').trim().toUpperCase().slice(0, 2) || 'MG';
+        const municipioOperacao = String(item.municipioOperacao || 'Belo Horizonte').trim().slice(0, 160) || 'Belo Horizonte';
+        const enderecoFato = String(item.enderecoFato || '').trim().slice(0, 400) || null;
+        const unidadeSolicitante = String(item.unidadeSolicitante || '').trim().slice(0, 180) || null;
+
+        const acionamentoViaRaw = String(item.acionamentoVia || 'OUTROS').trim().toUpperCase();
+        const acionamentoVia = POL_OP_ALLOWED_ACIONAMENTO.has(acionamentoViaRaw) ? acionamentoViaRaw : 'OUTROS';
+        const acionamentoOutrosDesc = String(item.acionamentoOutrosDescricao || '').trim().slice(0, 250) || null;
+        const acionamentoObservacoes = String(item.acionamentoObservacoes || '').trim().slice(0, 250) || null;
+
+        const tiposEstruturado = item.tiposAtendimentoEstruturado
+          ? sanitizePolOpTiposAtendimentoEstruturado(item.tiposAtendimentoEstruturado)
+          : null;
+        const hasEstruturado = Boolean(tiposEstruturado && tiposEstruturado.categorias.length > 0);
+        const tipoAtendimento = (
+          (hasEstruturado ? formatPolOpTipoAtendimentoSummaryServer(tiposEstruturado!) : '') ||
+          String(item.tipoAtendimento || 'Operacional • Operação').trim()
+        ).slice(0, 255);
+
+        const departamentosApoio = Array.isArray(item.departamentosApoio)
+          ? item.departamentosApoio.map((d: any) => String(d || '').trim()).filter(Boolean).slice(0, 20)
+          : [];
+
+        const sinopse = String(item.sinopse || '').trim().slice(0, 2000) || 'Registro histórico importado.';
+        const reds = String(item.reds || '').replace(/[^0-9-]/g, '').slice(0, 25) || null;
+
+        // Resolve & optionally auto-create teams
+        const equipesInput = Array.isArray(item.equipes) ? item.equipes : [];
+        const resolvedEquipes: Array<{ id: string; nome: string }> = [];
+        const seenEqKeys = new Set<string>();
+        for (const eq of equipesInput) {
+          const nomeClean = String(eq?.nome || '').trim().slice(0, 120);
+          const k = normalizeKey(nomeClean);
+          if (!k || seenEqKeys.has(k)) continue;
+          seenEqKeys.add(k);
+
+          let found = teamByKey.get(k);
+          if (!found && autoCreateTeams) {
+            const newEqId = `eq-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+            try {
+              await pool.query(
+                `INSERT INTO EQUIPES_UNIDADE (ID_EQUIPE, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [newEqId, nomeClean, targetDeptId, targetUnitId, dbActor.id, dbActor.name]
+              );
+              found = { id: newEqId, nome: nomeClean };
+              teamByKey.set(k, found);
+              createdTeams.push(nomeClean);
+            } catch (_) {
+              found = { id: `hist-eq-${k.replace(/[^a-z0-9]+/g, '-').slice(0, 24)}`, nome: nomeClean };
+            }
+          }
+          resolvedEquipes.push(
+            found || { id: `hist-eq-${k.replace(/[^a-z0-9]+/g, '-').slice(0, 24)}`, nome: nomeClean }
+          );
+        }
+
+        // Resolve operators against DB USUARIOS (server-side authoritative linking)
+        const opsInput = Array.isArray(item.operadores) ? item.operadores : [];
+        const resolvedOps: any[] = [];
+        const seenOpIds = new Set<string>();
+        const signedAtFallback =
+          item.dataHoraCarimboHistorico && /^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}$/.test(String(item.dataHoraCarimboHistorico))
+            ? String(item.dataHoraCarimboHistorico).replace(' ', 'T')
+            : `${dataOperacao}T00:00:00`;
+
+        for (const op of opsInput) {
+          const opNum = normOpNum(op?.numeroOperador);
+          let dbUser: any = null;
+          if (opNum) {
+            dbUser = userByOpNumUnit.get(opNum) || userByOpNumAll.get(opNum) || null;
+          }
+          if (!dbUser && op?.userId && !String(op.userId).startsWith('hist-')) {
+            dbUser = allUsersList.find(u => String(u.id) === String(op.userId)) || null;
+          }
+          if (!dbUser && op?.rawToken) {
+            const base = normalizeKey(String(op.rawToken).replace(/\s*[-–]\s*.*$/, '').replace(/\b(cat|si|core|coe)\b/gi, ''));
+            if (base.length >= 3 && base !== 'outro' && base !== 'outros') {
+              const matchesUnit = unitUsersList.filter(u => {
+                const un = normalizeKey(u.name);
+                return un === base || un.split(' ').includes(base);
+              });
+              if (matchesUnit.length === 1) dbUser = matchesUnit[0];
+            }
+          }
+
+          if (dbUser) {
+            const uid = String(dbUser.id);
+            if (!seenOpIds.has(uid)) {
+              seenOpIds.add(uid);
+              resolvedOps.push({
+                userId: uid,
+                name: String(dbUser.name || ''),
+                masp: String(dbUser.masp || ''),
+                cargo: String(dbUser.cargo || ''),
+                unitId: dbUser.unitId ? String(dbUser.unitId) : targetUnitId,
+                numeroOperador: opNum || normOpNum(dbUser.numeroOperador) || undefined,
+                signed: true,
+                autoSigned: true,
+                signedAt: signedAtFallback
+              });
+              linkedOperatorsCount++;
+              totalOperatorsCount++;
+            }
+          } else {
+            const fallbackId = String(op?.userId || `hist-op-${idx}-${resolvedOps.length}`).slice(0, 64);
+            if (!seenOpIds.has(fallbackId)) {
+              seenOpIds.add(fallbackId);
+              resolvedOps.push({
+                userId: fallbackId,
+                name: String(op?.name || 'Operador (Histórico)').trim().slice(0, 200),
+                masp: String(op?.masp || '').slice(0, 32),
+                cargo: String(op?.cargo || 'Operador CORE (Histórico)').slice(0, 128),
+                unitId: targetUnitId,
+                numeroOperador: opNum || undefined,
+                signed: true,
+                autoSigned: true,
+                signedAt: signedAtFallback
+              });
+              totalOperatorsCount++;
+            }
+          }
+        }
+
+        const detalhesAdicionais =
+          item.detalhesAdicionais && typeof item.detalhesAdicionais === 'object'
+            ? item.detalhesAdicionais
+            : {};
+
+        const generoHistorico = String(item.generoHistorico || '').trim().slice(0, 120) || null;
+        const tipoHistorico = String(item.tipoHistorico || '').trim().slice(0, 180) || null;
+        const houveFlagrante =
+          item.houveFlagrante === null || item.houveFlagrante === undefined
+            ? null
+            : item.houveFlagrante
+            ? 1
+            : 0;
+        const utilizouDrone =
+          item.utilizouDrone === null || item.utilizouDrone === undefined
+            ? null
+            : item.utilizouDrone
+            ? 1
+            : 0;
+        const quantidadePresosHistorico =
+          item.quantidadePresosHistorico === null || item.quantidadePresosHistorico === undefined
+            ? null
+            : Math.max(0, Math.min(999, Number(item.quantidadePresosHistorico) || 0));
+        const emailRegistroHistorico = String(item.emailRegistroHistorico || '').trim().slice(0, 180) || null;
+        const rawCarimbo = String(item.dataHoraCarimboHistorico || '').trim();
+        const dataHoraCarimboHistorico = /^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}$/.test(rawCarimbo)
+          ? rawCarimbo
+          : null;
+        const dataCriacaoFinal = dataHoraCarimboHistorico || `${dataOperacao} 00:00:00`;
+        const operadoresRawHistorico = String(item.operadoresRawHistorico || '').trim().slice(0, 1000) || null;
+
+        const id = `rel-oppol-hist-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`;
+
+        await pool.query(
+          `INSERT INTO RELATORIOS_OPERACOES_POLICIAL (
+            ID_REL_OP_POL,
+            DATA_SAIDA_BASE,
+            DATA_OPERACAO,
+            HORA_SAIDA_BASE,
+            HORA_OPERACAO,
+            ESTADO_OPERACAO,
+            MUNICIPIO_OPERACAO,
+            ENDERECO_FATO,
+            APENAS_UM_MUNICIPIO,
+            OUTROS_MUNICIPIOS_JSON,
+            VIATURAS_JSON,
+            OPERADORES_JSON,
+            ACIONAMENTO_VIA,
+            ACIONAMENTO_OUTROS_DESC,
+            ACIONAMENTO_OBSERVACOES,
+            UNIDADE_SOLICITANTE,
+            TIPO_ATENDIMENTO,
+            TIPOS_ATENDIMENTO_JSON,
+            GENERO_HISTORICO,
+            TIPO_HISTORICO,
+            DEPARTAMENTOS_APOIO_JSON,
+            DESCRICAO_APOIO,
+            DESCRICAO_EMERGENCIA,
+            SINOPSE,
+            REDS,
+            EQUIPES_EMPREGADAS_JSON,
+            DETALHES_ADICIONAIS_JSON,
+            HOUVE_FLAGRANTE,
+            UTILIZOU_DRONE,
+            QUANTIDADE_PRESOS_HISTORICO,
+            UTILIZOU_ARMA,
+            UTILIZOU_ARMA_FOGO,
+            ARMAS_FOGO_JSON,
+            UTILIZOU_ARMA_ELETRICA,
+            ARMAS_ELETRICAS_JSON,
+            HOUVE_OBITO,
+            QUANTIDADE_OBITOS,
+            MESMA_SINOPSE_OBITO,
+            SINOPSE_OBITO,
+            SINOPSES_OBITOS_JSON,
+            ORIGEM_IMPORTACAO,
+            IMPORT_HASH,
+            EMAIL_REGISTRO_HISTORICO,
+            DATA_HORA_CARIMBO_HISTORICO,
+            OPERADORES_RAW_HISTORICO,
+            CRIADOR_ID,
+            CRIADOR_NOME,
+            CRIADOR_MASP,
+            CRIADOR_CARGO,
+            DEPARTAMENTO_ID,
+            UNIDADE_ID,
+            UNIDADE_NOME,
+            DATA_CRIACAO
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            dataSaidaBase,
+            dataOperacao,
+            horaSaidaBase,
+            horaOperacao,
+            estadoOperacao,
+            municipioOperacao,
+            enderecoFato,
+            1,
+            JSON.stringify([]),
+            JSON.stringify([]),
+            JSON.stringify(resolvedOps),
+            acionamentoVia,
+            acionamentoOutrosDesc,
+            acionamentoObservacoes,
+            unidadeSolicitante,
+            tipoAtendimento,
+            hasEstruturado ? JSON.stringify(tiposEstruturado) : null,
+            generoHistorico,
+            tipoHistorico,
+            JSON.stringify(departamentosApoio),
+            null,
+            null,
+            sinopse,
+            reds,
+            resolvedEquipes.length > 0 ? JSON.stringify(resolvedEquipes) : null,
+            JSON.stringify(detalhesAdicionais),
+            houveFlagrante,
+            utilizouDrone,
+            quantidadePresosHistorico,
+            0,
+            0,
+            JSON.stringify([]),
+            0,
+            JSON.stringify([]),
+            0,
+            0,
+            1,
+            null,
+            null,
+            'IMPORTACAO_HISTORICO_XLSX',
+            importHash || null,
+            emailRegistroHistorico,
+            dataHoraCarimboHistorico,
+            operadoresRawHistorico,
+            dbActor.id,
+            dbActor.name,
+            dbActor.masp,
+            dbActor.cargo || null,
+            targetDeptId,
+            targetUnitId,
+            targetUnitName,
+            dataCriacaoFinal
+          ]
+        );
+
+        if (importHash) existingHashes.add(importHash);
+        importedCount++;
+      } catch (rowErr: any) {
+        errors.push(`${rowLabel}: ${rowErr?.message || 'erro ao inserir registro'}`);
+      }
+    }
+
+    await insertAuditLog(
+      'Relatórios',
+      'Importar Histórico CORE',
+      `Importados ${importedCount} relatórios históricos para unidade ${targetUnitName || targetUnitId} (${skippedDuplicatesCount} duplicados ignorados, ${createdTeams.length} equipes criadas) por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    return res.json({
+      success: true,
+      importedCount,
+      skippedDuplicatesCount,
+      linkedOperatorsCount,
+      totalOperatorsCount,
+      createdTeams,
+      errors: errors.slice(0, 50)
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

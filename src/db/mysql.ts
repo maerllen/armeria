@@ -1963,6 +1963,18 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`MESMA_SINOPSE_OBITO\` TINYINT(1) NOT NULL DEFAULT 1,
         \`SINOPSE_OBITO\` TEXT DEFAULT NULL,
         \`SINOPSES_OBITOS_JSON\` LONGTEXT DEFAULT NULL,
+        \`ORIGEM_IMPORTACAO\` VARCHAR(40) DEFAULT NULL,
+        \`IMPORT_HASH\` VARCHAR(64) DEFAULT NULL,
+        \`ENDERECO_FATO\` VARCHAR(400) DEFAULT NULL,
+        \`UNIDADE_SOLICITANTE\` VARCHAR(180) DEFAULT NULL,
+        \`GENERO_HISTORICO\` VARCHAR(120) DEFAULT NULL,
+        \`TIPO_HISTORICO\` VARCHAR(180) DEFAULT NULL,
+        \`HOUVE_FLAGRANTE\` TINYINT(1) DEFAULT NULL,
+        \`UTILIZOU_DRONE\` TINYINT(1) DEFAULT NULL,
+        \`QUANTIDADE_PRESOS_HISTORICO\` INT DEFAULT NULL,
+        \`EMAIL_REGISTRO_HISTORICO\` VARCHAR(180) DEFAULT NULL,
+        \`DATA_HORA_CARIMBO_HISTORICO\` DATETIME DEFAULT NULL,
+        \`OPERADORES_RAW_HISTORICO\` TEXT DEFAULT NULL,
         \`CRIADOR_ID\` VARCHAR(64) NOT NULL,
         \`CRIADOR_NOME\` VARCHAR(255) NOT NULL,
         \`CRIADOR_MASP\` VARCHAR(32) NOT NULL DEFAULT '',
@@ -1979,11 +1991,13 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_rel_op_pol_dept\` (\`DEPARTAMENTO_ID\`),
         KEY \`idx_rel_op_pol_tipo\` (\`TIPO_ATENDIMENTO\`(100)),
         KEY \`idx_rel_op_pol_obito\` (\`HOUVE_OBITO\`),
-        KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`)
+        KEY \`idx_rel_op_pol_criacao\` (\`DATA_CRIACAO\`),
+        KEY \`idx_rel_op_pol_import_hash\` (\`UNIDADE_ID\`, \`IMPORT_HASH\`),
+        KEY \`idx_rel_op_pol_origem\` (\`ORIGEM_IMPORTACAO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // Migração idempotente das colunas de múltiplos óbitos e novos campos CORE em bancos já existentes
+    // Migração idempotente das colunas de múltiplos óbitos, novos campos CORE e importação de histórico
     const obitoColsToEnsure: Array<{ name: string; ddl: string }> = [
       {
         name: 'DATA_SAIDA_BASE',
@@ -2016,6 +2030,54 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       {
         name: 'SINOPSES_OBITOS_JSON',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `SINOPSES_OBITOS_JSON` LONGTEXT DEFAULT NULL AFTER `SINOPSE_OBITO`'
+      },
+      {
+        name: 'ORIGEM_IMPORTACAO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ORIGEM_IMPORTACAO` VARCHAR(40) DEFAULT NULL AFTER `SINOPSES_OBITOS_JSON`'
+      },
+      {
+        name: 'IMPORT_HASH',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `IMPORT_HASH` VARCHAR(64) DEFAULT NULL AFTER `ORIGEM_IMPORTACAO`'
+      },
+      {
+        name: 'ENDERECO_FATO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `ENDERECO_FATO` VARCHAR(400) DEFAULT NULL AFTER `MUNICIPIO_OPERACAO`'
+      },
+      {
+        name: 'UNIDADE_SOLICITANTE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `UNIDADE_SOLICITANTE` VARCHAR(180) DEFAULT NULL AFTER `ACIONAMENTO_OBSERVACOES`'
+      },
+      {
+        name: 'GENERO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `GENERO_HISTORICO` VARCHAR(120) DEFAULT NULL AFTER `TIPOS_ATENDIMENTO_JSON`'
+      },
+      {
+        name: 'TIPO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `TIPO_HISTORICO` VARCHAR(180) DEFAULT NULL AFTER `GENERO_HISTORICO`'
+      },
+      {
+        name: 'HOUVE_FLAGRANTE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HOUVE_FLAGRANTE` TINYINT(1) DEFAULT NULL AFTER `DETALHES_ADICIONAIS_JSON`'
+      },
+      {
+        name: 'UTILIZOU_DRONE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `UTILIZOU_DRONE` TINYINT(1) DEFAULT NULL AFTER `HOUVE_FLAGRANTE`'
+      },
+      {
+        name: 'QUANTIDADE_PRESOS_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `QUANTIDADE_PRESOS_HISTORICO` INT DEFAULT NULL AFTER `UTILIZOU_DRONE`'
+      },
+      {
+        name: 'EMAIL_REGISTRO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `EMAIL_REGISTRO_HISTORICO` VARCHAR(180) DEFAULT NULL AFTER `IMPORT_HASH`'
+      },
+      {
+        name: 'DATA_HORA_CARIMBO_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_HORA_CARIMBO_HISTORICO` DATETIME DEFAULT NULL AFTER `EMAIL_REGISTRO_HISTORICO`'
+      },
+      {
+        name: 'OPERADORES_RAW_HISTORICO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `OPERADORES_RAW_HISTORICO` TEXT DEFAULT NULL AFTER `DATA_HORA_CARIMBO_HISTORICO`'
       }
     ];
     for (const col of obitoColsToEnsure) {
@@ -2033,6 +2095,20 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         }
       } catch (_) {}
     }
+    try {
+      const [idxCheck]: any = await connection.query(
+        `SELECT COUNT(*) AS cnt
+         FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'RELATORIOS_OPERACOES_POLICIAL'
+           AND INDEX_NAME = 'idx_rel_op_pol_import_hash'`
+      );
+      if (Number(idxCheck?.[0]?.cnt || 0) === 0) {
+        await connection.query(
+          'CREATE INDEX `idx_rel_op_pol_import_hash` ON `RELATORIOS_OPERACOES_POLICIAL` (`UNIDADE_ID`, `IMPORT_HASH`)'
+        );
+      }
+    } catch (_) {}
     try {
       await connection.query(
         "ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` MODIFY COLUMN `TIPO_ATENDIMENTO` VARCHAR(255) NOT NULL DEFAULT 'Operacional'"

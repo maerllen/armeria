@@ -2457,6 +2457,19 @@ export interface RelatorioOperacaoPolicial {
   mesmaSinopseObito?: boolean;
   sinopseObito?: string; // Máx 600 caracteres (sinopse única)
   sinopsesObitos?: string[]; // N sinopses quando mesmaSinopseObito === false
+  // Campos opcionais preservados na importação de histórico CORE (XLSX/XML)
+  origemImportacao?: string;
+  importHash?: string;
+  enderecoFato?: string;
+  unidadeSolicitante?: string;
+  generoHistorico?: string;
+  tipoHistorico?: string;
+  houveFlagrante?: boolean | null;
+  utilizouDrone?: boolean | null;
+  quantidadePresosHistorico?: number | null;
+  emailRegistroHistorico?: string;
+  dataHoraCarimboHistorico?: string;
+  operadoresRawHistorico?: string;
   criadorId: string;
   criadorNome: string;
   criadorMasp: string;

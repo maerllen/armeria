@@ -506,7 +506,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .filter(Boolean)
           .join(' ');
         const hay = normalizeText(
-          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.unitName || ''} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
+          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.unitName || ''} ${rel.municipioOperacao} ${rel.estadoOperacao} ${rel.enderecoFato || ''} ${rel.unidadeSolicitante || ''} ${rel.generoHistorico || ''} ${rel.tipoHistorico || ''} ${rel.operadoresRawHistorico || ''} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
         );
         if (!hay.includes(q)) return false;
       }
@@ -893,7 +893,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .filter(Boolean)
           .join(' ');
         const hay = normalizeText(
-          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.municipioOperacao} ${rel.estadoOperacao} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
+          `${formatDateBr(rel.dataSaidaBase || rel.dataOperacao)} ${formatDateBr(rel.dataOperacao)} ${rel.municipioOperacao} ${rel.estadoOperacao} ${rel.enderecoFato || ''} ${rel.unidadeSolicitante || ''} ${rel.generoHistorico || ''} ${rel.tipoHistorico || ''} ${rel.operadoresRawHistorico || ''} ${munExtra} ${tipoAtendTxt} ${rel.acionamentoVia} ${rel.acionamentoOutrosDescricao || ''} ${rel.acionamentoObservacoes || ''} ${rel.reds || ''} ${equipesTxt} ${deptApoio} ${rel.criadorNome} ${opNames} ${vtrText} ${detalhesTxt} ${rel.sinopse}`
         );
         if (!hay.includes(q)) return false;
       }
@@ -4872,6 +4872,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         <span className="font-bold text-amber-300 block mt-0.5">
                           {allMunicipios.join(' • ')}
                         </span>
+                        {viewModalOpReport.enderecoFato && (
+                          <span className="block text-[11px] text-slate-300 mt-1">
+                            Endereço: {viewModalOpReport.enderecoFato}
+                          </span>
+                        )}
                       </div>
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
@@ -4935,6 +4940,27 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                               : '-'}
                           </span>
                         </div>
+                        {(viewModalOpReport.origemImportacao ||
+                          viewModalOpReport.houveFlagrante !== null && viewModalOpReport.houveFlagrante !== undefined ||
+                          viewModalOpReport.utilizouDrone !== null && viewModalOpReport.utilizouDrone !== undefined) && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {viewModalOpReport.origemImportacao && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                                Histórico Importado
+                              </span>
+                            )}
+                            {viewModalOpReport.houveFlagrante !== null && viewModalOpReport.houveFlagrante !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px] font-bold">
+                                Flagrante: {viewModalOpReport.houveFlagrante ? 'Sim' : 'Não'}
+                              </span>
+                            )}
+                            {viewModalOpReport.utilizouDrone !== null && viewModalOpReport.utilizouDrone !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 text-[10px] font-bold">
+                                Drone: {viewModalOpReport.utilizouDrone ? 'Sim' : 'Não'}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 sm:col-span-2">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
