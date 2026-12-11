@@ -87,6 +87,39 @@ type CanilTrainingTab =
   | 'animais'
   | 'relatorio-unidade';
 
+const getCanilReportYear = (primaryDate?: string | null, fallbackDate?: string | null): string => {
+  for (const raw of [primaryDate, fallbackDate]) {
+    const s = String(raw || '').trim();
+    const isoMatch = s.match(/^(\d{4})/);
+    if (isoMatch) return isoMatch[1];
+    const brMatch = s.match(/(\d{4})$/);
+    if (brMatch) return brMatch[1];
+  }
+  return 'Sem Ano';
+};
+
+const sortCanilYearsDesc = (a: string, b: string): number => {
+  if (a === 'Sem Ano') return 1;
+  if (b === 'Sem Ano') return -1;
+  return b.localeCompare(a, 'pt-BR');
+};
+
+function groupCanilReportsByYear<T>(
+  items: T[],
+  getYear: (item: T) => string
+): Array<{ year: string; items: T[] }> {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const y = getYear(item);
+    const list = map.get(y);
+    if (list) list.push(item);
+    else map.set(y, [item]);
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => sortCanilYearsDesc(a, b))
+    .map(([year, groupItems]) => ({ year, items: groupItems }));
+}
+
 export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilPanelProps> = ({
   currentUser,
   departments,
@@ -357,7 +390,9 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const [participantSearch, setParticipantSearch] = useState('');
   const [meusTipoFilter, setMeusTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>('TODOS');
   const [meusRelFilter, setMeusRelFilter] = useState<'TODOS' | 'CRIADOS' | 'CONJUNTOS_ASSINADOS' | 'PENDENTES'>('TODOS');
+  const [meusYearFilter, setMeusYearFilter] = useState<string>('TODOS');
   const [unidadeTipoFilter, setUnidadeTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>('TODOS');
+  const [unidadeFilterYear, setUnidadeFilterYear] = useState<string>('TODOS');
   const [unidadeFilterDataInicio, setUnidadeFilterDataInicio] = useState('');
   const [unidadeFilterDataFim, setUnidadeFilterDataFim] = useState('');
   const [unidadeFilterDeptId, setUnidadeFilterDeptId] = useState('');
@@ -382,9 +417,17 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const [unidadeOperacoesSectionOpen, setUnidadeOperacoesSectionOpen] = useState(false);
   const [unidadeTreinamentosSectionOpen, setUnidadeTreinamentosSectionOpen] = useState(false);
   const [expandedReportIds, setExpandedReportIds] = useState<Record<string, boolean>>({});
+  const [openYearGroups, setOpenYearGroups] = useState<Record<string, boolean>>({});
 
   const toggleExpandedReport = (key: string) => {
     setExpandedReportIds(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const isCanilYearGroupOpen = (groupKey: string, idx: number): boolean =>
+    openYearGroups[groupKey] !== undefined ? openYearGroups[groupKey] : idx === 0;
+
+  const toggleCanilYearGroup = (groupKey: string, currentlyOpen: boolean) => {
+    setOpenYearGroups(prev => ({ ...prev, [groupKey]: !currentlyOpen }));
   };
 
   const toParticipanteDog = (d: Cachorro): ParticipanteTreinamentoCachorro => ({
@@ -1103,6 +1146,9 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const filteredUnidadeReports = useMemo(() => {
     if (hasCocOperationOnlyFilter) return [];
     return unitScopedReports.filter(r => {
+      if (unidadeFilterYear !== 'TODOS' && getCanilReportYear(r.dataTreinamento, r.createdAt) !== unidadeFilterYear) {
+        return false;
+      }
       if (unidadeFilterDataInicio && r.dataTreinamento < unidadeFilterDataInicio) return false;
       if (unidadeFilterDataFim && r.dataTreinamento > unidadeFilterDataFim) return false;
       if (unidadeFilterDeptId) {
@@ -1127,6 +1173,7 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   }, [
     hasCocOperationOnlyFilter,
     unitScopedReports,
+    unidadeFilterYear,
     unidadeFilterDataInicio,
     unidadeFilterDataFim,
     unidadeFilterDeptId,
@@ -1467,6 +1514,9 @@ ${infoTableHtml}
     const selectedVtr = unidadeViaturasForFilter.find(v => v.value === unidadeFilterViatura) || null;
     const selectedVtrPlacaNorm = selectedVtr ? normalizeCitySearch(selectedVtr.placa) : '';
     return unitScopedOperacoes.filter(r => {
+      if (unidadeFilterYear !== 'TODOS' && getCanilReportYear(r.dataOperacao, r.createdAt) !== unidadeFilterYear) {
+        return false;
+      }
       if (unidadeFilterDataInicio && r.dataOperacao < unidadeFilterDataInicio) return false;
       if (unidadeFilterDataFim && r.dataOperacao > unidadeFilterDataFim) return false;
       if (unidadeFilterDeptId) {
@@ -1501,6 +1551,7 @@ ${infoTableHtml}
     });
   }, [
     unitScopedOperacoes,
+    unidadeFilterYear,
     unidadeFilterDataInicio,
     unidadeFilterDataFim,
     unidadeFilterDeptId,
@@ -1513,6 +1564,82 @@ ${infoTableHtml}
     unidadeFilterComarca,
     unidadeFilterMaterial
   ]);
+
+  const meusCanilAvailableYears = useMemo(() => {
+    const counts = new Map<string, number>();
+    const bump = (y: string) => counts.set(y, (counts.get(y) || 0) + 1);
+    if (meusTipoFilter !== 'OPERACAO') {
+      for (const r of meusRelatoriosList) bump(getCanilReportYear(r.dataTreinamento, r.createdAt));
+    }
+    if (meusTipoFilter !== 'TREINAMENTO') {
+      for (const r of meusOperacoesList) bump(getCanilReportYear(r.dataOperacao, r.createdAt));
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => sortCanilYearsDesc(a, b))
+      .map(([year, count]) => ({ year, count }));
+  }, [meusTipoFilter, meusRelatoriosList, meusOperacoesList]);
+
+  const filteredMeusOperacoesList = useMemo(
+    () =>
+      meusYearFilter === 'TODOS'
+        ? meusOperacoesList
+        : meusOperacoesList.filter(r => getCanilReportYear(r.dataOperacao, r.createdAt) === meusYearFilter),
+    [meusOperacoesList, meusYearFilter]
+  );
+
+  const filteredMeusRelatoriosList = useMemo(
+    () =>
+      meusYearFilter === 'TODOS'
+        ? meusRelatoriosList
+        : meusRelatoriosList.filter(r => getCanilReportYear(r.dataTreinamento, r.createdAt) === meusYearFilter),
+    [meusRelatoriosList, meusYearFilter]
+  );
+
+  const meusOperacoesByYear = useMemo(
+    () =>
+      groupCanilReportsByYear<RelatorioOperacaoCanil>(filteredMeusOperacoesList, r =>
+        getCanilReportYear(r.dataOperacao, r.createdAt)
+      ),
+    [filteredMeusOperacoesList]
+  );
+
+  const meusTreinamentosByYear = useMemo(
+    () =>
+      groupCanilReportsByYear<RelatorioTreinamentoCanil>(filteredMeusRelatoriosList, r =>
+        getCanilReportYear(r.dataTreinamento, r.createdAt)
+      ),
+    [filteredMeusRelatoriosList]
+  );
+
+  const unidadeCanilAvailableYears = useMemo(() => {
+    const counts = new Map<string, number>();
+    const bump = (y: string) => counts.set(y, (counts.get(y) || 0) + 1);
+    if (unidadeTipoFilter !== 'OPERACAO') {
+      for (const r of unitScopedReports) bump(getCanilReportYear(r.dataTreinamento, r.createdAt));
+    }
+    if (unidadeTipoFilter !== 'TREINAMENTO') {
+      for (const r of unitScopedOperacoes) bump(getCanilReportYear(r.dataOperacao, r.createdAt));
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => sortCanilYearsDesc(a, b))
+      .map(([year, count]) => ({ year, count }));
+  }, [unidadeTipoFilter, unitScopedReports, unitScopedOperacoes]);
+
+  const unidadeOperacoesByYear = useMemo(
+    () =>
+      groupCanilReportsByYear<RelatorioOperacaoCanil>(filteredUnidadeOperacoes, r =>
+        getCanilReportYear(r.dataOperacao, r.createdAt)
+      ),
+    [filteredUnidadeOperacoes]
+  );
+
+  const unidadeTreinamentosByYear = useMemo(
+    () =>
+      groupCanilReportsByYear<RelatorioTreinamentoCanil>(filteredUnidadeReports, r =>
+        getCanilReportYear(r.dataTreinamento, r.createdAt)
+      ),
+    [filteredUnidadeReports]
+  );
 
   const handlePrintRelatorioOperacao = (rel: RelatorioOperacaoCanil) => {
     const unitName =
@@ -3175,6 +3302,41 @@ ${infoTableHtml}
                 ))}
               </div>
             )}
+
+            {/* Filtro por Ano — Meus Relatórios */}
+            {meusCanilAvailableYears.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs pt-2 border-t border-slate-800/80">
+                <span className="flex items-center space-x-1 text-[10px] font-bold uppercase text-slate-400 mr-1">
+                  <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Ano:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMeusYearFilter('TODOS')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition border text-[11px] ${
+                    meusYearFilter === 'TODOS'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  Todos os Anos
+                </button>
+                {meusCanilAvailableYears.map(y => (
+                  <button
+                    key={y.year}
+                    type="button"
+                    onClick={() => setMeusYearFilter(y.year)}
+                    className={`px-2.5 py-1 rounded-lg font-mono font-bold transition border text-[11px] ${
+                      meusYearFilter === y.year
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {y.year} ({y.count})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* SEÇÃO: MEUS RELATÓRIOS DE OPERAÇÕES (INICIA OCULTA) */}
@@ -3192,7 +3354,7 @@ ${infoTableHtml}
                     <ChevronRight className="w-4 h-4 text-emerald-400" />
                   )}
                   <ShieldAlert className="w-4 h-4" />
-                  <span>Meus Relatórios de Operações ({meusOperacoesList.length})</span>
+                  <span>Meus Relatórios de Operações ({filteredMeusOperacoesList.length})</span>
                 </span>
                 <span className="text-[11px] font-bold text-slate-400 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800">
                   {meusOperacoesSectionOpen ? 'Ocultar' : 'Abrir'}
@@ -3200,13 +3362,37 @@ ${infoTableHtml}
               </button>
 
               {meusOperacoesSectionOpen && (
-                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-2.5">
-                  {meusOperacoesList.length === 0 ? (
+                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-3">
+                  {meusOperacoesByYear.length === 0 ? (
                     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">
                       Nenhum relatório de operação encontrado em que você tenha participado.
                     </div>
                   ) : (
-                    meusOperacoesList.map(rel => {
+                    meusOperacoesByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `canil-meus-op-${yearGroup.year}`;
+                      const isYrOpen = isCanilYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/30">
+                          <button
+                            type="button"
+                            onClick={() => toggleCanilYearGroup(yrKey, isYrOpen)}
+                            className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-emerald-300 transition"
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              {isYrOpen ? <ChevronDown className="w-3.5 h-3.5 text-emerald-400" /> : <ChevronRight className="w-3.5 h-3.5 text-emerald-400" />}
+                              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-[10px]">
+                                {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-sans">
+                              {isYrOpen ? 'Ocultar' : 'Abrir'}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.items.map(rel => {
                       const isEditableToday = canEditOrDeleteOperacao(rel);
                       const isItemOpen = Boolean(expandedReportIds[`meus-op-${rel.id}`]);
                       const solicitacaoTxt =
@@ -3389,6 +3575,11 @@ ${infoTableHtml}
                           )}
                         </div>
                       );
+                    })}
+                            </div>
+                          )}
+                        </div>
+                      );
                     })
                   )}
                 </div>
@@ -3413,7 +3604,7 @@ ${infoTableHtml}
                     <ChevronRight className="w-4 h-4 text-amber-400" />
                   )}
                   <PenTool className="w-4 h-4" />
-                  <span>Meus Relatórios de Treinamento ({meusRelatoriosList.length})</span>
+                  <span>Meus Relatórios de Treinamento ({filteredMeusRelatoriosList.length})</span>
                   {myPendingSignCount > 0 && (
                     <span className="ml-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px]">
                       {myPendingSignCount} pendente(s)
@@ -3426,13 +3617,39 @@ ${infoTableHtml}
               </button>
 
               {meusTreinamentosSectionOpen && (
-                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-2.5">
-                  {meusRelatoriosList.length === 0 ? (
+                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-3">
+                  {meusTreinamentosByYear.length === 0 ? (
                     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">
                       Nenhum relatório de treinamento encontrado para este filtro.
                     </div>
                   ) : (
-                    meusRelatoriosList.map(rel => {
+                    meusTreinamentosByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `canil-meus-tr-${yearGroup.year}`;
+                      const isYrOpen = isCanilYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-visible bg-slate-950/30">
+                          <button
+                            type="button"
+                            onClick={() => toggleCanilYearGroup(yrKey, isYrOpen)}
+                            className={`w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-amber-300 transition ${
+                              isYrOpen ? 'rounded-t-xl' : 'rounded-xl'
+                            }`}
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              {isYrOpen ? <ChevronDown className="w-3.5 h-3.5 text-amber-400" /> : <ChevronRight className="w-3.5 h-3.5 text-amber-400" />}
+                              <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
+                                {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-sans">
+                              {isYrOpen ? 'Ocultar' : 'Abrir'}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.items.map(rel => {
                       const isCreator = rel.condutorId === currentUser?.id;
                       const myParticipantEntry = (rel.participantes || []).find(p => p.userId === currentUser?.id);
                       const needsMySignature = !isCreator && Boolean(myParticipantEntry && !myParticipantEntry.signed);
@@ -3673,6 +3890,11 @@ ${infoTableHtml}
                           )}
                         </div>
                       );
+                    })}
+                            </div>
+                          )}
+                        </div>
+                      );
                     })
                   )}
                 </div>
@@ -3702,6 +3924,7 @@ ${infoTableHtml}
                 <button
                   type="button"
                   onClick={() => {
+                    setUnidadeFilterYear('TODOS');
                     setUnidadeFilterDataInicio('');
                     setUnidadeFilterDataFim('');
                     setUnidadeFilterDeptId('');
@@ -3787,6 +4010,22 @@ ${infoTableHtml}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-800">
+              <div>
+                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-1">Ano</label>
+                <select
+                  value={unidadeFilterYear}
+                  onChange={(e) => setUnidadeFilterYear(e.target.value)}
+                  className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-slate-100 font-mono focus:outline-none focus:border-amber-500"
+                >
+                  <option value="TODOS">Todos os Anos</option>
+                  {unidadeCanilAvailableYears.map(y => (
+                    <option key={y.year} value={y.year}>
+                      {y.year} ({y.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Data Inicial</label>
                 <input
@@ -3999,13 +4238,37 @@ ${infoTableHtml}
               </button>
 
               {unidadeOperacoesSectionOpen && (
-                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-2.5">
-                  {filteredUnidadeOperacoes.length === 0 ? (
+                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-3">
+                  {unidadeOperacoesByYear.length === 0 ? (
                     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 italic text-xs">
                       Nenhum relatório de operação encontrado para os filtros selecionados.
                     </div>
                   ) : (
-                    filteredUnidadeOperacoes.map(rel => {
+                    unidadeOperacoesByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `canil-unid-op-${yearGroup.year}`;
+                      const isYrOpen = isCanilYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/30">
+                          <button
+                            type="button"
+                            onClick={() => toggleCanilYearGroup(yrKey, isYrOpen)}
+                            className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-emerald-300 transition"
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              {isYrOpen ? <ChevronDown className="w-3.5 h-3.5 text-emerald-400" /> : <ChevronRight className="w-3.5 h-3.5 text-emerald-400" />}
+                              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-[10px]">
+                                {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-sans">
+                              {isYrOpen ? 'Ocultar' : 'Abrir'}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.items.map(rel => {
                       const isEditableToday = canEditOrDeleteOperacao(rel);
                       const isItemOpen = Boolean(expandedReportIds[`unid-op-${rel.id}`]);
                       const solicitacaoTxt =
@@ -4183,6 +4446,11 @@ ${infoTableHtml}
                           )}
                         </div>
                       );
+                    })}
+                            </div>
+                          )}
+                        </div>
+                      );
                     })
                   )}
                 </div>
@@ -4215,13 +4483,39 @@ ${infoTableHtml}
               </button>
 
               {unidadeTreinamentosSectionOpen && (
-                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-2.5">
-                  {filteredUnidadeReports.length === 0 ? (
+                <div className="p-3.5 sm:p-4 border-t border-slate-800 space-y-3">
+                  {unidadeTreinamentosByYear.length === 0 ? (
                     <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 text-center text-slate-500 text-xs">
                       Nenhum relatório de treinamento da unidade encontrado com os filtros aplicados.
                     </div>
                   ) : (
-                    filteredUnidadeReports.map(rel => {
+                    unidadeTreinamentosByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `canil-unid-tr-${yearGroup.year}`;
+                      const isYrOpen = isCanilYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-visible bg-slate-950/30">
+                          <button
+                            type="button"
+                            onClick={() => toggleCanilYearGroup(yrKey, isYrOpen)}
+                            className={`w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-amber-300 transition ${
+                              isYrOpen ? 'rounded-t-xl' : 'rounded-xl'
+                            }`}
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              {isYrOpen ? <ChevronDown className="w-3.5 h-3.5 text-amber-400" /> : <ChevronRight className="w-3.5 h-3.5 text-amber-400" />}
+                              <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
+                                {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-sans">
+                              {isYrOpen ? 'Ocultar' : 'Abrir'}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.items.map(rel => {
                       const isItemOpen = Boolean(expandedReportIds[`unid-tr-${rel.id}`]);
                       const isColetivo = rel.modalidadeParticipacao === 'Coletivo';
                       const allDogs = getRelatorioAllDogs(rel);
@@ -4413,6 +4707,11 @@ ${infoTableHtml}
                                   ))}
                                 </div>
                               )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                             </div>
                           )}
                         </div>

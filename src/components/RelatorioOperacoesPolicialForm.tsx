@@ -676,6 +676,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     }
   ]);
   const [operatorSearch, setOperatorSearch] = useState<string>('');
+  const [viaturaOperatorSearches, setViaturaOperatorSearches] = useState<Record<string, string>>({});
 
   // 4. Acionamento & Tipo de Atendimento (multi-seleção estruturada)
   const [acionamentoVia, setAcionamentoVia] = useState<AcionamentoViaOperacao>('CEPOLC');
@@ -916,17 +917,29 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       .sort((a, b) => a.placa.localeCompare(b.placa, 'pt-BR'));
   }, [viaturasSelecionadas, effectiveUnitId, dataVersion]);
 
+  const matchesOperatorSearch = (
+    u: User & { isExterno?: boolean; originUnitName?: string },
+    rawQuery: string
+  ): boolean => {
+    const q = normalizeText(rawQuery);
+    if (!q) return true;
+    const rawMasp = String(u.masp || '');
+    const maspDigits = rawMasp.replace(/\D/g, '');
+    const qDigits = rawQuery.replace(/\D/g, '');
+    const hay = normalizeText(
+      `${u.name} ${rawMasp} ${formatMasp(rawMasp)} ${maspDigits} ${u.cargo || ''} ${u.numeroOperador || ''} ${u.originUnitName || ''}`
+    );
+    if (hay.includes(q)) return true;
+    if (qDigits.length > 0 && maspDigits.includes(qDigits)) return true;
+    return false;
+  };
+
   // Unit operators available for optional additional operators (excluding already in operadoresSelecionados)
   const availableUnitOperators = useMemo(() => {
     const selectedIds = new Set(operadoresSelecionados.map(o => o.userId));
-    const q = normalizeText(operatorSearch);
     return eligibleUnitOperators.filter(u => {
       if (!u?.id || selectedIds.has(u.id)) return false;
-      if (q) {
-        const hay = normalizeText(`${u.name} ${u.masp} ${u.cargo} ${u.numeroOperador || ''} ${u.originUnitName || ''}`);
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      return matchesOperatorSearch(u, operatorSearch);
     });
   }, [eligibleUnitOperators, operadoresSelecionados, operatorSearch]);
 
@@ -1058,6 +1071,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       }
     ]);
     setOperatorSearch('');
+    setViaturaOperatorSearches({});
     setAcionamentoVia('CEPOLC');
     setAcionamentoOutrosDescricao('');
     setAcionamentoObservacoes('');
@@ -1148,6 +1162,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         : []
     );
     setOperadoresSelecionados(Array.isArray(rel.operadores) ? rel.operadores : []);
+    setOperatorSearch('');
+    setViaturaOperatorSearches({});
     setAcionamentoVia(rel.acionamentoVia || 'CEPOLC');
     setAcionamentoOutrosDescricao(rel.acionamentoOutrosDescricao || '');
     setAcionamentoObservacoes(rel.acionamentoObservacoes || '');
@@ -1328,6 +1344,12 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         );
       }
       return remaining;
+    });
+    setViaturaOperatorSearches(prev => {
+      if (!(viaturaId in prev)) return prev;
+      const next = { ...prev };
+      delete next[viaturaId];
+      return next;
     });
   };
 
@@ -2249,7 +2271,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 <span>Viaturas e Operadores da Unidade</span>
               </span>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Selecione cada viatura empregada e associe os operadores que estavam nela (respeitando a ocupação máxima de cada viatura).
+                Selecione cada viatura empregada e busque os policiais por nome ou MASP para associá-los (respeitando a ocupação máxima; o digitador pode estar ou não em alguma viatura).
               </p>
             </div>
             <span className="text-[10px] font-mono text-slate-400 shrink-0">
@@ -2286,7 +2308,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                     .filter(other => other.id !== v.id)
                     .flatMap(other => (other.operadores || []).map(o => o.userId))
                 );
-                const candidates = eligibleUnitOperators.filter(u => !assignedIdsThisVtr.has(u.id));
+                const digitadorId = editingReport?.criadorId || currentUser.id;
+                const vtrSearchRaw = viaturaOperatorSearches[v.id] || '';
+                const candidates = eligibleUnitOperators.filter(
+                  u => !assignedIdsThisVtr.has(u.id) && matchesOperatorSearch(u, vtrSearchRaw)
+                );
 
                 return (
                   <div
@@ -2337,6 +2363,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                 Op. {op.numeroOperador}
                               </span>
                             )}
+                            {op.userId === digitadorId && (
+                              <span className="px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase">
+                                Digitador
+                              </span>
+                            )}
                             {op.isExterno && (
                               <span className="px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[9px] font-bold uppercase">
                                 Externo
@@ -2359,27 +2390,92 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                       </p>
                     )}
 
-                    <select
-                      value=""
-                      disabled={isFull}
-                      onChange={e => handleAddOperatorToViatura(v.id, e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-50"
-                    >
-                      <option value="">
-                        {isFull
-                          ? `Ocupação máxima atingida (${maxCap} pessoas)`
-                          : `+ Associar operador à viatura ${v.placa}...`}
-                      </option>
-                      {candidates.map(u => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                          {u.numeroOperador ? ` [Op. ${u.numeroOperador}]` : ''}
-                          {u.masp ? ` — MASP ${formatMasp(u.masp)}` : ''}
-                          {u.isExterno ? ` (Externo — ${u.originUnitName || 'Outra Unidade'})` : ''}
-                          {assignedInOtherVtr.has(u.id) ? ' [já em outra viatura]' : ''}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="space-y-1.5">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          disabled={isFull}
+                          value={vtrSearchRaw}
+                          onChange={e =>
+                            setViaturaOperatorSearches(prev => ({
+                              ...prev,
+                              [v.id]: e.target.value
+                            }))
+                          }
+                          placeholder={
+                            isFull
+                              ? `Ocupação máxima atingida (${maxCap} pessoas)`
+                              : `Buscar policial por nome, MASP ou nº de operador para ${v.placa}...`
+                          }
+                          className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl pl-8 pr-8 py-2 text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                        />
+                        {vtrSearchRaw && !isFull && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViaturaOperatorSearches(prev => ({ ...prev, [v.id]: '' }))
+                            }
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                            title="Limpar busca"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {!isFull && vtrSearchRaw.trim().length > 0 && (
+                        candidates.length > 0 ? (
+                          <div className="max-h-40 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                            {candidates.map(u => (
+                              <button
+                                key={u.id}
+                                type="button"
+                                onClick={() => {
+                                  handleAddOperatorToViatura(v.id, u.id);
+                                  setViaturaOperatorSearches(prev => ({ ...prev, [v.id]: '' }));
+                                }}
+                                className="w-full text-left px-3 py-1.5 hover:bg-cyan-500/10 flex items-center justify-between gap-2 transition"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-slate-100 flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate">{u.name}</span>
+                                    {u.numeroOperador && (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono">
+                                        Op. {u.numeroOperador}
+                                      </span>
+                                    )}
+                                    {u.id === digitadorId && (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase">
+                                        Digitador
+                                      </span>
+                                    )}
+                                    {u.isExterno && (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 uppercase">
+                                        Externo ({u.originUnitName || 'Outra Unidade'})
+                                      </span>
+                                    )}
+                                    {assignedInOtherVtr.has(u.id) && (
+                                      <span className="text-[9px] px-1 py-0.5 rounded bg-slate-800 text-amber-300 border border-amber-500/30">
+                                        já em outra viatura
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {u.cargo || 'Policial'} • MASP: {u.masp ? formatMasp(u.masp) : 'N/A'}
+                                  </span>
+                                </div>
+                                <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-950/70 border border-slate-800 rounded-lg">
+                            Nenhum policial disponível encontrado para "{vtrSearchRaw}".
+                          </div>
+                        )
+                      )}
+                    </div>
                   </div>
                 );
               })}

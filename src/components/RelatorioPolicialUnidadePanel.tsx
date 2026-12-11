@@ -127,6 +127,68 @@ const getIsoDayBrasilia = (value?: string | null): string => {
   return str.slice(0, 10);
 };
 
+const getReportYear = (primaryDate?: string | null, fallbackDate?: string | null): string => {
+  for (const raw of [primaryDate, fallbackDate]) {
+    const s = String(raw || '').trim();
+    const isoMatch = s.match(/^(\d{4})/);
+    if (isoMatch) return isoMatch[1];
+    const brMatch = s.match(/(\d{4})$/);
+    if (brMatch) return brMatch[1];
+  }
+  return 'Sem Ano';
+};
+
+const sortYearsDesc = (a: string, b: string): number => {
+  if (a === 'Sem Ano') return 1;
+  if (b === 'Sem Ano') return -1;
+  return b.localeCompare(a, 'pt-BR');
+};
+
+function groupReportsByYear<T>(
+  items: T[],
+  getYear: (item: T) => string
+): Array<{ year: string; items: T[] }> {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const y = getYear(item);
+    const list = map.get(y);
+    if (list) list.push(item);
+    else map.set(y, [item]);
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => sortYearsDesc(a, b))
+    .map(([year, groupItems]) => ({ year, items: groupItems }));
+}
+
+function groupDualOpsByYear<TCat, TPol>(
+  catItems: TCat[],
+  polItems: TPol[],
+  getCatYear: (item: TCat) => string,
+  getPolYear: (item: TPol) => string
+): Array<{ year: string; catItems: TCat[]; polItems: TPol[]; total: number }> {
+  const map = new Map<string, { catItems: TCat[]; polItems: TPol[] }>();
+  for (const item of catItems) {
+    const y = getCatYear(item);
+    const entry = map.get(y) || { catItems: [], polItems: [] };
+    entry.catItems.push(item);
+    map.set(y, entry);
+  }
+  for (const item of polItems) {
+    const y = getPolYear(item);
+    const entry = map.get(y) || { catItems: [], polItems: [] };
+    entry.polItems.push(item);
+    map.set(y, entry);
+  }
+  return Array.from(map.entries())
+    .sort(([a], [b]) => sortYearsDesc(a, b))
+    .map(([year, entry]) => ({
+      year,
+      catItems: entry.catItems,
+      polItems: entry.polItems,
+      total: entry.catItems.length + entry.polItems.length
+    }));
+}
+
 const getRemainingSecondsTodayBrasilia = (): { formatted: string; totalSeconds: number } => {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -255,14 +317,17 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   // Meus Relatórios state
   const [myCategoryFilter, setMyCategoryFilter] = useState<MyCategoryFilter>('TODOS');
   const [myFilter, setMyFilter] = useState<MyReportFilter>('TODOS');
+  const [myYearFilter, setMyYearFilter] = useState<string>('TODOS');
   const [mySearch, setMySearch] = useState<string>('');
   const [isMySectionOpen, setIsMySectionOpen] = useState<boolean>(false);
   const [isMyOpsSectionOpen, setIsMyOpsSectionOpen] = useState<boolean>(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [expandedOpIds, setExpandedOpIds] = useState<Record<string, boolean>>({});
+  const [openYearGroups, setOpenYearGroups] = useState<Record<string, boolean>>({});
 
   // Relatórios da Unidade state (Armeiro / Administrador / Geral) — tudo inicia oculto
   const [unitCategoryFilter, setUnitCategoryFilter] = useState<MyCategoryFilter>('TODOS');
+  const [unitYearFilter, setUnitYearFilter] = useState<string>('TODOS');
   const [unitSearch, setUnitSearch] = useState<string>('');
   const [unitDateStart, setUnitDateStart] = useState<string>('');
   const [unitDateEnd, setUnitDateEnd] = useState<string>('');
@@ -278,6 +343,13 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const [isUnitTrainSectionOpen, setIsUnitTrainSectionOpen] = useState<boolean>(false);
   const [isUnitOpsSectionOpen, setIsUnitOpsSectionOpen] = useState<boolean>(false);
   const [expandedUnitIds, setExpandedUnitIds] = useState<Record<string, boolean>>({});
+
+  const isYearGroupOpen = (groupKey: string, idx: number): boolean =>
+    openYearGroups[groupKey] !== undefined ? openYearGroups[groupKey] : idx === 0;
+
+  const toggleYearGroup = (groupKey: string, currentlyOpen: boolean) => {
+    setOpenYearGroups(prev => ({ ...prev, [groupKey]: !currentlyOpen }));
+  };
 
   const [viewModalReport, setViewModalReport] = useState<RelatorioTreinamentoPolicial | null>(null);
   const [viewModalOpReport, setViewModalOpReport] = useState<RelatorioOperacaoPolicial | null>(null);
@@ -451,9 +523,27 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const totalMyReportsCount = myReports.length + totalMyOpsCount;
   const totalPendingSignatureCount = pendingSignatureCount + totalMyOpsPendingCount;
 
+  const myAvailableYears = useMemo(() => {
+    const counts = new Map<string, number>();
+    const bump = (y: string) => counts.set(y, (counts.get(y) || 0) + 1);
+    if (myCategoryFilter !== 'OPERACOES') {
+      for (const rel of myReports) bump(getReportYear(rel.dataTreinamento, rel.createdAt));
+    }
+    if (myCategoryFilter !== 'TREINAMENTO') {
+      for (const rel of myOpReports) bump(getReportYear(rel.dataOperacao, rel.createdAt));
+      for (const rel of myCatOpReports) bump(getReportYear(rel.dataOperacao, rel.createdAt));
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => sortYearsDesc(a, b))
+      .map(([year, count]) => ({ year, count }));
+  }, [myCategoryFilter, myReports, myOpReports, myCatOpReports]);
+
   const filteredMyReports = useMemo(() => {
     const q = normalizeText(mySearch);
     return myReports.filter(rel => {
+      if (myYearFilter !== 'TODOS' && getReportYear(rel.dataTreinamento, rel.createdAt) !== myYearFilter) {
+        return false;
+      }
       const isCreator = rel.operadorId === currentUser.id;
       const myPart = (rel.participantes || []).find(p => p.userId === currentUser.id);
       const isPendingForMe = Boolean(myPart && !myPart.signed);
@@ -473,11 +563,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       }
       return true;
     });
-  }, [myReports, myFilter, mySearch, currentUser.id]);
+  }, [myReports, myYearFilter, myFilter, mySearch, currentUser.id]);
 
   const filteredMyOpReports = useMemo(() => {
     const q = normalizeText(mySearch);
     return myOpReports.filter(rel => {
+      if (myYearFilter !== 'TODOS' && getReportYear(rel.dataOperacao, rel.createdAt) !== myYearFilter) {
+        return false;
+      }
       const isCreator = rel.criadorId === currentUser.id;
       const myOp = (rel.operadores || []).find(op => op.userId === currentUser.id);
       const eff = myOp ? isPolOpOperatorEffectivelySigned(myOp, rel.createdAt) : null;
@@ -512,11 +605,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       }
       return true;
     });
-  }, [myOpReports, myFilter, mySearch, currentUser.id]);
+  }, [myOpReports, myYearFilter, myFilter, mySearch, currentUser.id]);
 
   const filteredMyCatOpReports = useMemo(() => {
     const q = normalizeText(mySearch);
     return myCatOpReports.filter(rel => {
+      if (myYearFilter !== 'TODOS' && getReportYear(rel.dataOperacao, rel.createdAt) !== myYearFilter) {
+        return false;
+      }
       const isCreator = rel.criadorId === currentUser.id;
       const myOp = (rel.operadores || []).find(op => op.userId === currentUser.id);
       const eff = myOp ? isPolOpOperatorEffectivelySigned(myOp, rel.createdAt) : null;
@@ -539,7 +635,26 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       }
       return true;
     });
-  }, [myCatOpReports, myFilter, mySearch, currentUser.id]);
+  }, [myCatOpReports, myYearFilter, myFilter, mySearch, currentUser.id]);
+
+  const myTrainByYear = useMemo(
+    () =>
+      groupReportsByYear<RelatorioTreinamentoPolicial>(filteredMyReports, r =>
+        getReportYear(r.dataTreinamento, r.createdAt)
+      ),
+    [filteredMyReports]
+  );
+
+  const myOpsByYear = useMemo(
+    () =>
+      groupDualOpsByYear<RelatorioOperacaoCat, RelatorioOperacaoPolicial>(
+        filteredMyCatOpReports,
+        filteredMyOpReports,
+        r => getReportYear(r.dataOperacao, r.createdAt),
+        r => getReportYear(r.dataOperacao, r.createdAt)
+      ),
+    [filteredMyCatOpReports, filteredMyOpReports]
+  );
 
   // Relatórios da Unidade (escopo da unidade selecionada — visível para Armeiro, Administrador e Geral)
   const unitScopedTrainReports = useMemo(() => {
@@ -787,10 +902,28 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     unitEstadoFilter || unitCidadeFilter || unitViaturaFilter || (isCatUnit && unitAeronaveFilter)
   );
 
+  const unitAvailableYears = useMemo(() => {
+    const counts = new Map<string, number>();
+    const bump = (y: string) => counts.set(y, (counts.get(y) || 0) + 1);
+    if (unitCategoryFilter !== 'OPERACOES') {
+      for (const rel of unitScopedTrainReports) bump(getReportYear(rel.dataTreinamento, rel.createdAt));
+    }
+    if (unitCategoryFilter !== 'TREINAMENTO') {
+      for (const rel of unitScopedOpReports) bump(getReportYear(rel.dataOperacao, rel.createdAt));
+      for (const rel of unitScopedCatOpReports) bump(getReportYear(rel.dataOperacao, rel.createdAt));
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => sortYearsDesc(a, b))
+      .map(([year, count]) => ({ year, count }));
+  }, [unitCategoryFilter, unitScopedTrainReports, unitScopedOpReports, unitScopedCatOpReports]);
+
   const filteredUnitTrainReports = useMemo(() => {
     if (hasOperationOnlyUnitFilter) return [];
     const q = normalizeText(unitSearch);
     return unitScopedTrainReports.filter(rel => {
+      if (unitYearFilter !== 'TODOS' && getReportYear(rel.dataTreinamento, rel.createdAt) !== unitYearFilter) {
+        return false;
+      }
       const dt = String(rel.dataTreinamento || '').slice(0, 10);
       if (unitDateStart && dt < unitDateStart) return false;
       if (unitDateEnd && dt > unitDateEnd) return false;
@@ -822,6 +955,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   }, [
     hasOperationOnlyUnitFilter,
     unitScopedTrainReports,
+    unitYearFilter,
     unitSearch,
     unitDateStart,
     unitDateEnd,
@@ -836,6 +970,9 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     const q = normalizeText(unitSearch);
     const cityNorm = normalizeText(unitCidadeFilter);
     return unitScopedOpReports.filter(rel => {
+      if (unitYearFilter !== 'TODOS' && getReportYear(rel.dataOperacao, rel.createdAt) !== unitYearFilter) {
+        return false;
+      }
       const dt = String(rel.dataOperacao || '').slice(0, 10);
       if (unitDateStart && dt < unitDateStart) return false;
       if (unitDateEnd && dt > unitDateEnd) return false;
@@ -903,6 +1040,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     isCatUnit,
     unitAeronaveFilter,
     unitScopedOpReports,
+    unitYearFilter,
     unitSearch,
     unitDateStart,
     unitDateEnd,
@@ -919,6 +1057,9 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     const q = normalizeText(unitSearch);
     const cityNorm = normalizeText(unitCidadeFilter);
     return unitScopedCatOpReports.filter(rel => {
+      if (unitYearFilter !== 'TODOS' && getReportYear(rel.dataOperacao, rel.createdAt) !== unitYearFilter) {
+        return false;
+      }
       const dt = String(rel.dataOperacao || '').slice(0, 10);
       if (unitDateStart && dt < unitDateStart) return false;
       if (unitDateEnd && dt > unitDateEnd) return false;
@@ -992,6 +1133,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     });
   }, [
     unitScopedCatOpReports,
+    unitYearFilter,
     unitSearch,
     unitDateStart,
     unitDateEnd,
@@ -1005,6 +1147,25 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     selectedUnitAeronaveOpt
   ]);
 
+  const unitTrainByYear = useMemo(
+    () =>
+      groupReportsByYear<RelatorioTreinamentoPolicial>(filteredUnitTrainReports, r =>
+        getReportYear(r.dataTreinamento, r.createdAt)
+      ),
+    [filteredUnitTrainReports]
+  );
+
+  const unitOpsByYear = useMemo(
+    () =>
+      groupDualOpsByYear<RelatorioOperacaoCat, RelatorioOperacaoPolicial>(
+        filteredUnitCatOpReports,
+        filteredUnitOpReports,
+        r => getReportYear(r.dataOperacao, r.createdAt),
+        r => getReportYear(r.dataOperacao, r.createdAt)
+      ),
+    [filteredUnitCatOpReports, filteredUnitOpReports]
+  );
+
   const totalFilteredUnitHistoryCount =
     (unitCategoryFilter !== 'OPERACOES' ? filteredUnitTrainReports.length : 0) +
     (unitCategoryFilter !== 'TREINAMENTO'
@@ -1013,6 +1174,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
   const hasActiveUnitFilters = Boolean(
     unitSearch ||
+      unitYearFilter !== 'TODOS' ||
       unitDateStart ||
       unitDateEnd ||
       unitDepartmentFilter ||
@@ -1026,6 +1188,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
   const clearUnitFilters = () => {
     setUnitSearch('');
+    setUnitYearFilter('TODOS');
     setUnitDateStart('');
     setUnitDateEnd('');
     setUnitDepartmentFilter('');
@@ -2775,6 +2938,41 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             </div>
           </div>
 
+          {/* Filtro por Ano — Meus Relatórios */}
+          {myAvailableYears.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs pt-2 border-t border-slate-800/80">
+              <span className="flex items-center space-x-1 text-[10px] font-bold uppercase text-slate-400 mr-1">
+                <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                <span>Ano:</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setMyYearFilter('TODOS')}
+                className={`px-2.5 py-1 rounded-lg font-bold border transition ${
+                  myYearFilter === 'TODOS'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                }`}
+              >
+                Todos os Anos
+              </button>
+              {myAvailableYears.map(y => (
+                <button
+                  key={y.year}
+                  type="button"
+                  onClick={() => setMyYearFilter(y.year)}
+                  className={`px-2.5 py-1 rounded-lg font-mono font-bold border transition ${
+                    myYearFilter === y.year
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  {y.year} ({y.count})
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Seção colapsável — Treinamento (inicia oculta) */}
           {myCategoryFilter !== 'OPERACOES' && (
           <div className="border border-slate-800 rounded-xl overflow-hidden">
@@ -2794,13 +2992,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             </button>
 
             {isMySectionOpen && (
-              <div className="p-3 space-y-2.5 bg-slate-900/60">
-                {filteredMyReports.length === 0 ? (
+              <div className="p-3 space-y-3 bg-slate-900/60">
+                {myTrainByYear.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-400">
                     Nenhum relatório de treinamento encontrado para o filtro selecionado.
                   </div>
                 ) : (
-                  filteredMyReports.map(rel => {
+                  myTrainByYear.map((yearGroup, yrIdx) => {
+                    const yrKey = `my-train-${yearGroup.year}`;
+                    const isYrOpen = isYearGroupOpen(yrKey, yrIdx);
+                    return (
+                      <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                        <button
+                          type="button"
+                          onClick={() => toggleYearGroup(yrKey, isYrOpen)}
+                          className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-amber-300 transition"
+                        >
+                          <span className="flex items-center space-x-2 font-mono">
+                            <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                            <span>ANO {yearGroup.year}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
+                              {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                            </span>
+                          </span>
+                          <span className="flex items-center space-x-1 text-[11px] text-slate-400 font-sans">
+                            <span>{isYrOpen ? 'Ocultar' : 'Abrir'}</span>
+                            {isYrOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </span>
+                        </button>
+                        {isYrOpen && (
+                          <div className="p-2.5 space-y-2.5">
+                            {yearGroup.items.map(rel => {
                     const isExpanded = Boolean(expandedIds[rel.id]);
                     const parts = rel.participantes || [];
                     const isColetivoMulti = rel.modalidadeParticipacao === 'Coletivo' && parts.length > 0;
@@ -3031,6 +3253,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         )}
                       </div>
                     );
+                  })}
+                          </div>
+                        )}
+                      </div>
+                    );
                   })
                 )}
               </div>
@@ -3064,14 +3291,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
               </button>
 
               {isMyOpsSectionOpen && (
-                <div className="p-3 space-y-2.5 bg-slate-900/60">
-                  {filteredMyOpReports.length === 0 && filteredMyCatOpReports.length === 0 ? (
+                <div className="p-3 space-y-3 bg-slate-900/60">
+                  {myOpsByYear.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400">
                       Nenhum relatório de operação encontrado para o filtro selecionado.
                     </div>
                   ) : (
-                    <>
-                    {filteredMyCatOpReports.map(rel => {
+                    myOpsByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `my-ops-${yearGroup.year}`;
+                      const isYrOpen = isYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                          <button
+                            type="button"
+                            onClick={() => toggleYearGroup(yrKey, isYrOpen)}
+                            className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-cyan-300 transition"
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 text-[10px]">
+                                {yearGroup.total} {yearGroup.total === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="flex items-center space-x-1 text-[11px] text-slate-400 font-sans">
+                              <span>{isYrOpen ? 'Ocultar' : 'Abrir'}</span>
+                              {isYrOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.catItems.map(rel => {
                       const isExpanded = Boolean(expandedOpIds[`cat-${rel.id}`]);
                       const ops = rel.operadores || [];
                       const myOp = ops.find(o => o.userId === currentUser.id);
@@ -3310,7 +3560,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         </div>
                       );
                     })}
-                    {filteredMyOpReports.map(rel => {
+                    {yearGroup.polItems.map(rel => {
                       const isExpanded = Boolean(expandedOpIds[rel.id]);
                       const ops = rel.operadores || [];
                       const myOp = ops.find(o => o.userId === currentUser.id);
@@ -3702,7 +3952,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         </div>
                       );
                     })}
-                    </>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -3773,6 +4027,22 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                 <option value="TODOS">Todos ({totalUnitReportsCount})</option>
                 <option value="TREINAMENTO">Treinamento ({unitScopedTrainReports.length})</option>
                 <option value="OPERACOES">Operações ({totalUnitOpsCount})</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-amber-300 mb-1">Ano</label>
+              <select
+                value={unitYearFilter}
+                onChange={e => setUnitYearFilter(e.target.value)}
+                className="w-full bg-slate-950 border border-amber-500/40 text-slate-100 rounded-lg px-2.5 py-2 text-xs font-mono focus:outline-none focus:border-amber-500"
+              >
+                <option value="TODOS">Todos os Anos</option>
+                {unitAvailableYears.map(y => (
+                  <option key={y.year} value={y.year}>
+                    {y.year} ({y.count})
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -3917,13 +4187,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
               </button>
 
               {isUnitTrainSectionOpen && (
-                <div className="p-3 space-y-2.5 bg-slate-900/60">
-                  {filteredUnitTrainReports.length === 0 ? (
+                <div className="p-3 space-y-3 bg-slate-900/60">
+                  {unitTrainByYear.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400">
                       Nenhum relatório de treinamento encontrado para os filtros selecionados.
                     </div>
                   ) : (
-                    filteredUnitTrainReports.map(rel => {
+                    unitTrainByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `unit-train-${yearGroup.year}`;
+                      const isYrOpen = isYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                          <button
+                            type="button"
+                            onClick={() => toggleYearGroup(yrKey, isYrOpen)}
+                            className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-amber-300 transition"
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
+                                {yearGroup.items.length} {yearGroup.items.length === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="flex items-center space-x-1 text-[11px] text-slate-400 font-sans">
+                              <span>{isYrOpen ? 'Ocultar' : 'Abrir'}</span>
+                              {isYrOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                              {yearGroup.items.map(rel => {
                       const itemKey = `ut-${rel.id}`;
                       const isExpanded = Boolean(expandedUnitIds[itemKey]);
                       const parts = rel.participantes || [];
@@ -4078,6 +4372,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                           )}
                         </div>
                       );
+                    })}
+                            </div>
+                          )}
+                        </div>
+                      );
                     })
                   )}
                 </div>
@@ -4106,14 +4405,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
               </button>
 
               {isUnitOpsSectionOpen && (
-                <div className="p-3 space-y-2.5 bg-slate-900/60">
-                  {filteredUnitOpReports.length === 0 && filteredUnitCatOpReports.length === 0 ? (
+                <div className="p-3 space-y-3 bg-slate-900/60">
+                  {unitOpsByYear.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400">
                       Nenhum relatório de operação encontrado para os filtros selecionados.
                     </div>
                   ) : (
-                    <>
-                    {filteredUnitCatOpReports.map(rel => {
+                    unitOpsByYear.map((yearGroup, yrIdx) => {
+                      const yrKey = `unit-ops-${yearGroup.year}`;
+                      const isYrOpen = isYearGroupOpen(yrKey, yrIdx);
+                      return (
+                        <div key={yrKey} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                          <button
+                            type="button"
+                            onClick={() => toggleYearGroup(yrKey, isYrOpen)}
+                            className="w-full px-3.5 py-2 bg-slate-950/90 hover:bg-slate-950 flex items-center justify-between text-xs font-bold text-cyan-300 transition"
+                          >
+                            <span className="flex items-center space-x-2 font-mono">
+                              <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>ANO {yearGroup.year}</span>
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 text-[10px]">
+                                {yearGroup.total} {yearGroup.total === 1 ? 'relatório' : 'relatórios'}
+                              </span>
+                            </span>
+                            <span className="flex items-center space-x-1 text-[11px] text-slate-400 font-sans">
+                              <span>{isYrOpen ? 'Ocultar' : 'Abrir'}</span>
+                              {isYrOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
+                          {isYrOpen && (
+                            <div className="p-2.5 space-y-2.5">
+                    {yearGroup.catItems.map(rel => {
                       const itemKey = `ucat-${rel.id}`;
                       const isExpanded = Boolean(expandedUnitIds[itemKey]);
                       const ops = rel.operadores || [];
@@ -4300,7 +4622,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         </div>
                       );
                     })}
-                    {filteredUnitOpReports.map(rel => {
+                    {yearGroup.polItems.map(rel => {
                       const itemKey = `uo-${rel.id}`;
                       const isExpanded = Boolean(expandedUnitIds[itemKey]);
                       const ops = rel.operadores || [];
@@ -4622,7 +4944,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         </div>
                       );
                     })}
-                    </>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               )}
