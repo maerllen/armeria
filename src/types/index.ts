@@ -2386,6 +2386,22 @@ export interface VeiculoApreendidoBuscaItem {
   quantidade: number;
 }
 
+export interface AeronaveNaoTripuladaOperacao {
+  id: string;
+  materialId: string;
+  nome: string;
+  tipoMaterialNome?: string;
+  numeroSerie?: string;
+  localGuarda?: string;
+  pilotoId: string;
+  pilotoNome: string;
+  pilotoMasp: string;
+  pilotoCargo?: string;
+  pilotoUnitId?: string;
+  pilotoUnitName?: string;
+  pilotoExterno?: boolean;
+}
+
 export interface DetalheAdicionalOperacao {
   mandadoPrisao?: {
     ativo: boolean;
@@ -2412,6 +2428,10 @@ export interface DetalheAdicionalOperacao {
     atuacaoAdotada?: AtuacaoSuicidioOperacao;
     atuacaoOutrosDescricao?: string;
     outrosDetalhes?: string;
+  };
+  aeronavesNaoTripuladas?: {
+    ativo: boolean;
+    itens: AeronaveNaoTripuladaOperacao[];
   };
 }
 

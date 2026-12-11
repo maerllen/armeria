@@ -4221,6 +4221,19 @@ class StorageService {
     return list;
   }
 
+  public getMateriaisByUnit(unitId?: string): Material[] {
+    const list = this.state.materiais || [];
+    if (!unitId) return list;
+    const unitVaultIds = new Set(
+      (this.state.vaultSpaces || [])
+        .filter(v => v.unitId === unitId)
+        .map(v => v.id)
+    );
+    return list.filter(
+      m => m.unidadeId === unitId || (m.vaultSpaceId && unitVaultIds.has(m.vaultSpaceId))
+    );
+  }
+
   public async saveMaterial(material: Partial<Material>): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
       const isEdit = Boolean(material.id && this.state.materiais.some(m => m.id === material.id));

@@ -83,6 +83,7 @@ import {
   Zap,
   Skull,
   Plane,
+  Radio,
   BarChart3
 } from 'lucide-react';
 
@@ -262,7 +263,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const canViewUnitReports =
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 
-  const [subTab, setSubTab] = useState<PolicialSubTab>('TREINAMENTO');
+  const [subTab, setSubTab] = useState<PolicialSubTab>('OPERACOES');
   const [localVersion, setLocalVersion] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedbackState] = useState<{ id: number; type: 'success' | 'error'; message: string } | null>(null);
@@ -273,7 +274,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   // Reset tab if role does not permit RELATORIOS_UNIDADE
   useEffect(() => {
     if (!canViewUnitReports && subTab === 'RELATORIOS_UNIDADE') {
-      setSubTab('TREINAMENTO');
+      setSubTab('OPERACOES');
     }
   }, [canViewUnitReports, subTab]);
 
@@ -2088,19 +2089,6 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
         <button
           type="button"
-          onClick={() => setSubTab('TREINAMENTO')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'TREINAMENTO'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PenTool className="w-4 h-4" />
-          <span>RELATÓRIO DE TREINAMENTO</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setSubTab('OPERACOES')}
           className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
             subTab === 'OPERACOES'
@@ -2110,6 +2098,19 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
         >
           <Shield className="w-4 h-4" />
           <span>RELATÓRIO DE OPERAÇÕES</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('TREINAMENTO')}
+          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+            subTab === 'TREINAMENTO'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <PenTool className="w-4 h-4" />
+          <span>RELATÓRIO DE TREINAMENTO</span>
         </button>
 
         <button
@@ -3893,6 +3894,30 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                 );
                               })()}
 
+                              {rel.detalhesAdicionais?.aeronavesNaoTripuladas?.ativo &&
+                                (rel.detalhesAdicionais.aeronavesNaoTripuladas.itens || []).length > 0 && (
+                                  <div className="bg-slate-900/70 border border-cyan-500/30 rounded-lg p-2.5 space-y-1.5">
+                                    <span className="block text-[10px] font-bold uppercase text-cyan-300">
+                                      Aeronaves Não Tripuladas ({rel.detalhesAdicionais.aeronavesNaoTripuladas.itens.length})
+                                    </span>
+                                    {rel.detalhesAdicionais.aeronavesNaoTripuladas.itens.map((drone, idx) => (
+                                      <div key={drone.materialId || idx} className="text-[11px] text-slate-200 flex items-start space-x-1.5">
+                                        <Radio className="w-3 h-3 text-cyan-400 shrink-0 mt-0.5" />
+                                        <span>
+                                          <strong>{drone.nome}</strong>
+                                          {drone.numeroSerie ? ` (Nº Série: ${drone.numeroSerie})` : ''}
+                                          {drone.localGuarda ? ` • Cofre: ${drone.localGuarda}` : ''}
+                                          {' — Piloto: '}
+                                          <strong className="text-emerald-300">{drone.pilotoNome}</strong>
+                                          {drone.pilotoMasp ? ` (MASP: ${formatMasp(drone.pilotoMasp)})` : ''}
+                                          {drone.pilotoUnitName ? ` • ${drone.pilotoUnitName}` : ''}
+                                          {drone.pilotoExterno ? ' [Outra Unidade]' : ''}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
                               {rel.utilizouArmaFogoOuEletrica && (
                                 <div className="bg-slate-900/70 border border-amber-500/30 rounded-lg p-2.5 space-y-1.5">
                                   <span className="block text-[10px] font-bold uppercase text-amber-300">
@@ -4906,6 +4931,30 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                 );
                               })()}
 
+                              {rel.detalhesAdicionais?.aeronavesNaoTripuladas?.ativo &&
+                                (rel.detalhesAdicionais.aeronavesNaoTripuladas.itens || []).length > 0 && (
+                                  <div className="bg-slate-900/70 border border-cyan-500/30 rounded-lg p-2.5 space-y-1.5">
+                                    <span className="block text-[10px] font-bold uppercase text-cyan-300">
+                                      Aeronaves Não Tripuladas ({rel.detalhesAdicionais.aeronavesNaoTripuladas.itens.length})
+                                    </span>
+                                    {rel.detalhesAdicionais.aeronavesNaoTripuladas.itens.map((drone, idx) => (
+                                      <div key={drone.materialId || idx} className="text-[11px] text-slate-200 flex items-start space-x-1.5">
+                                        <Radio className="w-3 h-3 text-cyan-400 shrink-0 mt-0.5" />
+                                        <span>
+                                          <strong>{drone.nome}</strong>
+                                          {drone.numeroSerie ? ` (Nº Série: ${drone.numeroSerie})` : ''}
+                                          {drone.localGuarda ? ` • Cofre: ${drone.localGuarda}` : ''}
+                                          {' — Piloto: '}
+                                          <strong className="text-emerald-300">{drone.pilotoNome}</strong>
+                                          {drone.pilotoMasp ? ` (MASP: ${formatMasp(drone.pilotoMasp)})` : ''}
+                                          {drone.pilotoUnitName ? ` • ${drone.pilotoUnitName}` : ''}
+                                          {drone.pilotoExterno ? ' [Outra Unidade]' : ''}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
                               {rel.utilizouArmaFogoOuEletrica && (
                                 <div className="bg-slate-900/70 border border-amber-500/30 rounded-lg p-2.5 space-y-1.5">
                                   <span className="block text-[10px] font-bold uppercase text-amber-300">
@@ -5422,6 +5471,52 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         </div>
                       );
                     })()}
+
+                    {viewModalOpReport.detalhesAdicionais?.aeronavesNaoTripuladas?.ativo &&
+                      (viewModalOpReport.detalhesAdicionais.aeronavesNaoTripuladas.itens || []).length > 0 && (
+                        <div className="bg-slate-950 border border-cyan-500/30 rounded-xl p-3.5 space-y-2">
+                          <span className="block text-[10px] font-bold uppercase text-cyan-300">
+                            Aeronaves Não Tripuladas ({viewModalOpReport.detalhesAdicionais.aeronavesNaoTripuladas.itens.length})
+                          </span>
+                          <div className="space-y-1.5">
+                            {viewModalOpReport.detalhesAdicionais.aeronavesNaoTripuladas.itens.map((drone, idx) => (
+                              <div
+                                key={drone.materialId || idx}
+                                className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 flex flex-col gap-0.5"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 text-slate-100 font-bold">
+                                  <Radio className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                  <span>{drone.nome}</span>
+                                  {drone.tipoMaterialNome && (
+                                    <span className="text-[10px] font-normal text-cyan-300">
+                                      • {drone.tipoMaterialNome}
+                                    </span>
+                                  )}
+                                  {drone.numeroSerie && (
+                                    <span className="text-[10px] font-mono text-slate-400">
+                                      (Nº Série: {drone.numeroSerie})
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-300 pl-5">
+                                  Piloto: <strong className="text-emerald-300">{drone.pilotoNome}</strong>
+                                  {drone.pilotoMasp ? (
+                                    <span className="font-mono text-slate-400"> • MASP: {formatMasp(drone.pilotoMasp)}</span>
+                                  ) : null}
+                                  {drone.pilotoUnitName ? (
+                                    <span className="text-slate-400"> • {drone.pilotoUnitName}</span>
+                                  ) : null}
+                                  {drone.pilotoExterno && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[9px] font-bold uppercase">
+                                      Outra Unidade
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                     {viewModalOpReport.utilizouArmaFogoOuEletrica && (
                       <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3.5 space-y-2">

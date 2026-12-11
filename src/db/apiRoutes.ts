@@ -25767,7 +25767,185 @@ function sanitizePolOpDetalhesAdicionais(raw: any) {
       outrosDetalhes: tipo === 'OUTROS' ? String(gc.outrosDetalhes || '').trim().slice(0, 250) : ''
     };
   }
+  const ant = raw?.aeronavesNaoTripuladas;
+  if (ant?.ativo) {
+    const seenMatIds = new Set<string>();
+    const itens: Array<{
+      id: string;
+      materialId: string;
+      nome: string;
+      tipoMaterialNome?: string;
+      numeroSerie?: string;
+      localGuarda?: string;
+      pilotoId: string;
+      pilotoNome: string;
+      pilotoMasp: string;
+      pilotoCargo?: string;
+      pilotoUnitId?: string;
+      pilotoUnitName?: string;
+      pilotoExterno?: boolean;
+    }> = [];
+    if (Array.isArray(ant.itens)) {
+      for (const item of ant.itens) {
+        const materialId = String(item?.materialId || item?.id || '').trim().slice(0, 64);
+        const nome = String(item?.nome || '').trim().slice(0, 200);
+        if (!materialId || !nome || seenMatIds.has(materialId)) continue;
+        seenMatIds.add(materialId);
+        itens.push({
+          id: String(item?.id || materialId).trim().slice(0, 64),
+          materialId,
+          nome,
+          tipoMaterialNome: String(item?.tipoMaterialNome || '').trim().slice(0, 128) || undefined,
+          numeroSerie: String(item?.numeroSerie || '').trim().slice(0, 128) || undefined,
+          localGuarda: String(item?.localGuarda || '').trim().slice(0, 128) || undefined,
+          pilotoId: String(item?.pilotoId || '').trim().slice(0, 64),
+          pilotoNome: String(item?.pilotoNome || '').trim().slice(0, 255),
+          pilotoMasp: String(item?.pilotoMasp || '').trim().slice(0, 32),
+          pilotoCargo: String(item?.pilotoCargo || '').trim().slice(0, 100) || undefined,
+          pilotoUnitId: String(item?.pilotoUnitId || '').trim().slice(0, 64) || undefined,
+          pilotoUnitName: String(item?.pilotoUnitName || '').trim().slice(0, 150) || undefined,
+          pilotoExterno: Boolean(item?.pilotoExterno)
+        });
+        if (itens.length >= 30) break;
+      }
+    }
+    res.aeronavesNaoTripuladas = {
+      ativo: true,
+      itens
+    };
+  }
   return res;
+}
+
+async function resolvePolOpAeronavesNaoTripuladasServer(
+  pool: any,
+  unitId: string | null | undefined,
+  detalhesAdicionais: Record<string, any>
+): Promise<{ error?: string; utilizouDrone: number }> {
+  const ant = detalhesAdicionais?.aeronavesNaoTripuladas;
+  if (!ant?.ativo) {
+    return { utilizouDrone: 0 };
+  }
+  const itens = Array.isArray(ant.itens) ? ant.itens : [];
+  if (itens.length === 0) {
+    return {
+      error: 'Selecione ao menos uma aeronave não tripulada cadastrada no cofre de materiais da unidade.',
+      utilizouDrone: 1
+    };
+  }
+  const missingPilot = itens.find((it: any) => !it.pilotoId || !it.pilotoNome);
+  if (missingPilot) {
+    return {
+      error: `Selecione o piloto (pelo MASP) para a aeronave não tripulada "${missingPilot.nome}".`,
+      utilizouDrone: 1
+    };
+  }
+
+  const matIds = Array.from(new Set(itens.map((it: any) => String(it.materialId)).filter(Boolean)));
+  const pilotIds = Array.from(new Set(itens.map((it: any) => String(it.pilotoId)).filter(Boolean)));
+
+  const matMap = new Map<string, any>();
+  const unitVaultIds = new Set<string>();
+  if (unitId) {
+    try {
+      const [vRows]: any = await pool.query(
+        'SELECT ID_COFRES as id FROM COFRES WHERE UNIDADE_ID_COFRES = ?',
+        [unitId]
+      );
+      for (const vr of vRows || []) {
+        if (vr?.id) unitVaultIds.add(String(vr.id));
+      }
+    } catch (_) {}
+  }
+
+  if (matIds.length > 0) {
+    try {
+      const placeholders = matIds.map(() => '?').join(',');
+      const [mRows]: any = await pool.query(
+        `SELECT ID_MATERIAIS as id,
+                NOME_MATERIAIS as nome,
+                TIPO_MATERIAL_NOME_MATERIAIS as tipoMaterialNome,
+                NUMERO_SERIE_MATERIAIS as numeroSerie,
+                LOCAL_GUARDA_MATERIAIS as localGuarda,
+                UNIDADE_ID_MATERIAIS as unidadeId,
+                COFRE_ID_MATERIAIS as vaultSpaceId
+         FROM MATERIAIS
+         WHERE ID_MATERIAIS IN (${placeholders})`,
+        matIds
+      );
+      for (const mr of mRows || []) {
+        if (mr?.id) matMap.set(String(mr.id), mr);
+      }
+    } catch (_) {}
+  }
+
+  const pilotMap = new Map<string, any>();
+  if (pilotIds.length > 0) {
+    try {
+      const placeholders = pilotIds.map(() => '?').join(',');
+      const [pRows]: any = await pool.query(
+        `SELECT u.ID_USUARIOS as id,
+                u.NOME_USUARIOS as name,
+                u.MASP_USUARIOS as masp,
+                u.CARGO_USUARIOS as cargo,
+                u.UNIDADE_ID_USUARIOS as unitId,
+                un.NOME_UNIDADES as unitName
+         FROM USUARIOS u
+         LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+         WHERE u.ID_USUARIOS IN (${placeholders})`,
+        pilotIds
+      );
+      for (const pr of pRows || []) {
+        if (pr?.id) pilotMap.set(String(pr.id), pr);
+      }
+    } catch (_) {}
+  }
+
+  const resolvedItens = [];
+  for (const it of itens) {
+    const dbMat = matMap.get(String(it.materialId));
+    if (dbMat && unitId) {
+      const matUnitOk =
+        String(dbMat.unidadeId || '') === String(unitId) ||
+        (dbMat.vaultSpaceId && unitVaultIds.has(String(dbMat.vaultSpaceId)));
+      if (!matUnitOk) {
+        return {
+          error: `A aeronave não tripulada "${dbMat.nome || it.nome}" não está vinculada ao cofre de materiais desta unidade.`,
+          utilizouDrone: 1
+        };
+      }
+    }
+    const dbPilot = pilotMap.get(String(it.pilotoId));
+    if (!dbPilot) {
+      return {
+        error: `Piloto selecionado para "${it.nome}" não encontrado no cadastro de usuários.`,
+        utilizouDrone: 1
+      };
+    }
+    const pilotUnitId = dbPilot.unitId ? String(dbPilot.unitId) : undefined;
+    const pilotUnitName = dbPilot.unitName ? String(dbPilot.unitName) : undefined;
+    resolvedItens.push({
+      id: String(it.materialId),
+      materialId: String(it.materialId),
+      nome: String(dbMat?.nome || it.nome).trim().slice(0, 200),
+      tipoMaterialNome: String(dbMat?.tipoMaterialNome || it.tipoMaterialNome || '').trim().slice(0, 128) || undefined,
+      numeroSerie: String(dbMat?.numeroSerie || it.numeroSerie || '').trim().slice(0, 128) || undefined,
+      localGuarda: String(dbMat?.localGuarda || it.localGuarda || '').trim().slice(0, 128) || undefined,
+      pilotoId: String(dbPilot.id),
+      pilotoNome: String(dbPilot.name || it.pilotoNome).trim().slice(0, 255),
+      pilotoMasp: String(dbPilot.masp || it.pilotoMasp || '').trim().slice(0, 32),
+      pilotoCargo: String(dbPilot.cargo || it.pilotoCargo || '').trim().slice(0, 100) || undefined,
+      pilotoUnitId: pilotUnitId,
+      pilotoUnitName: pilotUnitName,
+      pilotoExterno: Boolean(unitId && pilotUnitId && String(pilotUnitId) !== String(unitId))
+    });
+  }
+
+  detalhesAdicionais.aeronavesNaoTripuladas = {
+    ativo: true,
+    itens: resolvedItens
+  };
+  return { utilizouDrone: 1 };
 }
 
 function sanitizePolOpArmasFogo(raw: any) {
@@ -26519,6 +26697,11 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
       });
     }
 
+    const droneCheck = await resolvePolOpAeronavesNaoTripuladasServer(pool, unitId, detalhesAdicionais);
+    if (droneCheck.error) {
+      return res.status(400).json({ error: droneCheck.error });
+    }
+
     const utilizouArma = Boolean(body.utilizouArmaFogoOuEletrica);
     const utilizouArmaFogo = utilizouArma && Boolean(body.utilizouArmaFogo);
     const armasFogo = utilizouArmaFogo ? sanitizePolOpArmasFogo(body.armasFogo) : [];
@@ -26552,6 +26735,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         REDS,
         EQUIPES_EMPREGADAS_JSON,
         DETALHES_ADICIONAIS_JSON,
+        UTILIZOU_DRONE,
         UTILIZOU_ARMA,
         UTILIZOU_ARMA_FOGO,
         ARMAS_FOGO_JSON,
@@ -26570,7 +26754,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         UNIDADE_ID,
         UNIDADE_NOME,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         dataSaidaBase,
@@ -26595,6 +26779,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         reds || null,
         equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
         JSON.stringify(detalhesAdicionais),
+        droneCheck.utilizouDrone,
         utilizouArma ? 1 : 0,
         utilizouArmaFogo ? 1 : 0,
         JSON.stringify(armasFogo),
@@ -26885,6 +27070,15 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
       });
     }
 
+    const droneCheck = await resolvePolOpAeronavesNaoTripuladasServer(
+      pool,
+      existing.unitId || null,
+      detalhesAdicionais
+    );
+    if (droneCheck.error) {
+      return res.status(400).json({ error: droneCheck.error });
+    }
+
     let oldArmasFogo: any[] = [];
     try {
       const parsed = existing.armasFogoJson ? JSON.parse(existing.armasFogoJson) : [];
@@ -26923,6 +27117,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            REDS = ?,
            EQUIPES_EMPREGADAS_JSON = ?,
            DETALHES_ADICIONAIS_JSON = ?,
+           UTILIZOU_DRONE = ?,
            UTILIZOU_ARMA = ?,
            UTILIZOU_ARMA_FOGO = ?,
            ARMAS_FOGO_JSON = ?,
@@ -26957,6 +27152,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
         reds || null,
         equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
         JSON.stringify(detalhesAdicionais),
+        droneCheck.utilizouDrone,
         utilizouArma ? 1 : 0,
         utilizouArmaFogo ? 1 : 0,
         JSON.stringify(armasFogo),

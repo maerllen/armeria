@@ -35,6 +35,10 @@ import {
   VeiculoApreendidoBuscaItem,
   ArmaFogoUtilizadaOperacao,
   ArmaEletricaUtilizadaOperacao,
+  AeronaveNaoTripuladaOperacao,
+  Material,
+  TipoMaterial,
+  isCoeUnitName,
   getSystemLogo
 } from '../types';
 import { storage } from '../services/storage';
@@ -416,9 +420,31 @@ export function printRelatorioOperacaoPolicial(
       `<li><strong>Houve Flagrante:</strong> ${rel.houveFlagrante ? 'SIM' : 'NÃO'}</li>`
     );
   }
-  if (rel.utilizouDrone !== null && rel.utilizouDrone !== undefined) {
+  const antPrint = det.aeronavesNaoTripuladas;
+  if (antPrint?.ativo && Array.isArray(antPrint.itens) && antPrint.itens.length > 0) {
+    const droneItemsStr = antPrint.itens
+      .map(it => {
+        const parts = [escapeHtmlText(it.nome)];
+        if (it.numeroSerie) parts.push(`Nº Série: ${escapeHtmlText(it.numeroSerie)}`);
+        if (it.localGuarda) parts.push(`Cofre: ${escapeHtmlText(it.localGuarda)}`);
+        const pilotParts = [escapeHtmlText(it.pilotoNome || 'N/I')];
+        if (it.pilotoMasp) pilotParts.push(`MASP: ${escapeHtmlText(formatMasp(it.pilotoMasp))}`);
+        if (it.pilotoUnitName) {
+          pilotParts.push(
+            it.pilotoExterno
+              ? `${escapeHtmlText(it.pilotoUnitName)} (Outra Unidade)`
+              : escapeHtmlText(it.pilotoUnitName)
+          );
+        }
+        return `${parts.join(' • ')} — <strong>Piloto:</strong> ${pilotParts.join(' • ')}`;
+      })
+      .join('<br/>');
     detalhesLinhas.push(
-      `<li><strong>Utilizou Drone:</strong> ${rel.utilizouDrone ? 'SIM' : 'NÃO'}</li>`
+      `<li><strong>Aeronaves Não Tripuladas (SIM):</strong><div style="margin-top:3px;padding-left:8px;">${droneItemsStr}</div></li>`
+    );
+  } else if (rel.utilizouDrone !== null && rel.utilizouDrone !== undefined) {
+    detalhesLinhas.push(
+      `<li><strong>Aeronaves Não Tripuladas:</strong> ${rel.utilizouDrone ? 'SIM' : 'NÃO'}</li>`
     );
   }
 
@@ -724,6 +750,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const [atuacaoSuicidioOutros, setAtuacaoSuicidioOutros] = useState<string>('');
   const [tipoCriseOutros, setTipoCriseOutros] = useState<string>('');
 
+  // 6B. Aeronaves não tripuladas (cofre Materiais da unidade + piloto por MASP de qualquer unidade)
+  const [utilizouAeronaveNaoTripulada, setUtilizouAeronaveNaoTripulada] = useState<boolean>(false);
+  const [aeronavesNaoTripuladas, setAeronavesNaoTripuladas] = useState<AeronaveNaoTripuladaOperacao[]>([]);
+  const [dronePilotSearchByMatId, setDronePilotSearchByMatId] = useState<Record<string, string>>({});
+
   // 7. Uso de Arma de Fogo ou Incapacitação Elétrica
   const [utilizouArma, setUtilizouArma] = useState<boolean>(false);
   const [utilizouArmaFogo, setUtilizouArmaFogo] = useState<boolean>(false);
@@ -825,6 +856,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     return set;
   }, [estadoOperacao, municipioOperacao, outrosMunicipios]);
 
+  const isCoreUnit = isCoeUnitName(activeUnitName);
+
   // Equipes cadastradas na unidade ativa (módulo Usuários)
   const unitEquipes = useMemo(() => {
     if (!effectiveUnitId) return [];
@@ -838,6 +871,102 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         return a.nome.localeCompare(b.nome, 'pt-BR');
       });
   }, [effectiveUnitId, dataVersion]);
+
+  // Na unidade CORE, omitir as equipes "PLANTÃO" e "ADM" da seleção de Equipes Empregadas
+  const selectableUnitEquipes = useMemo(() => {
+    if (!isCoreUnit) return unitEquipes;
+    return unitEquipes.filter(eq => {
+      const norm = normalizeText(eq.nome).toUpperCase();
+      return norm !== 'PLANTAO' && norm !== 'ADM';
+    });
+  }, [isCoreUnit, unitEquipes]);
+
+  // Aeronaves não tripuladas cadastradas no cofre (MATERIAIS) relacionados à unidade
+  const unitDroneMaterials = useMemo(() => {
+    const unitMats = storage.getMateriaisByUnit(effectiveUnitId);
+    const tiposMap = new Map<string, TipoMaterial>(
+      storage.getTiposMateriais().map(t => [t.id, t])
+    );
+    const isUnmannedAircraft = (m: Material): boolean => {
+      const tipo = m.tipoMaterialId ? tiposMap.get(m.tipoMaterialId) : undefined;
+      const hay = normalizeText(
+        `${m.tipoMaterialNome || ''} ${tipo?.nome || ''} ${tipo?.categoria || ''} ${m.nome || ''}`
+      );
+      if (!hay) return false;
+      return (
+        hay.includes('nao tripulad') ||
+        hay.includes('aeronave') ||
+        hay.includes('drone') ||
+        /\b(rpa|rpas|vant|vants|arp|uav)\b/.test(hay)
+      );
+    };
+    return unitMats
+      .filter(isUnmannedAircraft)
+      .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR'));
+  }, [effectiveUnitId, dataVersion]);
+
+  const availableUnitDroneMaterials = useMemo(() => {
+    const selectedIds = new Set(aeronavesNaoTripuladas.map(a => a.materialId));
+    return unitDroneMaterials.filter(m => !selectedIds.has(m.id));
+  }, [unitDroneMaterials, aeronavesNaoTripuladas]);
+
+  // Pool de pilotos elegíveis (policiais da unidade e de outras unidades, buscáveis por MASP ou nome)
+  const allPilotCandidates = useMemo(() => {
+    const allUnfiltered = storage.getAllUsersUnfiltered();
+    const basePool = allUnfiltered.length > 0 ? allUnfiltered : allUsers;
+    const unitNameById = new Map(units.map(u => [u.id, u.name]));
+    const byId = new Map<string, User & { unitDisplayName: string; isExterno: boolean }>();
+    for (const u of basePool) {
+      if (!u?.id) continue;
+      byId.set(u.id, {
+        ...u,
+        unitDisplayName: unitNameById.get(u.unitId || '') || 'Unidade não informada',
+        isExterno: Boolean(effectiveUnitId && u.unitId && u.unitId !== effectiveUnitId)
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      if (a.isExterno !== b.isExterno) return a.isExterno ? 1 : -1;
+      return (a.name || '').localeCompare(b.name || '', 'pt-BR');
+    });
+  }, [allUsers, units, effectiveUnitId, dataVersion]);
+
+  const getFilteredPilotsForDrone = (materialId: string) => {
+    const rawQuery = (dronePilotSearchByMatId[materialId] || '').trim();
+    if (!rawQuery) {
+      return allPilotCandidates.filter(u => !u.isExterno).slice(0, 25);
+    }
+    const qNorm = normalizeText(rawQuery);
+    const qDigits = rawQuery.replace(/\D/g, '');
+    const scored: Array<{ user: (typeof allPilotCandidates)[number]; score: number }> = [];
+    for (const u of allPilotCandidates) {
+      const rawMasp = String(u.masp || '');
+      const maspDigits = rawMasp.replace(/\D/g, '');
+      const hay = normalizeText(
+        `${rawMasp} ${formatMasp(rawMasp)} ${maspDigits} ${u.name || ''} ${u.cargo || ''} ${u.unitDisplayName}`
+      );
+      let score = -1;
+      if (qDigits.length > 0 && maspDigits === qDigits) {
+        score = 0;
+      } else if (qDigits.length > 0 && maspDigits.startsWith(qDigits)) {
+        score = 1;
+      } else if (qDigits.length > 0 && maspDigits.includes(qDigits)) {
+        score = 2;
+      } else if (hay.includes(qNorm)) {
+        score = u.isExterno ? 4 : 3;
+      }
+      if (score >= 0) {
+        scored.push({ user: u, score });
+      }
+    }
+    return scored
+      .sort((a, b) => {
+        if (a.score !== b.score) return a.score - b.score;
+        if (a.user.isExterno !== b.user.isExterno) return a.user.isExterno ? 1 : -1;
+        return (a.user.name || '').localeCompare(b.user.name || '', 'pt-BR');
+      })
+      .slice(0, 30)
+      .map(s => s.user);
+  };
 
   // Pool completo de operadores elegíveis da unidade: policiais lotados na unidade + membros externos das equipes da unidade
   const eligibleUnitOperators = useMemo(() => {
@@ -1110,6 +1239,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setAtuacaoSuicidio('Negociador');
     setAtuacaoSuicidioOutros('');
     setTipoCriseOutros('');
+    setUtilizouAeronaveNaoTripulada(false);
+    setAeronavesNaoTripuladas([]);
+    setDronePilotSearchByMatId({});
     setUtilizouArma(false);
     setUtilizouArmaFogo(false);
     setArmasFogo([]);
@@ -1216,6 +1348,12 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setAtuacaoSuicidio(det.gerenciamentoCrise?.atuacaoAdotada || 'Negociador');
     setAtuacaoSuicidioOutros(det.gerenciamentoCrise?.atuacaoOutrosDescricao || '');
     setTipoCriseOutros(det.gerenciamentoCrise?.outrosDetalhes || '');
+
+    const antEdit = det.aeronavesNaoTripuladas;
+    const hasDroneEdit = Boolean(antEdit?.ativo || (antEdit === undefined && rel.utilizouDrone === true));
+    setUtilizouAeronaveNaoTripulada(hasDroneEdit);
+    setAeronavesNaoTripuladas(Array.isArray(antEdit?.itens) ? antEdit!.itens : []);
+    setDronePilotSearchByMatId({});
 
     setUtilizouArma(Boolean(rel.utilizouArmaFogoOuEletrica));
     setUtilizouArmaFogo(Boolean(rel.utilizouArmaFogo));
@@ -1610,6 +1748,24 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       return;
     }
 
+    if (utilizouAeronaveNaoTripulada) {
+      if (aeronavesNaoTripuladas.length === 0) {
+        setFeedback({
+          type: 'error',
+          message: 'Selecione ao menos uma aeronave não tripulada cadastrada no cofre de materiais da unidade.'
+        });
+        return;
+      }
+      const missingPilot = aeronavesNaoTripuladas.find(it => !it.pilotoId || !it.pilotoNome);
+      if (missingPilot) {
+        setFeedback({
+          type: 'error',
+          message: `Selecione o piloto (pelo MASP) para a aeronave não tripulada "${missingPilot.nome}".`
+        });
+        return;
+      }
+    }
+
     if (utilizouArma && !utilizouArmaFogo && !utilizouArmaEletrica) {
       setFeedback({
         type: 'error',
@@ -1721,8 +1877,17 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 outrosDetalhes: tipoCrise === 'OUTROS' ? tipoCriseOutros.trim() : ''
               }
             }
+          : {}),
+        ...(utilizouAeronaveNaoTripulada
+          ? {
+              aeronavesNaoTripuladas: {
+                ativo: true,
+                itens: aeronavesNaoTripuladas
+              }
+            }
           : {})
       },
+      utilizouDrone: utilizouAeronaveNaoTripulada,
       utilizouArmaFogoOuEletrica: utilizouArma,
       utilizouArmaFogo: utilizouArma && utilizouArmaFogo,
       armasFogo: utilizouArma && utilizouArmaFogo ? armasFogo : [],
@@ -2964,7 +3129,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 onChange={e => {
                   const eqId = e.target.value;
                   if (!eqId) return;
-                  const found = unitEquipes.find(eq => eq.id === eqId);
+                  const found = selectableUnitEquipes.find(eq => eq.id === eqId);
                   if (found && !equipesEmpregadas.some(x => x.id === found.id)) {
                     setEquipesEmpregadas(prev => [
                       ...prev,
@@ -2975,11 +3140,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                 className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
               >
                 <option value="">
-                  {unitEquipes.length > 0
+                  {selectableUnitEquipes.length > 0
                     ? '+ Selecionar equipe empregada...'
-                    : 'Nenhuma equipe cadastrada na unidade (módulo Usuários)'}
+                    : 'Nenhuma equipe operacional cadastrada na unidade (módulo Usuários)'}
                 </option>
-                {unitEquipes
+                {selectableUnitEquipes
                   .filter(eq => !equipesEmpregadas.some(sel => sel.id === eq.id))
                   .map(eq => (
                     <option key={eq.id} value={eq.id}>
@@ -3555,6 +3720,268 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   placeholder="Especifique o tipo de gerenciamento de crise..."
                   className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-lg px-3 py-1.5 text-xs"
                 />
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 6B. Aeronaves não tripuladas? */}
+        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="flex items-center space-x-2 text-[11px] font-bold text-slate-200 uppercase tracking-wider">
+              <Radio className="w-4 h-4 text-cyan-400" />
+              <span>Aeronaves não tripuladas?</span>
+            </span>
+            <select
+              value={utilizouAeronaveNaoTripulada ? 'SIM' : 'NAO'}
+              onChange={e => {
+                const yes = e.target.value === 'SIM';
+                setUtilizouAeronaveNaoTripulada(yes);
+                if (!yes) {
+                  setAeronavesNaoTripuladas([]);
+                  setDronePilotSearchByMatId({});
+                }
+              }}
+              className="bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs font-bold"
+            >
+              <option value="NAO">NÃO</option>
+              <option value="SIM">SIM</option>
+            </select>
+          </div>
+
+          {utilizouAeronaveNaoTripulada && (
+            <div className="space-y-3 pt-3 border-t border-slate-800">
+              <div className="space-y-1.5">
+                <label className="block text-[10px] font-bold text-cyan-300 uppercase">
+                  Selecionar Aeronave Não Tripulada (Cofre • Materiais da Unidade {activeUnitName}) *
+                </label>
+                <select
+                  value=""
+                  onChange={e => {
+                    const matId = e.target.value;
+                    if (!matId) return;
+                    const mat = unitDroneMaterials.find(m => m.id === matId);
+                    if (!mat || aeronavesNaoTripuladas.some(a => a.materialId === mat.id)) return;
+                    setAeronavesNaoTripuladas(prev => [
+                      ...prev,
+                      {
+                        id: mat.id,
+                        materialId: mat.id,
+                        nome: mat.nome,
+                        tipoMaterialNome: mat.tipoMaterialNome || undefined,
+                        numeroSerie: mat.numeroSerie || undefined,
+                        localGuarda: mat.localGuarda || undefined,
+                        pilotoId: '',
+                        pilotoNome: '',
+                        pilotoMasp: ''
+                      }
+                    ]);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
+                >
+                  <option value="">
+                    {availableUnitDroneMaterials.length > 0
+                      ? '+ Selecionar aeronave não tripulada cadastrada no cofre da unidade...'
+                      : unitDroneMaterials.length > 0
+                      ? 'Todas as aeronaves não tripuladas da unidade já foram selecionadas'
+                      : 'Nenhuma aeronave não tripulada cadastrada no cofre de materiais desta unidade'}
+                  </option>
+                  {availableUnitDroneMaterials.map(mat => (
+                    <option key={mat.id} value={mat.id}>
+                      {mat.nome}
+                      {mat.tipoMaterialNome ? ` • ${mat.tipoMaterialNome}` : ''}
+                      {mat.numeroSerie ? ` • Nº Série: ${mat.numeroSerie}` : ''}
+                      {mat.localGuarda ? ` • Cofre: ${mat.localGuarda}` : ''}
+                    </option>
+                  ))}
+                </select>
+                {unitDroneMaterials.length === 0 && (
+                  <p className="text-[11px] text-amber-300">
+                    Nenhuma aeronave não tripulada encontrada nos materiais do cofre desta unidade. Cadastre o equipamento em Cofre / Materiais vinculado à unidade {activeUnitName}.
+                  </p>
+                )}
+              </div>
+
+              {aeronavesNaoTripuladas.length > 0 && (
+                <div className="space-y-3">
+                  {aeronavesNaoTripuladas.map(item => {
+                    const pilotSearch = dronePilotSearchByMatId[item.materialId] || '';
+                    const pilotCandidates = !item.pilotoId
+                      ? getFilteredPilotsForDrone(item.materialId)
+                      : [];
+                    return (
+                      <div
+                        key={item.materialId}
+                        className="bg-slate-900/90 border border-cyan-500/30 rounded-xl p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Radio className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                              <span className="font-bold text-slate-100 text-xs">{item.nome}</span>
+                              {item.tipoMaterialNome && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 text-[10px] font-semibold">
+                                  {item.tipoMaterialNome}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                              {item.numeroSerie ? `Nº Série: ${item.numeroSerie}` : 'Sem nº de série'}
+                              {item.localGuarda ? ` • Cofre: ${item.localGuarda}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAeronavesNaoTripuladas(prev =>
+                                prev.filter(a => a.materialId !== item.materialId)
+                              );
+                              setDronePilotSearchByMatId(prev => {
+                                const copy = { ...prev };
+                                delete copy[item.materialId];
+                                return copy;
+                              });
+                            }}
+                            className="p-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 transition shrink-0"
+                            title="Remover aeronave não tripulada"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-800 space-y-2">
+                          <label className="block text-[10px] font-bold text-slate-300 uppercase">
+                            Piloto da Aeronave Não Tripulada (desta unidade ou de outra unidade — busque pelo MASP) *
+                          </label>
+
+                          {item.pilotoId ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                              <div className="min-w-0">
+                                <p className="font-bold text-emerald-200 text-xs">
+                                  {item.pilotoNome}
+                                  {item.pilotoExterno && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[9px] font-bold uppercase">
+                                      Outra Unidade
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[10px] text-slate-300 font-mono">
+                                  MASP: {item.pilotoMasp ? formatMasp(item.pilotoMasp) : 'N/I'}
+                                  {item.pilotoCargo ? ` • ${item.pilotoCargo}` : ''}
+                                  {item.pilotoUnitName ? ` • ${item.pilotoUnitName}` : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAeronavesNaoTripuladas(prev =>
+                                    prev.map(a =>
+                                      a.materialId === item.materialId
+                                        ? {
+                                            ...a,
+                                            pilotoId: '',
+                                            pilotoNome: '',
+                                            pilotoMasp: '',
+                                            pilotoCargo: undefined,
+                                            pilotoUnitId: undefined,
+                                            pilotoUnitName: undefined,
+                                            pilotoExterno: false
+                                          }
+                                        : a
+                                    )
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold transition"
+                              >
+                                Trocar piloto
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="relative">
+                                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                  type="text"
+                                  value={pilotSearch}
+                                  onChange={e =>
+                                    setDronePilotSearchByMatId(prev => ({
+                                      ...prev,
+                                      [item.materialId]: e.target.value
+                                    }))
+                                  }
+                                  placeholder="Digite o MASP do piloto (da unidade ou de outra unidade) ou parte do nome..."
+                                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl pl-8 pr-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
+                                />
+                              </div>
+
+                              <div className="max-h-40 overflow-y-auto bg-slate-950/90 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
+                                {pilotCandidates.length === 0 ? (
+                                  <div className="p-3 text-center text-[11px] text-slate-400">
+                                    Nenhum policial encontrado para o MASP/nome informado.
+                                  </div>
+                                ) : (
+                                  pilotCandidates.map(u => (
+                                    <button
+                                      key={u.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setAeronavesNaoTripuladas(prev =>
+                                          prev.map(a =>
+                                            a.materialId === item.materialId
+                                              ? {
+                                                  ...a,
+                                                  pilotoId: u.id,
+                                                  pilotoNome: u.name,
+                                                  pilotoMasp: u.masp || '',
+                                                  pilotoCargo: u.cargo || undefined,
+                                                  pilotoUnitId: u.unitId || undefined,
+                                                  pilotoUnitName: u.unitDisplayName,
+                                                  pilotoExterno: u.isExterno
+                                                }
+                                              : a
+                                          )
+                                        );
+                                        setDronePilotSearchByMatId(prev => ({
+                                          ...prev,
+                                          [item.materialId]: ''
+                                        }));
+                                      }}
+                                      className="w-full text-left px-3 py-2 hover:bg-cyan-500/10 flex items-center justify-between gap-2 transition"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="font-bold text-slate-100 text-[11px] truncate">
+                                          {u.name}
+                                          {u.isExterno && (
+                                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[9px] font-bold">
+                                              Outra Unidade
+                                            </span>
+                                          )}
+                                        </p>
+                                        <p className="text-[10px] text-slate-400 font-mono truncate">
+                                          MASP: {u.masp ? formatMasp(u.masp) : 'N/I'}
+                                          {u.cargo ? ` • ${u.cargo}` : ''}
+                                          {` • ${u.unitDisplayName}`}
+                                        </p>
+                                      </div>
+                                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold shrink-0">
+                                        Selecionar
+                                      </span>
+                                    </button>
+                                  ))
+                                )}
+                              </div>
+                              {!pilotSearch && (
+                                <p className="text-[10px] text-slate-500">
+                                  Exibindo policiais da unidade {activeUnitName}. Digite o MASP acima para localizar pilotos de qualquer outra unidade.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}

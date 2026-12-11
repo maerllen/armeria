@@ -129,7 +129,7 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   dataVersion = 0,
   defaultUnitId
 }) => {
-  const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-treinamento');
+  const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-operacoes');
   const [localVersion, setLocalVersion] = useState(0);
 
   const effectiveRole = currentUser.activeRole || currentUser.role;
@@ -2281,19 +2281,6 @@ ${infoTableHtml}
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
         <button
           type="button"
-          onClick={() => setActiveTab('relatorio-treinamento')}
-          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-            activeTab === 'relatorio-treinamento'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PenTool className="w-4 h-4" />
-          <span>RELATÓRIO DE TREINAMENTO</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveTab('relatorio-operacoes')}
           className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
             activeTab === 'relatorio-operacoes'
@@ -2303,6 +2290,19 @@ ${infoTableHtml}
         >
           <ShieldAlert className="w-4 h-4" />
           <span>RELATÓRIO DE OPERAÇÕES</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('relatorio-treinamento')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'relatorio-treinamento'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <PenTool className="w-4 h-4" />
+          <span>RELATÓRIO DE TREINAMENTO</span>
         </button>
 
         <button
