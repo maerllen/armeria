@@ -705,7 +705,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const [acionamentoObservacoes, setAcionamentoObservacoes] = useState<string>('');
   const [tiposAtendimentoEstruturado, setTiposAtendimentoEstruturado] = useState<TipoAtendimentoEstruturadoOperacao>({
     categorias: ['Operacional'],
-    operacionalOpcoes: [],
+    operacionalOpcoes: ['Operação'],
     escoltaOpcoes: [],
     explosivosOpcoes: [],
     administrativoOpcoes: []
@@ -1355,7 +1355,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setAcionamentoObservacoes('');
     setTiposAtendimentoEstruturado({
       categorias: ['Operacional'],
-      operacionalOpcoes: [],
+      operacionalOpcoes: ['Operação'],
       escoltaOpcoes: [],
       explosivosOpcoes: [],
       administrativoOpcoes: []
@@ -1449,9 +1449,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setAcionamentoOutrosDescricao(rel.acionamentoOutrosDescricao || '');
     setAcionamentoObservacoes(rel.acionamentoObservacoes || '');
     if (rel.tiposAtendimentoEstruturado && Array.isArray(rel.tiposAtendimentoEstruturado.categorias) && rel.tiposAtendimentoEstruturado.categorias.length > 0) {
+      const cats = [...rel.tiposAtendimentoEstruturado.categorias];
+      const opSubs = [...(rel.tiposAtendimentoEstruturado.operacionalOpcoes || [])];
       setTiposAtendimentoEstruturado({
-        categorias: [...rel.tiposAtendimentoEstruturado.categorias],
-        operacionalOpcoes: [...(rel.tiposAtendimentoEstruturado.operacionalOpcoes || [])],
+        categorias: cats,
+        operacionalOpcoes: cats.includes('Operacional') && opSubs.length === 0 ? ['Operação'] : opSubs,
         escoltaOpcoes: [...(rel.tiposAtendimentoEstruturado.escoltaOpcoes || [])],
         explosivosOpcoes: [...(rel.tiposAtendimentoEstruturado.explosivosOpcoes || [])],
         administrativoOpcoes: [...(rel.tiposAtendimentoEstruturado.administrativoOpcoes || [])]
@@ -1664,11 +1666,16 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setTiposAtendimentoEstruturado(prev => {
       const exists = prev.categorias.includes(cat);
       const nextCats = exists ? prev.categorias.filter(c => c !== cat) : [...prev.categorias, cat];
+      const hasOperacional = nextCats.includes('Operacional');
       return {
         categorias: nextCats,
-        operacionalOpcoes: nextCats.includes('Operacional') ? prev.operacionalOpcoes : [],
-        escoltaOpcoes: nextCats.includes('Operacional') ? prev.escoltaOpcoes : [],
-        explosivosOpcoes: nextCats.includes('Operacional') ? prev.explosivosOpcoes : [],
+        operacionalOpcoes: hasOperacional
+          ? prev.operacionalOpcoes.length > 0
+            ? prev.operacionalOpcoes
+            : ['Operação']
+          : [],
+        escoltaOpcoes: hasOperacional ? prev.escoltaOpcoes : [],
+        explosivosOpcoes: hasOperacional ? prev.explosivosOpcoes : [],
         administrativoOpcoes: nextCats.includes('Administrativo') ? prev.administrativoOpcoes : []
       };
     });
@@ -3056,6 +3063,13 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                     );
                   })}
                 </div>
+
+                {tiposAtendimentoEstruturado.operacionalOpcoes.length === 1 &&
+                  tiposAtendimentoEstruturado.operacionalOpcoes[0] === 'Operação' && (
+                    <p className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2">
+                      Com <strong className="text-amber-300">Operação</strong> selecionada, não é necessário informar subopções adicionais — as demais informações abaixo complementarão o relatório.
+                    </p>
+                  )}
 
                 {/* Nível 3 — Escolta */}
                 {tiposAtendimentoEstruturado.operacionalOpcoes.includes('Escolta') && (

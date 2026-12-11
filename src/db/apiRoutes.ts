@@ -25504,25 +25504,25 @@ function sanitizePolOpTiposAtendimentoEstruturado(raw: any) {
     );
 
   const categorias = filterSet(src.categorias, POL_OP_ALLOWED_CATS);
-  const operacionalSubtipos = categorias.includes('Operacional')
-    ? filterSet(src.operacionalSubtipos, POL_OP_ALLOWED_OP_SUBS)
+  const operacionalOpcoes = categorias.includes('Operacional')
+    ? filterSet(src.operacionalOpcoes ?? src.operacionalSubtipos, POL_OP_ALLOWED_OP_SUBS)
     : [];
-  const escoltaSubtipos = operacionalSubtipos.includes('Escolta')
-    ? filterSet(src.escoltaSubtipos, POL_OP_ALLOWED_ESCOLTA_SUBS)
+  const escoltaOpcoes = operacionalOpcoes.includes('Escolta')
+    ? filterSet(src.escoltaOpcoes ?? src.escoltaSubtipos, POL_OP_ALLOWED_ESCOLTA_SUBS)
     : [];
-  const explosivosSubtipos = operacionalSubtipos.includes('Explosivos')
-    ? filterSet(src.explosivosSubtipos, POL_OP_ALLOWED_EXPLOSIVOS_SUBS)
+  const explosivosOpcoes = operacionalOpcoes.includes('Explosivos')
+    ? filterSet(src.explosivosOpcoes ?? src.explosivosSubtipos, POL_OP_ALLOWED_EXPLOSIVOS_SUBS)
     : [];
-  const administrativoSubtipos = categorias.includes('Administrativo')
-    ? filterSet(src.administrativoSubtipos, POL_OP_ALLOWED_ADM_SUBS)
+  const administrativoOpcoes = categorias.includes('Administrativo')
+    ? filterSet(src.administrativoOpcoes ?? src.administrativoSubtipos, POL_OP_ALLOWED_ADM_SUBS)
     : [];
 
   return {
     categorias,
-    operacionalSubtipos,
-    escoltaSubtipos,
-    explosivosSubtipos,
-    administrativoSubtipos
+    operacionalOpcoes,
+    escoltaOpcoes,
+    explosivosOpcoes,
+    administrativoOpcoes
   };
 }
 
@@ -25530,18 +25530,18 @@ function formatPolOpTipoAtendimentoSummaryServer(est: ReturnType<typeof sanitize
   const parts: string[] = [];
   if (est.categorias.includes('Operacional')) {
     const opParts: string[] = [];
-    if (est.operacionalSubtipos.includes('Operação')) opParts.push('Operação');
-    if (est.operacionalSubtipos.includes('Escolta')) {
+    if (est.operacionalOpcoes.includes('Operação')) opParts.push('Operação');
+    if (est.operacionalOpcoes.includes('Escolta')) {
       opParts.push(
-        est.escoltaSubtipos.length > 0
-          ? `Escolta (${est.escoltaSubtipos.join(', ')})`
+        est.escoltaOpcoes.length > 0
+          ? `Escolta (${est.escoltaOpcoes.join(', ')})`
           : 'Escolta'
       );
     }
-    if (est.operacionalSubtipos.includes('Explosivos')) {
+    if (est.operacionalOpcoes.includes('Explosivos')) {
       opParts.push(
-        est.explosivosSubtipos.length > 0
-          ? `Explosivos (${est.explosivosSubtipos.join(', ')})`
+        est.explosivosOpcoes.length > 0
+          ? `Explosivos (${est.explosivosOpcoes.join(', ')})`
           : 'Explosivos'
       );
     }
@@ -25549,8 +25549,8 @@ function formatPolOpTipoAtendimentoSummaryServer(est: ReturnType<typeof sanitize
   }
   if (est.categorias.includes('Administrativo')) {
     parts.push(
-      est.administrativoSubtipos.length > 0
-        ? `Administrativo: ${est.administrativoSubtipos.join(', ')}`
+      est.administrativoOpcoes.length > 0
+        ? `Administrativo: ${est.administrativoOpcoes.join(', ')}`
         : 'Administrativo'
     );
   }
@@ -26516,16 +26516,16 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     const isStructuredMode = tiposEstruturado.categorias.length > 0;
     let tipoAtendimento = String(body.tipoAtendimento || '').trim();
     if (isStructuredMode) {
-      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalSubtipos.length === 0) {
+      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos uma opção em Operacional (Operação, Escolta ou Explosivos).' });
       }
-      if (tiposEstruturado.operacionalSubtipos.includes('Escolta') && tiposEstruturado.escoltaSubtipos.length === 0) {
+      if (tiposEstruturado.operacionalOpcoes.includes('Escolta') && tiposEstruturado.escoltaOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos um tipo de Escolta.' });
       }
-      if (tiposEstruturado.operacionalSubtipos.includes('Explosivos') && tiposEstruturado.explosivosSubtipos.length === 0) {
+      if (tiposEstruturado.operacionalOpcoes.includes('Explosivos') && tiposEstruturado.explosivosOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos um tipo de atuação em Explosivos.' });
       }
-      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoSubtipos.length === 0) {
+      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos uma opção em Administrativo.' });
       }
       tipoAtendimento = formatPolOpTipoAtendimentoSummaryServer(tiposEstruturado) || 'Operacional';
@@ -26925,16 +26925,16 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     const isStructuredMode = tiposEstruturado.categorias.length > 0;
     let tipoAtendimento = String(body.tipoAtendimento || '').trim();
     if (isStructuredMode) {
-      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalSubtipos.length === 0) {
+      if (tiposEstruturado.categorias.includes('Operacional') && tiposEstruturado.operacionalOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos uma opção em Operacional (Operação, Escolta ou Explosivos).' });
       }
-      if (tiposEstruturado.operacionalSubtipos.includes('Escolta') && tiposEstruturado.escoltaSubtipos.length === 0) {
+      if (tiposEstruturado.operacionalOpcoes.includes('Escolta') && tiposEstruturado.escoltaOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos um tipo de Escolta.' });
       }
-      if (tiposEstruturado.operacionalSubtipos.includes('Explosivos') && tiposEstruturado.explosivosSubtipos.length === 0) {
+      if (tiposEstruturado.operacionalOpcoes.includes('Explosivos') && tiposEstruturado.explosivosOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos um tipo de atuação em Explosivos.' });
       }
-      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoSubtipos.length === 0) {
+      if (tiposEstruturado.categorias.includes('Administrativo') && tiposEstruturado.administrativoOpcoes.length === 0) {
         return res.status(400).json({ error: 'Selecione ao menos uma opção em Administrativo.' });
       }
       tipoAtendimento = formatPolOpTipoAtendimentoSummaryServer(tiposEstruturado) || 'Operacional';
