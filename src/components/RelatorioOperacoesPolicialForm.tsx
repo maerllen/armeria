@@ -1073,29 +1073,190 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     return DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !selected.has(d));
   }, [departamentosApoio]);
 
-  // Weapons from Acervo — mostra armas disponíveis na unidade e filtra ao vivo por série, marca, modelo, calibre ou descrição
+  // Mapa de armas de fogo depositadas/acauteladas para os policiais relacionados na equipe/operação
+  const teamDepositedWeaponsInfo = useMemo(() => {
+    const holderByWeaponId = new Map<string, string>();
+    const teamUserIds = new Set<string>();
+    const teamUserNames = new Set<string>();
+    const teamUserMaspDigits = new Set<string>();
+    const userDisplayNameById = new Map<string, string>();
+
+    const allUnfiltered = storage.getAllUsersUnfiltered();
+    const userById = new Map<string, User>();
+    for (const u of allUnfiltered.length > 0 ? allUnfiltered : allUsers) {
+      if (u?.id) userById.set(u.id, u);
+    }
+
+    const addOfficer = (uid?: string, name?: string, masp?: string) => {
+      const cleanId = String(uid || '').trim();
+      const dbUser = cleanId ? userById.get(cleanId) : undefined;
+      const finalName = String(name || dbUser?.name || '').trim();
+      const finalMasp = String(masp || dbUser?.masp || '').replace(/\D/g, '');
+      if (cleanId) {
+        teamUserIds.add(cleanId);
+        if (finalName) userDisplayNameById.set(cleanId, finalName);
+      }
+      if (finalName) {
+        teamUserNames.add(normalizeText(finalName));
+      }
+      if (finalMasp.length >= 4) {
+        teamUserMaspDigits.add(finalMasp);
+      }
+    };
+
+    // 1. Operadores participantes da operação
+    for (const op of operadoresSelecionados) {
+      addOfficer(op.userId, op.name, op.masp);
+    }
+    // 2. Operadores alocados nas viaturas selecionadas
+    for (const v of viaturasSelecionadas) {
+      for (const vo of v.operadores || []) {
+        addOfficer(vo.userId, vo.name, vo.masp);
+      }
+    }
+    // 3. Integrantes das Equipes Empregadas selecionadas
+    if (equipesEmpregadas.length > 0) {
+      const selectedTeamIds = new Set(equipesEmpregadas.map(eq => eq.id));
+      for (const eq of unitEquipes) {
+        if (!selectedTeamIds.has(eq.id)) continue;
+        for (const m of eq.membros || []) {
+          addOfficer(m.userId, m.userName, m.userMasp);
+        }
+      }
+    }
+
+    const teamCount = Math.max(teamUserIds.size, teamUserNames.size);
+    if (teamCount === 0) {
+      return { holderByWeaponId, teamCount: 0 };
+    }
+
+    const matchesOfficer = (uid?: string, name?: string, masp?: string): boolean => {
+      const cleanId = String(uid || '').trim();
+      if (cleanId && teamUserIds.has(cleanId)) return true;
+      const cleanMasp = String(masp || '').replace(/\D/g, '');
+      if (cleanMasp.length >= 4 && teamUserMaspDigits.has(cleanMasp)) return true;
+      const normName = normalizeText(name || '');
+      if (normName && teamUserNames.has(normName)) return true;
+      return false;
+    };
+
+    // A. Cautelas ativas de armas (ACAUTELAR_ARMAS)
+    for (const c of storage.getCautelasArmas()) {
+      if (
+        (c.status === 'AUTORIZADA' || c.status === 'DEVOLUCAO_PENDENTE') &&
+        c.weaponId &&
+        matchesOfficer(c.requesterId, c.requesterName, c.requesterMasp)
+      ) {
+        holderByWeaponId.set(
+          c.weaponId,
+          c.requesterName || userDisplayNameById.get(c.requesterId) || 'Policial da Equipe'
+        );
+      }
+    }
+
+    // B. Saídas/depósitos diretos em andamento (weaponCustodyHistory sem returnDate ou locationNote)
+    const allWeapons = storage.getAllWeaponsForLookup();
+    for (const w of allWeapons) {
+      if (holderByWeaponId.has(w.id)) continue;
+      if (w.status !== 'Com o Policial' && w.status !== 'Acautelada') continue;
+
+      const openRecord = storage.getWeaponCustodyHistory(w.id).find(h => !h.returnDate);
+      if (openRecord && matchesOfficer(undefined, openRecord.custodyUserName, undefined)) {
+        holderByWeaponId.set(w.id, openRecord.custodyUserName);
+        continue;
+      }
+
+      const locNote = String(w.locationNote || '').trim();
+      if (locNote) {
+        const noteDigits = locNote.replace(/\D/g, '');
+        const normNote = normalizeText(locNote);
+        let matchedName = '';
+        for (const mDigits of teamUserMaspDigits) {
+          if (noteDigits.includes(mDigits)) {
+            const foundUser = Array.from(userById.values()).find(
+              u => String(u.masp || '').replace(/\D/g, '') === mDigits
+            );
+            matchedName = foundUser?.name || `MASP ${mDigits}`;
+            break;
+          }
+        }
+        if (!matchedName) {
+          for (const uId of teamUserIds) {
+            const uName = userDisplayNameById.get(uId) || '';
+            const normUName = normalizeText(uName);
+            if (normUName.length >= 4 && normNote.includes(normUName)) {
+              matchedName = uName;
+              break;
+            }
+          }
+        }
+        if (matchedName) {
+          holderByWeaponId.set(w.id, matchedName);
+        }
+      }
+    }
+
+    return { holderByWeaponId, teamCount };
+  }, [operadoresSelecionados, viaturasSelecionadas, equipesEmpregadas, unitEquipes, allUsers, dataVersion]);
+
+  // Limpa seleção de arma se o policial portador for removido da equipe/operação
+  useEffect(() => {
+    if (selectedWeaponIdDraft && !teamDepositedWeaponsInfo.holderByWeaponId.has(selectedWeaponIdDraft)) {
+      setSelectedWeaponIdDraft('');
+    }
+  }, [selectedWeaponIdDraft, teamDepositedWeaponsInfo]);
+
+  // Armas de fogo do acervo — exibe SOMENTE armas depositadas/acauteladas para os policiais relacionados na equipe
   const filteredAcervoWeapons = useMemo(() => {
     const allW = storage.getAllWeaponsForLookup();
     const q = normalizeText(weaponSearchDraft);
-    const unitFiltered = effectiveUnitId ? allW.filter(w => w.unitId === effectiveUnitId) : allW;
-    const baseList = unitFiltered.length > 0 ? unitFiltered : allW;
+    const baseList = allW.filter(w => teamDepositedWeaponsInfo.holderByWeaponId.has(w.id));
     return baseList
       .filter(w => {
         if (!q) return true;
+        const holder = teamDepositedWeaponsInfo.holderByWeaponId.get(w.id) || '';
         const hay = normalizeText(
-          `${w.serialNumber} ${w.manufacturer} ${w.model} ${w.caliber} ${w.type} ${w.status || ''} ${w.maintenanceReason || ''} ${(w as { observations?: string; description?: string }).observations || ''} ${(w as { observations?: string; description?: string }).description || ''}`
+          `${w.serialNumber} ${w.manufacturer} ${w.model} ${w.caliber} ${w.type} ${w.status || ''} ${w.maintenanceReason || ''} ${holder} ${(w as { observations?: string; description?: string }).observations || ''} ${(w as { observations?: string; description?: string }).description || ''}`
         );
         return hay.includes(q);
       })
       .sort((a, b) => (a.serialNumber || '').localeCompare(b.serialNumber || '', 'pt-BR'));
-  }, [weaponSearchDraft, effectiveUnitId, dataVersion]);
+  }, [weaponSearchDraft, teamDepositedWeaponsInfo, dataVersion]);
 
-  // Unit electrical incapacitation / materials — ACAUTELADOS first, then unit available
+  // Armas de incapacitação elétrica da unidade — exibe APENAS materiais compatíveis com eletrochoque, Taser, Spark, elétrica ou similares
   const unitElectricOptions = useMemo<ArmaEletricaUtilizadaOperacao[]>(() => {
-    const unitMaterials = storage
-      .getMateriais(currentUser)
-      .filter(m => !effectiveUnitId || m.unidadeId === effectiveUnitId);
+    const unitMaterials = storage.getMateriaisByUnit(effectiveUnitId);
     const matMap = new Map(unitMaterials.map(m => [m.id, m]));
+    const tiposMap = new Map<string, TipoMaterial>(
+      storage.getTiposMateriais().map(t => [t.id, t])
+    );
+
+    const isElectricalIncapacitationMaterial = (
+      tipo?: string,
+      nome?: string,
+      tipoObj?: TipoMaterial,
+      observacoes?: string
+    ): boolean => {
+      const t = normalizeText(
+        `${tipo || ''} ${nome || ''} ${tipoObj?.nome || ''} ${tipoObj?.categoria || ''} ${observacoes || ''}`
+      );
+      if (!t) return false;
+      return (
+        t.includes('eletrochoque') ||
+        t.includes('eletro choque') ||
+        t.includes('taser') ||
+        t.includes('spark') ||
+        t.includes('eletric') ||
+        t.includes('incapacit') ||
+        t.includes('choque') ||
+        t.includes('stun') ||
+        t.includes('condor') ||
+        t.includes('neuromuscular') ||
+        t.includes('dardo energizado') ||
+        t.includes('dardos energizados') ||
+        /\b(aie|aim|cew|ced|z2|x26|x26p|x2|t7|t10)\b/.test(t)
+      );
+    };
 
     const activeStatuses = new Set(['AUTORIZADA', 'Em Uso', 'DEVOLUCAO_PENDENTE', 'PENDENTE']);
     const unitCautelas = storage
@@ -1105,16 +1266,22 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     const selectedKeys = new Set(armasEletricas.map(a => a.key));
     const items: ArmaEletricaUtilizadaOperacao[] = [];
 
-    // 1. Prioritariamente: Equipamentos ACAUTELADOS para a unidade
+    // 1. Prioritariamente: Armas de incapacitação elétrica ACAUTELADAS na unidade
     for (const c of unitCautelas) {
       const mat = matMap.get(c.materialId);
+      const tipoObj = mat?.tipoMaterialId ? tiposMap.get(mat.tipoMaterialId) : undefined;
+      const tipoLabel = c.tipoMaterialNome || mat?.tipoMaterialNome || 'Material';
+      const nomeLabel = c.materialNome || mat?.nome || 'Equipamento';
+      if (!isElectricalIncapacitationMaterial(tipoLabel, nomeLabel, tipoObj, mat?.observacoes)) {
+        continue;
+      }
       const key = `caut:${c.id}`;
       if (selectedKeys.has(key)) continue;
       items.push({
         key,
         materialId: c.materialId,
-        tipo: c.tipoMaterialNome || mat?.tipoMaterialNome || 'Material',
-        nome: c.materialNome || mat?.nome || 'Equipamento',
+        tipo: tipoLabel,
+        nome: nomeLabel,
         numeroSerie: mat?.numeroSerie || undefined,
         acautelado: true,
         cautelaId: c.id,
@@ -1123,8 +1290,12 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       });
     }
 
-    // 2. Demais materiais disponíveis na unidade (não acautelados / acervo da unidade)
+    // 2. Demais armas de incapacitação elétrica disponíveis no cofre/materiais da unidade
     for (const m of unitMaterials) {
+      const tipoObj = m.tipoMaterialId ? tiposMap.get(m.tipoMaterialId) : undefined;
+      if (!isElectricalIncapacitationMaterial(m.tipoMaterialNome, m.nome, tipoObj, m.observacoes)) {
+        continue;
+      }
       const key = `mat:${m.id}`;
       if (selectedKeys.has(key)) continue;
       items.push({
@@ -1144,28 +1315,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         )
       : items;
 
-    // Sort: Acautelados first, then electrical-related keywords first, then alphabetically
-    const isElectricKeyword = (it: ArmaEletricaUtilizadaOperacao) => {
-      const t = normalizeText(`${it.tipo} ${it.nome}`);
-      return (
-        t.includes('taser') ||
-        t.includes('spark') ||
-        t.includes('eletr') ||
-        t.includes('incapacit') ||
-        t.includes('condor') ||
-        t.includes('choque') ||
-        t.includes('aie')
-      );
-    };
-
     return filtered.sort((a, b) => {
       if (a.acautelado !== b.acautelado) return a.acautelado ? -1 : 1;
-      const ae = isElectricKeyword(a) ? 0 : 1;
-      const be = isElectricKeyword(b) ? 0 : 1;
-      if (ae !== be) return ae - be;
       return a.nome.localeCompare(b.nome, 'pt-BR');
     });
-  }, [currentUser, effectiveUnitId, armasEletricas, electricSearch, dataVersion]);
+  }, [effectiveUnitId, armasEletricas, electricSearch, dataVersion]);
 
   const resetForm = () => {
     setEditingReport(null);
@@ -1566,9 +1720,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setFeedback(null);
     const shots = Math.max(0, Math.floor(Number(tirosDraft) || 0));
     if (armaOrigemDraft === 'ACERVO') {
-      const w = storage.getAllWeaponsForLookup().find(item => item.id === selectedWeaponIdDraft);
+      const w = filteredAcervoWeapons.find(item => item.id === selectedWeaponIdDraft);
       if (!w) {
-        setFeedback({ type: 'error', message: 'Selecione uma arma do acervo pelo número de série.' });
+        setFeedback({ type: 'error', message: 'Selecione uma arma depositada para os policiais da equipe.' });
         return;
       }
       setArmasFogo(prev => [
@@ -4080,7 +4234,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                         <div className="sm:col-span-7">
                           <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                            Filtrar Armas Disponíveis na Unidade ({filteredAcervoWeapons.length})
+                            Armas Depositadas para os Policiais da Equipe ({filteredAcervoWeapons.length})
                           </label>
                           <div className="relative">
                             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -4088,7 +4242,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                               type="text"
                               value={weaponSearchDraft}
                               onChange={e => setWeaponSearchDraft(e.target.value)}
-                              placeholder="Digite nº de série, marca, modelo, calibre ou descrição..."
+                              placeholder="Digite nº de série, marca, modelo, calibre ou policial portador..."
                               className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl pl-8 pr-3 py-2 text-xs focus:outline-none focus:border-amber-400"
                             />
                           </div>
@@ -4119,15 +4273,18 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                         </div>
                       </div>
 
-                      {/* Lista ao vivo das armas disponíveis na unidade */}
+                      {/* Lista ao vivo das armas depositadas para os policiais relacionados na equipe */}
                       <div className="max-h-48 overflow-y-auto bg-slate-950/80 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
                         {filteredAcervoWeapons.length === 0 ? (
                           <div className="p-3.5 text-center text-slate-400 text-xs">
-                            Nenhuma arma encontrada na unidade para o filtro informado.
+                            {teamDepositedWeaponsInfo.teamCount === 0
+                              ? 'Selecione os policiais da equipe (viaturas/operadores ou equipes empregadas) para listar as armas depositadas para eles.'
+                              : 'Nenhuma arma de fogo depositada/acautelada encontrada para os policiais relacionados nesta equipe.'}
                           </div>
                         ) : (
                           filteredAcervoWeapons.map(w => {
                             const isSelected = selectedWeaponIdDraft === w.id;
+                            const holderName = teamDepositedWeaponsInfo.holderByWeaponId.get(w.id);
                             const descExtra = (w as any).observations || (w as any).description || w.location || '';
                             return (
                               <button
@@ -4155,6 +4312,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                       <span className="text-[10px] text-slate-400">• {w.type}</span>
                                     )}
                                   </div>
+                                  {holderName && (
+                                    <span className="text-[10px] text-emerald-300 font-semibold block truncate mt-0.5">
+                                      Depositada para: {holderName}
+                                    </span>
+                                  )}
                                   {descExtra && (
                                     <span className="text-[10px] text-slate-400 block truncate mt-0.5">
                                       {descExtra}
@@ -4177,7 +4339,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                       </div>
 
                       <p className="text-[10px] text-amber-300/90">
-                        * Selecione uma arma na lista acima, informe a quantidade de tiros e clique em &ldquo;Incluir Arma&rdquo;. A quantidade informada será acrescentada automaticamente ao registro de tiros da arma ao salvar.
+                        * Exibe somente armas do acervo depositadas/acauteladas para os policiais relacionados na equipe. Selecione uma arma acima, informe a quantidade de tiros e clique em &ldquo;Incluir Arma&rdquo;.
                       </p>
                     </div>
                   ) : (
@@ -4292,10 +4454,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <span className="font-bold text-cyan-300 uppercase text-[11px] block">
-                        Equipamentos da Unidade (Incapacitação Elétrica / Materiais)
+                        Armas de Incapacitação Elétrica da Unidade (Eletrochoque / Taser / Spark / Similares)
                       </span>
                       <span className="text-[10px] text-slate-400">
-                        Equipamentos acautelados na unidade aparecem prioritariamente no topo. Pode selecionar mais de um.
+                        Exibe apenas materiais compatíveis com armas de eletrochoque, Taser, Spark, elétrica ou similares (acautelados aparecem no topo).
                       </span>
                     </div>
                     <span className="text-[10px] font-mono text-cyan-300 font-bold">
@@ -4342,7 +4504,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   <div className="max-h-52 overflow-y-auto bg-slate-950/80 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
                     {unitElectricOptions.length === 0 ? (
                       <div className="p-4 text-center text-slate-400 text-xs">
-                        Nenhum material disponível na unidade para o filtro informado.
+                        Nenhuma arma de incapacitação elétrica (Eletrochoque, Taser, Spark ou similar) encontrada na unidade para o filtro informado.
                       </div>
                     ) : (
                       unitElectricOptions.map(item => (
