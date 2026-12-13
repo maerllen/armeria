@@ -378,7 +378,22 @@ type SubjectConfigServer = {
   disponivelItinerante?: boolean;
   disponivelCta?: boolean;
   prefiroNaoTrabalharCom?: string[];
+  horariosIndisponiveisCftp?: Record<string, string[]>;
 };
+
+function parseHorariosIndisponiveisMapServer(raw: any): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [cursoId, slots] of Object.entries(raw)) {
+    const cleanCursoId = String(cursoId || '').trim();
+    if (!cleanCursoId) continue;
+    const cleanSlots = parseJsonStringArrayServer(slots);
+    if (cleanSlots.length > 0) {
+      out[cleanCursoId] = cleanSlots;
+    }
+  }
+  return out;
+}
 
 function parseProfessorConfigPorMateriaServer(raw: any): Partial<Record<'MEAF' | 'TAP' | 'DP', SubjectConfigServer>> {
   const out: Partial<Record<'MEAF' | 'TAP' | 'DP', SubjectConfigServer>> = {};
@@ -404,6 +419,9 @@ function parseProfessorConfigPorMateriaServer(raw: any): Partial<Record<'MEAF' |
     if (entry.disponivelCta !== undefined) clean.disponivelCta = Boolean(entry.disponivelCta);
     if (entry.prefiroNaoTrabalharCom !== undefined) {
       clean.prefiroNaoTrabalharCom = parseJsonStringArrayServer(entry.prefiroNaoTrabalharCom);
+    }
+    if (entry.horariosIndisponiveisCftp !== undefined) {
+      clean.horariosIndisponiveisCftp = parseHorariosIndisponiveisMapServer(entry.horariosIndisponiveisCftp);
     }
     out[subj] = clean;
   }
@@ -2435,7 +2453,7 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
     const existingConfigMap = parseProfessorConfigPorMateriaServer(cur.config_por_materia_json);
     const incomingConfigMap = parseProfessorConfigPorMateriaServer(professorConfigPorMateria);
 
-    // Mescla SOMENTE os campos que pertencem ao próprio professor (disponivel* e prefiroNaoTrabalharCom se 01), preservando ativo* da Acadepol
+    // Mescla SOMENTE os campos que pertencem ao próprio professor (disponivel*, horariosIndisponiveisCftp e prefiroNaoTrabalharCom se 01), preservando ativo* da Acadepol
     for (const subj of ['MEAF', 'TAP', 'DP'] as const) {
       const inc = incomingConfigMap[subj];
       if (!inc) continue;
@@ -2445,6 +2463,9 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
         ...(inc.disponivelCftp !== undefined ? { disponivelCftp: Boolean(inc.disponivelCftp) } : {}),
         ...(inc.disponivelItinerante !== undefined ? { disponivelItinerante: Boolean(inc.disponivelItinerante) } : {}),
         ...(inc.disponivelCta !== undefined ? { disponivelCta: Boolean(inc.disponivelCta) } : {}),
+        ...(inc.horariosIndisponiveisCftp !== undefined
+          ? { horariosIndisponiveisCftp: inc.horariosIndisponiveisCftp }
+          : {}),
         ...(inc.prefiroNaoTrabalharCom !== undefined && curLvl === '01'
           ? { prefiroNaoTrabalharCom: inc.prefiroNaoTrabalharCom.filter((uid) => uid !== String(id)) }
           : {})

@@ -15,6 +15,7 @@ import {
   Unit,
   User,
   canTeacherLevelAssumePost,
+  getProfessorHorariosIndisponiveisForCourse,
   getUserTeacherSubjects,
   isProfessorEffectivelyActiveForSubject,
   normalizeTeacherLevel
@@ -23,12 +24,14 @@ import { storage } from '../services/storage';
 import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import {
   CFTP_MONTHLY_HOUR_LIMIT,
+  Prof01SlotConflictWarning,
   ProfessorEscalaResumo,
   addDaysToIsoDate,
   aplicarProfessoresInteriorNaEscala,
   buildManualTeamSchedule,
   canonicalTurmaKey,
   completarEquipesCftp,
+  detectProf01UnavailableSlotConflicts,
   detectTurmaScheduleConflicts,
   extractTurmaLessonsFromCourse,
   getEffectiveTeamPeriodosProf01,
@@ -217,6 +220,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     profName: string;
     hours: number;
   } | null>(null);
+  const [pendingSlotWarningConfirm, setPendingSlotWarningConfirm] = useState<
+    Prof01SlotConflictWarning[] | null
+  >(null);
 
   // --- CFTP Groups state ---
   const [expandedCftpId, setExpandedCftpId] = useState<string | null>(selectedCourseId || null);
@@ -445,6 +451,18 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     [selectedCourse, selectedTurmas, materia]
   );
 
+  const prof01SlotWarnings = useMemo(
+    () =>
+      detectProf01UnavailableSlotConflicts(
+        selectedCourse,
+        materia,
+        prof01Slots,
+        selectedTurmasLessons,
+        userById
+      ),
+    [selectedCourse, materia, prof01Slots, selectedTurmasLessons, userById]
+  );
+
   // Compute Prof 01 date coverage & overlaps (same coverage logic as team assignment)
   const prof01CoverageStatus = useMemo(() => {
     const validSlots = prof01Slots.filter((s) => s.prof01Nome.trim() && s.dataInicio && s.dataFim);
@@ -665,6 +683,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       }
 
       setPending240Confirm(null);
+      setPendingSlotWarningConfirm(null);
       setExpandedCftpId(selectedCourse.id);
       const prof01Summary =
         sortedPeriodosProf01.length > 1
@@ -751,6 +770,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           return;
         }
       }
+    }
+
+    if (prof01SlotWarnings.length > 0) {
+      setPendingSlotWarningConfirm(prof01SlotWarnings);
+      return;
     }
 
     await executeSaveForm();
@@ -1641,6 +1665,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   const lvl = normalizeTeacherLevel(t.teacherLevel);
                                   const isCompat = canTeacherLevelAssumePost(lvl, '01');
                                   const hrs = getAnnualHours(t);
+                                  const blockedSlotsCount = selectedCourse
+                                    ? getProfessorHorariosIndisponiveisForCourse(t, materia, selectedCourse.id).length
+                                    : 0;
                                   return (
                                     <button
                                       key={t.id}
@@ -1674,6 +1701,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                             Prof {lvl}
                                           </span>
                                           {renderLotacaoBadge(t.professorLotacao)}
+                                          {blockedSlotsCount > 0 && (
+                                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                                              {blockedSlotsCount} hor. restrito(s)
+                                            </span>
+                                          )}
                                         </div>
                                       </div>
                                       <div className="text-right shrink-0">
@@ -1890,6 +1922,51 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                     </span>
                   )}
                 </div>
+              </div>
+            )}
+            {prof01SlotWarnings.length > 0 && (
+              <div className="bg-amber-950/60 border border-amber-500/50 rounded-xl p-3.5 text-[11px] text-amber-100 space-y-2">
+                <div className="font-bold flex items-center gap-1.5 text-amber-300">
+                  <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Aviso (não restritivo) — Aulas em horário indisponível para o Professor 01:
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {prof01SlotWarnings.map((w) => (
+                    <div
+                      key={w.profId}
+                      className="bg-slate-950/70 border border-amber-500/30 rounded-lg p-2.5 space-y-1.5"
+                    >
+                      <div className="text-amber-100">
+                        <strong>
+                          {w.profName} [{w.profSigla}]
+                        </strong>{' '}
+                        informou não poder ministrar aulas no(s) horário(s){' '}
+                        <strong className="text-amber-300">{w.blockedLabels.join(', ')}</strong>, porém esta equipe possui{' '}
+                        <strong className="text-amber-300">{w.conflictingLessons.length} aula(s)</strong> nesse(s) horário(s):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {w.conflictingLessons.slice(0, 8).map((cl, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2 py-0.5 rounded bg-slate-900 border border-amber-500/30 font-mono text-[10px] text-amber-200"
+                          >
+                            {formatBrDate(cl.data)} • {cl.ordinalLabel} ({cl.horario}) • Turma {cl.turma}
+                          </span>
+                        ))}
+                        {w.conflictingLessons.length > 8 && (
+                          <span className="text-[10px] text-amber-300 font-semibold self-center">
+                            +{w.conflictingLessons.length - 8} aula(s)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-amber-200/80">
+                  Este aviso é apenas informativo e não impede a criação ou atualização da equipe.
+                </p>
               </div>
             )}
           </div>
@@ -3053,12 +3130,89 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
               </button>
               <button
                 type="button"
-                onClick={executeSaveForm}
+                onClick={() => {
+                  setPending240Confirm(null);
+                  if (prof01SlotWarnings.length > 0) {
+                    setPendingSlotWarningConfirm(prof01SlotWarnings);
+                  } else {
+                    void executeSaveForm();
+                  }
+                }}
                 disabled={savingForm}
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Confirmar e Salvar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Aviso Não Restritivo — Horário Indisponível do Professor 01 */}
+      {pendingSlotWarningConfirm && pendingSlotWarningConfirm.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center gap-2.5 text-amber-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold text-white">
+                Aviso — Horário Indisponível do Professor 01
+              </h3>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Esta equipe possui aulas em horário(s) que não atendem à preferência cadastrada pelo(s) Professor(es) 01 abaixo.{' '}
+              <strong className="text-amber-300">Este aviso não é restritivo</strong> — você pode prosseguir normalmente com a criação/atualização da equipe.
+            </p>
+            <div className="space-y-2.5">
+              {pendingSlotWarningConfirm.map((w) => (
+                <div
+                  key={w.profId}
+                  className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 space-y-1.5 text-xs"
+                >
+                  <div className="font-bold text-amber-200">
+                    {w.profName} <span className="font-mono text-amber-400">[{w.profSigla}]</span>
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Horário(s) indisponível(is):{' '}
+                    <strong className="text-amber-300">{w.blockedLabels.join(', ')}</strong>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {w.conflictingLessons.length} aula(s) conflitante(s) nesta equipe:
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {w.conflictingLessons.slice(0, 6).map((cl, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"
+                      >
+                        {formatBrDate(cl.data)} • {cl.ordinalLabel} • Turma {cl.turma}
+                      </span>
+                    ))}
+                    {w.conflictingLessons.length > 6 && (
+                      <span className="text-[10px] text-amber-300 font-semibold self-center">
+                        +{w.conflictingLessons.length - 6} aula(s)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingSlotWarningConfirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
+              >
+                Voltar e Revisar
+              </button>
+              <button
+                type="button"
+                onClick={executeSaveForm}
+                disabled={savingForm}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Criar/Salvar Mesmo Assim</span>
               </button>
             </div>
           </div>

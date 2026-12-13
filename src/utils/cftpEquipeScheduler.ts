@@ -14,6 +14,7 @@ import {
   TeacherSubject,
   User,
   canTeacherLevelAssumePost,
+  getProfessorHorariosIndisponiveisForCourse,
   getProfessorPrefiroNaoTrabalharForSubject,
   getUserTeacherSubjects,
   isProfessorEffectivelyActiveForSubject,
@@ -123,6 +124,170 @@ export const normalizeHorarioSlot = (raw?: string): { label: string; slotKey: st
     return { label: cleaned, slotKey, order: totalMin };
   }
   return { label: cleaned, slotKey: cleaned.toLowerCase().replace(/\s+/g, ''), order: 500 };
+};
+
+export interface CftpCourseTimeSlotOption {
+  index: number;
+  ordinalLabel: string;
+  slotKey: string;
+  horarioLabel: string;
+  order: number;
+}
+
+const DEFAULT_CFTP_TIME_SLOTS: Array<{ slotKey: string; horarioLabel: string; order: number }> = [
+  { slotKey: '08:00', horarioLabel: '08:00 às 09:40', order: 480 },
+  { slotKey: '10:00', horarioLabel: '10:00 às 11:40', order: 600 },
+  { slotKey: '14:00', horarioLabel: '14:00 às 15:40', order: 840 },
+  { slotKey: '16:00', horarioLabel: '16:00 às 17:40', order: 960 }
+];
+
+/**
+ * Extracts all distinct lesson time slots (1º, 2º, 3º, 4º, 5º...) defined in a CFTP course schedule.
+ * Falls back to the 4 standard CFTP slots when no moduleSchedule has been imported yet.
+ */
+export const extractCftpCourseTimeSlots = (
+  course: AcademyCourse | null | undefined
+): CftpCourseTimeSlotOption[] => {
+  const bySlot = new Map<string, { slotKey: string; horarioLabel: string; order: number }>();
+
+  if (course && Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0) {
+    for (const row of course.moduleSchedule) {
+      const rawHorario = String(row?.horario || '').trim();
+      if (!rawHorario) continue;
+      const upperAll = normalizeNoAccentUpper(`${rawHorario} ${row?.disciplina || ''} ${row?.sigla || ''}`);
+      if (upperAll.includes('ALMOCO') || upperAll.includes('INTERVALO')) continue;
+      const norm = normalizeHorarioSlot(rawHorario);
+      if (!norm.slotKey || norm.slotKey === 'slot_0') continue;
+      const prev = bySlot.get(norm.slotKey);
+      if (!prev || (rawHorario.length > prev.horarioLabel.length && rawHorario.length <= 30)) {
+        bySlot.set(norm.slotKey, {
+          slotKey: norm.slotKey,
+          horarioLabel: norm.label,
+          order: norm.order
+        });
+      }
+    }
+  }
+
+  const baseList =
+    bySlot.size > 0
+      ? Array.from(bySlot.values()).sort((a, b) => a.order - b.order || a.slotKey.localeCompare(b.slotKey))
+      : DEFAULT_CFTP_TIME_SLOTS;
+
+  return baseList.map((s, idx) => ({
+    index: idx + 1,
+    ordinalLabel: `${idx + 1}º Horário`,
+    slotKey: s.slotKey,
+    horarioLabel: s.horarioLabel,
+    order: s.order
+  }));
+};
+
+export const isProfessorUnavailableAtCftpSlot = (
+  user: User | null | undefined,
+  materia: TeacherSubject,
+  cursoId: string | null | undefined,
+  slotKey: string | null | undefined
+): boolean => {
+  if (!user || !cursoId || !slotKey) return false;
+  const normSlot = normalizeHorarioSlot(slotKey).slotKey;
+  if (!normSlot || normSlot === 'slot_0') return false;
+  const blocked = getProfessorHorariosIndisponiveisForCourse(user, materia, cursoId);
+  if (blocked.length === 0) return false;
+  return blocked.some((b) => normalizeHorarioSlot(b).slotKey === normSlot);
+};
+
+export interface Prof01SlotConflictWarning {
+  profId: string;
+  profName: string;
+  profSigla: string;
+  blockedLabels: string[];
+  conflictingLessons: Array<{
+    data: string;
+    horario: string;
+    ordinalLabel: string;
+    turma: string;
+  }>;
+}
+
+/**
+ * Checks whether any Professor 01 selected for a team has unavailable CFTP time slots
+ * that collide with the scheduled lessons of the selected turmas (non-restrictive warning).
+ */
+export const detectProf01UnavailableSlotConflicts = (
+  course: AcademyCourse | null | undefined,
+  materia: TeacherSubject,
+  prof01Slots: Array<{ prof01Id: string; prof01Nome?: string; dataInicio?: string; dataFim?: string }>,
+  lessons: CftpScheduleLessonItem[],
+  userById: Map<string, User>
+): Prof01SlotConflictWarning[] => {
+  if (!course || !lessons || lessons.length === 0 || !prof01Slots || prof01Slots.length === 0) {
+    return [];
+  }
+
+  const courseSlots = extractCftpCourseTimeSlots(course);
+  const slotInfoByKey = new Map<string, CftpCourseTimeSlotOption>();
+  for (const s of courseSlots) {
+    slotInfoByKey.set(s.slotKey, s);
+  }
+
+  const warningsByProf = new Map<string, Prof01SlotConflictWarning>();
+
+  for (const slot of prof01Slots) {
+    if (!slot.prof01Id) continue;
+    const pUser = userById.get(slot.prof01Id);
+    if (!pUser) continue;
+
+    const rawBlocked = getProfessorHorariosIndisponiveisForCourse(pUser, materia, course.id);
+    if (rawBlocked.length === 0) continue;
+
+    const blockedSet = new Set(rawBlocked.map((b) => normalizeHorarioSlot(b).slotKey));
+    const blockedLabels = Array.from(blockedSet).map((sk) => {
+      const info = slotInfoByKey.get(sk);
+      return info ? `${info.ordinalLabel} (${info.horarioLabel})` : sk;
+    });
+
+    const dStart = normalizeScheduleDateIso(slot.dataInicio);
+    const dEnd = normalizeScheduleDateIso(slot.dataFim);
+
+    const matchingLessons = lessons.filter((l) => {
+      if (dStart && l.data < dStart) return false;
+      if (dEnd && l.data > dEnd) return false;
+      return blockedSet.has(l.slotKey);
+    });
+
+    if (matchingLessons.length === 0) continue;
+
+    let entry = warningsByProf.get(pUser.id);
+    if (!entry) {
+      entry = {
+        profId: pUser.id,
+        profName: pUser.name || slot.prof01Nome || 'Professor 01',
+        profSigla: getProfessorSiglaDisplay(pUser, slot.prof01Nome),
+        blockedLabels,
+        conflictingLessons: []
+      };
+      warningsByProf.set(pUser.id, entry);
+    }
+
+    const seenKeys = new Set(
+      entry.conflictingLessons.map((c) => `${c.data}|${c.horario}|${c.turma}`)
+    );
+    for (const ml of matchingLessons) {
+      const ck = `${ml.data}|${ml.horario}|${ml.turma}`;
+      if (seenKeys.has(ck)) continue;
+      seenKeys.add(ck);
+      const sInfo = slotInfoByKey.get(ml.slotKey);
+      entry.conflictingLessons.push({
+        data: ml.data,
+        horario: ml.horario,
+        ordinalLabel: sInfo ? sInfo.ordinalLabel : ml.horario,
+        turma: ml.turma
+      });
+    }
+  }
+
+  return Array.from(warningsByProf.values());
 };
 
 export const getProfessorSiglaDisplay = (u?: User | null, fallbackName?: string): string => {
@@ -892,6 +1057,8 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
 
       for (const { user: intProf } of availableProfsToday) {
         if (!isProfessorEffectivelyActiveForSubject(intProf, materia, 'cftp')) continue;
+        // Respect professor's unavailable CFTP time-slot restrictions (1º, 2º, 3º, 4º... horário)
+        if (isProfessorUnavailableAtCftpSlot(intProf, materia, course.id, slotKey)) continue;
         // Zero double-booking at the same (date, slotKey)
         if (isBusy(intProf.id, isoDate, slotKey)) continue;
 
@@ -1482,11 +1649,14 @@ export const completarEquipesCftp = (params: {
       if (baseCandidates.length === 0) return { prof: null };
 
       const isProf01User = (u: User): boolean => normalizeTeacherLevel(u.teacherLevel) === '01';
+      const isSlotBlocked = (u: User): boolean =>
+        isProfessorUnavailableAtCftpSlot(u, materia, course.id, lesson.slotKey);
 
       const compatFreeCandidates = baseCandidates.filter(
         (u) =>
           canTeacherLevelAssumePost(u.teacherLevel, posto) &&
           !isBusy(u.id, lesson.data, lesson.slotKey) &&
+          !isSlotBlocked(u) &&
           !hasAvoidConflict(u.id, Array.from(usedInThisLesson)) &&
           getMonthHours(u.id, mes) + hrs <= CFTP_MONTHLY_HOUR_LIMIT &&
           getYearHours(u.id, ano) + hrs <= CFTP_ANNUAL_HOUR_LIMIT
@@ -1528,6 +1698,7 @@ export const completarEquipesCftp = (params: {
         const incInPool = incUser && baseCandidates.some((c) => c.id === incUser.id);
         if (incUser && incInPool) {
           const incBusy = isBusy(incUser.id, lesson.data, lesson.slotKey);
+          const incSlotBlocked = isSlotBlocked(incUser);
           const incMonthAfter = getMonthHours(incUser.id, mes) + hrs;
           const incYearAfter = getYearHours(incUser.id, ano) + hrs;
           const incAvoid = hasAvoidConflict(incUser.id, Array.from(usedInThisLesson));
@@ -1536,6 +1707,8 @@ export const completarEquipesCftp = (params: {
 
           if (incBusy) {
             rotationReason = 'Conflito de horário com outra turma';
+          } else if (incSlotBlocked) {
+            rotationReason = `Indisponibilidade no horário (${lesson.horario})`;
           } else if (incAvoid) {
             rotationReason = 'Restrição de preferência da equipe';
           } else if (incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT) {
@@ -1562,6 +1735,7 @@ export const completarEquipesCftp = (params: {
       const otherIds = Array.from(usedInThisLesson);
       const scored = baseCandidates.map((u) => {
         const busy = isBusy(u.id, lesson.data, lesson.slotKey) ? 1 : 0;
+        const slotBlocked = isSlotBlocked(u) ? 1 : 0;
         const mHours = getMonthHours(u.id, mes);
         const over36 = mHours + hrs > CFTP_MONTHLY_HOUR_LIMIT ? 1 : 0;
         const yHours = getYearHours(u.id, ano);
@@ -1577,6 +1751,7 @@ export const completarEquipesCftp = (params: {
         return {
           u,
           busy,
+          slotBlocked,
           over36,
           incompat,
           avoid,
@@ -1594,6 +1769,7 @@ export const completarEquipesCftp = (params: {
       scored.sort(
         (a, b) =>
           a.busy - b.busy ||
+          a.slotBlocked - b.slotBlocked ||
           a.over36 - b.over36 ||
           a.incompat - b.incompat ||
           a.avoid - b.avoid ||
@@ -1610,6 +1786,11 @@ export const completarEquipesCftp = (params: {
 
       const best = scored[0];
       if (!best || best.busy === 1) return { prof: null };
+      if (best.slotBlocked === 1) {
+        warnings.push(
+          `Atenção: não havia docente sem restrição de horário disponível em ${lesson.data} (${lesson.horario}, Turma ${lesson.turma}, Posto ${posto}); foi escalado ${best.u.name}.`
+        );
+      }
       return { prof: best.u, motivo: rotationReason || 'Escala automática' };
     };
 

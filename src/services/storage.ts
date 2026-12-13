@@ -1710,6 +1710,7 @@ class StorageService {
           disponivelItinerante?: boolean;
           disponivelCta?: boolean;
           prefiroNaoTrabalharCom?: string[];
+          horariosIndisponiveisCftp?: Record<string, string[]>;
         }
       >
     >;

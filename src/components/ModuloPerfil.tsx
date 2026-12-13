@@ -15,7 +15,8 @@ import {
 import { formatMasp, formatPhone, formatDisplayDate, isCourseExpired, cleanPhone } from '../utils/masks';
 import { storage } from '../services/storage';
 import { getSafeProfilePhotoUrl, cropImageFileTo3x4DataUrl } from '../utils/profilePhoto';
-import { User as UserIcon, Briefcase, GraduationCap, Calendar, AlertTriangle, Check, KeyRound, Palette, Printer, Crosshair, Disc, Package, CheckCircle2, Camera, Trash2, Loader2, ShieldAlert, Search, Save, Lock } from 'lucide-react';
+import { User as UserIcon, Briefcase, GraduationCap, Calendar, AlertTriangle, Check, KeyRound, Palette, Printer, Crosshair, Disc, Package, CheckCircle2, Camera, Trash2, Loader2, ShieldAlert, Search, Save, Lock, Clock, Ban } from 'lucide-react';
+import { extractCftpCourseTimeSlots } from '../utils/cftpEquipeScheduler';
 import { ThemeToggle } from './AlternadorTema';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -145,11 +146,20 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       const map: ProfessorSubjectConfigMap = {};
       for (const s of subjs) {
         const cfg = getProfessorSubjectConfig(u, s);
+        const clonedSlots: Record<string, string[]> = {};
+        if (cfg.horariosIndisponiveisCftp && typeof cfg.horariosIndisponiveisCftp === 'object') {
+          for (const [cid, arr] of Object.entries(cfg.horariosIndisponiveisCftp)) {
+            if (Array.isArray(arr) && arr.length > 0) {
+              clonedSlots[cid] = [...arr];
+            }
+          }
+        }
         map[s] = {
           disponivelCftp: cfg.disponivelCftp,
           disponivelItinerante: cfg.disponivelItinerante,
           disponivelCta: cfg.disponivelCta,
-          prefiroNaoTrabalharCom: [...cfg.prefiroNaoTrabalharCom]
+          prefiroNaoTrabalharCom: [...cfg.prefiroNaoTrabalharCom],
+          horariosIndisponiveisCftp: clonedSlots
         };
       }
       return map;
@@ -177,6 +187,30 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
   const currentAvoidList = Array.isArray(currentSubjPref.prefiroNaoTrabalharCom)
     ? currentSubjPref.prefiroNaoTrabalharCom
     : [];
+  const currentUnavailableSlotsMap: Record<string, string[]> =
+    currentSubjPref.horariosIndisponiveisCftp && typeof currentSubjPref.horariosIndisponiveisCftp === 'object'
+      ? currentSubjPref.horariosIndisponiveisCftp
+      : {};
+
+  // Cursos de Formação (CFTP) em que o professor está vinculado na portaria
+  const allAcademyCourses = storage.getAcademyCourses();
+  const myPortariaCftpCourses = useMemo(() => {
+    if (!activeUser.isTeacher) return [];
+    const myId = String(activeUser.id || '').trim();
+    const myMaspDigits = String(activeUser.masp || '').replace(/\D/g, '').trim();
+    const academyCourses = allAcademyCourses || [];
+    return academyCourses
+      .filter((c) => {
+        if (c.type !== 'Formação') return false;
+        const portaria = Array.isArray(c.portariaProfessores) ? c.portariaProfessores : [];
+        return portaria.some((p) => {
+          if (String(p.userId || '').trim() === myId) return true;
+          const pMasp = String(p.masp || '').replace(/\D/g, '').trim();
+          return Boolean(myMaspDigits && pMasp && pMasp === myMaspDigits);
+        });
+      })
+      .sort((a, b) => (b.startDate || b.createdAt || '').localeCompare(a.startDate || a.createdAt || ''));
+  }, [activeUser.id, activeUser.isTeacher, activeUser.masp, allAcademyCourses]);
 
   const allSystemUnitsMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -250,6 +284,29 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
         [activePrefSubject]: {
           ...cur,
           prefiroNaoTrabalharCom: nextList
+        }
+      };
+    });
+  };
+
+  const handleToggleUnavailableCftpSlot = (cursoId: string, slotKey: string) => {
+    setSubjectPrefsMap((prev) => {
+      const cur = prev[activePrefSubject] || getProfessorSubjectConfig(activeUser, activePrefSubject);
+      const curMap: Record<string, string[]> = { ...(cur.horariosIndisponiveisCftp || {}) };
+      const existing = Array.isArray(curMap[cursoId]) ? curMap[cursoId] : [];
+      const nextSlots = existing.includes(slotKey)
+        ? existing.filter((s) => s !== slotKey)
+        : [...existing, slotKey];
+      if (nextSlots.length > 0) {
+        curMap[cursoId] = nextSlots;
+      } else {
+        delete curMap[cursoId];
+      }
+      return {
+        ...prev,
+        [activePrefSubject]: {
+          ...cur,
+          horariosIndisponiveisCftp: curMap
         }
       };
     });
@@ -890,6 +947,105 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Horários em que NÃO pode ministrar aulas nos CFTPs em que está na Portaria */}
+              {myPortariaCftpCourses.length > 0 && (
+                <div className="bg-slate-950 p-4 rounded-xl border border-cyan-500/30 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>Períodos / Horários Indisponíveis no CFTP ({activePrefSubject})</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Marque um ou mais horários em que você <strong>não pode ministrar aulas</strong> em cada Curso de Formação em que consta na portaria. A formação automática das equipes respeitará essas restrições{isLevel01Teacher ? ' (e, como Professor 01, a coordenação receberá um aviso caso alguma equipe possua aulas nesses horários)' : ''}.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {myPortariaCftpCourses.map((course) => {
+                      const timeSlots = extractCftpCourseTimeSlots(course);
+                      const blockedForCourse = Array.isArray(currentUnavailableSlotsMap[course.id])
+                        ? currentUnavailableSlotsMap[course.id]
+                        : [];
+
+                      return (
+                        <div
+                          key={course.id}
+                          className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-100 flex flex-wrap items-center gap-1.5">
+                                <span>{course.module || course.name}</span>
+                                {course.code && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-amber-300">
+                                    {course.code}
+                                  </span>
+                                )}
+                                {course.portariaNome && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+                                    {course.portariaNome}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
+                                blockedForCourse.length > 0
+                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                              }`}
+                            >
+                              {blockedForCourse.length > 0
+                                ? `${blockedForCourse.length} horário(s) indisponível(is)`
+                                : 'Disponível em todos os horários'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                            {timeSlots.map((slot) => {
+                              const isBlocked = blockedForCourse.includes(slot.slotKey);
+                              return (
+                                <button
+                                  key={slot.slotKey}
+                                  type="button"
+                                  onClick={() => handleToggleUnavailableCftpSlot(course.id, slot.slotKey)}
+                                  className={`text-left px-3 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
+                                    isBlocked
+                                      ? 'bg-rose-600/20 border-rose-500 text-rose-100 shadow-sm'
+                                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-cyan-500/50'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold truncate">{slot.ordinalLabel}</div>
+                                    <div className="text-[10px] font-mono text-slate-400 truncate">
+                                      {slot.horarioLabel}
+                                    </div>
+                                    <div
+                                      className={`text-[9px] font-bold uppercase mt-0.5 ${
+                                        isBlocked ? 'text-rose-300' : 'text-emerald-400'
+                                      }`}
+                                    >
+                                      {isBlocked ? 'Não posso ministrar' : 'Disponível'}
+                                    </div>
+                                  </div>
+                                  {isBlocked ? (
+                                    <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+                                  ) : (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-500/60 shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Exclusivo para Professor Numérica 01: Prefiro não trabalhar com (Privado, por matéria, todos os professores do sistema daquela matéria) */}
               {isLevel01Teacher && (

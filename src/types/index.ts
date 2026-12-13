@@ -170,6 +170,7 @@ export interface ProfessorSubjectConfig {
   disponivelItinerante?: boolean;
   disponivelCta?: boolean;
   prefiroNaoTrabalharCom?: string[];
+  horariosIndisponiveisCftp?: Record<string, string[]>;
 }
 
 export type ProfessorSubjectConfigMap = Partial<Record<TeacherSubject, ProfessorSubjectConfig>>;
@@ -229,7 +230,13 @@ export function getProfessorSubjectConfig(
       ? subCfg!.prefiroNaoTrabalharCom!
       : Array.isArray(user?.prefiroNaoTrabalharCom)
       ? user!.prefiroNaoTrabalharCom!
-      : []
+      : [],
+    horariosIndisponiveisCftp:
+      subCfg?.horariosIndisponiveisCftp &&
+      typeof subCfg.horariosIndisponiveisCftp === 'object' &&
+      !Array.isArray(subCfg.horariosIndisponiveisCftp)
+        ? subCfg.horariosIndisponiveisCftp
+        : {}
   };
 }
 
@@ -286,6 +293,29 @@ export function getProfessorPrefiroNaoTrabalharForSubject(
   subject: TeacherSubject | string | null | undefined
 ): string[] {
   return getProfessorSubjectConfig(user, subject).prefiroNaoTrabalharCom;
+}
+
+export function getProfessorHorariosIndisponiveisForCourse(
+  user: User | null | undefined,
+  subject: TeacherSubject | string | null | undefined,
+  cursoId: string | null | undefined
+): string[] {
+  const map = getProfessorSubjectConfig(user, subject).horariosIndisponiveisCftp || {};
+  const result = new Set<string>();
+  const cid = String(cursoId || '').trim();
+  if (cid && Array.isArray(map[cid])) {
+    for (const s of map[cid]) {
+      const clean = String(s || '').trim();
+      if (clean) result.add(clean);
+    }
+  }
+  if (Array.isArray(map['*'])) {
+    for (const s of map['*']) {
+      const clean = String(s || '').trim();
+      if (clean) result.add(clean);
+    }
+  }
+  return Array.from(result);
 }
 
 export type CatFuncaoUsuario = 'Piloto' | 'Copiloto' | 'Operador Aerotático';
