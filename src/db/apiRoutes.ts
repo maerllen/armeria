@@ -10251,147 +10251,31 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       ]
     );
 
-    // Sincroniza professores escalados diretamente no horário do CFTP (HORARIO_MODULO_CFTP)
+    // Sincroniza professores escalados diretamente no horário do CFTP em bloco único (1 bulk UPDATE)
     if (cleanEscalaAulas.length > 0) {
-      try {
-        await ensureHorarioModuloProfCol(pool);
-        const [hmRows]: any = await pool.query(
-          `SELECT ID_HORARIO_MODULO_CFTP as id, DATA_HORARIO_MODULO_CFTP as data, HORARIO_HORARIO_MODULO_CFTP as horario, TURMA_HORARIO_MODULO_CFTP as turma, SIGLA_HORARIO_MODULO_CFTP as sigla
-           FROM HORARIO_MODULO_CFTP WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?`,
-          [cursoId]
-        );
-        if (Array.isArray(hmRows) && hmRows.length > 0) {
-          const aulaLookup = new Map<string, any>();
-          for (const a of cleanEscalaAulas) {
-            const lk = `${formatIsoDateField(a.data)}|${normalizeHorarioSlotKeyServer(a.horario)}|${normalizeCftpTurmaKey(a.turma)}`;
-            aulaLookup.set(lk, a);
-          }
-          // Fetch lotação map for scaled professors
-          const profIds = Array.from(
-            new Set(
-              cleanEscalaAulas.flatMap((a: any) => [a.prof01Id, a.prof02Id, a.prof03Id, a.prof04Id].filter(Boolean))
-            )
-          );
-          const lotMap = new Map<string, string>();
-          if (profIds.length > 0) {
-            try {
-              const placeholders = profIds.map(() => '?').join(',');
-              const [uRows]: any = await pool.query(
-                `SELECT ID_USUARIOS as id, PROFESSOR_LOTACAO as lot FROM USUARIOS WHERE ID_USUARIOS IN (${placeholders})`,
-                profIds
-              );
-              for (const ur of uRows || []) {
-                if (ur.lot) lotMap.set(String(ur.id), String(ur.lot));
-              }
-            } catch {}
-          }
-          for (const hm of hmRows) {
-            const hmSig = String(hm.sigla || '').trim().toUpperCase();
-            if (hmSig && hmSig !== cleanMateria) continue;
-            const hmIso = (() => {
-              const raw = String(hm.data || '').trim();
-              const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-              if (br) return `${br[3]}-${br[2]}-${br[1]}`;
-              return formatIsoDateField(raw);
-            })();
-            const hmKey = `${hmIso}|${normalizeHorarioSlotKeyServer(hm.horario || '')}|${normalizeCftpTurmaKey(hm.turma || '')}`;
-            const matchedAula = aulaLookup.get(hmKey);
-            if (!matchedAula) continue;
-            const profList = [
-              matchedAula.prof01Nome ? { posto: '01', id: matchedAula.prof01Id, nome: matchedAula.prof01Nome, sigla: matchedAula.prof01Sigla, lotacao: matchedAula.prof01Id ? lotMap.get(matchedAula.prof01Id) : undefined } : null,
-              matchedAula.prof02Nome ? { posto: '02', id: matchedAula.prof02Id, nome: matchedAula.prof02Nome, sigla: matchedAula.prof02Sigla, lotacao: matchedAula.prof02Id ? lotMap.get(matchedAula.prof02Id) : undefined } : null,
-              matchedAula.prof03Nome ? { posto: '03', id: matchedAula.prof03Id, nome: matchedAula.prof03Nome, sigla: matchedAula.prof03Sigla, lotacao: matchedAula.prof03Id ? lotMap.get(matchedAula.prof03Id) : undefined } : null,
-              matchedAula.prof04Nome ? { posto: '04', id: matchedAula.prof04Id, nome: matchedAula.prof04Nome, sigla: matchedAula.prof04Sigla, lotacao: matchedAula.prof04Id ? lotMap.get(matchedAula.prof04Id) : undefined } : null
-            ].filter(Boolean);
-            await pool.query(
-              'UPDATE HORARIO_MODULO_CFTP SET PROFESSORES_ESCALADOS_JSON = ? WHERE ID_HORARIO_MODULO_CFTP = ?',
-              [profList.length > 0 ? JSON.stringify(profList) : null, hm.id]
-            );
-          }
-        }
-      } catch (hmSyncErr) {
-        console.warn('Aviso ao sincronizar professores escalados em HORARIO_MODULO_CFTP:', hmSyncErr);
-      }
+      await bulkSyncHorarioModuloCftpProfessores(pool, cursoId, [
+        { materia: cleanMateria, escalaAulas: cleanEscalaAulas }
+      ]);
     }
 
-    // Sincroniza automaticamente DESIGNACAO_EQUIPE_TURMA_CFTP com as turmas selecionadas da equipe
+    // Sincroniza DESIGNACAO_EQUIPE_TURMA_CFTP em bloco único (1 DELETE + 1 bulk INSERT)
     if (Array.isArray(turmas)) {
-      try {
-        await pool.query('DELETE FROM DESIGNACAO_EQUIPE_TURMA_CFTP WHERE EQUIPE_ID = ?', [recordId]);
-        if (cleanTurmas.length > 0) {
-          let scheduleRows: any[] = [];
-          try {
-            const [hmSchedRows]: any = await pool.query(
-              `SELECT DATA_HORARIO_MODULO_CFTP as data, TURMA_HORARIO_MODULO_CFTP as turma, SIGLA_HORARIO_MODULO_CFTP as sigla
-               FROM HORARIO_MODULO_CFTP
-               WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?`,
-              [cursoId]
-            );
-            if (Array.isArray(hmSchedRows)) scheduleRows = hmSchedRows;
-          } catch {}
-
-          for (const turmaLabel of cleanTurmas) {
-            const tKey = normalizeCftpTurmaKey(turmaLabel);
-            const matchedDates = scheduleRows
-              .filter((r: any) => {
-                if (normalizeCftpTurmaKey(r?.turma || '') !== tKey) return false;
-                const sig = String(r?.sigla || '').trim().toUpperCase();
-                if (sig) return sig === cleanMateria;
-                return true;
-              })
-              .map((r: any) => {
-                const raw = String(r?.data || '').trim();
-                const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
-                if (br) return `${br[3]}-${br[2]}-${br[1]}`;
-                const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-                return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : '';
-              })
-              .filter(Boolean)
-              .sort();
-
-            const pAula = matchedDates[0] || cleanData1;
-            const uAula = matchedDates[matchedDates.length - 1] || cleanData2;
-            const desigId = `desig-eq-${recordId.slice(-10)}-${tKey}-${Date.now()}-${Math.floor(Math.random() * 1000)}`.slice(0, 64);
-
-            await pool.query(
-              `INSERT INTO DESIGNACAO_EQUIPE_TURMA_CFTP (
-                ID_DESIGNACAO_EQUIPE_CFTP,
-                CURSO_ID_DESIGNACAO_EQUIPE_CFTP,
-                TURMA_CFTP_ID,
-                TURMA,
-                CFTP,
-                MATERIA,
-                EQUIPE_ID,
-                APELIDO_EQUIPE,
-                PRIMEIRA_AULA,
-                ULTIMA_AULA,
-                PRIMEIRA_AULA_TURMA,
-                ULTIMA_AULA_TURMA,
-                CRIADO_POR_ID,
-                CRIADO_POR_NOME,
-                DATA_CRIACAO
-              ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-              [
-                desigId,
-                cursoId,
-                turmaLabel,
-                cleanCftp,
-                cleanMateria,
-                recordId,
-                cleanApelido,
-                pAula,
-                uAula,
-                pAula,
-                uAula,
-                actor?.id || null,
-                actor?.name || null
-              ]
-            );
+      await bulkSyncDesignacoesEquipeTurmaCftp(
+        pool,
+        cursoId,
+        [
+          {
+            recordId,
+            cleanCftp,
+            cleanMateria,
+            cleanApelido,
+            cleanTurmas,
+            cleanData1,
+            cleanData2
           }
-        }
-      } catch (syncErr) {
-        console.warn('Aviso ao sincronizar DESIGNACAO_EQUIPE_TURMA_CFTP:', syncErr);
-      }
+        ],
+        actor
+      );
     }
 
     await insertAuditLog('Cursos', forcedId || bodyId ? 'Editar' : 'Criar', `Equipe de professores "${cleanApelido}" (${cleanMateria}) salva para ${cleanCftp}${cleanTurmas.length > 0 ? ` • Turmas: ${cleanTurmas.join(', ')}` : ''}`, actor, req.ip);
@@ -10400,6 +10284,570 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
     return res.status(500).json({ error: err.message });
   }
 };
+
+// Helper de sincronização em bloco único de PROFESSORES_ESCALADOS_JSON em HORARIO_MODULO_CFTP
+async function bulkSyncHorarioModuloCftpProfessores(
+  executor: any,
+  cursoId: string,
+  teams: Array<{ materia: string; escalaAulas: any[] }>
+): Promise<number> {
+  const teamsWithAulas = (teams || []).filter((t) => Array.isArray(t.escalaAulas) && t.escalaAulas.length > 0);
+  if (teamsWithAulas.length === 0) return 0;
+
+  try {
+    await ensureHorarioModuloProfCol(getPool());
+    const [hmRows]: any = await executor.query(
+      `SELECT ID_HORARIO_MODULO_CFTP as id, DATA_HORARIO_MODULO_CFTP as data, HORARIO_HORARIO_MODULO_CFTP as horario, TURMA_HORARIO_MODULO_CFTP as turma, SIGLA_HORARIO_MODULO_CFTP as sigla
+       FROM HORARIO_MODULO_CFTP WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?`,
+      [cursoId]
+    );
+    if (!Array.isArray(hmRows) || hmRows.length === 0) return 0;
+
+    // Indexa por materia|data|horario|turma e também fallback materia|data|turma
+    const aulaLookupExact = new Map<string, any>();
+    const aulaLookupByDayTurma = new Map<string, any>();
+    const profIdSet = new Set<string>();
+
+    for (const t of teamsWithAulas) {
+      const mat = String(t.materia || '').trim().toUpperCase();
+      for (const a of t.escalaAulas) {
+        const dIso = formatIsoDateField(a.data);
+        const hrKey = normalizeHorarioSlotKeyServer(a.horario);
+        const tKey = normalizeCftpTurmaKey(a.turma);
+        if (!dIso || !tKey) continue;
+        aulaLookupExact.set(`${mat}|${dIso}|${hrKey}|${tKey}`, a);
+        const dayKey = `${mat}|${dIso}|${tKey}`;
+        if (!aulaLookupByDayTurma.has(dayKey)) {
+          aulaLookupByDayTurma.set(dayKey, a);
+        }
+        for (const pid of [a.prof01Id, a.prof02Id, a.prof03Id, a.prof04Id]) {
+          if (pid) profIdSet.add(String(pid));
+        }
+      }
+    }
+
+    const lotMap = new Map<string, string>();
+    const profIds = Array.from(profIdSet);
+    if (profIds.length > 0) {
+      try {
+        const placeholders = profIds.map(() => '?').join(',');
+        const [uRows]: any = await executor.query(
+          `SELECT ID_USUARIOS as id, PROFESSOR_LOTACAO as lot FROM USUARIOS WHERE ID_USUARIOS IN (${placeholders})`,
+          profIds
+        );
+        for (const ur of uRows || []) {
+          if (ur.lot) lotMap.set(String(ur.id), String(ur.lot));
+        }
+      } catch {}
+    }
+
+    const updates: Array<{ id: string; json: string | null }> = [];
+    for (const hm of hmRows) {
+      const hmSig = String(hm.sigla || '').trim().toUpperCase();
+      const hmIso = (() => {
+        const raw = String(hm.data || '').trim();
+        const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+        if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+        return formatIsoDateField(raw);
+      })();
+      if (!hmIso) continue;
+      const hmHrKey = normalizeHorarioSlotKeyServer(hm.horario || '');
+      const hmTurmaKey = normalizeCftpTurmaKey(hm.turma || '');
+      const matchedAula =
+        aulaLookupExact.get(`${hmSig}|${hmIso}|${hmHrKey}|${hmTurmaKey}`) ||
+        aulaLookupByDayTurma.get(`${hmSig}|${hmIso}|${hmTurmaKey}`);
+      if (!matchedAula) continue;
+
+      const profList = [
+        matchedAula.prof01Nome
+          ? { posto: '01', id: matchedAula.prof01Id, nome: matchedAula.prof01Nome, sigla: matchedAula.prof01Sigla, lotacao: matchedAula.prof01Id ? lotMap.get(String(matchedAula.prof01Id)) : undefined }
+          : null,
+        matchedAula.prof02Nome
+          ? { posto: '02', id: matchedAula.prof02Id, nome: matchedAula.prof02Nome, sigla: matchedAula.prof02Sigla, lotacao: matchedAula.prof02Id ? lotMap.get(String(matchedAula.prof02Id)) : undefined }
+          : null,
+        matchedAula.prof03Nome
+          ? { posto: '03', id: matchedAula.prof03Id, nome: matchedAula.prof03Nome, sigla: matchedAula.prof03Sigla, lotacao: matchedAula.prof03Id ? lotMap.get(String(matchedAula.prof03Id)) : undefined }
+          : null,
+        matchedAula.prof04Nome
+          ? { posto: '04', id: matchedAula.prof04Id, nome: matchedAula.prof04Nome, sigla: matchedAula.prof04Sigla, lotacao: matchedAula.prof04Id ? lotMap.get(String(matchedAula.prof04Id)) : undefined }
+          : null
+      ].filter(Boolean);
+
+      updates.push({
+        id: String(hm.id),
+        json: profList.length > 0 ? JSON.stringify(profList) : null
+      });
+    }
+
+    // Executa em bloco único (chunks de até 200 linhas por UPDATE CASE para evitar pacotes gigantes)
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+      const chunk = updates.slice(i, i + CHUNK_SIZE);
+      const caseParts = chunk.map(() => 'WHEN ? THEN ?').join(' ');
+      const inPlaceholders = chunk.map(() => '?').join(',');
+      const sqlParams: any[] = [];
+      for (const u of chunk) {
+        sqlParams.push(u.id, u.json);
+      }
+      for (const u of chunk) {
+        sqlParams.push(u.id);
+      }
+      await executor.query(
+        `UPDATE HORARIO_MODULO_CFTP
+         SET PROFESSORES_ESCALADOS_JSON = CASE ID_HORARIO_MODULO_CFTP ${caseParts} END
+         WHERE ID_HORARIO_MODULO_CFTP IN (${inPlaceholders})`,
+        sqlParams
+      );
+    }
+
+    return updates.length;
+  } catch (hmSyncErr) {
+    console.warn('Aviso ao sincronizar professores escalados em HORARIO_MODULO_CFTP:', hmSyncErr);
+    return 0;
+  }
+}
+
+// Helper de sincronização em bloco único de DESIGNACAO_EQUIPE_TURMA_CFTP (1 DELETE + 1 bulk INSERT)
+async function bulkSyncDesignacoesEquipeTurmaCftp(
+  executor: any,
+  cursoId: string,
+  teams: Array<{
+    recordId: string;
+    cleanCftp: string;
+    cleanMateria: string;
+    cleanApelido: string;
+    cleanTurmas: string[];
+    cleanData1: string;
+    cleanData2: string;
+  }>,
+  actor: any
+): Promise<void> {
+  if (!Array.isArray(teams) || teams.length === 0) return;
+
+  try {
+    const eqIds = teams.map((t) => t.recordId).filter(Boolean);
+    if (eqIds.length > 0) {
+      const delPlaceholders = eqIds.map(() => '?').join(',');
+      await executor.query(
+        `DELETE FROM DESIGNACAO_EQUIPE_TURMA_CFTP WHERE EQUIPE_ID IN (${delPlaceholders})`,
+        eqIds
+      );
+    }
+
+    const hasAnyTurmas = teams.some((t) => t.cleanTurmas.length > 0);
+    if (!hasAnyTurmas) return;
+
+    let scheduleRows: any[] = [];
+    try {
+      const [hmSchedRows]: any = await executor.query(
+        `SELECT DATA_HORARIO_MODULO_CFTP as data, TURMA_HORARIO_MODULO_CFTP as turma, SIGLA_HORARIO_MODULO_CFTP as sigla
+         FROM HORARIO_MODULO_CFTP
+         WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?`,
+        [cursoId]
+      );
+      if (Array.isArray(hmSchedRows)) scheduleRows = hmSchedRows;
+    } catch {}
+
+    const insertRowPlaceholders: string[] = [];
+    const insertParams: any[] = [];
+    const nowTs = Date.now();
+    let seq = 0;
+
+    for (const t of teams) {
+      for (const turmaLabel of t.cleanTurmas) {
+        const tKey = normalizeCftpTurmaKey(turmaLabel);
+        const matchedDates = scheduleRows
+          .filter((r: any) => {
+            if (normalizeCftpTurmaKey(r?.turma || '') !== tKey) return false;
+            const sig = String(r?.sigla || '').trim().toUpperCase();
+            if (sig) return sig === t.cleanMateria;
+            return true;
+          })
+          .map((r: any) => {
+            const raw = String(r?.data || '').trim();
+            const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+            if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+            const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : '';
+          })
+          .filter(Boolean)
+          .sort();
+
+        const pAula = matchedDates[0] || t.cleanData1;
+        const uAula = matchedDates[matchedDates.length - 1] || t.cleanData2;
+        seq += 1;
+        const desigId = `desig-eq-${t.recordId.slice(-10)}-${tKey}-${nowTs}-${seq}`.slice(0, 64);
+
+        insertRowPlaceholders.push('(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+        insertParams.push(
+          desigId,
+          cursoId,
+          turmaLabel,
+          t.cleanCftp,
+          t.cleanMateria,
+          t.recordId,
+          t.cleanApelido,
+          pAula,
+          uAula,
+          pAula,
+          uAula,
+          actor?.id || null,
+          actor?.name || null
+        );
+      }
+    }
+
+    if (insertRowPlaceholders.length > 0) {
+      await executor.query(
+        `INSERT INTO DESIGNACAO_EQUIPE_TURMA_CFTP (
+          ID_DESIGNACAO_EQUIPE_CFTP,
+          CURSO_ID_DESIGNACAO_EQUIPE_CFTP,
+          TURMA_CFTP_ID,
+          TURMA,
+          CFTP,
+          MATERIA,
+          EQUIPE_ID,
+          APELIDO_EQUIPE,
+          PRIMEIRA_AULA,
+          ULTIMA_AULA,
+          PRIMEIRA_AULA_TURMA,
+          ULTIMA_AULA_TURMA,
+          CRIADO_POR_ID,
+          CRIADO_POR_NOME,
+          DATA_CRIACAO
+        ) VALUES ${insertRowPlaceholders.join(', ')}`,
+        insertParams
+      );
+    }
+  } catch (syncErr) {
+    console.warn('Aviso ao sincronizar DESIGNACAO_EQUIPE_TURMA_CFTP em bloco:', syncErr);
+  }
+}
+
+// Endpoint de gravação em bloco único (evita requisições e queries em série no servidor)
+apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Response) => {
+  const pool = getPool();
+  let conn: any = null;
+  try {
+    await ensureEquipeProfessoresCftpColumns(pool);
+    await ensureHorarioModuloProfCol(pool);
+    await ensureDisponibilidadeProfInteriorTable(pool);
+
+    const { cursoId, equipes, interiorDisponibilidade, actor, auditSummary } = req.body || {};
+
+    const allowed = await verifyCanManageFormacaoTeams(pool, actor);
+    if (!allowed) {
+      return res.status(403).json({
+        error: 'Apenas usuários com permissão "Pode gerir cursos de formações" podem gerenciar equipes de CFTP.'
+      });
+    }
+
+    const cleanCursoId = String(cursoId || '').trim().slice(0, 64);
+    if (!cleanCursoId) {
+      return res.status(400).json({ error: 'É obrigatório selecionar um curso de formação CFTP.' });
+    }
+
+    const rawEquipes = Array.isArray(equipes) ? equipes : [];
+    if (rawEquipes.length > 80) {
+      return res.status(400).json({ error: 'Limite máximo de 80 equipes por lote excedido.' });
+    }
+
+    const [courseRows]: any = await pool.query(
+      'SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, TIPO_CURSOS_ACADEMIA as type, CODIGO_CURSOS_ACADEMIA as code, MODULO_CURSOS_ACADEMIA as module, DATA_INICIO_CURSOS_ACADEMIA as start_date, DATA_FIM_CURSOS_ACADEMIA as end_date FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ?',
+      [cleanCursoId]
+    );
+    if (!courseRows || courseRows.length === 0) {
+      return res.status(404).json({ error: 'Curso de formação CFTP selecionado não encontrado.' });
+    }
+    const selectedCourse = courseRows[0];
+    const defaultCftpLabel = `${selectedCourse.module || selectedCourse.name || 'CFTP'} - ${selectedCourse.code || ''}`.replace(/\s+-\s*$/, '').trim();
+
+    // Valida disponibilidade do professor do Interior (se enviada junto no bloco único)
+    let cleanInteriorDisp: {
+      recordId: string;
+      professorId: string;
+      professorNome: string;
+      professorSigla: string | null;
+      materia: string;
+      periodos: Array<{ dataInicio: string; dataFim: string }>;
+    } | null = null;
+
+    if (interiorDisponibilidade && typeof interiorDisponibilidade === 'object') {
+      const cleanProfId = String(interiorDisponibilidade.professorId || '').trim().slice(0, 64);
+      const cleanProfNome = String(interiorDisponibilidade.professorNome || '').trim().slice(0, 255);
+      const cleanProfSigla = interiorDisponibilidade.professorSigla
+        ? String(interiorDisponibilidade.professorSigla).trim().slice(0, 32)
+        : null;
+      const cleanMat = String(interiorDisponibilidade.materia || '').trim().toUpperCase();
+      if (!cleanProfId || !cleanProfNome) {
+        return res.status(400).json({ error: 'Informe o professor do Interior.' });
+      }
+      if (!['MEAF', 'TAP', 'DP'].includes(cleanMat)) {
+        return res.status(400).json({ error: 'Matéria inválida para professor do Interior.' });
+      }
+      const cleanPer = sanitizePeriodosDisponibilidadeServer(interiorDisponibilidade.periodos);
+      cleanInteriorDisp = {
+        recordId: String(interiorDisponibilidade.id || `disp-int-${Date.now()}-${Math.floor(Math.random() * 1000)}`).slice(0, 64),
+        professorId: cleanProfId,
+        professorNome: cleanProfNome,
+        professorSigla: cleanProfSigla,
+        materia: cleanMat,
+        periodos: cleanPer
+      };
+    }
+
+    // Valida e sanitiza todas as equipes em memória antes de abrir a transação
+    const preparedTeams: Array<{
+      recordId: string;
+      cleanMateria: string;
+      cleanCftp: string;
+      cleanApelido: string;
+      cleanEq01: string;
+      cleanEq01Id: string | null;
+      equipe02: string | null;
+      equipe03: string | null;
+      equipe04: string | null;
+      equipe05: string | null;
+      equipe06: string | null;
+      equipe02Id: string | null;
+      equipe03Id: string | null;
+      equipe04Id: string | null;
+      equipe05Id: string | null;
+      equipe06Id: string | null;
+      hasTurmasField: boolean;
+      cleanTurmas: string[];
+      cleanQtdProfs: number;
+      cleanPeriodosProf01: any[];
+      cleanEscalaAulas: any[];
+      cleanData1: string;
+      cleanData2: string;
+    }> = [];
+
+    const nowTs = Date.now();
+    for (let idx = 0; idx < rawEquipes.length; idx++) {
+      const item = rawEquipes[idx] || {};
+      const cleanMateria = String(item.materia || '').trim().toUpperCase();
+      if (!['MEAF', 'TAP', 'DP'].includes(cleanMateria)) {
+        return res.status(400).json({ error: `Matéria inválida na equipe #${idx + 1}.` });
+      }
+      const cleanApelido = String(item.apelidoEquipe || '').trim().slice(0, 255);
+      if (!cleanApelido) {
+        return res.status(400).json({ error: `Nome/apelido ausente na equipe #${idx + 1}.` });
+      }
+      const cleanPeriodosProf01 = sanitizePeriodosProf01Server(item.periodosProf01);
+      const cleanEq01 = (item.equipe01 ? String(item.equipe01).trim() : null) || cleanPeriodosProf01[0]?.prof01Nome || null;
+      const cleanEq01Id = item.equipe01Id || cleanPeriodosProf01[0]?.prof01Id || null;
+      if (!cleanEq01) {
+        return res.status(400).json({ error: `Professor 01 ausente na equipe "${cleanApelido}".` });
+      }
+      const cleanData1 = formatIsoDateField(item.data1) || cleanPeriodosProf01[0]?.dataInicio || formatIsoDateField(selectedCourse.start_date);
+      const cleanData2 = formatIsoDateField(item.data2) || cleanPeriodosProf01[cleanPeriodosProf01.length - 1]?.dataFim || formatIsoDateField(selectedCourse.end_date);
+      if (!cleanData1 || !cleanData2 || cleanData2 < cleanData1) {
+        return res.status(400).json({ error: `Datas inválidas na equipe "${cleanApelido}".` });
+      }
+      const recordId = String(item.id || `eq-cftp-${nowTs}-${idx}`).trim().slice(0, 64);
+      preparedTeams.push({
+        recordId,
+        cleanMateria,
+        cleanCftp: String(item.cftp || defaultCftpLabel).trim().slice(0, 255),
+        cleanApelido,
+        cleanEq01,
+        cleanEq01Id,
+        equipe02: item.equipe02 ? String(item.equipe02).trim() : null,
+        equipe03: item.equipe03 ? String(item.equipe03).trim() : null,
+        equipe04: item.equipe04 ? String(item.equipe04).trim() : null,
+        equipe05: item.equipe05 ? String(item.equipe05).trim() : null,
+        equipe06: item.equipe06 ? String(item.equipe06).trim() : null,
+        equipe02Id: item.equipe02Id || null,
+        equipe03Id: item.equipe03Id || null,
+        equipe04Id: item.equipe04Id || null,
+        equipe05Id: item.equipe05Id || null,
+        equipe06Id: item.equipe06Id || null,
+        hasTurmasField: Array.isArray(item.turmas),
+        cleanTurmas: sanitizeEquipeTurmasServer(item.turmas),
+        cleanQtdProfs: Number(item.qtdProfessores) >= 4 ? 4 : 3,
+        cleanPeriodosProf01,
+        cleanEscalaAulas: sanitizeEquipeEscalaAulasServer(item.escalaAulas),
+        cleanData1,
+        cleanData2
+      });
+    }
+
+    // Executa TODA a gravação em 1 única transação com comandos SQL em bloco
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    let interiorDispId: string | undefined;
+    let interiorDeleted = false;
+    if (cleanInteriorDisp) {
+      if (cleanInteriorDisp.periodos.length === 0) {
+        await conn.query(
+          'DELETE FROM DISPONIBILIDADE_PROF_INTERIOR_CFTP WHERE CURSO_ID = ? AND PROFESSOR_ID = ? AND MATERIA = ?',
+          [cleanCursoId, cleanInteriorDisp.professorId, cleanInteriorDisp.materia]
+        );
+        interiorDeleted = true;
+      } else {
+        interiorDispId = cleanInteriorDisp.recordId;
+        await conn.query(
+          `INSERT INTO DISPONIBILIDADE_PROF_INTERIOR_CFTP (
+            ID_DISP_INTERIOR, CURSO_ID, PROFESSOR_ID, PROFESSOR_NOME, PROFESSOR_SIGLA, MATERIA, PERIODOS_JSON, CRIADO_POR_ID, CRIADO_POR_NOME, DATA_CRIACAO
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+          ON DUPLICATE KEY UPDATE
+            PROFESSOR_NOME = VALUES(PROFESSOR_NOME),
+            PROFESSOR_SIGLA = VALUES(PROFESSOR_SIGLA),
+            PERIODOS_JSON = VALUES(PERIODOS_JSON),
+            CRIADO_POR_ID = VALUES(CRIADO_POR_ID),
+            CRIADO_POR_NOME = VALUES(CRIADO_POR_NOME)`,
+          [
+            cleanInteriorDisp.recordId,
+            cleanCursoId,
+            cleanInteriorDisp.professorId,
+            cleanInteriorDisp.professorNome,
+            cleanInteriorDisp.professorSigla,
+            cleanInteriorDisp.materia,
+            JSON.stringify(cleanInteriorDisp.periodos),
+            actor?.id || null,
+            actor?.name || null
+          ]
+        );
+      }
+    }
+
+    // 1 único INSERT ... VALUES (...), (...) ON DUPLICATE KEY UPDATE para todas as equipes
+    if (preparedTeams.length > 0) {
+      const valueTuples: string[] = [];
+      const bulkParams: any[] = [];
+      for (const t of preparedTeams) {
+        valueTuples.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+        bulkParams.push(
+          t.recordId,
+          cleanCursoId,
+          t.cleanMateria,
+          t.cleanCftp,
+          t.cleanApelido,
+          t.cleanEq01,
+          t.equipe02,
+          t.equipe03,
+          t.equipe04,
+          t.equipe05,
+          t.equipe06,
+          t.cleanEq01Id,
+          t.equipe02Id,
+          t.equipe03Id,
+          t.equipe04Id,
+          t.equipe05Id,
+          t.equipe06Id,
+          t.cleanTurmas.length > 0 ? JSON.stringify(t.cleanTurmas) : null,
+          t.cleanQtdProfs,
+          t.cleanPeriodosProf01.length > 0 ? JSON.stringify(t.cleanPeriodosProf01) : null,
+          t.cleanEscalaAulas.length > 0 ? JSON.stringify(t.cleanEscalaAulas) : null,
+          t.cleanData1,
+          t.cleanData2,
+          actor?.id || null,
+          actor?.name || null
+        );
+      }
+
+      await conn.query(
+        `INSERT INTO EQUIPE_PROFESSORES_CURSO_FORMACAO (
+          ID_EQUIPE_PROFESSORES_CFTP,
+          CURSO_ID_EQUIPE_PROFESSORES_CFTP,
+          MATERIA,
+          CFTP,
+          APELIDO_EQUIPE,
+          EQUIPE_01,
+          EQUIPE_02,
+          EQUIPE_03,
+          EQUIPE_04,
+          EQUIPE_05,
+          EQUIPE_06,
+          EQUIPE_01_ID,
+          EQUIPE_02_ID,
+          EQUIPE_03_ID,
+          EQUIPE_04_ID,
+          EQUIPE_05_ID,
+          EQUIPE_06_ID,
+          TURMAS_JSON,
+          QTD_PROFESSORES,
+          PERIODOS_PROF01_JSON,
+          ESCALA_AULAS_JSON,
+          DATA_1,
+          DATA_2,
+          CRIADO_POR_ID,
+          CRIADO_POR_NOME,
+          DATA_CRIACAO
+        ) VALUES ${valueTuples.join(', ')}
+        ON DUPLICATE KEY UPDATE
+          CURSO_ID_EQUIPE_PROFESSORES_CFTP = VALUES(CURSO_ID_EQUIPE_PROFESSORES_CFTP),
+          MATERIA = VALUES(MATERIA),
+          CFTP = VALUES(CFTP),
+          APELIDO_EQUIPE = VALUES(APELIDO_EQUIPE),
+          EQUIPE_01 = VALUES(EQUIPE_01),
+          EQUIPE_02 = VALUES(EQUIPE_02),
+          EQUIPE_03 = VALUES(EQUIPE_03),
+          EQUIPE_04 = VALUES(EQUIPE_04),
+          EQUIPE_05 = VALUES(EQUIPE_05),
+          EQUIPE_06 = VALUES(EQUIPE_06),
+          EQUIPE_01_ID = VALUES(EQUIPE_01_ID),
+          EQUIPE_02_ID = VALUES(EQUIPE_02_ID),
+          EQUIPE_03_ID = VALUES(EQUIPE_03_ID),
+          EQUIPE_04_ID = VALUES(EQUIPE_04_ID),
+          EQUIPE_05_ID = VALUES(EQUIPE_05_ID),
+          EQUIPE_06_ID = VALUES(EQUIPE_06_ID),
+          TURMAS_JSON = VALUES(TURMAS_JSON),
+          QTD_PROFESSORES = VALUES(QTD_PROFESSORES),
+          PERIODOS_PROF01_JSON = VALUES(PERIODOS_PROF01_JSON),
+          ESCALA_AULAS_JSON = VALUES(ESCALA_AULAS_JSON),
+          DATA_1 = VALUES(DATA_1),
+          DATA_2 = VALUES(DATA_2)`,
+        bulkParams
+      );
+    }
+
+    // 1 único bulk UPDATE para sincronizar todos os professores escalados no HORARIO_MODULO_CFTP
+    const syncedScheduleCount = await bulkSyncHorarioModuloCftpProfessores(
+      conn,
+      cleanCursoId,
+      preparedTeams.map((t) => ({ materia: t.cleanMateria, escalaAulas: t.cleanEscalaAulas }))
+    );
+
+    // 1 único DELETE + 1 único bulk INSERT para sincronizar DESIGNACAO_EQUIPE_TURMA_CFTP
+    const teamsForDesig = preparedTeams.filter((t) => t.hasTurmasField);
+    if (teamsForDesig.length > 0) {
+      await bulkSyncDesignacoesEquipeTurmaCftp(conn, cleanCursoId, teamsForDesig, actor);
+    }
+
+    await conn.commit();
+    conn.release();
+    conn = null;
+
+    const summaryText =
+      String(auditSummary || '').trim().slice(0, 400) ||
+      `Lote CFTP (${defaultCftpLabel}): ${preparedTeams.length} equipe(s) salva(s) e ${syncedScheduleCount} aula(s) sincronizada(s) no horário do curso` +
+        (cleanInteriorDisp
+          ? ` • Prof. Interior: ${cleanInteriorDisp.professorNome} (${cleanInteriorDisp.periodos.length} período(s))`
+          : '');
+
+    await insertAuditLog('Cursos', 'Editar', summaryText, actor, req.ip);
+    return res.json({
+      success: true,
+      savedTeamsCount: preparedTeams.length,
+      syncedScheduleCount,
+      interiorDispId,
+      interiorDeleted
+    });
+  } catch (err: any) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch {}
+      try {
+        conn.release();
+      } catch {}
+    }
+    return res.status(500).json({ error: err.message });
+  }
+});
 
 apiRouter.post('/equipe-professores-cftp', async (req: Request, res: Response) => {
   return handleSaveEquipeProfessoresCftp(req, res);

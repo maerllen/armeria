@@ -966,8 +966,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         subjectFilter
       });
 
-      for (const upd of result.updatedTeams) {
-        const res = await storage.saveEquipeProfessoresCftp({
+      const batchRes = await storage.saveEquipesProfessoresCftpBatch({
+        cursoId: course.id,
+        equipes: result.updatedTeams.map((upd) => ({
           id: upd.id,
           cursoId: upd.cursoId,
           materia: upd.materia,
@@ -987,10 +988,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           qtdProfessores: upd.qtdProfessores || 3,
           periodosProf01: upd.periodosProf01,
           escalaAulas: upd.escalaAulas || []
-        });
-        if (!res.success) {
-          throw new Error(res.error || `Erro ao salvar escala da equipe ${upd.apelidoEquipe}.`);
-        }
+        })),
+        auditSummary: `Completar equipes (${formatCftpCourseLabel(course)}): ${result.updatedTeams.length} equipe(s), ${result.totalLessonsScheduled} aula(s) escalada(s) em bloco único.`
+      });
+      if (!batchRes.success) {
+        throw new Error(batchRes.error || 'Erro ao salvar escala completa das equipes em lote.');
       }
 
       setManualDrafts((prev) => {
@@ -1078,20 +1080,28 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
     setSavingInteriorProf(true);
     try {
-      const saveDispRes = await storage.saveDisponibilidadeProfInteriorCftp({
-        cursoId: course.id,
+      const existingDisp = disponibilidadesInterior.find(
+        (d) => d.cursoId === course.id && d.professorId === prof.id && d.materia === interiorSubjectDraft
+      );
+      const dispPayload = {
+        id: existingDisp?.id,
         professorId: prof.id,
         professorNome: prof.name,
         professorSigla: getProfessorSiglaDisplay(prof),
         materia: interiorSubjectDraft,
         periodos: validPeriods
-      });
-
-      if (!saveDispRes.success) {
-        throw new Error(saveDispRes.error || 'Erro ao salvar disponibilidade do professor do Interior.');
-      }
+      };
 
       if (validPeriods.length === 0) {
+        const batchDelRes = await storage.saveEquipesProfessoresCftpBatch({
+          cursoId: course.id,
+          equipes: [],
+          interiorDisponibilidade: dispPayload,
+          auditSummary: `Removida disponibilidade do professor do Interior ${prof.name} (${interiorSubjectDraft}) em ${formatCftpCourseLabel(course)}.`
+        });
+        if (!batchDelRes.success) {
+          throw new Error(batchDelRes.error || 'Erro ao remover disponibilidade do professor do Interior.');
+        }
         onSuccessMessage(
           `Disponibilidade de ${prof.name} (${interiorSubjectDraft}) removida deste CFTP. Clique em "Completar equipes" para recompor os horários se necessário.`
         );
@@ -1100,9 +1110,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         return;
       }
 
-      // Build updated list of availabilities including this just-saved record
+      // Trabalha todas as alocações em memória antes de enviar um único bloco ao servidor
       const updatedAvailEntry: DisponibilidadeProfessorInteriorCftp = {
-        id: saveDispRes.id || `disp-int-${Date.now()}`,
+        id: existingDisp?.id || `disp-int-${Date.now()}`,
         cursoId: course.id,
         professorId: prof.id,
         professorNome: prof.name,
@@ -1111,14 +1121,6 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         periodos: validPeriods
       };
 
-      const mergedAvails = [
-        ...disponibilidadesInterior.filter(
-          (d) => !(d.cursoId === course.id && d.professorId === prof.id && d.materia === interiorSubjectDraft)
-        ),
-        updatedAvailEntry
-      ];
-
-      // Run Interior allocation immediately on the CFTP teams (prioritizing highest monthly hours, never replacing Prof 01)
       const allocRes = aplicarProfessoresInteriorNaEscala({
         course,
         teams: groupTeams,
@@ -1131,8 +1133,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         subjectFilter: interiorSubjectDraft
       });
 
-      for (const upd of allocRes.updatedTeams) {
-        const res = await storage.saveEquipeProfessoresCftp({
+      const batchSaveRes = await storage.saveEquipesProfessoresCftpBatch({
+        cursoId: course.id,
+        interiorDisponibilidade: dispPayload,
+        equipes: allocRes.updatedTeams.map((upd) => ({
           id: upd.id,
           cursoId: upd.cursoId,
           materia: upd.materia,
@@ -1152,14 +1156,13 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           qtdProfessores: upd.qtdProfessores || 3,
           periodosProf01: upd.periodosProf01,
           escalaAulas: upd.escalaAulas || []
-        });
-        if (!res.success) {
-          throw new Error(res.error || `Erro ao atualizar escala da equipe ${upd.apelidoEquipe}.`);
-        }
+        })),
+        auditSummary: `Professor do Interior ${prof.name} (${interiorSubjectDraft}) escalado em bloco único em ${allocRes.totalAllocations} aula(s) de ${formatCftpCourseLabel(course)}.`
+      });
+      if (!batchSaveRes.success) {
+        throw new Error(batchSaveRes.error || 'Erro ao salvar disponibilidade e atualizar escala do CFTP.');
       }
 
-      // Suppress unused warning on mergedAvails by keeping reference for summary update
-      void mergedAvails;
       setCftpSummariesMap((prev) => ({ ...prev, [course.id]: allocRes.teacherSummaries }));
       if (allocRes.warnings.length > 0) {
         setCftpWarningsMap((prev) => ({ ...prev, [course.id]: allocRes.warnings }));

@@ -24,6 +24,7 @@ import {
   normalizeSubjectCode,
   formatIsoToBrDate
 } from '../utils/cftpScheduleFormat';
+import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
 import {
   escapeHtmlText,
   printDocumentInPage,
@@ -631,30 +632,22 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         const horarioFim = slotMeta.end;
         const periodoAula = derivePeriodoAula(horarioInicio);
 
-        // Find matching designation
-        const matchingDesig = desigsForCourse.find((d) => {
-          if (normCftpTurmaKey(d.turma) !== turmaKey) return false;
-          if (normalizeSubjectCode(d.materia) !== sigla) return false;
-          const p1 = normalizeIso(d.primeiraAula || d.primeiraAulaTurma);
-          const p2 = normalizeIso(d.ultimaAula || d.ultimaAulaTurma);
-          if (p1 && iso < p1) return false;
-          if (p2 && iso > p2) return false;
-          return true;
+        const resolvedPermTeam = resolveCftpLessonProfessors({
+          cursoId: course.id,
+          isoDate: iso,
+          turmaRaw: row.turma || '',
+          materiaSigla: sigla,
+          horarioRaw: row.horario || slotId,
+          rowProfessoresEscalados: row.professoresEscalados,
+          equipesCftpList,
+          designacoesCftpList: desigsForCourse,
+          allUsers
         });
 
-        const eq = matchingDesig?.equipeId ? equipeById.get(matchingDesig.equipeId) : undefined;
-        const rawSlots: Array<{ post: TeacherLevel; name?: string; id?: string }> = [
-          { post: '01', name: matchingDesig?.equipe01 || eq?.equipe01, id: eq?.equipe01Id },
-          { post: '02', name: matchingDesig?.equipe02 || eq?.equipe02, id: eq?.equipe02Id },
-          { post: '03', name: matchingDesig?.equipe03 || eq?.equipe03, id: eq?.equipe03Id },
-          { post: '03', name: matchingDesig?.equipe04 || eq?.equipe04, id: eq?.equipe04Id },
-          { post: '03', name: matchingDesig?.equipe05 || eq?.equipe05, id: eq?.equipe05Id },
-          { post: '03', name: matchingDesig?.equipe06 || eq?.equipe06, id: eq?.equipe06Id }
-        ];
-
         const teachersPresent: LessonTeacherSlot[] = [];
-        rawSlots.forEach((s) => {
-          const resolved = resolveTeacherSlot(s.name, s.id, s.post);
+        resolvedPermTeam.professores.forEach((s) => {
+          const postLvl: TeacherLevel = s.posto === '01' ? '01' : s.posto === '02' ? '02' : '03';
+          const resolved = resolveTeacherSlot(s.nome, s.id, postLvl);
           if (resolved && !teachersPresent.some((t) => normPersonName(t.nome) === normPersonName(resolved.nome))) {
             teachersPresent.push(resolved);
           }
@@ -1175,36 +1168,22 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         const canonical = `${crs.id}|${item.iso}|${item.turmaKey}|${item.sigla}|${aulaNum}`;
         if (sessionByCanonicalKey.has(canonical)) continue;
 
-        const matchedDesigs = (designacoesCftpList || []).filter((d) => {
-          if (d.cursoId !== crs.id) return false;
-          if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
-          if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
-          const p = normalizeIso(d.primeiraAula);
-          const u = normalizeIso(d.ultimaAula);
-          if (p && item.iso < p) return false;
-          if (u && item.iso > u) return false;
-          return true;
+        const resolvedAssignedTeam = resolveCftpLessonProfessors({
+          cursoId: crs.id,
+          isoDate: item.iso,
+          turmaRaw: item.r.turma || '',
+          materiaSigla: item.sigla,
+          horarioRaw: item.r.horario,
+          rowProfessoresEscalados: item.r.professoresEscalados,
+          equipesCftpList: equipesCftpList || [],
+          designacoesCftpList: designacoesCftpList || [],
+          allUsers
         });
 
-        const assigned: Array<{ id?: string; nome: string }> = [];
-        for (const d of matchedDesigs) {
-          const eq = (equipesCftpList || []).find((e) => e.id === d.equipeId);
-          const slots = [
-            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
-            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
-            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
-            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
-            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
-            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
-          ];
-          for (const s of slots) {
-            const nm = String(s.nome || '').trim();
-            if (!nm && !s.id) continue;
-            if (!assigned.some((x) => (s.id && x.id === s.id) || (nm && normPersonName(x.nome) === normPersonName(nm)))) {
-              assigned.push({ id: s.id, nome: nm });
-            }
-          }
-        }
+        const assigned: Array<{ id?: string; nome: string }> = resolvedAssignedTeam.professores.map((p) => ({
+          id: p.id,
+          nome: p.nome
+        }));
 
         const approvedPerms = (allPermutas || []).filter((perm) => {
           if (perm.status !== 'DEFERIDA') return false;

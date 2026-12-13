@@ -3985,8 +3985,50 @@ class StorageService {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error };
 
-      await this.refreshFromServer();
+      await this.refreshDomains(['calendar', 'courses']);
       return { success: true, id: data.id };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async saveEquipesProfessoresCftpBatch(payload: {
+    cursoId: string;
+    equipes: Array<Partial<EquipeProfessoresCursoFormacao>>;
+    interiorDisponibilidade?: {
+      id?: string;
+      professorId: string;
+      professorNome: string;
+      professorSigla?: string;
+      materia: 'MEAF' | 'TAP' | 'DP';
+      periodos: Array<{ dataInicio: string; dataFim: string }>;
+    };
+    auditSummary?: string;
+  }): Promise<{
+    success: boolean;
+    savedTeamsCount?: number;
+    syncedScheduleCount?: number;
+    interiorDispId?: string;
+    interiorDeleted?: boolean;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/equipe-professores-cftp/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
+
+      await this.refreshDomains(['calendar', 'courses']);
+      return {
+        success: true,
+        savedTeamsCount: data.savedTeamsCount,
+        syncedScheduleCount: data.syncedScheduleCount,
+        interiorDispId: data.interiorDispId,
+        interiorDeleted: Boolean(data.interiorDeleted)
+      };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
@@ -4002,7 +4044,7 @@ class StorageService {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error };
 
-      await this.refreshFromServer();
+      await this.refreshDomains(['calendar', 'courses']);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };

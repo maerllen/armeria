@@ -25,6 +25,7 @@ import {
   resolveLessonPlanForCourseSubject,
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
+import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
 import {
   extractLessonMaterialRequirements,
   evaluateBoxesForLessonRequirements,
@@ -614,52 +615,24 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
         ).length;
         const qtdAlunos = alunosCount > 0 ? alunosCount : 30;
 
-        // Encontrar equipe designada
-        const matchedDesigs = designacoesCftpList.filter((d) => {
-          if (d.cursoId !== course.id) return false;
-          if (normKey(d.turma) !== item.turmaKey) return false;
-          if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
-          const p = normalizeDateIso(d.primeiraAula || '');
-          const u = normalizeDateIso(d.ultimaAula || '');
-          if (p && item.iso < p) return false;
-          if (u && item.iso > u) return false;
-          return true;
+        // Encontrar equipe e professores efetivamente escalados no dia (incluindo Professores do Interior e múltiplos 01)
+        const resolvedDayTeam = resolveCftpLessonProfessors({
+          cursoId: course.id,
+          isoDate: item.iso,
+          turmaRaw: item.r.turma || '',
+          materiaSigla: item.sigla,
+          horarioRaw: item.r.horario || item.slotId,
+          rowProfessoresEscalados: item.r.professoresEscalados,
+          equipesCftpList,
+          designacoesCftpList,
+          allUsers
         });
-
-        const profs: Array<{ id?: string; nome: string; masp?: string }> = [];
-        let equipeApelido: string | undefined;
-        for (const d of matchedDesigs) {
-          const eq = equipesCftpList.find((e) => e.id === d.equipeId);
-          if (!equipeApelido) equipeApelido = d.apelidoEquipe || eq?.apelidoEquipe;
-          const slots = [
-            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
-            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
-            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
-            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
-            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
-            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
-          ];
-          for (const s of slots) {
-            const cleanNome = String(s.nome || '').trim();
-            if (!cleanNome && !s.id) continue;
-            const matchedUser =
-              (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
-              (cleanNome
-                ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome))
-                : undefined);
-            const resolvedName = matchedUser?.name || cleanNome;
-            if (
-              resolvedName &&
-              !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
-            ) {
-              profs.push({
-                id: matchedUser?.id || s.id,
-                nome: resolvedName,
-                masp: matchedUser?.masp
-              });
-            }
-          }
-        }
+        const equipeApelido: string | undefined = resolvedDayTeam.equipeApelido;
+        const profs: Array<{ id?: string; nome: string; masp?: string }> = resolvedDayTeam.professores.map((p) => ({
+          id: p.id,
+          nome: p.nome,
+          masp: p.masp
+        }));
 
         const firstProfId = profs.find((p) => p.id)?.id || allUsers[0]?.id || '';
 

@@ -28,6 +28,7 @@ import { PainelAulasDoDiaMeaf } from './PainelAulasDoDiaMeaf';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
 import { ModalAdequacaoEstandeCftp, ADEQUACAO_STATUS_META } from './ModalAdequacaoEstandeCftp';
 import { getLocalTodayIso, normalizeSubjectCode, normPersonName, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
+import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
 import {
   Calendar,
   Clock,
@@ -1406,6 +1407,58 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     const recSigla = (rec.sigla_calendario || selectedDiscipline || '').trim().toUpperCase();
     const eqName = (rec.equipe_calendario || '').trim().toLowerCase();
 
+    // 0. Verifica escala detalhada das equipes de CFTP (inclui Professores do Interior, múltiplos 01 e rodízio 02/03/04)
+    const cftpMatchTeam = equipesCftpList.find((eq) => {
+      const eqMat = String(eq.materia || '').trim().toUpperCase();
+      if (recSigla && eqMat && eqMat !== recSigla) return false;
+      return Array.isArray(eq.escalaAulas) && eq.escalaAulas.some((a) => {
+        const aDate = String(a.data || '').slice(0, 10);
+        return aDate === recDate && normCftpTurmaKey(a.turma || '') === normCftpTurmaKey(recTurma);
+      });
+    });
+    if (cftpMatchTeam) {
+      const resolvedCftp = resolveCftpLessonProfessors({
+        cursoId: cftpMatchTeam.cursoId,
+        isoDate: recDate,
+        turmaRaw: recTurma,
+        materiaSigla: recSigla || cftpMatchTeam.materia,
+        horarioRaw: rec.horario_calendario,
+        equipesCftpList,
+        designacoesCftpList,
+        allUsers: systemUsers
+      });
+      if (resolvedCftp.professores.length > 0) {
+        const titular = resolvedCftp.professores[0];
+        const instrutores = resolvedCftp.professores.slice(1).map((p) => ({
+          nome: p.nome,
+          sigla: p.sigla,
+          tipo: 'INSTRUTOR'
+        }));
+        if (instrutores.length === 0) {
+          return {
+            hasInstructors: false,
+            displayName: getProfFirstName(titular.nome) || titular.nome || titular.sigla,
+            equipeNome: resolvedCftp.equipeApelido || cftpMatchTeam.apelidoEquipe,
+            titularNome: titular.nome,
+            titularSigla: titular.sigla,
+            instrutores: [],
+            instrutoresSiglas: [],
+            isAuxiliarMatch: true
+          };
+        }
+        return {
+          hasInstructors: true,
+          displayName: '',
+          equipeNome: resolvedCftp.equipeApelido || cftpMatchTeam.apelidoEquipe,
+          titularNome: titular.nome,
+          titularSigla: titular.sigla || 'TITULAR',
+          instrutores,
+          instrutoresSiglas: instrutores.map((i) => i.sigla).filter(Boolean),
+          isAuxiliarMatch: true
+        };
+      }
+    }
+
     // 1. Check Auxiliar Tabela Equipe first (period + turma + materia link)
     const matchedAux = auxiliarEquipesList.find((aux) => {
       const auxTurma = formatTurmaCode(aux.codigo_turma || '');
@@ -1848,70 +1901,29 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
     return map;
   }, [selectedCftpCourseObj, turmasCftpList]);
 
-  // Resolve as siglas dos professores designados para (cursoId, turma, materia, isoDate)
+  // Resolve as siglas dos professores designados/escalados para (cursoId, turma, materia, isoDate, horario)
   const resolveCftpCellProfessors = (
     cursoId: string,
     turmaRaw: string,
     materiaSigla: string,
-    isoDate: string
+    isoDate: string,
+    horarioRaw?: string,
+    rowProfessoresEscalados?: AcademyCourse['moduleSchedule'] extends Array<infer R> ? (R extends { professoresEscalados?: infer P } ? P : undefined) : undefined
   ): { equipeApelido?: string; professores: Array<{ nome: string; sigla: string }> } => {
-    const targetTurmaKey = normCftpTurmaKey(turmaRaw);
-    const targetMateria = String(materiaSigla || '').trim().toUpperCase();
-
-    const matchedDesig = designacoesCftpList.find(d => {
-      if (d.cursoId !== cursoId) return false;
-      if (normCftpTurmaKey(d.turma) !== targetTurmaKey) return false;
-      if (String(d.materia || '').trim().toUpperCase() !== targetMateria) return false;
-      const p = (d.primeiraAula || '').slice(0, 10);
-      const u = (d.ultimaAula || '').slice(0, 10);
-      if (p && isoDate < p) return false;
-      if (u && isoDate > u) return false;
-      return true;
+    const resolved = resolveCftpLessonProfessors({
+      cursoId,
+      isoDate,
+      turmaRaw,
+      materiaSigla,
+      horarioRaw,
+      rowProfessoresEscalados,
+      equipesCftpList,
+      designacoesCftpList,
+      allUsers: systemUsers
     });
-
-    if (!matchedDesig) {
-      return { professores: [] };
-    }
-
-    const eqObj = equipesCftpList.find(e => e.id === matchedDesig.equipeId);
-    const slots: Array<{ id?: string; nome?: string }> = [
-      { id: eqObj?.equipe01Id, nome: matchedDesig.equipe01 || eqObj?.equipe01 },
-      { id: eqObj?.equipe02Id, nome: matchedDesig.equipe02 || eqObj?.equipe02 },
-      { id: eqObj?.equipe03Id, nome: matchedDesig.equipe03 || eqObj?.equipe03 },
-      { id: eqObj?.equipe04Id, nome: matchedDesig.equipe04 || eqObj?.equipe04 },
-      { id: eqObj?.equipe05Id, nome: matchedDesig.equipe05 || eqObj?.equipe05 },
-      { id: eqObj?.equipe06Id, nome: matchedDesig.equipe06 || eqObj?.equipe06 }
-    ];
-
-    const professores: Array<{ nome: string; sigla: string }> = [];
-    for (const s of slots) {
-      const cleanName = String(s.nome || '').trim();
-      if (!cleanName && !s.id) continue;
-      const matchedUser =
-        (s.id ? systemUsers.find(u => u.id === s.id) : undefined) ||
-        (cleanName
-          ? systemUsers.find(u => u.name.trim().toLowerCase() === cleanName.toLowerCase())
-          : undefined);
-
-      const rawSigla = (matchedUser?.professorSigla || matchedUser?.professor_sigla || '').trim().toUpperCase();
-      let sigla = rawSigla;
-      if (!sigla && cleanName) {
-        const words = cleanName
-          .replace(/^(Dr\.|Dra\.|Prof\.|Professor|Professora)\s+/i, '')
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-        sigla =
-          words.length >= 2
-            ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
-            : (words[0]?.slice(0, 2) || '').toUpperCase();
-      }
-      professores.push({ nome: matchedUser?.name || cleanName, sigla });
-    }
-
     return {
-      equipeApelido: matchedDesig.apelidoEquipe || eqObj?.apelidoEquipe,
-      professores
+      equipeApelido: resolved.equipeApelido,
+      professores: resolved.professores.map((p) => ({ nome: p.nome, sigla: p.sigla }))
     };
   };
 
@@ -1997,7 +2009,9 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
         selectedCftpCourseObj.id,
         item.turmaLabel,
         item.sigla,
-        item.isoDate
+        item.isoDate,
+        item.raw.horario || item.slotId,
+        item.raw.professoresEscalados
       );
       return {
         key: `${item.isoDate}-${item.slotId}-${item.turmaKey}-${item.idx}`,
@@ -2260,37 +2274,23 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       if (seenKeys.has(dedupKey)) continue;
       seenKeys.add(dedupKey);
 
-      const matchedDesigs = designacoesCftpList.filter(d => {
-        if (d.cursoId !== selectedReportCourseObj.id) return false;
-        if (normCftpTurmaKey(d.turma) !== turmaKey) return false;
-        if (String(d.materia || '').trim().toUpperCase() !== sigla) return false;
-        const p = (d.primeiraAula || '').slice(0, 10);
-        const u = (d.ultimaAula || '').slice(0, 10);
-        if (p && isoDate < p) return false;
-        if (u && isoDate > u) return false;
-        return true;
+      const resolvedTeamForReport = resolveCftpLessonProfessors({
+        cursoId: selectedReportCourseObj.id,
+        isoDate,
+        turmaRaw: r.turma || '',
+        materiaSigla: sigla,
+        horarioRaw: r.horario || slotId,
+        rowProfessoresEscalados: r.professoresEscalados,
+        equipesCftpList,
+        designacoesCftpList,
+        allUsers: systemUsers
       });
 
-      let matchedTeamApelido: string | undefined;
-      const assignedByTeam = matchedDesigs.some(d => {
-        const eqObj = equipesCftpList.find(e => e.id === d.equipeId);
-        const slots: Array<{ id?: string; nome?: string }> = [
-          { id: eqObj?.equipe01Id, nome: d.equipe01 || eqObj?.equipe01 },
-          { id: eqObj?.equipe02Id, nome: d.equipe02 || eqObj?.equipe02 },
-          { id: eqObj?.equipe03Id, nome: d.equipe03 || eqObj?.equipe03 },
-          { id: eqObj?.equipe04Id, nome: d.equipe04 || eqObj?.equipe04 },
-          { id: eqObj?.equipe05Id, nome: d.equipe05 || eqObj?.equipe05 },
-          { id: eqObj?.equipe06Id, nome: d.equipe06 || eqObj?.equipe06 }
-        ];
-        const found = slots.some(s => {
-          if (currentUserId && s.id && String(s.id).trim() === currentUserId) return true;
-          const slotName = normPersonName(s.nome || '');
-          return Boolean(currentUserNameNorm && slotName && slotName === currentUserNameNorm);
-        });
-        if (found) {
-          matchedTeamApelido = d.apelidoEquipe || eqObj?.apelidoEquipe;
-        }
-        return found;
+      const matchedTeamApelido: string | undefined = resolvedTeamForReport.equipeApelido;
+      const assignedByTeam = resolvedTeamForReport.professores.some((s) => {
+        if (currentUserId && s.id && String(s.id).trim() === currentUserId) return true;
+        const slotName = normPersonName(s.nome || '');
+        return Boolean(currentUserNameNorm && slotName && slotName === currentUserNameNorm);
       });
 
       let userIsAssigned = assignedByTeam;
@@ -2758,29 +2758,22 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       const turmaKey = normCftpTurmaKey(r.turma || '');
       if (!isoDate || !sigla || !turmaKey) continue;
 
-      const matched = designacoesCftpList.some(d => {
-        if (d.cursoId !== course.id) return false;
-        if (normCftpTurmaKey(d.turma) !== turmaKey) return false;
-        if (String(d.materia || '').trim().toUpperCase() !== sigla) return false;
-        const p = (d.primeiraAula || '').slice(0, 10);
-        const u = (d.ultimaAula || '').slice(0, 10);
-        if (p && isoDate < p) return false;
-        if (u && isoDate > u) return false;
-        const eqObj = equipesCftpList.find(e => e.id === d.equipeId);
-        const slots = [
-          { id: eqObj?.equipe01Id, nome: d.equipe01 || eqObj?.equipe01 },
-          { id: eqObj?.equipe02Id, nome: d.equipe02 || eqObj?.equipe02 },
-          { id: eqObj?.equipe03Id, nome: d.equipe03 || eqObj?.equipe03 },
-          { id: eqObj?.equipe04Id, nome: d.equipe04 || eqObj?.equipe04 },
-          { id: eqObj?.equipe05Id, nome: d.equipe05 || eqObj?.equipe05 },
-          { id: eqObj?.equipe06Id, nome: d.equipe06 || eqObj?.equipe06 }
-        ];
-        return slots.some(
-          s =>
-            (currentUserId && s.id && String(s.id).trim() === currentUserId) ||
-            (currentUserNameNorm && String(s.nome || '').trim().toLowerCase() === currentUserNameNorm)
-        );
+      const resolvedForSync = resolveCftpLessonProfessors({
+        cursoId: course.id,
+        isoDate,
+        turmaRaw: r.turma || '',
+        materiaSigla: sigla,
+        horarioRaw: r.horario,
+        rowProfessoresEscalados: r.professoresEscalados,
+        equipesCftpList,
+        designacoesCftpList,
+        allUsers: systemUsers
       });
+      const matched = resolvedForSync.professores.some(
+        (s) =>
+          (currentUserId && s.id && String(s.id).trim() === currentUserId) ||
+          (currentUserNameNorm && String(s.nome || '').trim().toLowerCase() === currentUserNameNorm)
+      );
 
       if (matched) dates.push(isoDate);
     }

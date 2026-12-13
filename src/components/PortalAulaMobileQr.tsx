@@ -26,6 +26,7 @@ import {
   resolveLessonPlanForCourseSubject,
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
+import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
 import {
   extractLessonMaterialRequirements,
   evaluateRemessasForLessonRequirements,
@@ -584,48 +585,28 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
               (a.cursoId === course.id && normCftpTurmaKey(a.turma) === item.turmaKey)
           ).length || 30;
 
-        const matchedDesigs = designacoesCftp.filter((d) => {
-          if (d.cursoId !== course.id) return false;
-          if (normCftpTurmaKey(d.turma) !== item.turmaKey) return false;
-          if (String(d.materia || '').trim().toUpperCase() !== item.sigla) return false;
-          const p = normalizeIso(d.primeiraAula || '');
-          const u = normalizeIso(d.ultimaAula || '');
-          if (p && item.iso < p) return false;
-          if (u && item.iso > u) return false;
-          return true;
+        const resolvedLessonTeam = resolveCftpLessonProfessors({
+          cursoId: course.id,
+          isoDate: item.iso,
+          turmaRaw: item.r.turma || '',
+          materiaSigla: item.sigla,
+          horarioRaw: item.r.horario || item.slotId,
+          rowProfessoresEscalados: item.r.professoresEscalados,
+          equipesCftpList: equipesCftp,
+          designacoesCftpList: designacoesCftp,
+          allUsers
         });
 
-        const profs: Array<{ id?: string; nome: string; masp?: string }> = [];
-        let isMine = false;
-        for (const d of matchedDesigs) {
-          const eq = equipesCftp.find((e) => e.id === d.equipeId);
-          const slots = [
-            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
-            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
-            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
-            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
-            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
-            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
-          ];
-          for (const s of slots) {
-            const cleanNome = String(s.nome || '').trim();
-            if (!cleanNome && !s.id) continue;
-            const mu =
-              (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
-              (cleanNome ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome)) : undefined);
-            const resolvedName = mu?.name || cleanNome;
-            const resolvedId = mu?.id || s.id;
-            if (
-              (uid && resolvedId && String(resolvedId).trim() === uid) ||
-              (uNameNorm && resolvedName && normPersonName(resolvedName) === uNameNorm)
-            ) {
-              isMine = true;
-            }
-            if (resolvedName && !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))) {
-              profs.push({ id: resolvedId, nome: resolvedName, masp: mu?.masp });
-            }
-          }
-        }
+        const profs: Array<{ id?: string; nome: string; masp?: string }> = resolvedLessonTeam.professores.map((p) => ({
+          id: p.id,
+          nome: p.nome,
+          masp: p.masp
+        }));
+        let isMine = profs.some(
+          (p) =>
+            (uid && p.id && String(p.id).trim() === uid) ||
+            (uNameNorm && p.nome && normPersonName(p.nome) === uNameNorm)
+        );
 
         // Aplica permutas DEFERIDAS para esta aula específica (sem alterar a equipe)
         const approvedPermutas = permutas.filter((perm) => {
