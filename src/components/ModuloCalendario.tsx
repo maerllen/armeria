@@ -1845,7 +1845,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
           'Calendário Letivo (Calendário Acadêmico)',
           titleSubject,
           currentUser?.name || 'ACADEPOL'
-        )
+        ),
+        { orientation: printOrientation }
       );
     }, 250);
   };

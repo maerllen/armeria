@@ -1,6 +1,6 @@
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import QRCode from 'qrcode';
-import { appendPrintCodeToTitle, generateUniquePrintCode } from './printHelper';
+import { appendPrintCodeToTitle, generateUniquePrintCode, isMobileOrTouchPrintContext } from './printHelper';
 
 export interface StampOptions {
   authCode: string;
@@ -258,7 +258,27 @@ export function printPdfFromBase64(base64Data: string, title?: string) {
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
       const blobUrl = URL.createObjectURL(blob);
 
-      // Try printing with a hidden iframe
+      // On mobile browsers (Android Chrome / iOS Safari), hidden 0x0 PDF iframes do not print.
+      // Deliver the exact stamped A4 PDF directly so the output is 100% identical to desktop.
+      if (isMobileOrTouchPrintContext()) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `${safeTitle}.pdf`;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {
+            // ignore
+          }
+        }, 60000);
+        return;
+      }
+
+      // Try printing with a hidden iframe (Desktop)
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
       iframe.style.right = '0';

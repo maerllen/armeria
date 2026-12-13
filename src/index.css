@@ -38,8 +38,8 @@ button, a, select, input, textarea, [role="button"] {
   scrollbar-width: none;
 }
 
-/* Prevent iOS Safari automatic viewport zoom when focusing inputs < 16px */
-@media (max-width: 767px) {
+/* Prevent iOS Safari automatic viewport zoom when focusing inputs < 16px (screen only, never affects print) */
+@media screen and (max-width: 767px) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,
   textarea {
@@ -1125,8 +1125,14 @@ input[type="submit"][data-busy="true"],
   user-select: none !important;
 }
 
-/* Print Overrides to ensure pure white background without dark UI overlays */
+/* Print Overrides to ensure pure white background and identical desktop layout across mobile and PC */
 @media print {
+  html, body {
+    -webkit-text-size-adjust: 100% !important;
+    text-size-adjust: 100% !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   html, body, #root, #root > div, main, .glass, .glass-card, .glass-input {
     background: #ffffff !important;
     background-color: #ffffff !important;

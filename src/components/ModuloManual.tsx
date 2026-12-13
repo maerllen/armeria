@@ -148,14 +148,31 @@ export const ManualModule: React.FC<ManualModuleProps> = ({
         const el = pageElements[i];
         setPdfProgressText(`Renderizando pág. ${i + 1}/${pageElements.length}...`);
 
+        const pageAttr = el.getAttribute('data-manual-page') || '';
         const canvas = await html2canvas(el, {
           scale: 2,
           useCORS: true,
           allowTaint: true,
           logging: false,
           backgroundColor: '#ffffff',
+          windowWidth: 1280,
+          windowHeight: 1600,
           onclone: clonedDoc => {
             sanitizeClonedStylesForHtml2Canvas(clonedDoc);
+            const clonedPage = pageAttr
+              ? (clonedDoc.querySelector(`[data-manual-page="${pageAttr}"]`) as HTMLElement | null)
+              : null;
+            if (clonedPage) {
+              clonedPage.style.width = '880px';
+              clonedPage.style.minWidth = '880px';
+              clonedPage.style.maxWidth = '880px';
+              clonedPage.style.boxSizing = 'border-box';
+              const parent = clonedPage.parentElement;
+              if (parent) {
+                parent.style.width = '880px';
+                parent.style.maxWidth = '880px';
+              }
+            }
           }
         });
 
@@ -216,7 +233,7 @@ export const ManualModule: React.FC<ManualModuleProps> = ({
       `Unidade ${ctx.unitSigla}`,
       loggedName
     );
-    printWithWindowTitle(docTitle);
+    printWithWindowTitle(docTitle, { orientation: 'portrait' });
   };
 
   const showPage = (section: ManualSectionFilter) =>

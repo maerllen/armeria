@@ -16,7 +16,7 @@ import {
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
-import { buildStandardDocumentTitle, printWithWindowTitle } from '../utils/printHelper';
+import { buildStandardDocumentTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { TopLayerAlert } from './TopLayerAlert';
 import {
   Dog,
@@ -2571,15 +2571,121 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
               </span>
               <div className="flex items-center space-x-2">
                 <button
-                  onClick={() =>
-                    printWithWindowTitle(
-                      buildStandardDocumentTitle(
-                        'Termo de Administração Veterinária (Canil K9)',
-                        `${selectedReceiptMov.cachorroNome || 'K9'} #${selectedReceiptMov.id}`,
-                        selectedReceiptMov.responsavelAplicacaoNome || selectedReceiptMov.condutorNome || currentUser?.name || 'Responsável K9'
-                      )
-                    )
-                  }
+                  onClick={() => {
+                    const docTitle = buildStandardDocumentTitle(
+                      'Termo de Administração Veterinária (Canil K9)',
+                      `${selectedReceiptMov.cachorroNome || 'K9'} #${selectedReceiptMov.id}`,
+                      selectedReceiptMov.responsavelAplicacaoNome || selectedReceiptMov.condutorNome || currentUser?.name || 'Responsável K9'
+                    );
+                    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlText(docTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; background: #ffffff; margin: 0; padding: 12px; font-size: 12px; line-height: 1.45; }
+    .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; text-align: center; }
+    .header-org { font-weight: 900; font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase; margin: 0 0 2px; }
+    .header-sub { font-weight: 700; font-size: 11px; text-transform: uppercase; color: #334155; margin: 0 0 6px; }
+    .header-title { font-weight: 900; font-size: 16px; text-transform: uppercase; letter-spacing: 0.4px; margin: 4px 0 4px; }
+    .header-id { font-family: monospace; font-size: 11px; color: #475569; margin: 0; }
+    .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px; margin-bottom: 14px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .section-label { color: #64748b; font-weight: 700; text-transform: uppercase; font-size: 10px; margin: 0 0 6px; }
+    .primary-name { font-weight: 800; font-size: 14px; color: #0f172a; margin: 0 0 3px; }
+    .meta-text { color: #334155; margin: 2px 0; font-size: 11.5px; }
+    .mono { font-family: monospace; }
+    .field-label { color: #64748b; font-size: 11px; display: block; }
+    .field-value { font-weight: 700; color: #0f172a; font-size: 12.5px; margin: 2px 0 0; }
+    .motivo { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
+    .motivo p { font-style: italic; color: #1e293b; margin: 3px 0 0; }
+    .signatures { margin-top: 48px; display: grid; grid-template-columns: 1fr 1fr; gap: 32px; text-align: center; page-break-inside: avoid; }
+    .sig-line { border-top: 1px solid #0f172a; padding-top: 6px; }
+    .sig-name { font-weight: 700; font-size: 12px; margin: 0; }
+    .sig-masp { font-family: monospace; font-size: 10.5px; color: #475569; margin: 2px 0 0; }
+    .sig-role { font-size: 10px; color: #64748b; margin: 2px 0 0; }
+    .footer { text-align: center; font-size: 10px; color: #64748b; margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <p class="header-org">POLÍCIA CIVIL DO ESTADO DE MINAS GERAIS</p>
+    <p class="header-sub">COORDENADORIA DE OPERAÇÕES POLICIAIS ESPECIAIS • SEÇÃO DE CANIL K9</p>
+    <h2 class="header-title">FICHA DE ADMINISTRAÇÃO &amp; TRATAMENTO VETERINÁRIO</h2>
+    <p class="header-id">ID REGISTRO: ${escapeHtmlText(selectedReceiptMov.id)}</p>
+  </div>
+
+  <div class="box grid-2">
+    <div>
+      <p class="section-label">CÃO POLICIAL K9</p>
+      <p class="primary-name">${escapeHtmlText(selectedReceiptMov.cachorroNome || 'Não especificado')}</p>
+      <p class="meta-text">Raça: ${escapeHtmlText(selectedReceiptMov.cachorroRaca || 'K9')}</p>
+      <p class="meta-text mono">Microchip: ${escapeHtmlText(selectedReceiptMov.cachorroMicrochip || 'N/A')}</p>
+    </div>
+    <div>
+      <p class="section-label">CONDUTOR / RESPONSÁVEL</p>
+      <p class="primary-name">${escapeHtmlText(selectedReceiptMov.condutorNome || 'Condutor Policial')}</p>
+      <p class="meta-text mono">${escapeHtmlText(selectedReceiptMov.condutorMasp ? `MASP: ${formatMasp(selectedReceiptMov.condutorMasp)}` : '')}</p>
+    </div>
+  </div>
+
+  <div class="box">
+    <p class="section-label">DADOS DA TERAPÊUTICA / INSUMO</p>
+    <div class="grid-2">
+      <div>
+        <span class="field-label">Produto Administrado:</span>
+        <p class="field-value">${escapeHtmlText(selectedReceiptMov.produtoNome)}</p>
+      </div>
+      <div>
+        <span class="field-label">Quantidade Dispensada:</span>
+        <p class="field-value mono">${escapeHtmlText(selectedReceiptMov.quantidade)} ${escapeHtmlText(selectedReceiptMov.unidadeMedida)}</p>
+      </div>
+      <div>
+        <span class="field-label">Dosagem Aplicada:</span>
+        <p class="field-value">${escapeHtmlText(selectedReceiptMov.dosagemAplicada || 'Dose padrão')}</p>
+      </div>
+      <div>
+        <span class="field-label">Frequência / Intervalo:</span>
+        <p class="field-value">${escapeHtmlText(selectedReceiptMov.frequenciaAdministrada || 'Dose única')}</p>
+      </div>
+      <div>
+        <span class="field-label">Data e Horário:</span>
+        <p class="field-value mono">${escapeHtmlText(selectedReceiptMov.dataHora)}</p>
+      </div>
+      <div>
+        <span class="field-label">Valor Estimado do Item:</span>
+        <p class="field-value mono">R$ ${escapeHtmlText(selectedReceiptMov.valorTotalItem.toFixed(2))}</p>
+      </div>
+    </div>
+    ${
+      selectedReceiptMov.motivo
+        ? `<div class="motivo"><span class="field-label">Prescrição / Justificativa Clínica:</span><p>${escapeHtmlText(selectedReceiptMov.motivo)}</p></div>`
+        : ''
+    }
+  </div>
+
+  <div class="signatures">
+    <div class="sig-line">
+      <p class="sig-name">${escapeHtmlText(selectedReceiptMov.responsavelAplicacaoNome)}</p>
+      <p class="sig-masp">${escapeHtmlText(selectedReceiptMov.responsavelAplicacaoMasp ? `MASP: ${formatMasp(selectedReceiptMov.responsavelAplicacaoMasp)}` : 'Responsável pela Aplicação')}</p>
+      <p class="sig-role">Aplicador / Veterinário</p>
+    </div>
+    <div class="sig-line">
+      <p class="sig-name">${escapeHtmlText(selectedReceiptMov.condutorNome || 'Condutor K9')}</p>
+      <p class="sig-masp">${escapeHtmlText(selectedReceiptMov.condutorMasp ? `MASP: ${formatMasp(selectedReceiptMov.condutorMasp)}` : 'Condutor Responsável')}</p>
+      <p class="sig-role">Policial Condutor / Destinatário</p>
+    </div>
+  </div>
+
+  <div class="footer">
+    Documento emitido eletronicamente pelo Sistema ARMARIA • Polícia Civil de Minas Gerais
+  </div>
+</body>
+</html>`;
+                    printDocumentInPage(html, docTitle);
+                  }}
                   className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded-lg text-xs flex items-center space-x-1"
                 >
                   <Printer className="w-3.5 h-3.5" />
