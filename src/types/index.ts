@@ -924,6 +924,13 @@ export interface CftpModuleScheduleRow {
   compensacaoRefData?: string | null;
   compensacaoRefHorario?: string | null;
   compensacaoRefAulaNum?: number | null;
+  professoresEscalados?: Array<{
+    posto: '01' | '02' | '03' | '04';
+    id?: string;
+    nome: string;
+    sigla?: string;
+    lotacao?: ProfessorLotacao;
+  }>;
 }
 
 export interface CftpAdequacaoMovimentoResumo {
@@ -1059,7 +1066,7 @@ export interface AcademyCourse {
 }
 
 export interface EscalaAulaMudancaCftp {
-  posto: '02' | '03' | '04';
+  posto: '01' | '02' | '03' | '04';
   anteriorId?: string;
   anteriorNome?: string;
   anteriorSigla?: string;
@@ -1067,6 +1074,33 @@ export interface EscalaAulaMudancaCftp {
   novoNome: string;
   novoSigla: string;
   motivo?: string;
+}
+
+export interface PeriodoProf01EquipeCftp {
+  prof01Id: string;
+  prof01Nome: string;
+  prof01Sigla?: string;
+  dataInicio: string; // YYYY-MM-DD
+  dataFim: string; // YYYY-MM-DD
+}
+
+export interface PeriodoDisponibilidadeInterior {
+  dataInicio: string; // YYYY-MM-DD
+  dataFim: string; // YYYY-MM-DD
+}
+
+export interface DisponibilidadeProfessorInteriorCftp {
+  id: string;
+  cursoId: string;
+  professorId: string;
+  professorNome: string;
+  professorSigla?: string;
+  materia: TeacherSubject;
+  periodos: PeriodoDisponibilidadeInterior[];
+  criadoPorId?: string;
+  criadoPorNome?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface EscalaAulaEquipeCftp {
@@ -1112,6 +1146,7 @@ export interface EquipeProfessoresCursoFormacao {
   equipe06Id?: string;
   turmas?: string[];
   qtdProfessores?: number;
+  periodosProf01?: PeriodoProf01EquipeCftp[];
   escalaAulas?: EscalaAulaEquipeCftp[];
   data1: string;
   data2: string;

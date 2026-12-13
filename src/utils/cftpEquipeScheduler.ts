@@ -2,11 +2,14 @@ import {
   AcademyCourse,
   CftpModuleScheduleRow,
   DesignacaoEquipeTurmaCftp,
+  DisponibilidadeProfessorInteriorCftp,
   EquipeProfessoresCursoFormacao,
   EscalaAulaEquipeCftp,
   EscalaAulaMudancaCftp,
   GestaoCursosAulaSessao,
   GestaoCursosHoraAula,
+  PeriodoDisponibilidadeInterior,
+  PeriodoProf01EquipeCftp,
   TeacherLevel,
   TeacherSubject,
   User,
@@ -61,6 +64,15 @@ export interface CompletarEquipesResult {
   warnings: string[];
   totalLessonsScheduled: number;
   totalMudancas: number;
+  interiorAllocationsCount: number;
+}
+
+export interface AplicarInteriorResult {
+  updatedTeams: EquipeProfessoresCursoFormacao[];
+  teacherSummaries: ProfessorEscalaResumo[];
+  warnings: string[];
+  totalAllocations: number;
+  totalReplacements: number;
 }
 
 const normalizeNoAccentUpper = (raw?: string): string =>
@@ -88,6 +100,15 @@ export const normalizeScheduleDateIso = (raw?: string): string => {
   const dashBrMatch = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})/);
   if (dashBrMatch) return `${dashBrMatch[3]}-${dashBrMatch[2]}-${dashBrMatch[1]}`;
   return '';
+};
+
+export const addDaysToIsoDate = (iso: string, days: number): string => {
+  const clean = normalizeScheduleDateIso(iso);
+  if (!clean) return '';
+  const d = new Date(`${clean}T12:00:00Z`);
+  if (isNaN(d.getTime())) return clean;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 };
 
 export const normalizeHorarioSlot = (raw?: string): { label: string; slotKey: string; order: number } => {
@@ -245,9 +266,100 @@ export const getEffectiveTeamTurmas = (
 };
 
 /**
- * Builds or updates a team's per-lesson schedule (`escalaAulas`) based on its assigned Prof 01..04.
- * If the team already has `escalaAulas`, preserves lesson-level rotations for posts that weren't changed,
- * or applies the manually chosen professor for changed posts while recording any `mudancas`.
+ * Returns the effective Professor 01 date ranges for a team (supports multiple Prof 01 on different dates).
+ */
+export const getEffectiveTeamPeriodosProf01 = (
+  team: EquipeProfessoresCursoFormacao,
+  userById?: Map<string, User>
+): PeriodoProf01EquipeCftp[] => {
+  if (Array.isArray(team.periodosProf01) && team.periodosProf01.length > 0) {
+    return team.periodosProf01
+      .filter((p) => p && (p.prof01Nome || p.prof01Id) && p.dataInicio && p.dataFim)
+      .map((p) => {
+        const u = p.prof01Id && userById ? userById.get(p.prof01Id) : undefined;
+        return {
+          prof01Id: u?.id || p.prof01Id || '',
+          prof01Nome: u?.name || p.prof01Nome || '',
+          prof01Sigla: p.prof01Sigla || getProfessorSiglaDisplay(u, p.prof01Nome),
+          dataInicio: normalizeScheduleDateIso(p.dataInicio),
+          dataFim: normalizeScheduleDateIso(p.dataFim)
+        };
+      })
+      .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio) || a.dataFim.localeCompare(b.dataFim));
+  }
+  if (team.equipe01 || team.equipe01Id) {
+    const u = team.equipe01Id && userById ? userById.get(team.equipe01Id) : undefined;
+    const nome = u?.name || String(team.equipe01 || '').trim();
+    return [
+      {
+        prof01Id: u?.id || team.equipe01Id || '',
+        prof01Nome: nome,
+        prof01Sigla: getProfessorSiglaDisplay(u, nome),
+        dataInicio: normalizeScheduleDateIso(team.data1),
+        dataFim: normalizeScheduleDateIso(team.data2 || team.data1)
+      }
+    ];
+  }
+  return [];
+};
+
+/**
+ * Resolves which Professor 01 is active for a given lesson date on a team.
+ */
+export const resolveProf01ForDate = (
+  team: EquipeProfessoresCursoFormacao,
+  isoDate: string,
+  userById: Map<string, User>
+): { id?: string; nome?: string; sigla?: string } => {
+  const periodos = getEffectiveTeamPeriodosProf01(team, userById);
+  if (periodos.length > 0 && isoDate) {
+    const matched = periodos.find(
+      (p) => (!p.dataInicio || isoDate >= p.dataInicio) && (!p.dataFim || isoDate <= p.dataFim)
+    );
+    if (matched) {
+      const u = matched.prof01Id ? userById.get(matched.prof01Id) : undefined;
+      const nome = u?.name || matched.prof01Nome;
+      return {
+        id: u?.id || matched.prof01Id || undefined,
+        nome: nome || undefined,
+        sigla: matched.prof01Sigla || getProfessorSiglaDisplay(u, nome)
+      };
+    }
+    // If date falls outside explicit ranges, pick nearest range or primary Prof 01
+    const fallback = periodos[0];
+    const fu = fallback.prof01Id ? userById.get(fallback.prof01Id) : undefined;
+    const fNome = fu?.name || fallback.prof01Nome;
+    return {
+      id: fu?.id || fallback.prof01Id || undefined,
+      nome: fNome || undefined,
+      sigla: fallback.prof01Sigla || getProfessorSiglaDisplay(fu, fNome)
+    };
+  }
+  const u = team.equipe01Id ? userById.get(team.equipe01Id) : undefined;
+  const resolvedName = u?.name || String(team.equipe01 || '').trim();
+  if (!resolvedName && !team.equipe01Id) return { id: undefined, nome: undefined, sigla: undefined };
+  return {
+    id: u?.id || team.equipe01Id || undefined,
+    nome: resolvedName || undefined,
+    sigla: getProfessorSiglaDisplay(u, resolvedName)
+  };
+};
+
+export const isDateInInteriorPeriods = (
+  isoDate: string,
+  periodos?: PeriodoDisponibilidadeInterior[]
+): boolean => {
+  if (!isoDate || !Array.isArray(periodos) || periodos.length === 0) return false;
+  return periodos.some((p) => {
+    const start = normalizeScheduleDateIso(p.dataInicio);
+    const end = normalizeScheduleDateIso(p.dataFim || p.dataInicio);
+    return Boolean(start && end && isoDate >= start && isoDate <= end);
+  });
+};
+
+/**
+ * Builds a team's per-lesson schedule (`escalaAulas`) based on its Prof 01 date ranges (`periodosProf01`)
+ * and manually assigned Prof 02..04. Automatically records transitions between multiple Prof 01s in `mudancas`.
  */
 export const buildManualTeamSchedule = (
   team: EquipeProfessoresCursoFormacao,
@@ -273,34 +385,55 @@ export const buildManualTeamSchedule = (
     };
   };
 
-  const p01 = resolveProf(team.equipe01Id, team.equipe01);
   const p02 = resolveProf(team.equipe02Id, team.equipe02);
   const p03 = resolveProf(team.equipe03Id, team.equipe03);
   const has04 = (team.qtdProfessores || 3) >= 4 || Boolean(team.equipe04Id || team.equipe04);
   const p04 = has04 ? resolveProf(team.equipe04Id, team.equipe04) : { id: undefined, nome: undefined, sigla: undefined };
 
-  return lessons.map((l) => ({
-    key: l.key,
-    data: l.data,
-    horario: l.horario,
-    turma: l.turma,
-    sala: l.sala || undefined,
-    disciplina: l.disciplina || undefined,
-    horas: l.horas,
-    prof01Id: p01.id,
-    prof01Nome: p01.nome,
-    prof01Sigla: p01.sigla,
-    prof02Id: p02.id,
-    prof02Nome: p02.nome,
-    prof02Sigla: p02.sigla,
-    prof03Id: p03.id,
-    prof03Nome: p03.nome,
-    prof03Sigla: p03.sigla,
-    prof04Id: p04.id,
-    prof04Nome: p04.nome,
-    prof04Sigla: p04.sigla,
-    mudancas: []
-  }));
+  let prevP01: { id?: string; nome?: string; sigla?: string } | null = null;
+
+  return lessons.map((l) => {
+    const p01 = resolveProf01ForDate(team, l.data, userById);
+    const mudancas: EscalaAulaMudancaCftp[] = [];
+    if (prevP01 && p01.nome && (prevP01.id || prevP01.nome) !== (p01.id || p01.nome)) {
+      mudancas.push({
+        posto: '01',
+        anteriorId: prevP01.id,
+        anteriorNome: prevP01.nome,
+        anteriorSigla: prevP01.sigla || '—',
+        novoId: p01.id || '',
+        novoNome: p01.nome,
+        novoSigla: p01.sigla || '—',
+        motivo: 'Troca programada de Professor 01'
+      });
+    }
+    if (p01.nome || p01.id) {
+      prevP01 = p01;
+    }
+
+    return {
+      key: l.key,
+      data: l.data,
+      horario: l.horario,
+      turma: l.turma,
+      sala: l.sala || undefined,
+      disciplina: l.disciplina || undefined,
+      horas: l.horas,
+      prof01Id: p01.id,
+      prof01Nome: p01.nome,
+      prof01Sigla: p01.sigla,
+      prof02Id: p02.id,
+      prof02Nome: p02.nome,
+      prof02Sigla: p02.sigla,
+      prof03Id: p03.id,
+      prof03Nome: p03.nome,
+      prof03Sigla: p03.sigla,
+      prof04Id: p04.id,
+      prof04Nome: p04.nome,
+      prof04Sigla: p04.sigla,
+      mudancas
+    };
+  });
 };
 
 const getLocalTodayIso = (): string => {
@@ -308,9 +441,630 @@ const getLocalTodayIso = (): string => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
 
+const buildMutualAvoidMap = (teachersPool: User[], materia: TeacherSubject): Map<string, Set<string>> => {
+  const avoidMap = new Map<string, Set<string>>();
+  const registerAvoid = (aId: string, bId: string) => {
+    if (!aId || !bId || aId === bId) return;
+    if (!avoidMap.has(aId)) avoidMap.set(aId, new Set());
+    if (!avoidMap.has(bId)) avoidMap.set(bId, new Set());
+    avoidMap.get(aId)!.add(bId);
+    avoidMap.get(bId)!.add(aId);
+  };
+
+  for (const u of teachersPool) {
+    const list = [...getProfessorPrefiroNaoTrabalharForSubject(u, materia)];
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${u.id}`);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          parsed.forEach((id) => list.push(String(id)));
+        }
+      }
+    } catch {
+      // ignore localStorage read issues
+    }
+    list.forEach((targetId) => registerAvoid(u.id, targetId));
+  }
+  return avoidMap;
+};
+
+const computeTeacherSummariesFromSchedules = (
+  teams: EquipeProfessoresCursoFormacao[],
+  userById: Map<string, User>
+): ProfessorEscalaResumo[] => {
+  const summaryMap = new Map<
+    string,
+    {
+      professorId: string;
+      fallbackName: string;
+      fallbackSigla: string;
+      totalAulas: number;
+      totalHoras: number;
+      horasPorMes: Record<string, number>;
+      equipes: Set<string>;
+      postos: Set<string>;
+    }
+  >();
+
+  for (const t of teams) {
+    for (const a of t.escalaAulas || []) {
+      const mes = (a.data || '').slice(0, 7);
+      const hrs = Number(a.horas || CFTP_LESSON_HOURS);
+      const slots: Array<{ id?: string; nome?: string; sigla?: string; posto: string }> = [
+        { id: a.prof01Id, nome: a.prof01Nome, sigla: a.prof01Sigla, posto: '01' },
+        { id: a.prof02Id, nome: a.prof02Nome, sigla: a.prof02Sigla, posto: '02' },
+        { id: a.prof03Id, nome: a.prof03Nome, sigla: a.prof03Sigla, posto: '03' },
+        { id: a.prof04Id, nome: a.prof04Nome, sigla: a.prof04Sigla, posto: '04' }
+      ];
+      for (const s of slots) {
+        const key = s.id || s.nome;
+        if (!key) continue;
+        let entry = summaryMap.get(key);
+        if (!entry) {
+          entry = {
+            professorId: s.id || key,
+            fallbackName: s.nome || 'Professor',
+            fallbackSigla: s.sigla || '',
+            totalAulas: 0,
+            totalHoras: 0,
+            horasPorMes: {},
+            equipes: new Set(),
+            postos: new Set()
+          };
+          summaryMap.set(key, entry);
+        }
+        entry.totalAulas += 1;
+        entry.totalHoras += hrs;
+        if (mes) entry.horasPorMes[mes] = (entry.horasPorMes[mes] || 0) + hrs;
+        entry.equipes.add(`${t.apelidoEquipe} (${t.materia})`);
+        entry.postos.add(s.posto);
+      }
+    }
+  }
+
+  return Array.from(summaryMap.values())
+    .map((entry) => {
+      const u = userById.get(entry.professorId);
+      const monthValues = Object.values(entry.horasPorMes);
+      const pico = monthValues.length > 0 ? Math.max(...monthValues) : 0;
+      return {
+        professorId: entry.professorId,
+        nome: u?.name || entry.fallbackName,
+        sigla: entry.fallbackSigla || getProfessorSiglaDisplay(u, entry.fallbackName),
+        lotacao: u?.professorLotacao,
+        nivel: normalizeTeacherLevel(u?.teacherLevel),
+        totalAulas: entry.totalAulas,
+        totalHoras: entry.totalHoras,
+        horasPorMes: entry.horasPorMes,
+        picoMensalHoras: pico,
+        equipesParticipadas: Array.from(entry.equipes).sort(),
+        postosAssumidos: Array.from(entry.postos).sort()
+      };
+    })
+    .sort((a, b) => b.totalHoras - a.totalHoras || a.nome.localeCompare(b.nome, 'pt-BR'));
+};
+
+const buildPrimaryTeamMembersFromEscala = (
+  team: EquipeProfessoresCursoFormacao,
+  escalaAulas: EscalaAulaEquipeCftp[],
+  turmas: string[],
+  qtdProfs: number
+): EquipeProfessoresCursoFormacao => {
+  const pickPrimaryForPost = (posto: '02' | '03' | '04') => {
+    const counts = new Map<string, { id: string; nome: string; count: number; firstIdx: number }>();
+    escalaAulas.forEach((a, idx) => {
+      const id = posto === '02' ? a.prof02Id : posto === '03' ? a.prof03Id : a.prof04Id;
+      const nome = posto === '02' ? a.prof02Nome : posto === '03' ? a.prof03Nome : a.prof04Nome;
+      if (!id || !nome) return;
+      const prev = counts.get(id);
+      if (!prev) counts.set(id, { id, nome, count: 1, firstIdx: idx });
+      else prev.count += 1;
+    });
+    const sorted = Array.from(counts.values()).sort(
+      (a, b) => b.count - a.count || a.firstIdx - b.firstIdx
+    );
+    return sorted[0] || null;
+  };
+
+  const prim02 = pickPrimaryForPost('02');
+  const prim03 = pickPrimaryForPost('03');
+  const prim04 = qtdProfs >= 4 ? pickPrimaryForPost('04') : null;
+  const dates = escalaAulas.map((a) => a.data).filter(Boolean).sort();
+
+  return {
+    ...team,
+    turmas,
+    qtdProfessores: qtdProfs,
+    equipe02: prim02?.nome || team.equipe02 || undefined,
+    equipe02Id: prim02?.id || team.equipe02Id || undefined,
+    equipe03: prim03?.nome || team.equipe03 || undefined,
+    equipe03Id: prim03?.id || team.equipe03Id || undefined,
+    equipe04: qtdProfs >= 4 ? (prim04?.nome || team.equipe04 || undefined) : undefined,
+    equipe04Id: qtdProfs >= 4 ? (prim04?.id || team.equipe04Id || undefined) : undefined,
+    data1: dates[0] || team.data1,
+    data2: dates[dates.length - 1] || team.data2,
+    escalaAulas
+  };
+};
+
+/**
+ * Allocates Interior professors (with configured availability date ranges) into ALL compatible lessons
+ * of a CFTP course during their available days as post 02, 03, or 04:
+ * - NEVER replaces Professor 01
+ * - Respects teacher numerical level (`canTeacherLevelAssumePost`)
+ * - Prioritizes replacing professors who have the MOST monthly hours in that month
+ * - Respects mutual `prefiroNaoTrabalharCom`, zero double-booking, ≤ 36h/mês, ≤ 240h/ano, and past taught lessons
+ * - Records every substitution in `lesson.mudancas` (sigla, previous/new professor, reason)
+ */
+export const aplicarProfessoresInteriorNaEscala = (params: {
+  course: AcademyCourse;
+  teams: EquipeProfessoresCursoFormacao[];
+  allSystemTeams: EquipeProfessoresCursoFormacao[];
+  designacoes: DesignacaoEquipeTurmaCftp[];
+  teachersPool: User[];
+  horasAulaRecords: GestaoCursosHoraAula[];
+  aulasSessoes: GestaoCursosAulaSessao[];
+  interiorAvailabilities: DisponibilidadeProfessorInteriorCftp[];
+  subjectFilter?: TeacherSubject | 'ALL';
+}): AplicarInteriorResult => {
+  const {
+    course,
+    teams,
+    allSystemTeams,
+    designacoes,
+    teachersPool,
+    horasAulaRecords,
+    aulasSessoes,
+    interiorAvailabilities,
+    subjectFilter = 'ALL'
+  } = params;
+
+  const warnings: string[] = [];
+  const todayIso = getLocalTodayIso();
+  const userById = new Map<string, User>();
+  teachersPool.forEach((u) => userById.set(u.id, u));
+
+  const targetTeams = teams.filter(
+    (t) => t.cursoId === course.id && (subjectFilter === 'ALL' || t.materia === subjectFilter)
+  );
+  const targetTeamIds = new Set(targetTeams.map((t) => t.id));
+
+  const activeAvails = (interiorAvailabilities || []).filter(
+    (a) =>
+      a.cursoId === course.id &&
+      Array.isArray(a.periodos) &&
+      a.periodos.length > 0 &&
+      (subjectFilter === 'ALL' || a.materia === subjectFilter)
+  );
+
+  // Clone working schedules for all target teams
+  const workingTeams: EquipeProfessoresCursoFormacao[] = targetTeams.map((team) => {
+    const turmas = getEffectiveTeamTurmas(team, designacoes);
+    const baseEscala =
+      Array.isArray(team.escalaAulas) && team.escalaAulas.length > 0
+        ? team.escalaAulas.map((a) => ({
+            ...a,
+            mudancas: Array.isArray(a.mudancas) ? [...a.mudancas] : []
+          }))
+        : buildManualTeamSchedule(team, course, teachersPool, designacoes);
+
+    // Ensure Prof 01 matches team.periodosProf01 on future lessons
+    const refreshedEscala = baseEscala.map((a) => {
+      const p01 = resolveProf01ForDate(team, a.data, userById);
+      return {
+        ...a,
+        prof01Id: p01.id || a.prof01Id,
+        prof01Nome: p01.nome || a.prof01Nome,
+        prof01Sigla: p01.sigla || a.prof01Sigla
+      };
+    });
+
+    return {
+      ...team,
+      turmas,
+      qtdProfessores: (team.qtdProfessores || 3) >= 4 ? 4 : 3,
+      escalaAulas: refreshedEscala
+    };
+  });
+
+  if (activeAvails.length === 0 || workingTeams.length === 0) {
+    return {
+      updatedTeams: workingTeams,
+      teacherSummaries: computeTeacherSummariesFromSchedules(workingTeams, userById),
+      warnings,
+      totalAllocations: 0,
+      totalReplacements: 0
+    };
+  }
+
+  // Global hour & busy tracking
+  const monthlyHours = new Map<string, Map<string, number>>();
+  const annualHours = new Map<string, Map<string, number>>();
+  const busySlots = new Map<string, Set<string>>();
+  const recordedLessonDedup = new Set<string>();
+
+  const adjustHours = (profId: string, isoDate: string, delta: number) => {
+    if (!profId || !isoDate || delta === 0) return;
+    const mes = isoDate.slice(0, 7);
+    const ano = isoDate.slice(0, 4);
+    if (!monthlyHours.has(profId)) monthlyHours.set(profId, new Map());
+    const mMap = monthlyHours.get(profId)!;
+    mMap.set(mes, Math.max(0, (mMap.get(mes) || 0) + delta));
+
+    if (!annualHours.has(profId)) annualHours.set(profId, new Map());
+    const yMap = annualHours.get(profId)!;
+    yMap.set(ano, Math.max(0, (yMap.get(ano) || 0) + delta));
+  };
+
+  const getMonthHours = (profId: string, mes: string): number =>
+    monthlyHours.get(profId)?.get(mes) || 0;
+
+  const getYearHours = (profId: string, ano: string): number => {
+    const tracked = annualHours.get(profId)?.get(ano) || 0;
+    const u = userById.get(profId);
+    const curYear = String(new Date().getFullYear());
+    if (ano === curYear && u && Number(u.horaAulaTotal || 0) > tracked) {
+      return Number(u.horaAulaTotal || 0);
+    }
+    return tracked;
+  };
+
+  const markBusy = (profId: string, isoDate: string, slotKey: string) => {
+    if (!profId || !isoDate || !slotKey) return;
+    if (!busySlots.has(profId)) busySlots.set(profId, new Set());
+    busySlots.get(profId)!.add(`${isoDate}|${slotKey}`);
+  };
+
+  const unmarkBusy = (profId: string, isoDate: string, slotKey: string) => {
+    if (!profId || !isoDate || !slotKey) return;
+    busySlots.get(profId)?.delete(`${isoDate}|${slotKey}`);
+  };
+
+  const isBusy = (profId: string, isoDate: string, slotKey: string): boolean =>
+    Boolean(busySlots.get(profId)?.has(`${isoDate}|${slotKey}`));
+
+  // 1) Already-taught hours
+  for (const rec of horasAulaRecords) {
+    if (!rec.professorId) continue;
+    const hrs = Number(rec.horas || 0);
+    if (hrs <= 0) continue;
+    const iso = normalizeScheduleDateIso(rec.dataAula);
+    if (iso) {
+      adjustHours(rec.professorId, iso, hrs);
+      recordedLessonDedup.add(`${rec.professorId}|${iso}|${canonicalTurmaKey(rec.turma)}`);
+    } else if (rec.anoFolha && rec.mesFolha) {
+      const mStr = `${rec.anoFolha}-${String(rec.mesFolha).padStart(2, '0')}`;
+      adjustHours(rec.professorId, `${mStr}-01`, hrs);
+    }
+  }
+
+  // 2) Taught/recorded sessions
+  for (const s of aulasSessoes) {
+    const iso = normalizeScheduleDateIso(s.dataAula);
+    if (!iso) continue;
+    const tKey = canonicalTurmaKey(s.turmaCodigo);
+    const { slotKey } = normalizeHorarioSlot(s.horarioInicio || '');
+    const profIdSet = new Set<string>();
+    if (s.abertaPorUserId) profIdSet.add(s.abertaPorUserId);
+    if (s.professoresConfirmados) {
+      try {
+        const parsed = JSON.parse(s.professoresConfirmados);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((p: any) => {
+            if (typeof p === 'string' && userById.has(p)) profIdSet.add(p);
+            else if (p && typeof p === 'object' && (p.userId || p.id)) profIdSet.add(String(p.userId || p.id));
+          });
+        }
+      } catch {
+        const lower = String(s.professoresConfirmados).toLowerCase();
+        teachersPool.forEach((u) => {
+          if (u.name && lower.includes(u.name.toLowerCase())) profIdSet.add(u.id);
+        });
+      }
+    }
+    for (const pid of profIdSet) {
+      if (slotKey && slotKey !== 'slot_0') markBusy(pid, iso, slotKey);
+      const dedupKey = `${pid}|${iso}|${tKey}`;
+      if (!recordedLessonDedup.has(dedupKey)) {
+        recordedLessonDedup.add(dedupKey);
+        if (!(s.cursoId === course.id && iso >= todayIso)) {
+          adjustHours(pid, iso, CFTP_LESSON_HOURS);
+        }
+      }
+    }
+  }
+
+  // 3) Other CFTP teams
+  for (const otherTeam of allSystemTeams) {
+    if (targetTeamIds.has(otherTeam.id)) continue;
+    for (const item of otherTeam.escalaAulas || []) {
+      const iso = normalizeScheduleDateIso(item.data);
+      if (!iso) continue;
+      const { slotKey } = normalizeHorarioSlot(item.horario);
+      const tKey = canonicalTurmaKey(item.turma);
+      const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
+      for (const pid of pids) {
+        markBusy(pid, iso, slotKey);
+        const dedupKey = `${pid}|${iso}|${tKey}`;
+        if (!recordedLessonDedup.has(dedupKey)) {
+          recordedLessonDedup.add(dedupKey);
+          adjustHours(pid, iso, hrs);
+        }
+      }
+    }
+  }
+
+  // 4) Current target teams' existing schedules
+  for (const team of workingTeams) {
+    for (const item of team.escalaAulas || []) {
+      const iso = normalizeScheduleDateIso(item.data);
+      if (!iso) continue;
+      const { slotKey } = normalizeHorarioSlot(item.horario);
+      const tKey = canonicalTurmaKey(item.turma);
+      const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
+      for (const pid of pids) {
+        markBusy(pid, iso, slotKey);
+        const dedupKey = `${pid}|${iso}|${tKey}`;
+        if (!recordedLessonDedup.has(dedupKey)) {
+          recordedLessonDedup.add(dedupKey);
+          adjustHours(pid, iso, hrs);
+        }
+      }
+    }
+  }
+
+  let totalAllocations = 0;
+  let totalReplacements = 0;
+
+  // Group active availabilities by subject
+  const subjectsWithInterior = Array.from(new Set(activeAvails.map((a) => a.materia)));
+
+  for (const materia of subjectsWithInterior) {
+    const subjTeams = workingTeams.filter((t) => t.materia === materia);
+    if (subjTeams.length === 0) continue;
+
+    const subjAvails = activeAvails.filter((a) => a.materia === materia);
+    const avoidMap = buildMutualAvoidMap(teachersPool, materia);
+    const hasAvoidConflict = (candId: string, otherIds: string[]): boolean => {
+      const set = avoidMap.get(candId);
+      if (!set) return false;
+      return otherIds.some((oid) => set.has(oid));
+    };
+
+    // Track protected interior placements on each lesson so two Interior professors don't evict each other
+    const protectedInteriorSlots = new Set<string>(); // `${team.id}|${aula.key}|${posto}`
+
+    // Collect all lessons grouped by exact (data, slotKey) sorted chronologically
+    interface SlotLessonRef {
+      team: EquipeProfessoresCursoFormacao;
+      aula: EscalaAulaEquipeCftp;
+      slotKey: string;
+      slotOrder: number;
+    }
+
+    const byTimeSlot = new Map<string, { data: string; slotKey: string; slotOrder: number; refs: SlotLessonRef[] }>();
+    for (const team of subjTeams) {
+      for (const aula of team.escalaAulas || []) {
+        const iso = normalizeScheduleDateIso(aula.data);
+        if (!iso) continue;
+        // Do not alter past already-taught lessons
+        if (iso < todayIso && (aula.prof02Id || aula.prof03Id || aula.prof04Id)) continue;
+        const { slotKey, order } = normalizeHorarioSlot(aula.horario);
+        const tsKey = `${iso}|${slotKey}`;
+        let bucket = byTimeSlot.get(tsKey);
+        if (!bucket) {
+          bucket = { data: iso, slotKey, slotOrder: order, refs: [] };
+          byTimeSlot.set(tsKey, bucket);
+        }
+        bucket.refs.push({ team, aula, slotKey, slotOrder: order });
+      }
+    }
+
+    const sortedTimeSlots = Array.from(byTimeSlot.values()).sort(
+      (a, b) => a.data.localeCompare(b.data) || a.slotOrder - b.slotOrder
+    );
+
+    const interiorAssignedCount = new Map<string, number>();
+
+    for (const ts of sortedTimeSlots) {
+      const { data: isoDate, slotKey, refs } = ts;
+      const mes = isoDate.slice(0, 7);
+      const ano = isoDate.slice(0, 4);
+
+      // Find all Interior professors available on `isoDate` for this subject
+      const availableProfsToday = subjAvails
+        .filter((av) => isDateInInteriorPeriods(isoDate, av.periodos))
+        .map((av) => {
+          const u = userById.get(av.professorId);
+          return u ? { avail: av, user: u } : null;
+        })
+        .filter((x): x is { avail: DisponibilidadeProfessorInteriorCftp; user: User } => Boolean(x))
+        // Fair ordering among multiple Interior professors available on the same day
+        .sort(
+          (a, b) =>
+            (interiorAssignedCount.get(a.user.id) || 0) - (interiorAssignedCount.get(b.user.id) || 0) ||
+            getMonthHours(a.user.id, mes) - getMonthHours(b.user.id, mes) ||
+            a.user.name.localeCompare(b.user.name, 'pt-BR')
+        );
+
+      for (const { user: intProf } of availableProfsToday) {
+        if (!isProfessorEffectivelyActiveForSubject(intProf, materia, 'cftp')) continue;
+        // Zero double-booking at the same (date, slotKey)
+        if (isBusy(intProf.id, isoDate, slotKey)) continue;
+
+        const hrs = CFTP_LESSON_HOURS;
+        // Respect monthly (36h/mês) and annual (240h/ano) caps
+        if (getMonthHours(intProf.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT) continue;
+        if (getYearHours(intProf.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT) continue;
+
+        const intLevel = normalizeTeacherLevel(intProf.teacherLevel);
+
+        // Evaluate every compatible (lesson, post in ['02','03','04']) — NEVER post '01'!
+        interface CandidateSlot {
+          ref: SlotLessonRef;
+          posto: '02' | '03' | '04';
+          isVacant: boolean;
+          occupantId?: string;
+          occupantNome?: string;
+          occupantSigla?: string;
+          occupantMonthHours: number;
+          occupantYearHours: number;
+          postRank: number;
+        }
+
+        const candidates: CandidateSlot[] = [];
+
+        for (const ref of refs) {
+          const { team, aula } = ref;
+          const alreadyInLesson = [aula.prof01Id, aula.prof02Id, aula.prof03Id, aula.prof04Id].includes(intProf.id);
+          if (alreadyInLesson) continue;
+
+          const qtd = (team.qtdProfessores || 3) >= 4 ? 4 : 3;
+          const posts: Array<'02' | '03' | '04'> = qtd >= 4 ? ['02', '03', '04'] : ['02', '03'];
+
+          for (const posto of posts) {
+            // Respect numerical compatibility (01->02/03/04, 02->02/03/04, 03->03/04)
+            if (!canTeacherLevelAssumePost(intLevel, posto)) continue;
+            // Don't evict another Interior professor who was placed by availability on this lesson
+            if (protectedInteriorSlots.has(`${team.id}|${aula.key}|${posto}`)) continue;
+
+            const occId = posto === '02' ? aula.prof02Id : posto === '03' ? aula.prof03Id : aula.prof04Id;
+            const occNome = posto === '02' ? aula.prof02Nome : posto === '03' ? aula.prof03Nome : aula.prof04Nome;
+            const occSigla = posto === '02' ? aula.prof02Sigla : posto === '03' ? aula.prof03Sigla : aula.prof04Sigla;
+
+            // Check mutual `prefiroNaoTrabalharCom` against remaining team members in this lesson
+            const remainingIds = [
+              aula.prof01Id,
+              posto !== '02' ? aula.prof02Id : undefined,
+              posto !== '03' ? aula.prof03Id : undefined,
+              posto !== '04' ? aula.prof04Id : undefined
+            ].filter(Boolean) as string[];
+
+            if (hasAvoidConflict(intProf.id, remainingIds)) continue;
+
+            const occMonthHrs = occId ? getMonthHours(occId, mes) : -1;
+            const occYearHrs = occId ? getYearHours(occId, ano) : -1;
+            // Prefer matching the professor's natural post tier when hours are tied
+            const postRank =
+              (intLevel === '02' && posto === '02') || (intLevel === '03' && posto === '03') ? 0 : 1;
+
+            candidates.push({
+              ref,
+              posto,
+              isVacant: !occId,
+              occupantId: occId,
+              occupantNome: occNome,
+              occupantSigla: occSigla,
+              occupantMonthHours: occMonthHrs,
+              occupantYearHours: occYearHrs,
+              postRank
+            });
+          }
+        }
+
+        if (candidates.length === 0) continue;
+
+        // Priority:
+        // 1) Vacant compatible post first (fills open slot without displacing anyone)
+        // 2) Among occupied posts, ALWAYS prioritize replacing the professor with the HIGHEST monthly hours!
+        // 3) Tie-breaker: highest annual hours, natural numerical post match, team alphabetical
+        candidates.sort((a, b) => {
+          if (a.isVacant !== b.isVacant) return a.isVacant ? -1 : 1;
+          if (!a.isVacant && !b.isVacant) {
+            if (b.occupantMonthHours !== a.occupantMonthHours) {
+              return b.occupantMonthHours - a.occupantMonthHours;
+            }
+            if (b.occupantYearHours !== a.occupantYearHours) {
+              return b.occupantYearHours - a.occupantYearHours;
+            }
+          }
+          if (a.postRank !== b.postRank) return a.postRank - b.postRank;
+          return (
+            a.ref.team.apelidoEquipe.localeCompare(b.ref.team.apelidoEquipe, 'pt-BR') ||
+            a.ref.aula.turma.localeCompare(b.ref.aula.turma, 'pt-BR', { numeric: true })
+          );
+        });
+
+        const chosen = candidates[0];
+        const { team, aula } = chosen.ref;
+        const lessonHrs = Number(aula.horas || CFTP_LESSON_HOURS);
+        const intSigla = getProfessorSiglaDisplay(intProf);
+
+        // Release replaced professor's hours & busy slot
+        if (chosen.occupantId) {
+          adjustHours(chosen.occupantId, isoDate, -lessonHrs);
+          unmarkBusy(chosen.occupantId, isoDate, slotKey);
+          totalReplacements += 1;
+        }
+
+        // Assign Interior professor
+        if (chosen.posto === '02') {
+          aula.prof02Id = intProf.id;
+          aula.prof02Nome = intProf.name;
+          aula.prof02Sigla = intSigla;
+        } else if (chosen.posto === '03') {
+          aula.prof03Id = intProf.id;
+          aula.prof03Nome = intProf.name;
+          aula.prof03Sigla = intSigla;
+        } else {
+          aula.prof04Id = intProf.id;
+          aula.prof04Nome = intProf.name;
+          aula.prof04Sigla = intSigla;
+        }
+
+        // Record change in `mudancas` column (sigla, date, time, turma)
+        if (!Array.isArray(aula.mudancas)) aula.mudancas = [];
+        // Remove any prior change entry for the exact same post on this lesson so it stays clean
+        aula.mudancas = aula.mudancas.filter((m) => m.posto !== chosen.posto);
+        aula.mudancas.push({
+          posto: chosen.posto,
+          anteriorId: chosen.occupantId,
+          anteriorNome: chosen.occupantNome,
+          anteriorSigla: chosen.occupantSigla || (chosen.occupantId ? getProfessorSiglaDisplay(userById.get(chosen.occupantId), chosen.occupantNome) : 'Vago'),
+          novoId: intProf.id,
+          novoNome: intProf.name,
+          novoSigla: intSigla,
+          motivo: chosen.occupantId
+            ? `Prof. Interior (substituiu maior carga mensal: ${chosen.occupantMonthHours}h/mês)`
+            : 'Prof. Interior disponível no período'
+        });
+
+        protectedInteriorSlots.add(`${team.id}|${aula.key}|${chosen.posto}`);
+        markBusy(intProf.id, isoDate, slotKey);
+        adjustHours(intProf.id, isoDate, lessonHrs);
+        interiorAssignedCount.set(intProf.id, (interiorAssignedCount.get(intProf.id) || 0) + 1);
+        totalAllocations += 1;
+      }
+    }
+  }
+
+  const finalizedTeams = workingTeams.map((t) =>
+    buildPrimaryTeamMembersFromEscala(
+      t,
+      t.escalaAulas || [],
+      t.turmas || getEffectiveTeamTurmas(t, designacoes),
+      (t.qtdProfessores || 3) >= 4 ? 4 : 3
+    )
+  );
+
+  const teacherSummaries = computeTeacherSummariesFromSchedules(finalizedTeams, userById);
+
+  return {
+    updatedTeams: finalizedTeams,
+    teacherSummaries,
+    warnings,
+    totalAllocations,
+    totalReplacements
+  };
+};
+
 /**
  * Automatically completes Professors 02, 03, and (when configured) 04 across all teams of a CFTP course
  * for a given subject (or all subjects present in `teams`), respecting:
+ * - Multiple Professors 01 in different date ranges (`periodosProf01`) — never replaced!
  * - Active/available status for CFTP on that subject
  * - Portaria priority (if configured on the course)
  * - Teacher numerical level compatibility (`02`, `03`, `04`)
@@ -320,6 +1074,8 @@ const getLocalTodayIso = (): string => {
  * - Monthly cap of 36h/mês (18 lessons of 2h/a) & annual cap of 240h/year
  * - Continuity: keeps professors in the same team as long as possible
  * - Fairness: balances total classes so eligible teachers give a similar number of classes
+ * - Interior professors: scheduled strictly during their configured availability periods into ALL
+ *   possible compatible lessons, prioritizing replacing professors with the highest monthly hours!
  * - Records every rotation in `lesson.mudancas` (sigla, previous/next professor, reason)
  */
 export const completarEquipesCftp = (params: {
@@ -330,6 +1086,7 @@ export const completarEquipesCftp = (params: {
   teachersPool: User[];
   horasAulaRecords: GestaoCursosHoraAula[];
   aulasSessoes: GestaoCursosAulaSessao[];
+  interiorAvailabilities?: DisponibilidadeProfessorInteriorCftp[];
   subjectFilter?: TeacherSubject | 'ALL';
 }): CompletarEquipesResult => {
   const {
@@ -340,6 +1097,7 @@ export const completarEquipesCftp = (params: {
     teachersPool,
     horasAulaRecords,
     aulasSessoes,
+    interiorAvailabilities = [],
     subjectFilter = 'ALL'
   } = params;
 
@@ -359,16 +1117,15 @@ export const completarEquipesCftp = (params: {
       teacherSummaries: [],
       warnings: ['Nenhuma equipe encontrada neste CFTP para completar.'],
       totalLessonsScheduled: 0,
-      totalMudancas: 0
+      totalMudancas: 0,
+      interiorAllocationsCount: 0
     };
   }
 
-  // Track global monthly hours (profId -> YYYY-MM -> hours), annual hours (profId -> YYYY -> hours),
-  // and exact busy slots (profId -> Set<"YYYY-MM-DD|HH:MM">)
   const monthlyHours = new Map<string, Map<string, number>>();
   const annualHours = new Map<string, Map<string, number>>();
   const busySlots = new Map<string, Set<string>>();
-  const recordedLessonDedup = new Set<string>(); // profId|YYYY-MM-DD|turmaKey
+  const recordedLessonDedup = new Set<string>();
 
   const addHours = (profId: string, isoDate: string, hrs: number) => {
     if (!profId || !isoDate || hrs <= 0) return;
@@ -405,7 +1162,7 @@ export const completarEquipesCftp = (params: {
   const isBusy = (profId: string, isoDate: string, slotKey: string): boolean =>
     Boolean(busySlots.get(profId)?.has(`${isoDate}|${slotKey}`));
 
-  // 1) Load already-taught hours from GestaoCursosHoraAula (compatibility with taught lessons)
+  // 1) Already-taught hours
   for (const rec of horasAulaRecords) {
     if (!rec.professorId) continue;
     const hrs = Number(rec.horas || 0);
@@ -421,7 +1178,7 @@ export const completarEquipesCftp = (params: {
     }
   }
 
-  // 2) Load taught / scheduled GestaoCursosAulaSessao not already in horasAulaRecords
+  // 2) Taught/recorded sessions
   for (const s of aulasSessoes) {
     const iso = normalizeScheduleDateIso(s.dataAula);
     if (!iso) continue;
@@ -439,7 +1196,6 @@ export const completarEquipesCftp = (params: {
           });
         }
       } catch {
-        // Fallback: match by teacher name substring if comma-separated text
         const lower = String(s.professoresConfirmados).toLowerCase();
         teachersPool.forEach((u) => {
           if (u.name && lower.includes(u.name.toLowerCase())) profIdSet.add(u.id);
@@ -448,9 +1204,7 @@ export const completarEquipesCftp = (params: {
     }
     const hrs = CFTP_LESSON_HOURS;
     for (const pid of profIdSet) {
-      if (slotKey && slotKey !== 'slot_0') {
-        markBusy(pid, iso, slotKey);
-      }
+      if (slotKey && slotKey !== 'slot_0') markBusy(pid, iso, slotKey);
       const dedupKey = `${pid}|${iso}|${tKey}`;
       if (!recordedLessonDedup.has(dedupKey)) {
         recordedLessonDedup.add(dedupKey);
@@ -461,7 +1215,7 @@ export const completarEquipesCftp = (params: {
     }
   }
 
-  // 3) Load busy slots & monthly hours from OTHER teams (other CFTPs or other subjects not being recomputed)
+  // 3) Other CFTP teams
   for (const otherTeam of allSystemTeams) {
     if (targetTeamIds.has(otherTeam.id)) continue;
     if (!Array.isArray(otherTeam.escalaAulas) || otherTeam.escalaAulas.length === 0) continue;
@@ -483,45 +1237,9 @@ export const completarEquipesCftp = (params: {
     }
   }
 
-  // Group target teams by subject so each subject uses its own eligible pool & fairness counters
   const subjectsToRun = Array.from(new Set(targetTeams.map((t) => t.materia)));
   const updatedTeamsMap = new Map<string, EquipeProfessoresCursoFormacao>();
   let totalLessonsScheduled = 0;
-  let totalMudancas = 0;
-
-  // Summary tracking across this CFTP run
-  const summaryMap = new Map<
-    string,
-    {
-      professorId: string;
-      totalAulas: number;
-      totalHoras: number;
-      horasPorMes: Record<string, number>;
-      equipes: Set<string>;
-      postos: Set<string>;
-    }
-  >();
-
-  const recordSummary = (profId: string, mes: string, hrs: number, teamLabel: string, postoLabel: string) => {
-    if (!profId) return;
-    let entry = summaryMap.get(profId);
-    if (!entry) {
-      entry = {
-        professorId: profId,
-        totalAulas: 0,
-        totalHoras: 0,
-        horasPorMes: {},
-        equipes: new Set(),
-        postos: new Set()
-      };
-      summaryMap.set(profId, entry);
-    }
-    entry.totalAulas += 1;
-    entry.totalHoras += hrs;
-    entry.horasPorMes[mes] = (entry.horasPorMes[mes] || 0) + hrs;
-    entry.equipes.add(teamLabel);
-    entry.postos.add(postoLabel);
-  };
 
   const portariaIds = new Set((course.portariaProfessores || []).map((p) => String(p.userId)));
   const hasPortaria = portariaIds.size > 0;
@@ -529,8 +1247,9 @@ export const completarEquipesCftp = (params: {
   for (const materia of subjectsToRun) {
     const subjTeams = targetTeams.filter((t) => t.materia === materia);
 
-    // Build eligible teachers for this subject in CFTP
-    const eligibleTeachers = teachersPool
+    // Base eligible teachers: active CFTP teachers EXCLUDING Interior (Interior teachers are placed strictly
+    // during their configured availability periods in the second pass!)
+    const allActiveSubjectTeachers = teachersPool
       .filter((u) => {
         if (!u.isTeacher) return false;
         if (!isProfessorEffectivelyActiveForSubject(u, materia, 'cftp')) return false;
@@ -539,39 +1258,16 @@ export const completarEquipesCftp = (params: {
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
-    // Build mutual avoidance map (`prefiroNaoTrabalharCom`)
-    const avoidMap = new Map<string, Set<string>>();
-    const registerAvoid = (aId: string, bId: string) => {
-      if (!aId || !bId || aId === bId) return;
-      if (!avoidMap.has(aId)) avoidMap.set(aId, new Set());
-      if (!avoidMap.has(bId)) avoidMap.set(bId, new Set());
-      avoidMap.get(aId)!.add(bId);
-      avoidMap.get(bId)!.add(aId);
-    };
+    const nonInteriorEligible = allActiveSubjectTeachers.filter((u) => u.professorLotacao !== 'Interior');
+    const eligibleTeachers = nonInteriorEligible.length > 0 ? nonInteriorEligible : allActiveSubjectTeachers;
 
-    for (const u of teachersPool) {
-      const list = [...getProfessorPrefiroNaoTrabalharForSubject(u, materia)];
-      try {
-        if (typeof localStorage !== 'undefined') {
-          const raw = localStorage.getItem(`pc_prefiro_nao_trabalhar_${u.id}`);
-          const parsed = raw ? JSON.parse(raw) : [];
-          if (Array.isArray(parsed)) {
-            parsed.forEach((id) => list.push(String(id)));
-          }
-        }
-      } catch {
-        // ignore localStorage read issues
-      }
-      list.forEach((targetId) => registerAvoid(u.id, targetId));
-    }
-
+    const avoidMap = buildMutualAvoidMap(teachersPool, materia);
     const hasAvoidConflict = (candId: string, otherIds: string[]): boolean => {
       const set = avoidMap.get(candId);
       if (!set) return false;
       return otherIds.some((oid) => set.has(oid));
     };
 
-    // Collect lessons per team & reserve all Professor 01 slots + already-taught past lessons FIRST!
     interface TeamLessonWorkItem {
       team: EquipeProfessoresCursoFormacao;
       lesson: CftpScheduleLessonItem;
@@ -608,10 +1304,8 @@ export const completarEquipesCftp = (params: {
         });
       }
 
-      const p01User = team.equipe01Id ? userById.get(team.equipe01Id) : undefined;
-      const p01Nome = p01User?.name || team.equipe01 || undefined;
-      const p01Sigla = p01Nome ? getProfessorSiglaDisplay(p01User, p01Nome) : undefined;
       const qtdProfs = (team.qtdProfessores || 3) >= 4 ? 4 : 3;
+      let prevP01: { id?: string; nome?: string; sigla?: string } | null = null;
 
       const items: TeamLessonWorkItem[] = lessons.map((lesson) => {
         const prevSaved = existingMap.get(lesson.key);
@@ -621,6 +1315,22 @@ export const completarEquipesCftp = (params: {
             (prevSaved.prof02Id || prevSaved.prof03Id || prevSaved.prof04Id)
         );
 
+        const p01 = resolveProf01ForDate(team, lesson.data, userById);
+        const initialMudancas: EscalaAulaMudancaCftp[] = [];
+        if (prevP01 && p01.nome && (prevP01.id || prevP01.nome) !== (p01.id || p01.nome)) {
+          initialMudancas.push({
+            posto: '01',
+            anteriorId: prevP01.id,
+            anteriorNome: prevP01.nome,
+            anteriorSigla: prevP01.sigla || '—',
+            novoId: p01.id || '',
+            novoNome: p01.nome,
+            novoSigla: p01.sigla || '—',
+            motivo: 'Troca programada de Professor 01'
+          });
+        }
+        if (p01.nome || p01.id) prevP01 = p01;
+
         const assigned: EscalaAulaEquipeCftp = {
           key: lesson.key,
           data: lesson.data,
@@ -629,13 +1339,13 @@ export const completarEquipesCftp = (params: {
           sala: lesson.sala || undefined,
           disciplina: lesson.disciplina || undefined,
           horas: lesson.horas,
-          prof01Id: p01User?.id || team.equipe01Id || undefined,
-          prof01Nome: p01Nome,
-          prof01Sigla: p01Sigla,
-          mudancas: []
+          prof01Id: p01.id,
+          prof01Nome: p01.nome,
+          prof01Sigla: p01.sigla,
+          mudancas: initialMudancas
         };
 
-        // Reserve Professor 01 busy slot & hours immediately
+        // Reserve Professor 01 (for this lesson's date) immediately
         if (assigned.prof01Id) {
           markBusy(assigned.prof01Id, lesson.data, lesson.slotKey);
           const tKey = canonicalTurmaKey(lesson.turma);
@@ -644,7 +1354,6 @@ export const completarEquipesCftp = (params: {
             recordedLessonDedup.add(dedupKey);
             addHours(assigned.prof01Id, lesson.data, lesson.horas);
           }
-          recordSummary(assigned.prof01Id, lesson.mes, lesson.horas, `${team.apelidoEquipe} (${team.materia})`, '01');
         }
 
         // Preserve past already-taught assignments for compatibility
@@ -674,7 +1383,6 @@ export const completarEquipesCftp = (params: {
               recordedLessonDedup.add(dedupKey);
               addHours(pp.id, lesson.data, lesson.horas);
             }
-            recordSummary(pp.id, lesson.mes, lesson.horas, `${team.apelidoEquipe} (${team.materia})`, pp.posto);
           }
         }
 
@@ -691,7 +1399,6 @@ export const completarEquipesCftp = (params: {
       allWorkItems.push(...items);
     }
 
-    // Sort all work items chronologically across ALL teams so simultaneous lessons never double-book a teacher
     allWorkItems.sort(
       (a, b) =>
         a.lesson.data.localeCompare(b.lesson.data) ||
@@ -700,7 +1407,6 @@ export const completarEquipesCftp = (params: {
         a.lesson.turma.localeCompare(b.lesson.turma, 'pt-BR', { numeric: true })
     );
 
-    // Track per-team incumbent & streak for continuity, and per-professor CFTP assigned hours for fairness
     const cftpAssignedHours = new Map<string, number>();
     const teamIncumbent = new Map<
       string,
@@ -711,7 +1417,6 @@ export const completarEquipesCftp = (params: {
       teamIncumbent.set(team.id, { '02': null, '03': null, '04': null });
     }
 
-    // Seed assigned hours from any preserved past lessons
     for (const item of allWorkItems) {
       if (!item.existingPastItem) continue;
       const inc = teamIncumbent.get(item.team.id)!;
@@ -732,7 +1437,6 @@ export const completarEquipesCftp = (params: {
       }
     }
 
-    // Helper: pick best professor for (workItem, posto)
     const pickProfessorForSlot = (
       item: TeamLessonWorkItem,
       posto: '02' | '03' | '04',
@@ -745,11 +1449,9 @@ export const completarEquipesCftp = (params: {
       const incMap = teamIncumbent.get(team.id)!;
       const incumbent = incMap[posto];
 
-      // Determine all candidates not already in this lesson
       const baseCandidates = eligibleTeachers.filter((u) => !usedInThisLesson.has(u.id));
       if (baseCandidates.length === 0) return { prof: null };
 
-      // Check how far ahead the incumbent is compared to the least-loaded eligible candidate for this post
       const compatFreeCandidates = baseCandidates.filter(
         (u) =>
           canTeacherLevelAssumePost(u.teacherLevel, posto) &&
@@ -763,7 +1465,6 @@ export const completarEquipesCftp = (params: {
           ? Math.min(...compatFreeCandidates.map((u) => cftpAssignedHours.get(u.id) || 0))
           : 0;
 
-      // 1) Try to KEEP the incumbent on the same team (continuity priority!)
       let rotationReason = '';
       if (incumbent) {
         const incUser = userById.get(incumbent.profId);
@@ -790,7 +1491,6 @@ export const completarEquipesCftp = (params: {
             compatFreeCandidates.some((c) => c.id !== incUser.id) &&
             incAssigned - minFairHours >= 12
           ) {
-            // Only rotate voluntarily at a month boundary when another teacher is significantly behind (>= 6 aulas / 12h)
             rotationReason = 'Equilíbrio justo de aulas entre docentes';
           } else {
             return { prof: incUser };
@@ -800,7 +1500,6 @@ export const completarEquipesCftp = (params: {
         }
       }
 
-      // 2) Otherwise choose the fairest, fully compatible candidate
       const otherIds = Array.from(usedInThisLesson);
       const scored = baseCandidates.map((u) => {
         const busy = isBusy(u.id, lesson.data, lesson.slotKey) ? 1 : 0;
@@ -813,7 +1512,6 @@ export const completarEquipesCftp = (params: {
         const avoid = hasAvoidConflict(u.id, otherIds) ? 1 : 0;
         const notPortaria = hasPortaria && !portariaIds.has(u.id) ? 1 : 0;
         const cftpHrs = cftpAssignedHours.get(u.id) || 0;
-        // Slightly prefer keeping incumbent as fallback if EVERY candidate exceeds 36h/mês
         const isInc = incumbent?.profId === u.id ? 0 : 1;
 
         return {
@@ -849,13 +1547,10 @@ export const completarEquipesCftp = (params: {
       );
 
       const best = scored[0];
-      if (!best || best.busy === 1) {
-        return { prof: null };
-      }
+      if (!best || best.busy === 1) return { prof: null };
       return { prof: best.u, motivo: rotationReason || 'Escala automática' };
     };
 
-    // Execute chronological assignment for all non-past work items
     for (const item of allWorkItems) {
       totalLessonsScheduled += 1;
       if (item.existingPastItem) continue;
@@ -868,7 +1563,7 @@ export const completarEquipesCftp = (params: {
         qtdProfessores >= 4 ? ['02', '03', '04'] : ['02', '03'];
 
       const incMap = teamIncumbent.get(team.id)!;
-      const mudancas: EscalaAulaMudancaCftp[] = [];
+      const mudancas: EscalaAulaMudancaCftp[] = [...(assigned.mudancas || [])];
 
       for (const posto of postsToFill) {
         const prevInc = incMap[posto];
@@ -892,7 +1587,6 @@ export const completarEquipesCftp = (params: {
           assigned.prof04Sigla = chosenSigla;
         }
 
-        // Record change whenever the professor for this post changed from the team's previous lesson
         if (prevInc && prevInc.profId !== chosen.id) {
           const prevUser = userById.get(prevInc.profId);
           mudancas.push({
@@ -905,10 +1599,8 @@ export const completarEquipesCftp = (params: {
             novoSigla: chosenSigla,
             motivo: motivo || 'Substituição na escala'
           });
-          totalMudancas += 1;
         }
 
-        // Update incumbent & counters
         if (prevInc && prevInc.profId === chosen.id) {
           incMap[posto] = { profId: chosen.id, lastMes: lesson.mes, streak: prevInc.streak + 1 };
         } else {
@@ -918,82 +1610,56 @@ export const completarEquipesCftp = (params: {
         markBusy(chosen.id, lesson.data, lesson.slotKey);
         addHours(chosen.id, lesson.data, lesson.horas);
         cftpAssignedHours.set(chosen.id, (cftpAssignedHours.get(chosen.id) || 0) + lesson.horas);
-        recordSummary(chosen.id, lesson.mes, lesson.horas, `${team.apelidoEquipe} (${team.materia})`, posto);
       }
 
       assigned.mudancas = mudancas;
     }
 
-    // Build updated team payloads (setting primary equipe02/03/04 to the initial/most frequent professor on each post)
     for (const team of subjTeams) {
       const items = teamWorkMap.get(team.id);
       if (!items || items.length === 0) continue;
-
       const escalaAulas = items.map((i) => i.assigned);
       const turmas = getEffectiveTeamTurmas(team, designacoes);
       const qtdProfs = (team.qtdProfessores || 3) >= 4 ? 4 : 3;
-
-      const pickPrimaryForPost = (posto: '02' | '03' | '04') => {
-        const counts = new Map<string, { id: string; nome: string; count: number; firstIdx: number }>();
-        escalaAulas.forEach((a, idx) => {
-          const id = posto === '02' ? a.prof02Id : posto === '03' ? a.prof03Id : a.prof04Id;
-          const nome = posto === '02' ? a.prof02Nome : posto === '03' ? a.prof03Nome : a.prof04Nome;
-          if (!id || !nome) return;
-          const prev = counts.get(id);
-          if (!prev) counts.set(id, { id, nome, count: 1, firstIdx: idx });
-          else prev.count += 1;
-        });
-        const sorted = Array.from(counts.values()).sort(
-          (a, b) => b.count - a.count || a.firstIdx - b.firstIdx
-        );
-        return sorted[0] || null;
-      };
-
-      const prim02 = pickPrimaryForPost('02');
-      const prim03 = pickPrimaryForPost('03');
-      const prim04 = qtdProfs >= 4 ? pickPrimaryForPost('04') : null;
-
-      const dates = escalaAulas.map((a) => a.data).filter(Boolean).sort();
-      updatedTeamsMap.set(team.id, {
-        ...team,
-        turmas,
-        qtdProfessores: qtdProfs,
-        equipe02: prim02?.nome || team.equipe02 || undefined,
-        equipe02Id: prim02?.id || team.equipe02Id || undefined,
-        equipe03: prim03?.nome || team.equipe03 || undefined,
-        equipe03Id: prim03?.id || team.equipe03Id || undefined,
-        equipe04: qtdProfs >= 4 ? (prim04?.nome || team.equipe04 || undefined) : undefined,
-        equipe04Id: qtdProfs >= 4 ? (prim04?.id || team.equipe04Id || undefined) : undefined,
-        data1: dates[0] || team.data1,
-        data2: dates[dates.length - 1] || team.data2,
-        escalaAulas
-      });
+      updatedTeamsMap.set(team.id, buildPrimaryTeamMembersFromEscala(team, escalaAulas, turmas, qtdProfs));
     }
   }
 
-  // Build teacher summaries sorted by total hours descending
-  const teacherSummaries: ProfessorEscalaResumo[] = Array.from(summaryMap.values())
-    .map((entry) => {
-      const u = userById.get(entry.professorId);
-      const monthValues = Object.values(entry.horasPorMes);
-      const pico = monthValues.length > 0 ? Math.max(...monthValues) : 0;
-      return {
-        professorId: entry.professorId,
-        nome: u?.name || 'Professor',
-        sigla: getProfessorSiglaDisplay(u),
-        lotacao: u?.professorLotacao,
-        nivel: normalizeTeacherLevel(u?.teacherLevel),
-        totalAulas: entry.totalAulas,
-        totalHoras: entry.totalHoras,
-        horasPorMes: entry.horasPorMes,
-        picoMensalHoras: pico,
-        equipesParticipadas: Array.from(entry.equipes).sort(),
-        postosAssumidos: Array.from(entry.postos).sort()
-      };
-    })
-    .sort((a, b) => b.totalHoras - a.totalHoras || a.nome.localeCompare(b.nome, 'pt-BR'));
+  let finalTeams = targetTeams.map((t) => updatedTeamsMap.get(t.id) || t);
+  let interiorAllocationsCount = 0;
 
-  // Add warning if any professor had to exceed 36h/mês due to teacher shortage
+  // Second pass: automatically place all Interior professors who have configured availability periods in this CFTP!
+  const activeInteriorForCourse = (interiorAvailabilities || []).filter(
+    (a) =>
+      a.cursoId === course.id &&
+      Array.isArray(a.periodos) &&
+      a.periodos.length > 0 &&
+      (subjectFilter === 'ALL' || a.materia === subjectFilter)
+  );
+
+  if (activeInteriorForCourse.length > 0) {
+    const intRes = aplicarProfessoresInteriorNaEscala({
+      course,
+      teams: finalTeams,
+      allSystemTeams,
+      designacoes,
+      teachersPool,
+      horasAulaRecords,
+      aulasSessoes,
+      interiorAvailabilities: activeInteriorForCourse,
+      subjectFilter
+    });
+    finalTeams = intRes.updatedTeams;
+    interiorAllocationsCount = intRes.totalAllocations;
+    if (intRes.warnings.length > 0) warnings.push(...intRes.warnings);
+  }
+
+  const teacherSummaries = computeTeacherSummariesFromSchedules(finalTeams, userById);
+  const totalMudancas = finalTeams.reduce(
+    (acc, t) => acc + (t.escalaAulas || []).reduce((s, a) => s + (a.mudancas?.length || 0), 0),
+    0
+  );
+
   const exceeded = teacherSummaries.filter((s) => s.picoMensalHoras > CFTP_MONTHLY_HOUR_LIMIT);
   if (exceeded.length > 0) {
     warnings.push(
@@ -1004,10 +1670,11 @@ export const completarEquipesCftp = (params: {
   }
 
   return {
-    updatedTeams: targetTeams.map((t) => updatedTeamsMap.get(t.id) || t),
+    updatedTeams: finalTeams,
     teacherSummaries,
     warnings,
     totalLessonsScheduled,
-    totalMudancas
+    totalMudancas,
+    interiorAllocationsCount
   };
 };

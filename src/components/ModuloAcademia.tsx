@@ -4807,6 +4807,69 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           return true;
                         });
 
+                        const usersByIdMap = new Map(storage.getUsers().map((u) => [u.id, u]));
+                        const toIsoScheduleDate = (raw?: string): string => {
+                          const s = String(raw || '').trim();
+                          if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+                          const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+                          if (!m) return '';
+                          const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+                          return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+                        };
+                        const extractStartMin = (raw?: string): string => {
+                          const m = String(raw || '').match(/(\d{1,2})[:h](\d{2})/i);
+                          return m ? `${m[1].padStart(2, '0')}:${m[2]}` : String(raw || '').trim().toLowerCase();
+                        };
+                        const resolveProfessoresForScheduleRow = (row: (typeof scheduleRows)[number]) => {
+                          if (Array.isArray(row.professoresEscalados) && row.professoresEscalados.length > 0) {
+                            return row.professoresEscalados.map((p) => {
+                              const u = p.id ? usersByIdMap.get(p.id) : undefined;
+                              return {
+                                posto: p.posto,
+                                nome: p.nome,
+                                sigla: p.sigla || u?.professorSigla || '',
+                                lotacao: p.lotacao || u?.professorLotacao || null
+                              };
+                            });
+                          }
+                          const rowIso = toIsoScheduleDate(row.data);
+                          const rowTurmaKey = normTurmaKey(row.turma || '');
+                          const rowSigla = String(row.sigla || '').trim().toUpperCase();
+                          const rowHrKey = extractStartMin(row.horario);
+                          for (const eq of courseTeamsList) {
+                            const eqMateria = String(eq.materia || '').trim().toUpperCase();
+                            if (rowSigla && eqMateria && eqMateria !== rowSigla) continue;
+                            const aulas = Array.isArray(eq.escalaAulas) ? eq.escalaAulas : [];
+                            const matched = aulas.find((a) => {
+                              if (toIsoScheduleDate(a.data) !== rowIso) return false;
+                              if (normTurmaKey(a.turma || '') !== rowTurmaKey) return false;
+                              const aHrKey = extractStartMin(a.horario);
+                              return !rowHrKey || !aHrKey || aHrKey === rowHrKey;
+                            });
+                            if (matched) {
+                              const list: Array<{ posto: '01' | '02' | '03' | '04'; nome: string; sigla?: string; lotacao?: 'RMBH' | 'Interior' | null }> = [];
+                              const entries: Array<{ posto: '01' | '02' | '03' | '04'; id?: string; nome?: string; sigla?: string }> = [
+                                { posto: '01', id: matched.prof01Id, nome: matched.prof01Nome, sigla: matched.prof01Sigla },
+                                { posto: '02', id: matched.prof02Id, nome: matched.prof02Nome, sigla: matched.prof02Sigla },
+                                { posto: '03', id: matched.prof03Id, nome: matched.prof03Nome, sigla: matched.prof03Sigla },
+                                { posto: '04', id: matched.prof04Id, nome: matched.prof04Nome, sigla: matched.prof04Sigla }
+                              ];
+                              for (const entry of entries) {
+                                if (!entry.nome && !entry.id) continue;
+                                const u = entry.id ? usersByIdMap.get(entry.id) : undefined;
+                                list.push({
+                                  posto: entry.posto,
+                                  nome: entry.nome || u?.name || '',
+                                  sigla: entry.sigla || u?.professorSigla || '',
+                                  lotacao: u?.professorLotacao || null
+                                });
+                              }
+                              if (list.length > 0) return list;
+                            }
+                          }
+                          return [];
+                        };
+
                         return (
                           <div className="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
                             <div className="p-3 bg-slate-900/70 border-b border-slate-800 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
@@ -4890,26 +4953,57 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                     <th className="py-2 px-3">Sigla</th>
                                     <th className="py-2 px-3">Disciplina</th>
                                     <th className="py-2 px-3">Sala</th>
+                                    <th className="py-2 px-3">Professores</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                   {filteredScheduleRows.length === 0 ? (
                                     <tr>
-                                      <td colSpan={6} className="py-6 px-3 text-center text-xs text-slate-400 italic">
+                                      <td colSpan={7} className="py-6 px-3 text-center text-xs text-slate-400 italic">
                                         Nenhum horário encontrado para os filtros selecionados.
                                       </td>
                                     </tr>
                                   ) : (
-                                    filteredScheduleRows.map((row, rIdx) => (
-                                      <tr key={rIdx} className="hover:bg-slate-900/60">
-                                        <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.data || '—'}</td>
-                                        <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.horario || '—'}</td>
-                                        <td className="py-1.5 px-3 font-semibold whitespace-nowrap">{row.turma || '—'}</td>
-                                        <td className="py-1.5 px-3 font-mono text-amber-300 whitespace-nowrap">{row.sigla || '—'}</td>
-                                        <td className="py-1.5 px-3">{row.disciplina || '—'}</td>
-                                        <td className="py-1.5 px-3 whitespace-nowrap">{row.sala || '—'}</td>
-                                      </tr>
-                                    ))
+                                    filteredScheduleRows.map((row, rIdx) => {
+                                      const rowProfs = resolveProfessoresForScheduleRow(row);
+                                      return (
+                                        <tr key={rIdx} className="hover:bg-slate-900/60">
+                                          <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.data || '—'}</td>
+                                          <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.horario || '—'}</td>
+                                          <td className="py-1.5 px-3 font-semibold whitespace-nowrap">{row.turma || '—'}</td>
+                                          <td className="py-1.5 px-3 font-mono text-amber-300 whitespace-nowrap">{row.sigla || '—'}</td>
+                                          <td className="py-1.5 px-3">{row.disciplina || '—'}</td>
+                                          <td className="py-1.5 px-3 whitespace-nowrap">{row.sala || '—'}</td>
+                                          <td className="py-1.5 px-3">
+                                            {rowProfs.length === 0 ? (
+                                              <span className="text-[11px] text-slate-500">—</span>
+                                            ) : (
+                                              <div className="flex flex-wrap gap-1">
+                                                {rowProfs.map((p, pIdx) => (
+                                                  <span
+                                                    key={`${p.posto}-${p.nome}-${pIdx}`}
+                                                    title={`${p.posto}: ${p.nome}${p.lotacao ? ` (${p.lotacao})` : ''}`}
+                                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                                                      p.lotacao === 'Interior'
+                                                        ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
+                                                        : p.posto === '01'
+                                                          ? 'bg-amber-950/50 border-amber-700/60 text-amber-200'
+                                                          : 'bg-slate-900 border-slate-700 text-slate-200'
+                                                    }`}
+                                                  >
+                                                    <span className="font-mono font-bold text-[9px] opacity-80">P{p.posto}</span>
+                                                    <span>{p.sigla || p.nome.split(' ')[0]}</span>
+                                                    {p.lotacao === 'Interior' && (
+                                                      <span className="text-[9px] font-bold uppercase text-emerald-300">INT</span>
+                                                    )}
+                                                  </span>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })
                                   )}
                                 </tbody>
                               </table>

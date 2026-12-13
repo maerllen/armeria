@@ -3,10 +3,13 @@ import {
   AcademyCourse,
   Department,
   DesignacaoEquipeTurmaCftp,
+  DisponibilidadeProfessorInteriorCftp,
   EquipeProfessoresCursoFormacao,
   EscalaAulaEquipeCftp,
   GestaoCursosAulaSessao,
   GestaoCursosHoraAula,
+  PeriodoDisponibilidadeInterior,
+  PeriodoProf01EquipeCftp,
   TeacherLevel,
   TeacherSubject,
   Unit,
@@ -21,17 +24,22 @@ import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import {
   CFTP_MONTHLY_HOUR_LIMIT,
   ProfessorEscalaResumo,
+  addDaysToIsoDate,
+  aplicarProfessoresInteriorNaEscala,
   buildManualTeamSchedule,
   canonicalTurmaKey,
   completarEquipesCftp,
   detectTurmaScheduleConflicts,
   extractTurmaLessonsFromCourse,
+  getEffectiveTeamPeriodosProf01,
   getEffectiveTeamTurmas,
-  getProfessorSiglaDisplay
+  getProfessorSiglaDisplay,
+  isDateInInteriorPeriods
 } from '../utils/cftpEquipeScheduler';
 import {
   AlertTriangle,
   Calendar,
+  CalendarPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -41,6 +49,7 @@ import {
   Filter,
   Layers,
   MapPin,
+  Plus,
   Printer,
   Save,
   Search,
@@ -183,15 +192,23 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     return 'MEAF';
   };
 
-  // --- Form state (Criar / Editar Equipe: apenas Professor 01 + Turmas) ---
+  // --- Form state (Criar / Editar Equipe: um ou vários Professores 01 em datas diferentes + Turmas) ---
+  interface Prof01FormSlot {
+    prof01Id: string;
+    prof01Nome: string;
+    searchText: string;
+    dataInicio: string;
+    dataFim: string;
+  }
+
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [materia, setMateria] = useState<TeacherSubject>(getDefaultSubject);
   const [apelido, setApelido] = useState<string>('Alfa');
   const [qtdProfessores, setQtdProfessores] = useState<3 | 4>(3);
-  const [prof01Id, setProf01Id] = useState<string>('');
-  const [prof01Name, setProf01Name] = useState<string>('');
-  const [prof01Search, setProf01Search] = useState<string>('');
-  const [prof01DropdownOpen, setProf01DropdownOpen] = useState<boolean>(false);
+  const [prof01Slots, setProf01Slots] = useState<Prof01FormSlot[]>([
+    { prof01Id: '', prof01Nome: '', searchText: '', dataInicio: '', dataFim: '' }
+  ]);
+  const [openProf01SlotIdx, setOpenProf01SlotIdx] = useState<number | null>(null);
   const [selectedTurmas, setSelectedTurmas] = useState<string[]>([]);
   const [data1, setData1] = useState<string>('');
   const [data2, setData2] = useState<string>('');
@@ -220,11 +237,21 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   const [cftpWarningsMap, setCftpWarningsMap] = useState<Record<string, string[]>>({});
   const [cftpSummariesMap, setCftpSummariesMap] = useState<Record<string, ProfessorEscalaResumo[]>>({});
 
+  // --- Professores do Interior panel state per CFTP ---
+  const [openInteriorPanelCftpId, setOpenInteriorPanelCftpId] = useState<string | null>(null);
+  const [selectedInteriorProfKey, setSelectedInteriorProfKey] = useState<string | null>(null); // `${cursoId}|${profId}`
+  const [interiorSubjectDraft, setInteriorSubjectDraft] = useState<TeacherSubject>('MEAF');
+  const [interiorPeriodsDraft, setInteriorPeriodsDraft] = useState<PeriodoDisponibilidadeInterior[]>([]);
+  const [interiorSearchTerm, setInteriorSearchTerm] = useState<string>('');
+  const [savingInteriorProf, setSavingInteriorProf] = useState<boolean>(false);
+
   // --- Schedule table filters per CFTP group ---
   const [scheduleFilterEquipe, setScheduleFilterEquipe] = useState<Record<string, string>>({});
   const [scheduleFilterTurma, setScheduleFilterTurma] = useState<Record<string, string>>({});
   const [scheduleFilterMes, setScheduleFilterMes] = useState<Record<string, string>>({});
   const [scheduleOnlyMudancas, setScheduleOnlyMudancas] = useState<Record<string, boolean>>({});
+
+  const disponibilidadesInterior = storage.getDisponibilidadesProfInteriorCftp();
 
   // Pools of teachers, units, departments
   const allUnits = useMemo(
@@ -294,21 +321,20 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     justSavedApelido?: string
   ) => {
     const nextMat = overrideMateria || getDefaultSubject();
-    setEditingTeamId(null);
-    setMateria(nextMat);
-    setApelido(crs ? getFirstAvailableTeamName(crs.id, nextMat, null, justSavedApelido) : 'Alfa');
-    setQtdProfessores(3);
-    setProf01Id('');
-    setProf01Name('');
-    setProf01Search('');
-    setProf01DropdownOpen(false);
-    setSelectedTurmas([]);
     const sDate = (crs?.startDate || (crs?.dates && crs.dates[0]) || '').slice(0, 10);
     const eDate = (
       crs?.endDate ||
       (crs?.dates && crs.dates.length > 1 ? crs.dates[crs.dates.length - 1] : sDate) ||
       ''
     ).slice(0, 10);
+
+    setEditingTeamId(null);
+    setMateria(nextMat);
+    setApelido(crs ? getFirstAvailableTeamName(crs.id, nextMat, null, justSavedApelido) : 'Alfa');
+    setQtdProfessores(3);
+    setProf01Slots([{ prof01Id: '', prof01Nome: '', searchText: '', dataInicio: sDate, dataFim: eDate }]);
+    setOpenProf01SlotIdx(null);
+    setSelectedTurmas([]);
     setData1(sDate);
     setData2(eDate);
   };
@@ -328,19 +354,20 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     if (used.has(apelido.trim().toLowerCase())) {
       setApelido(getFirstAvailableTeamName(selectedCourse.id, materia, null));
     }
-    if (!data1) {
-      const sDate = (selectedCourse.startDate || (selectedCourse.dates && selectedCourse.dates[0]) || '').slice(0, 10);
-      setData1(sDate);
-    }
-    if (!data2) {
-      const sDate = (selectedCourse.startDate || (selectedCourse.dates && selectedCourse.dates[0]) || '').slice(0, 10);
-      const eDate = (
-        selectedCourse.endDate ||
-        (selectedCourse.dates && selectedCourse.dates.length > 1 ? selectedCourse.dates[selectedCourse.dates.length - 1] : sDate) ||
-        ''
-      ).slice(0, 10);
-      setData2(eDate);
-    }
+    const sDate = (selectedCourse.startDate || (selectedCourse.dates && selectedCourse.dates[0]) || '').slice(0, 10);
+    const eDate = (
+      selectedCourse.endDate ||
+      (selectedCourse.dates && selectedCourse.dates.length > 1 ? selectedCourse.dates[selectedCourse.dates.length - 1] : sDate) ||
+      ''
+    ).slice(0, 10);
+    if (!data1) setData1(sDate);
+    if (!data2) setData2(eDate);
+    setProf01Slots((prev) => {
+      if (prev.length === 1 && !prev[0].dataInicio && !prev[0].dataFim) {
+        return [{ ...prev[0], dataInicio: sDate, dataFim: eDate }];
+      }
+      return prev;
+    });
   }, [selectedCourse?.id, materia]);
 
   // Eligible teachers for selected subject in the Create/Edit form
@@ -352,9 +379,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       return subjs.includes(subj) || (u.teacherSubject || '').toUpperCase().trim() === subj;
     });
 
-  const eligibleProf01List = useMemo(() => {
+  const getFilteredProf01Candidates = (searchQuery: string): User[] => {
     const base = getEligibleTeachersForSubject(materia);
-    const q = normalizeSearch(prof01Search);
+    const q = normalizeSearch(searchQuery);
     return base
       .filter((u) => {
         if (!q) return true;
@@ -376,7 +403,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         if (aC !== bC) return aC - bC;
         return a.name.localeCompare(b.name, 'pt-BR');
       });
-  }, [teachersPool, materia, prof01Search, allUnits, allDepts]);
+  };
 
   // Available turmas for the selected course, with lesson count & date range & assignment ownership
   const courseTurmasInfo = useMemo(() => {
@@ -418,7 +445,80 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     [selectedCourse, selectedTurmas, materia]
   );
 
-  // Auto-update data1 & data2 whenever selectedTurmas changes
+  // Compute Prof 01 date coverage & overlaps (same coverage logic as team assignment)
+  const prof01CoverageStatus = useMemo(() => {
+    const validSlots = prof01Slots.filter((s) => s.prof01Nome.trim() && s.dataInicio && s.dataFim);
+    const sorted = [...validSlots].sort(
+      (a, b) => a.dataInicio.localeCompare(b.dataInicio) || a.dataFim.localeCompare(b.dataFim)
+    );
+    const overlaps: string[] = [];
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      if (cur.dataInicio <= prev.dataFim) {
+        overlaps.push(
+          `${prev.prof01Nome} (${formatBrDate(prev.dataInicio)}–${formatBrDate(prev.dataFim)}) sobrepõe ${cur.prof01Nome} (${formatBrDate(cur.dataInicio)}–${formatBrDate(cur.dataFim)})`
+        );
+      }
+    }
+    const lessonDates = Array.from(new Set(selectedTurmasLessons.map((l) => l.data))).sort();
+    const uncoveredDates = lessonDates.filter(
+      (d) => !sorted.some((s) => d >= s.dataInicio && d <= s.dataFim)
+    );
+    const lastLessonDate = lessonDates[lessonDates.length - 1] || data2;
+    const maxEnd = sorted.reduce((acc, s) => (s.dataFim > acc ? s.dataFim : acc), '');
+    const remainingStart = (() => {
+      if (!maxEnd) return lessonDates[0] || data1;
+      const nextLesson = lessonDates.find((d) => d > maxEnd);
+      if (nextLesson) return nextLesson;
+      const plus1 = addDaysToIsoDate(maxEnd, 1);
+      return lastLessonDate && plus1 > lastLessonDate ? lastLessonDate : plus1;
+    })();
+    return {
+      overlaps,
+      uncoveredDates,
+      totalLessonDates: lessonDates.length,
+      coveredLessonDates: lessonDates.length - uncoveredDates.length,
+      isComplete: lessonDates.length > 0 && uncoveredDates.length === 0 && overlaps.length === 0,
+      suggestedNextStart: remainingStart,
+      suggestedNextEnd: lastLessonDate || data2
+    };
+  }, [prof01Slots, selectedTurmasLessons, data1, data2]);
+
+  const handleAddProf01Slot = () => {
+    const validEnds = prof01Slots.map((s) => s.dataFim).filter(Boolean).sort();
+    const maxEnd = validEnds[validEnds.length - 1] || '';
+    const lessonDates = Array.from(new Set(selectedTurmasLessons.map((l) => l.data))).sort();
+    const lastDate = lessonDates[lessonDates.length - 1] || data2 || maxEnd;
+
+    let nextStart = lessonDates[0] || data1;
+    if (maxEnd) {
+      const nextScheduled = lessonDates.find((d) => d > maxEnd);
+      if (nextScheduled) {
+        nextStart = nextScheduled;
+      } else {
+        const nextDay = addDaysToIsoDate(maxEnd, 1);
+        nextStart = lastDate && nextDay > lastDate ? lastDate : nextDay;
+      }
+    }
+    const nextEnd = lastDate && lastDate >= nextStart ? lastDate : nextStart;
+
+    setProf01Slots((prev) => [
+      ...prev,
+      { prof01Id: '', prof01Nome: '', searchText: '', dataInicio: nextStart, dataFim: nextEnd }
+    ]);
+  };
+
+  const handleRemoveProf01Slot = (idx: number) => {
+    setProf01Slots((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)));
+    setOpenProf01SlotIdx(null);
+  };
+
+  const handleUpdateProf01Slot = (idx: number, patch: Partial<Prof01FormSlot>) => {
+    setProf01Slots((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+  };
+
+  // Auto-update data1 & data2 (and single Prof 01 slot range) whenever selectedTurmas changes
   const handleToggleTurma = (turmaLabel: string) => {
     setSelectedTurmas((prev) => {
       const tk = canonicalTurmaKey(turmaLabel);
@@ -428,16 +528,24 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         : [...prev, turmaLabel];
 
       const lessons = extractTurmaLessonsFromCourse(selectedCourse, next, materia);
+      let nextStart = data1;
+      let nextEnd = data2;
       if (lessons.length > 0) {
         const sortedDates = lessons.map((l) => l.data).sort();
-        setData1(sortedDates[0]);
-        setData2(sortedDates[sortedDates.length - 1]);
+        nextStart = sortedDates[0];
+        nextEnd = sortedDates[sortedDates.length - 1];
       } else if (selectedCourse) {
-        const sDate = (selectedCourse.startDate || '').slice(0, 10);
-        const eDate = (selectedCourse.endDate || sDate || '').slice(0, 10);
-        setData1(sDate);
-        setData2(eDate);
+        nextStart = (selectedCourse.startDate || '').slice(0, 10);
+        nextEnd = (selectedCourse.endDate || nextStart || '').slice(0, 10);
       }
+      setData1(nextStart);
+      setData2(nextEnd);
+      setProf01Slots((curSlots) => {
+        if (curSlots.length === 1) {
+          return [{ ...curSlots[0], dataInicio: nextStart, dataFim: nextEnd }];
+        }
+        return curSlots;
+      });
       return next;
     });
   };
@@ -450,6 +558,30 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         ? equipesProfessoresCftp.find((eq) => eq.id === editingTeamId)
         : undefined;
 
+      const sortedPeriodosProf01: PeriodoProf01EquipeCftp[] = prof01Slots
+        .filter((s) => s.prof01Id && s.prof01Nome.trim() && s.dataInicio && s.dataFim)
+        .map((s) => {
+          const uObj = userById.get(s.prof01Id);
+          return {
+            prof01Id: s.prof01Id,
+            prof01Nome: uObj?.name || s.prof01Nome.trim(),
+            prof01Sigla: getProfessorSiglaDisplay(uObj, s.prof01Nome),
+            dataInicio: s.dataInicio,
+            dataFim: s.dataFim
+          };
+        })
+        .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio) || a.dataFim.localeCompare(b.dataFim));
+
+      const firstP01 = sortedPeriodosProf01[0];
+      const overallStart =
+        sortedPeriodosProf01[0]?.dataInicio && sortedPeriodosProf01[0].dataInicio < data1
+          ? sortedPeriodosProf01[0].dataInicio
+          : data1 || sortedPeriodosProf01[0]?.dataInicio || '';
+      const maxSlotEnd = sortedPeriodosProf01.reduce(
+        (acc, p) => (p.dataFim > acc ? p.dataFim : acc),
+        data2 || ''
+      );
+
       const cftpLabel = formatCftpCourseLabel(selectedCourse);
       const teamDraft: EquipeProfessoresCursoFormacao = {
         id: editingTeamId || '',
@@ -457,28 +589,54 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         materia,
         cftp: cftpLabel,
         apelidoEquipe: apelido,
-        equipe01: prof01Name.trim() || undefined,
-        equipe01Id: prof01Id || undefined,
+        equipe01: firstP01?.prof01Nome || undefined,
+        equipe01Id: firstP01?.prof01Id || undefined,
         equipe02: existingTeam?.equipe02,
         equipe02Id: existingTeam?.equipe02Id,
         equipe03: existingTeam?.equipe03,
         equipe03Id: existingTeam?.equipe03Id,
         equipe04: qtdProfessores >= 4 ? existingTeam?.equipe04 : undefined,
         equipe04Id: qtdProfessores >= 4 ? existingTeam?.equipe04Id : undefined,
-        data1,
-        data2,
+        data1: overallStart,
+        data2: maxSlotEnd,
         turmas: selectedTurmas,
         qtdProfessores,
+        periodosProf01: sortedPeriodosProf01,
         createdAt: existingTeam?.createdAt || new Date().toISOString()
       };
 
-      // Build initial schedule if editing didn't already have rotations, or update Prof 01 across schedule
-      const schedule = buildManualTeamSchedule(
+      // Build schedule using multi-Prof-01 date ranges, preserving any existing Prof 02/03/04 per-lesson assignments when editing
+      let schedule = buildManualTeamSchedule(
         teamDraft,
         selectedCourse,
         teachersPool,
         designacoesEquipeCftp
       );
+      if (existingTeam && Array.isArray(existingTeam.escalaAulas) && existingTeam.escalaAulas.length > 0) {
+        const prevMap = new Map<string, EscalaAulaEquipeCftp>();
+        existingTeam.escalaAulas.forEach((a) => prevMap.set(a.key, a));
+        schedule = schedule.map((newAula) => {
+          const old = prevMap.get(newAula.key);
+          if (!old) return newAula;
+          const keptMudancas = [
+            ...(newAula.mudancas || []),
+            ...(old.mudancas || []).filter((m) => m.posto !== '01')
+          ];
+          return {
+            ...newAula,
+            prof02Id: old.prof02Id || newAula.prof02Id,
+            prof02Nome: old.prof02Nome || newAula.prof02Nome,
+            prof02Sigla: old.prof02Sigla || newAula.prof02Sigla,
+            prof03Id: old.prof03Id || newAula.prof03Id,
+            prof03Nome: old.prof03Nome || newAula.prof03Nome,
+            prof03Sigla: old.prof03Sigla || newAula.prof03Sigla,
+            prof04Id: qtdProfessores >= 4 ? (old.prof04Id || newAula.prof04Id) : undefined,
+            prof04Nome: qtdProfessores >= 4 ? (old.prof04Nome || newAula.prof04Nome) : undefined,
+            prof04Sigla: qtdProfessores >= 4 ? (old.prof04Sigla || newAula.prof04Sigla) : undefined,
+            mudancas: keptMudancas
+          };
+        });
+      }
 
       const res = await storage.saveEquipeProfessoresCftp({
         id: editingTeamId || undefined,
@@ -494,10 +652,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         equipe03Id: teamDraft.equipe03Id,
         equipe04: teamDraft.equipe04,
         equipe04Id: teamDraft.equipe04Id,
-        data1,
-        data2,
+        data1: overallStart,
+        data2: maxSlotEnd,
         turmas: selectedTurmas,
         qtdProfessores,
+        periodosProf01: sortedPeriodosProf01,
         escalaAulas: schedule
       });
 
@@ -507,10 +666,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
       setPending240Confirm(null);
       setExpandedCftpId(selectedCourse.id);
+      const prof01Summary =
+        sortedPeriodosProf01.length > 1
+          ? `${sortedPeriodosProf01.length} Professores 01 em datas distintas`
+          : `Professor 01 (${firstP01?.prof01Nome || ''})`;
       onSuccessMessage(
         editingTeamId
-          ? `Equipe "${apelido}" (${materia}) atualizada com ${selectedTurmas.length} turma(s)!`
-          : `Equipe "${apelido}" (${materia}) criada com Professor 01 (${prof01Name}) e ${selectedTurmas.length} turma(s)! Abra o grupo do CFTP abaixo para definir os professores 02, 03${qtdProfessores >= 4 ? ' e 04' : ''} ou clique em "Completar equipes".`
+          ? `Equipe "${apelido}" (${materia}) atualizada com ${prof01Summary} e ${selectedTurmas.length} turma(s)!`
+          : `Equipe "${apelido}" (${materia}) criada com ${prof01Summary} e ${selectedTurmas.length} turma(s)! Abra o grupo do CFTP abaixo para definir os professores 02, 03${qtdProfessores >= 4 ? ' e 04' : ''} ou clique em "Completar equipes".`
       );
       resetFormForCourse(selectedCourse, materia, apelido);
       onRefresh();
@@ -530,8 +693,28 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       onErrorMessage('Selecione um CFTP antes de criar a equipe.');
       return;
     }
-    if (!prof01Id || !prof01Name.trim()) {
-      onErrorMessage('Selecione o Professor 01 para criar a equipe.');
+    const filledSlots = prof01Slots.filter((s) => s.prof01Id && s.prof01Nome.trim());
+    if (filledSlots.length === 0) {
+      onErrorMessage('Selecione pelo menos 1 Professor 01 para criar a equipe.');
+      return;
+    }
+    for (let i = 0; i < prof01Slots.length; i++) {
+      const s = prof01Slots[i];
+      if (!s.prof01Id || !s.prof01Nome.trim()) {
+        onErrorMessage(`Selecione o Professor 01 da linha #${i + 1} ou remova a linha em branco.`);
+        return;
+      }
+      if (!s.dataInicio || !s.dataFim) {
+        onErrorMessage(`Informe as datas de início e fim para o Professor 01 ${s.prof01Nome}.`);
+        return;
+      }
+      if (s.dataFim < s.dataInicio) {
+        onErrorMessage(`A data final do Professor 01 ${s.prof01Nome} deve ser igual ou posterior à data inicial.`);
+        return;
+      }
+    }
+    if (prof01CoverageStatus.overlaps.length > 0) {
+      onErrorMessage(`Conflito de datas entre Professores 01 na mesma equipe: ${prof01CoverageStatus.overlaps[0]}`);
       return;
     }
     if (selectedTurmas.length === 0) {
@@ -559,12 +742,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       return;
     }
 
-    const p01User = userById.get(prof01Id);
-    if (p01User) {
-      const hrs = getAnnualHours(p01User);
-      if (hrs >= 240) {
-        setPending240Confirm({ profName: p01User.name, hours: hrs });
-        return;
+    for (const s of filledSlots) {
+      const p01User = userById.get(s.prof01Id);
+      if (p01User) {
+        const hrs = getAnnualHours(p01User);
+        if (hrs >= 240) {
+          setPending240Confirm({ profName: p01User.name, hours: hrs });
+          return;
+        }
       }
     }
 
@@ -577,9 +762,29 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     setMateria(team.materia);
     setApelido(team.apelidoEquipe);
     setQtdProfessores((team.qtdProfessores || 3) >= 4 ? 4 : 3);
-    setProf01Id(team.equipe01Id || '');
-    setProf01Name(team.equipe01 || '');
-    setProf01Search(team.equipe01 || '');
+    const periodos = getEffectiveTeamPeriodosProf01(team, userById);
+    if (periodos.length > 0) {
+      setProf01Slots(
+        periodos.map((p) => ({
+          prof01Id: p.prof01Id || '',
+          prof01Nome: p.prof01Nome || '',
+          searchText: p.prof01Nome || '',
+          dataInicio: p.dataInicio || (team.data1 || '').slice(0, 10),
+          dataFim: p.dataFim || (team.data2 || '').slice(0, 10)
+        }))
+      );
+    } else {
+      setProf01Slots([
+        {
+          prof01Id: team.equipe01Id || '',
+          prof01Nome: team.equipe01 || '',
+          searchText: team.equipe01 || '',
+          dataInicio: (team.data1 || '').slice(0, 10),
+          dataFim: (team.data2 || '').slice(0, 10)
+        }
+      ]);
+    }
+    setOpenProf01SlotIdx(null);
     setSelectedTurmas(getEffectiveTeamTurmas(team, designacoesEquipeCftp));
     setData1((team.data1 || '').slice(0, 10));
     setData2((team.data2 || '').slice(0, 10));
@@ -709,6 +914,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         data2: team.data2,
         turmas,
         qtdProfessores: draft.qtdProfessores,
+        periodosProf01: team.periodosProf01,
         escalaAulas: schedule
       });
       if (!res.success) {
@@ -728,7 +934,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     }
   };
 
-  // --- "Completar equipes" handler ---
+  // --- "Completar equipes" handler (also honors all saved Interior professors' availability periods) ---
   const handleCompletarEquipes = async (
     course: AcademyCourse | null,
     groupTeams: EquipeProfessoresCursoFormacao[],
@@ -743,12 +949,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     setCompletingCftpId(course.id);
 
     try {
-      // Apply any unsaved qtdProfessores toggles from manualDrafts before running
       const teamsPrepared = groupTeams.map((t) => {
         const draft = manualDrafts[t.id];
-        return draft
-          ? { ...t, qtdProfessores: draft.qtdProfessores }
-          : t;
+        return draft ? { ...t, qtdProfessores: draft.qtdProfessores } : t;
       });
 
       const result = completarEquipesCftp({
@@ -759,10 +962,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         teachersPool,
         horasAulaRecords,
         aulasSessoes,
+        interiorAvailabilities: disponibilidadesInterior,
         subjectFilter
       });
 
-      // Persist every updated team
       for (const upd of result.updatedTeams) {
         const res = await storage.saveEquipeProfessoresCftp({
           id: upd.id,
@@ -782,6 +985,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           data2: upd.data2,
           turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
           qtdProfessores: upd.qtdProfessores || 3,
+          periodosProf01: upd.periodosProf01,
           escalaAulas: upd.escalaAulas || []
         });
         if (!res.success) {
@@ -789,7 +993,6 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         }
       }
 
-      // Clear manual drafts for updated teams
       setManualDrafts((prev) => {
         const next = { ...prev };
         result.updatedTeams.forEach((u) => delete next[u.id]);
@@ -800,13 +1003,182 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       setCftpSummariesMap((prev) => ({ ...prev, [course.id]: result.teacherSummaries }));
 
       onSuccessMessage(
-        `Equipes completadas com sucesso! ${result.totalLessonsScheduled} aula(s) escalada(s) entre ${result.updatedTeams.length} equipe(s) com ${result.totalMudancas} mudança(s) registrada(s), respeitando o limite de ${CFTP_MONTHLY_HOUR_LIMIT}h/mês, permanência na equipe e divisão justa.`
+        `Equipes completadas com sucesso! ${result.totalLessonsScheduled} aula(s) escalada(s) entre ${result.updatedTeams.length} equipe(s) com ${result.totalMudancas} mudança(s) registrada(s)` +
+          (result.interiorAllocationsCount > 0
+            ? ` (incluindo ${result.interiorAllocationsCount} aula(s) de Professor(es) do Interior)`
+            : '') +
+          `, respeitando ≤ ${CFTP_MONTHLY_HOUR_LIMIT}h/mês, permanência na equipe e divisão justa, e sincronizadas no horário do CFTP.`
       );
       onRefresh();
     } catch (err: any) {
       onErrorMessage(err.message || 'Erro ao completar equipes automaticamente.');
     } finally {
       setCompletingCftpId(null);
+    }
+  };
+
+  // --- Professores do Interior: selecionar professor, gerenciar períodos e escalar no CFTP ---
+  const handleSelectInteriorProfessor = (
+    cursoId: string,
+    prof: User,
+    preferredSubject?: 'ALL' | TeacherSubject,
+    course?: AcademyCourse | null
+  ) => {
+    const key = `${cursoId}|${prof.id}`;
+    if (selectedInteriorProfKey === key) {
+      setSelectedInteriorProfKey(null);
+      return;
+    }
+    const profSubjects = getUserTeacherSubjects(prof);
+    const defaultSubj: TeacherSubject =
+      preferredSubject && preferredSubject !== 'ALL' && profSubjects.includes(preferredSubject)
+        ? preferredSubject
+        : (profSubjects[0] as TeacherSubject) ||
+          ((prof.teacherSubject as TeacherSubject) || 'MEAF');
+
+    const existing = disponibilidadesInterior.find(
+      (d) => d.cursoId === cursoId && d.professorId === prof.id && d.materia === defaultSubj
+    );
+    const defaultStart = (course?.startDate || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+
+    setSelectedInteriorProfKey(key);
+    setInteriorSubjectDraft(defaultSubj);
+    setInteriorPeriodsDraft(
+      existing && existing.periodos.length > 0
+        ? existing.periodos.map((p) => ({ ...p }))
+        : [{ dataInicio: defaultStart, dataFim: defaultStart }]
+    );
+  };
+
+  const handleSaveAndAllocateInteriorProfessor = async (
+    course: AcademyCourse | null,
+    groupTeams: EquipeProfessoresCursoFormacao[],
+    prof: User
+  ) => {
+    if (!course) {
+      onErrorMessage('Curso CFTP não localizado.');
+      return;
+    }
+    onErrorMessage('');
+    onSuccessMessage('');
+
+    const validPeriods = interiorPeriodsDraft
+      .map((p) => ({
+        dataInicio: (p.dataInicio || '').slice(0, 10),
+        dataFim: ((p.dataFim || p.dataInicio) || '').slice(0, 10)
+      }))
+      .filter((p) => p.dataInicio && p.dataFim);
+
+    for (const p of validPeriods) {
+      if (p.dataFim < p.dataInicio) {
+        onErrorMessage('A data final do período de disponibilidade não pode ser anterior à data inicial.');
+        return;
+      }
+    }
+
+    setSavingInteriorProf(true);
+    try {
+      const saveDispRes = await storage.saveDisponibilidadeProfInteriorCftp({
+        cursoId: course.id,
+        professorId: prof.id,
+        professorNome: prof.name,
+        professorSigla: getProfessorSiglaDisplay(prof),
+        materia: interiorSubjectDraft,
+        periodos: validPeriods
+      });
+
+      if (!saveDispRes.success) {
+        throw new Error(saveDispRes.error || 'Erro ao salvar disponibilidade do professor do Interior.');
+      }
+
+      if (validPeriods.length === 0) {
+        onSuccessMessage(
+          `Disponibilidade de ${prof.name} (${interiorSubjectDraft}) removida deste CFTP. Clique em "Completar equipes" para recompor os horários se necessário.`
+        );
+        setSelectedInteriorProfKey(null);
+        onRefresh();
+        return;
+      }
+
+      // Build updated list of availabilities including this just-saved record
+      const updatedAvailEntry: DisponibilidadeProfessorInteriorCftp = {
+        id: saveDispRes.id || `disp-int-${Date.now()}`,
+        cursoId: course.id,
+        professorId: prof.id,
+        professorNome: prof.name,
+        professorSigla: getProfessorSiglaDisplay(prof),
+        materia: interiorSubjectDraft,
+        periodos: validPeriods
+      };
+
+      const mergedAvails = [
+        ...disponibilidadesInterior.filter(
+          (d) => !(d.cursoId === course.id && d.professorId === prof.id && d.materia === interiorSubjectDraft)
+        ),
+        updatedAvailEntry
+      ];
+
+      // Run Interior allocation immediately on the CFTP teams (prioritizing highest monthly hours, never replacing Prof 01)
+      const allocRes = aplicarProfessoresInteriorNaEscala({
+        course,
+        teams: groupTeams,
+        allSystemTeams: equipesProfessoresCftp,
+        designacoes: designacoesEquipeCftp,
+        teachersPool,
+        horasAulaRecords,
+        aulasSessoes,
+        interiorAvailabilities: [updatedAvailEntry],
+        subjectFilter: interiorSubjectDraft
+      });
+
+      for (const upd of allocRes.updatedTeams) {
+        const res = await storage.saveEquipeProfessoresCftp({
+          id: upd.id,
+          cursoId: upd.cursoId,
+          materia: upd.materia,
+          cftp: upd.cftp,
+          apelidoEquipe: upd.apelidoEquipe,
+          equipe01: upd.equipe01,
+          equipe01Id: upd.equipe01Id,
+          equipe02: upd.equipe02,
+          equipe02Id: upd.equipe02Id,
+          equipe03: upd.equipe03,
+          equipe03Id: upd.equipe03Id,
+          equipe04: upd.equipe04,
+          equipe04Id: upd.equipe04Id,
+          data1: upd.data1,
+          data2: upd.data2,
+          turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
+          qtdProfessores: upd.qtdProfessores || 3,
+          periodosProf01: upd.periodosProf01,
+          escalaAulas: upd.escalaAulas || []
+        });
+        if (!res.success) {
+          throw new Error(res.error || `Erro ao atualizar escala da equipe ${upd.apelidoEquipe}.`);
+        }
+      }
+
+      // Suppress unused warning on mergedAvails by keeping reference for summary update
+      void mergedAvails;
+      setCftpSummariesMap((prev) => ({ ...prev, [course.id]: allocRes.teacherSummaries }));
+      if (allocRes.warnings.length > 0) {
+        setCftpWarningsMap((prev) => ({ ...prev, [course.id]: allocRes.warnings }));
+      }
+
+      if (allocRes.totalAllocations === 0) {
+        onSuccessMessage(
+          `Período(s) de ${prof.name} salvo(s)! Nenhuma aula compatível de ${interiorSubjectDraft} foi encontrada disponível nas datas informadas (verifique se há equipes criadas com turmas nessas datas, limite de 36h/mês e compatibilidade de numérica).`
+        );
+      } else {
+        onSuccessMessage(
+          `Professor do Interior [${getProfessorSiglaDisplay(prof)}] ${prof.name} escalado em ${allocRes.totalAllocations} aula(s) de ${interiorSubjectDraft} (${allocRes.totalReplacements} substituição(ões) priorizando docentes com maior carga horária no mês, sem substituir Prof. 01) e sincronizado no horário do CFTP!`
+        );
+      }
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err.message || 'Erro ao escalar professor do Interior.');
+    } finally {
+      setSavingInteriorProf(false);
     }
   };
 
@@ -1020,12 +1392,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       .map((eq) => (eq.apelidoEquipe || '').trim().toLowerCase())
   );
 
-  const selectedProf01Obj = prof01Id ? userById.get(prof01Id) : undefined;
-  const selectedProf01Lvl = selectedProf01Obj ? normalizeTeacherLevel(selectedProf01Obj.teacherLevel) : null;
-
   return (
     <div className="space-y-6">
-      {/* 1) FORMULÁRIO: CRIAR / EDITAR EQUIPE (APENAS PROFESSOR 01 + TURMAS DO HORÁRIO CFTP) */}
+      {/* 1) FORMULÁRIO: CRIAR / EDITAR EQUIPE (UM OU VÁRIOS PROFESSORES 01 EM DATAS DIFERENTES + TURMAS DO HORÁRIO CFTP) */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
@@ -1099,9 +1468,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                   const nextMat = e.target.value as TeacherSubject;
                   setMateria(nextMat);
                   setSelectedTurmas([]);
-                  setProf01Id('');
-                  setProf01Name('');
-                  setProf01Search('');
+                  setProf01Slots((prev) =>
+                    prev.map((s) => ({ ...s, prof01Id: '', prof01Nome: '', searchText: '' }))
+                  );
                   if (selectedCourse) {
                     setApelido(getFirstAvailableTeamName(selectedCourse.id, nextMat, editingTeamId));
                   }
@@ -1173,124 +1542,250 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             </div>
           </div>
 
-          {/* Linha 2: APENAS Professor 01 */}
-          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+          {/* Linha 2: UM OU VÁRIOS PROFESSORES 01 EM DATAS DIFERENTES */}
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-white">Professor 01 (Chefe da Equipe) *</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-white">
+                  Professor(es) 01 (Chefe da Equipe por período) *
+                </span>
                 <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
                   Posto 01 • Ativo CFTP ({materia})
                 </span>
               </div>
-              {selectedProf01Obj && (
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  <span className="font-mono font-bold text-amber-300">
-                    [{getProfessorSiglaDisplay(selectedProf01Obj)}]
-                  </span>
-                  {renderLotacaoBadge(selectedProf01Obj.professorLotacao)}
-                  <span className="font-mono text-slate-400">
-                    {getAnnualHours(selectedProf01Obj)} h/a no ano
-                  </span>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={handleAddProf01Slot}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar outro Professor 01 (outra data)</span>
+              </button>
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={prof01Search}
-                placeholder={`Busque o Professor 01 de ${materia} por nome, sigla, MASP ou lotação (RMBH/Interior)...`}
-                onFocus={() => setProf01DropdownOpen(true)}
-                onBlur={() => setTimeout(() => setProf01DropdownOpen(false), 180)}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setProf01Search(v);
-                  setProf01DropdownOpen(true);
-                  if (v !== prof01Name) {
-                    setProf01Id('');
-                    setProf01Name('');
-                  }
-                }}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 focus:outline-none"
-              />
-              {prof01Search && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProf01Id('');
-                    setProf01Name('');
-                    setProf01Search('');
-                    setProf01DropdownOpen(true);
-                  }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                  title="Limpar seleção"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+            <p className="text-[11px] text-slate-400">
+              Você pode cadastrar um único Professor 01 para todo o período da equipe ou dividir a equipe entre{' '}
+              <strong className="text-emerald-300">vários Professores 01 em datas diferentes</strong> (sem sobreposição). Professores 01 nunca são substituídos automaticamente.
+            </p>
 
-              {prof01DropdownOpen && (
-                <div className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-xl divide-y divide-slate-800">
-                  {eligibleProf01List.length === 0 ? (
-                    <div className="px-3 py-3 text-xs text-slate-400 text-center">
-                      Nenhum professor ativo em CFTP para {materia} encontrado.
-                    </div>
-                  ) : (
-                    eligibleProf01List.map((t) => {
-                      const lvl = normalizeTeacherLevel(t.teacherLevel);
-                      const isCompat = canTeacherLevelAssumePost(lvl, '01');
-                      const hrs = getAnnualHours(t);
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setProf01Id(t.id);
-                            setProf01Name(t.name);
-                            setProf01Search(t.name);
-                            setProf01DropdownOpen(false);
-                          }}
-                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition ${
-                            prof01Id === t.id ? 'bg-amber-500/20 text-white' : 'hover:bg-slate-800 text-slate-200'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                              <span className="truncate">{t.name}</span>
-                              <span className="text-[10px] font-mono font-bold text-amber-300">
-                                [{getProfessorSiglaDisplay(t)}]
+            <div className="space-y-2.5">
+              {prof01Slots.map((slot, idx) => {
+                const slotUser = slot.prof01Id ? userById.get(slot.prof01Id) : undefined;
+                const slotLvl = slotUser ? normalizeTeacherLevel(slotUser.teacherLevel) : null;
+                const candidates = openProf01SlotIdx === idx ? getFilteredProf01Candidates(slot.searchText) : [];
+
+                return (
+                  <div
+                    key={idx}
+                    className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2"
+                  >
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+                      <div className="lg:col-span-6 relative">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                          <label className="text-[10px] font-bold uppercase text-emerald-400">
+                            Professor 01 #{idx + 1} *
+                          </label>
+                          {slotUser && (
+                            <div className="flex items-center gap-1 text-[10px]">
+                              <span className="font-mono font-bold text-amber-300">
+                                [{getProfessorSiglaDisplay(slotUser)}]
                               </span>
-                              <span
-                                className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded border ${
-                                  lvl === '01'
-                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                    : 'bg-slate-800 text-slate-300 border-slate-700'
-                                }`}
-                              >
-                                Prof {lvl}
-                              </span>
-                              {renderLotacaoBadge(t.professorLotacao)}
+                              {renderLotacaoBadge(slotUser.professorLotacao)}
+                              <span className="font-mono text-slate-400">{getAnnualHours(slotUser)} h/a</span>
                             </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <div className="text-[11px] font-mono text-slate-300">{hrs} h/a</div>
-                            {!isCompat && (
-                              <div className="text-[9px] text-rose-400 font-bold">Requer Prof 01</div>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
+                          )}
+                        </div>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={slot.searchText}
+                            placeholder={`Busque o Professor 01 de ${materia} por nome, sigla, MASP ou lotação...`}
+                            onFocus={() => setOpenProf01SlotIdx(idx)}
+                            onBlur={() => setTimeout(() => setOpenProf01SlotIdx((cur) => (cur === idx ? null : cur)), 180)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              handleUpdateProf01Slot(idx, {
+                                searchText: v,
+                                ...(v !== slot.prof01Nome ? { prof01Id: '', prof01Nome: '' } : {})
+                              });
+                              setOpenProf01SlotIdx(idx);
+                            }}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+                          />
+                          {slot.searchText && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleUpdateProf01Slot(idx, { prof01Id: '', prof01Nome: '', searchText: '' });
+                                setOpenProf01SlotIdx(idx);
+                              }}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                              title="Limpar seleção"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {openProf01SlotIdx === idx && (
+                            <div className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-xl divide-y divide-slate-800">
+                              {candidates.length === 0 ? (
+                                <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                                  Nenhum professor ativo em CFTP para {materia} encontrado.
+                                </div>
+                              ) : (
+                                candidates.map((t) => {
+                                  const lvl = normalizeTeacherLevel(t.teacherLevel);
+                                  const isCompat = canTeacherLevelAssumePost(lvl, '01');
+                                  const hrs = getAnnualHours(t);
+                                  return (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleUpdateProf01Slot(idx, {
+                                          prof01Id: t.id,
+                                          prof01Nome: t.name,
+                                          searchText: t.name
+                                        });
+                                        setOpenProf01SlotIdx(null);
+                                      }}
+                                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition ${
+                                        slot.prof01Id === t.id ? 'bg-amber-500/20 text-white' : 'hover:bg-slate-800 text-slate-200'
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                                          <span className="truncate">{t.name}</span>
+                                          <span className="text-[10px] font-mono font-bold text-amber-300">
+                                            [{getProfessorSiglaDisplay(t)}]
+                                          </span>
+                                          <span
+                                            className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded border ${
+                                              lvl === '01'
+                                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                                            }`}
+                                          >
+                                            Prof {lvl}
+                                          </span>
+                                          {renderLotacaoBadge(t.professorLotacao)}
+                                        </div>
+                                      </div>
+                                      <div className="text-right shrink-0">
+                                        <div className="text-[11px] font-mono text-slate-300">{hrs} h/a</div>
+                                        {!isCompat && (
+                                          <div className="text-[9px] text-rose-400 font-bold">Requer Prof 01</div>
+                                        )}
+                                      </div>
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-2">
+                        <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+                          Data Início *
+                        </label>
+                        <input
+                          type="date"
+                          value={slot.dataInicio}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            handleUpdateProf01Slot(idx, {
+                              dataInicio: v,
+                              ...(slot.dataFim && slot.dataFim < v ? { dataFim: v } : {})
+                            });
+                          }}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-[11px] text-white font-mono focus:border-amber-500 focus:outline-none"
+                          required
+                        />
+                      </div>
+
+                      <div className="lg:col-span-3">
+                        <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+                          Data Fim *
+                        </label>
+                        <input
+                          type="date"
+                          value={slot.dataFim}
+                          min={slot.dataInicio || undefined}
+                          onChange={(e) => handleUpdateProf01Slot(idx, { dataFim: e.target.value })}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-[11px] text-white font-mono focus:border-amber-500 focus:outline-none"
+                          required
+                        />
+                      </div>
+
+                      <div className="lg:col-span-1 flex justify-end">
+                        {prof01Slots.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveProf01Slot(idx)}
+                            className="p-2 rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-500/20 text-rose-300 transition"
+                            title="Remover este Professor 01"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {slotLvl && !canTeacherLevelAssumePost(slotLvl, '01') && (
+                      <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1">
+                        Atenção: <strong>{slotUser?.name}</strong> possui numérica <strong>{slotLvl}</strong> (recomendado numérica <strong>01</strong> para o Posto 01).
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            {selectedProf01Lvl && !canTeacherLevelAssumePost(selectedProf01Lvl, '01') && (
-              <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-                Atenção: o professor selecionado possui numérica <strong>{selectedProf01Lvl}</strong> (recomendado numérica <strong>01</strong> para o Posto 01).
+            {/* Indicador de cobertura de datas dos Professores 01 */}
+            {prof01CoverageStatus.overlaps.length > 0 && (
+              <div className="text-[11px] text-rose-200 bg-rose-950/50 border border-rose-500/40 rounded-lg px-3 py-2 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Sobreposição de datas entre Professores 01:</strong>{' '}
+                  {prof01CoverageStatus.overlaps.join(' • ')}
+                </div>
+              </div>
+            )}
+
+            {selectedTurmasLessons.length > 0 && prof01CoverageStatus.overlaps.length === 0 && (
+              <div
+                className={`text-[11px] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 border ${
+                  prof01CoverageStatus.isComplete
+                    ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-950/40 border-amber-500/30 text-amber-200'
+                }`}
+              >
+                <span>
+                  {prof01CoverageStatus.isComplete ? (
+                    <>
+                      <strong>Cobertura completa:</strong> todos os {prof01CoverageStatus.totalLessonDates} dia(s) de aula das turmas selecionadas possuem Professor 01 definido.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Cobertura parcial:</strong> {prof01CoverageStatus.coveredLessonDates} de {prof01CoverageStatus.totalLessonDates} dia(s) coberto(s). Próxima data sugerida:{' '}
+                      <strong className="font-mono">{formatBrDate(prof01CoverageStatus.suggestedNextStart)}</strong> a{' '}
+                      <strong className="font-mono">{formatBrDate(prof01CoverageStatus.suggestedNextEnd)}</strong>.
+                    </>
+                  )}
+                </span>
+                {!prof01CoverageStatus.isComplete && (
+                  <button
+                    type="button"
+                    onClick={handleAddProf01Slot}
+                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px]"
+                  >
+                    + Completar período restante
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1565,9 +2060,50 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[10px] text-slate-400">
-                          Escala ≤ {CFTP_MONTHLY_HOUR_LIMIT}h/mês • Permanência máxima • Divisão justa
-                        </span>
+                        {(() => {
+                          const interiorListCount = teachersPool.filter((u) => {
+                            if (!u.isTeacher || u.professorLotacao !== 'Interior') return false;
+                            if (subjFilter === 'ALL') {
+                              return (['MEAF', 'TAP', 'DP'] as TeacherSubject[]).some((m) =>
+                                isProfessorEffectivelyActiveForSubject(u, m, 'cftp')
+                              );
+                            }
+                            return (
+                              isProfessorEffectivelyActiveForSubject(u, subjFilter, 'cftp') &&
+                              (getUserTeacherSubjects(u).includes(subjFilter) ||
+                                (u.teacherSubject || '').toUpperCase().trim() === subjFilter)
+                            );
+                          }).length;
+                          const configuredCount = disponibilidadesInterior.filter(
+                            (d) =>
+                              d.cursoId === group.cursoId &&
+                              d.periodos.length > 0 &&
+                              (subjFilter === 'ALL' || d.materia === subjFilter)
+                          ).length;
+                          const isInteriorOpen = openInteriorPanelCftpId === group.cursoId;
+
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenInteriorPanelCftpId(isInteriorOpen ? null : group.cursoId);
+                                setSelectedInteriorProfKey(null);
+                              }}
+                              className={`px-3.5 py-2 rounded-xl border font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
+                                isInteriorOpen
+                                  ? 'bg-violet-500 text-slate-950 border-violet-400 shadow'
+                                  : 'bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border-violet-500/40'
+                              }`}
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                              <span>
+                                Professores do Interior ({interiorListCount})
+                                {configuredCount > 0 ? ` • ${configuredCount} escalado(s)` : ''}
+                              </span>
+                            </button>
+                          );
+                        })()}
+
                         <button
                           type="button"
                           disabled={completingCftpId === group.cursoId || visibleTeams.length === 0}
@@ -1583,6 +2119,306 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                         </button>
                       </div>
                     </div>
+
+                    {/* PAINEL EXPANSÍVEL: LISTA DE PROFESSORES DO INTERIOR E PERÍODOS DE DISPONIBILIDADE NO CFTP */}
+                    {openInteriorPanelCftpId === group.cursoId && (() => {
+                      const qInt = normalizeSearch(interiorSearchTerm);
+                      const interiorTeachers = teachersPool
+                        .filter((u) => {
+                          if (!u.isTeacher || u.professorLotacao !== 'Interior') return false;
+                          const subjs = getUserTeacherSubjects(u);
+                          const matchesSubj =
+                            subjFilter === 'ALL'
+                              ? (['MEAF', 'TAP', 'DP'] as TeacherSubject[]).some((m) =>
+                                  isProfessorEffectivelyActiveForSubject(u, m, 'cftp') &&
+                                  (subjs.includes(m) || (u.teacherSubject || '').toUpperCase().trim() === m)
+                                )
+                              : isProfessorEffectivelyActiveForSubject(u, subjFilter, 'cftp') &&
+                                (subjs.includes(subjFilter) || (u.teacherSubject || '').toUpperCase().trim() === subjFilter);
+                          if (!matchesSubj) return false;
+                          if (!qInt) return true;
+                          return (
+                            normalizeSearch(u.name).includes(qInt) ||
+                            normalizeSearch(u.professorSigla).includes(qInt) ||
+                            normalizeSearch(u.masp).includes(qInt)
+                          );
+                        })
+                        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+                      return (
+                        <div className="bg-violet-950/20 border border-violet-500/40 rounded-2xl p-4 space-y-4">
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-violet-500/25 pb-3">
+                            <div>
+                              <h4 className="text-xs font-black text-violet-200 uppercase tracking-wider flex items-center gap-1.5">
+                                <MapPin className="w-4 h-4 text-violet-400" />
+                                <span>Professores do Interior — Disponibilidade neste CFTP ({interiorTeachers.length})</span>
+                              </h4>
+                              <p className="text-[11px] text-slate-300 mt-0.5">
+                                Selecione um professor do Interior e informe um ou mais períodos (de 1 ou mais dias) em que ele estará disponível. Ele será alocado em{' '}
+                                <strong className="text-violet-200">todas as aulas compatíveis</strong> como <strong className="font-mono">02, 03 ou 04</strong> (conforme sua numérica), priorizando substituir professores com{' '}
+                                <strong className="text-amber-300">mais horas-aula no mês</strong>, sem nunca substituir o Professor 01.
+                              </p>
+                            </div>
+                            <div className="relative w-full md:w-64 shrink-0">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={interiorSearchTerm}
+                                onChange={(e) => setInteriorSearchTerm(e.target.value)}
+                                placeholder="Buscar prof. do Interior..."
+                                className="w-full bg-slate-950 border border-violet-500/30 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-violet-400 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          {interiorTeachers.length === 0 ? (
+                            <div className="py-6 text-center text-xs text-slate-400">
+                              Nenhum professor ativo em CFTP com lotação <strong className="text-violet-300">Interior</strong> encontrado. Cadastre a lotação como <strong>Interior</strong> no módulo <strong>Usuários</strong>.
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              {interiorTeachers.map((prof) => {
+                                const profKey = `${group.cursoId}|${prof.id}`;
+                                const isProfSelected = selectedInteriorProfKey === profKey;
+                                const profSubjs = getUserTeacherSubjects(prof).filter((m) =>
+                                  ['MEAF', 'TAP', 'DP'].includes(m)
+                                ) as TeacherSubject[];
+                                const savedDispsForProf = disponibilidadesInterior.filter(
+                                  (d) => d.cursoId === group.cursoId && d.professorId === prof.id && d.periodos.length > 0
+                                );
+                                const profLvl = normalizeTeacherLevel(prof.teacherLevel);
+                                const allowedPostsLabel =
+                                  profLvl === '01' || profLvl === '02' ? 'Postos 02, 03 ou 04' : 'Postos 03 ou 04';
+
+                                return (
+                                  <div
+                                    key={prof.id}
+                                    className={`rounded-xl border transition overflow-hidden ${
+                                      isProfSelected
+                                        ? 'bg-slate-950 border-violet-400 shadow-lg'
+                                        : 'bg-slate-950/70 border-slate-800 hover:border-violet-500/40'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSelectInteriorProfessor(group.cursoId, prof, subjFilter, group.course)
+                                      }
+                                      className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                        {isProfSelected ? (
+                                          <ChevronDown className="w-4 h-4 text-violet-400 shrink-0" />
+                                        ) : (
+                                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                                        )}
+                                        <span className="font-mono font-black text-xs text-amber-300">
+                                          [{getProfessorSiglaDisplay(prof)}]
+                                        </span>
+                                        <span className="text-xs font-bold text-white">{prof.name}</span>
+                                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                                          Prof {profLvl} ({allowedPostsLabel})
+                                        </span>
+                                        <span className="text-[10px] font-mono text-slate-400">
+                                          {profSubjs.join(', ') || prof.teacherSubject || '—'}
+                                        </span>
+                                        {renderLotacaoBadge('Interior')}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                        {savedDispsForProf.length > 0 ? (
+                                          savedDispsForProf.map((sd) => (
+                                            <span
+                                              key={sd.id}
+                                              className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-bold"
+                                            >
+                                              {sd.materia}: {sd.periodos.length} período(s)
+                                            </span>
+                                          ))
+                                        ) : (
+                                          <span className="text-slate-500 font-semibold">
+                                            Clique para informar períodos
+                                          </span>
+                                        )}
+                                      </div>
+                                    </button>
+
+                                    {isProfSelected && (
+                                      <div className="px-4 pb-4 pt-3 border-t border-slate-800 space-y-3 bg-slate-900/60">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <label className="text-[11px] font-bold text-slate-300">Matéria:</label>
+                                            <select
+                                              value={interiorSubjectDraft}
+                                              onChange={(e) => {
+                                                const nextS = e.target.value as TeacherSubject;
+                                                setInteriorSubjectDraft(nextS);
+                                                const ex = disponibilidadesInterior.find(
+                                                  (d) =>
+                                                    d.cursoId === group.cursoId &&
+                                                    d.professorId === prof.id &&
+                                                    d.materia === nextS
+                                                );
+                                                const defStart =
+                                                  (group.course?.startDate || '').slice(0, 10) ||
+                                                  new Date().toISOString().slice(0, 10);
+                                                setInteriorPeriodsDraft(
+                                                  ex && ex.periodos.length > 0
+                                                    ? ex.periodos.map((p) => ({ ...p }))
+                                                    : [{ dataInicio: defStart, dataFim: defStart }]
+                                                );
+                                              }}
+                                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-amber-300 focus:border-violet-400 focus:outline-none"
+                                            >
+                                              {(profSubjs.length > 0 ? profSubjs : (['MEAF', 'TAP', 'DP'] as TeacherSubject[])).map((s) => (
+                                                <option key={s} value={s}>
+                                                  {s}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            <span className="text-[10px] text-slate-400">
+                                              Para 1 único dia, mantenha Início e Fim iguais; para vários dias, informe o intervalo.
+                                            </span>
+                                          </div>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const lastEnd =
+                                                interiorPeriodsDraft[interiorPeriodsDraft.length - 1]?.dataFim ||
+                                                (group.course?.startDate || '').slice(0, 10) ||
+                                                new Date().toISOString().slice(0, 10);
+                                              const nextDay = addDaysToIsoDate(lastEnd, 1) || lastEnd;
+                                              setInteriorPeriodsDraft((prev) => [
+                                                ...prev,
+                                                { dataInicio: nextDay, dataFim: nextDay }
+                                              ]);
+                                            }}
+                                            className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 text-[11px] font-bold flex items-center gap-1"
+                                          >
+                                            <CalendarPlus className="w-3.5 h-3.5" />
+                                            <span>+ Adicionar período</span>
+                                          </button>
+                                        </div>
+
+                                        <div className="space-y-2">
+                                          {interiorPeriodsDraft.map((per, pIdx) => {
+                                            const matchingLessonsCount = allScheduleRows.filter(
+                                              (r) =>
+                                                r.team.materia === interiorSubjectDraft &&
+                                                isDateInInteriorPeriods(r.aula.data, [per])
+                                            ).length;
+
+                                            return (
+                                              <div
+                                                key={pIdx}
+                                                className="flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+                                              >
+                                                <span className="text-[10px] font-mono font-bold text-violet-300">
+                                                  Período #{pIdx + 1}
+                                                </span>
+                                                <div className="flex items-center gap-1.5">
+                                                  <span className="text-[10px] text-slate-400">De:</span>
+                                                  <input
+                                                    type="date"
+                                                    value={per.dataInicio}
+                                                    onChange={(e) => {
+                                                      const v = e.target.value;
+                                                      setInteriorPeriodsDraft((prev) =>
+                                                        prev.map((item, i) =>
+                                                          i === pIdx
+                                                            ? {
+                                                                dataInicio: v,
+                                                                dataFim: !item.dataFim || item.dataFim < v ? v : item.dataFim
+                                                              }
+                                                            : item
+                                                        )
+                                                      );
+                                                    }}
+                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-violet-400 focus:outline-none"
+                                                  />
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                  <span className="text-[10px] text-slate-400">Até:</span>
+                                                  <input
+                                                    type="date"
+                                                    value={per.dataFim}
+                                                    min={per.dataInicio || undefined}
+                                                    onChange={(e) => {
+                                                      const v = e.target.value;
+                                                      setInteriorPeriodsDraft((prev) =>
+                                                        prev.map((item, i) => (i === pIdx ? { ...item, dataFim: v } : item))
+                                                      );
+                                                    }}
+                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-violet-400 focus:outline-none"
+                                                  />
+                                                </div>
+                                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">
+                                                  {matchingLessonsCount} aula(s) de {interiorSubjectDraft} no CFTP
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setInteriorPeriodsDraft((prev) =>
+                                                      prev.filter((_, i) => i !== pIdx)
+                                                    )
+                                                  }
+                                                  className="ml-auto p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
+                                                  title="Remover período"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </div>
+                                            );
+                                          })}
+                                          {interiorPeriodsDraft.length === 0 && (
+                                            <div className="text-[11px] text-slate-400 italic py-1">
+                                              Nenhum período informado. Salvar agora removerá a disponibilidade deste professor neste CFTP.
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                                          {savedDispsForProf.some((sd) => sd.materia === interiorSubjectDraft) && (
+                                            <button
+                                              type="button"
+                                              disabled={savingInteriorProf}
+                                              onClick={() => {
+                                                setInteriorPeriodsDraft([]);
+                                              }}
+                                              className="px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-500/20 text-rose-300 text-[11px] font-bold"
+                                            >
+                                              Limpar períodos
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            disabled={savingInteriorProf}
+                                            onClick={() =>
+                                              handleSaveAndAllocateInteriorProfessor(group.course, group.teams, prof)
+                                            }
+                                            className="px-4 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow transition"
+                                          >
+                                            <Sparkles className="w-3.5 h-3.5" />
+                                            <span>
+                                              {savingInteriorProf
+                                                ? 'Escalando no CFTP...'
+                                                : interiorPeriodsDraft.length === 0
+                                                ? 'Salvar Remoção'
+                                                : 'Salvar e Escalar nas Aulas do CFTP'}
+                                            </span>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {groupWarnings.length > 0 && (
                       <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 space-y-1 text-xs text-amber-200">
@@ -1740,23 +2576,54 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                               </div>
                             </div>
 
-                            {/* Professor 01 (fixo da criação da equipe) */}
-                            <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                              <div className="space-y-0.5">
+                            {/* Professor(es) 01 (fixos por período da criação da equipe) */}
+                            <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-lg px-3 py-2 flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1 flex-1 min-w-0">
                                 <div className="text-[10px] font-bold uppercase text-emerald-400">
-                                  Professor 01 (Chefe)
+                                  {(() => {
+                                    const p01s = getEffectiveTeamPeriodosProf01(team, userById);
+                                    return p01s.length > 1
+                                      ? `Professores 01 (${p01s.length} períodos)`
+                                      : 'Professor 01 (Chefe)';
+                                  })()}
                                 </div>
-                                <div className="text-xs font-bold text-white flex flex-wrap items-center gap-1.5">
-                                  <span>{p01User?.name || team.equipe01 || 'Não definido'}</span>
-                                  {(p01User || team.equipe01) && (
-                                    <span className="font-mono text-[10px] text-amber-300">
-                                      [{getProfessorSiglaDisplay(p01User, team.equipe01)}]
-                                    </span>
-                                  )}
-                                  {p01User && renderLotacaoBadge(p01User.professorLotacao)}
-                                </div>
+                                {(() => {
+                                  const p01s = getEffectiveTeamPeriodosProf01(team, userById);
+                                  if (p01s.length <= 1) {
+                                    return (
+                                      <div className="text-xs font-bold text-white flex flex-wrap items-center gap-1.5">
+                                        <span>{p01User?.name || team.equipe01 || 'Não definido'}</span>
+                                        {(p01User || team.equipe01) && (
+                                          <span className="font-mono text-[10px] text-amber-300">
+                                            [{getProfessorSiglaDisplay(p01User, team.equipe01)}]
+                                          </span>
+                                        )}
+                                        {p01User && renderLotacaoBadge(p01User.professorLotacao)}
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <div className="space-y-1">
+                                      {p01s.map((pItem, pIdx) => {
+                                        const uItem = pItem.prof01Id ? userById.get(pItem.prof01Id) : undefined;
+                                        return (
+                                          <div key={pIdx} className="text-[11px] font-bold text-white flex flex-wrap items-center gap-1.5">
+                                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-emerald-500/30 text-emerald-300">
+                                              {formatBrDate(pItem.dataInicio)} a {formatBrDate(pItem.dataFim)}
+                                            </span>
+                                            <span>{uItem?.name || pItem.prof01Nome}</span>
+                                            <span className="font-mono text-[10px] text-amber-300">
+                                              [{pItem.prof01Sigla || getProfessorSiglaDisplay(uItem, pItem.prof01Nome)}]
+                                            </span>
+                                            {uItem && renderLotacaoBadge(uItem.professorLotacao)}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })()}
                               </div>
-                              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer select-none">
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer select-none shrink-0">
                                 <input
                                   type="checkbox"
                                   checked={draft.qtdProfessores === 4}

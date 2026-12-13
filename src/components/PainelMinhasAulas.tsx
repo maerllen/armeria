@@ -553,31 +553,99 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
         });
 
         const profs: Array<{ id?: string; nome: string; masp?: string }> = [];
-        for (const d of matchedDesigs) {
-          const eq = equipesCftpList.find((e) => e.id === d.equipeId);
-          const slots = [
-            { id: eq?.equipe01Id, nome: d.equipe01 || eq?.equipe01 },
-            { id: eq?.equipe02Id, nome: d.equipe02 || eq?.equipe02 },
-            { id: eq?.equipe03Id, nome: d.equipe03 || eq?.equipe03 },
-            { id: eq?.equipe04Id, nome: d.equipe04 || eq?.equipe04 },
-            { id: eq?.equipe05Id, nome: d.equipe05 || eq?.equipe05 },
-            { id: eq?.equipe06Id, nome: d.equipe06 || eq?.equipe06 }
-          ];
-          for (const s of slots) {
-            const cleanNome = String(s.nome || '').trim();
-            if (!cleanNome && !s.id) continue;
-            const mu =
-              (s.id ? allUsers.find((u) => u.id === s.id) : undefined) ||
-              (cleanNome
-                ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome))
-                : undefined);
-            const resolvedName = mu?.name || cleanNome;
-            const resolvedId = mu?.id || s.id;
-            if (
-              resolvedName &&
-              !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
-            ) {
-              profs.push({ id: resolvedId, nome: resolvedName, masp: mu?.masp });
+        const addResolvedProf = (rawId?: string, rawNome?: string) => {
+          const cleanNome = String(rawNome || '').trim();
+          if (!cleanNome && !rawId) return;
+          const mu =
+            (rawId ? allUsers.find((u) => u.id === rawId) : undefined) ||
+            (cleanNome
+              ? allUsers.find((u) => normPersonName(u.name) === normPersonName(cleanNome))
+              : undefined);
+          const resolvedName = mu?.name || cleanNome;
+          const resolvedId = mu?.id || rawId;
+          if (
+            resolvedName &&
+            !profs.some((p) => normPersonName(p.nome) === normPersonName(resolvedName))
+          ) {
+            profs.push({ id: resolvedId, nome: resolvedName, masp: mu?.masp });
+          }
+        };
+
+        // 1. Prioriza escala detalhada por aula das equipes do curso (contempla Professores do Interior, múltiplos Prof 01 e rodízio 02/03/04)
+        const matchingCourseTeams = equipesCftpList.filter((e) => {
+          if (e.cursoId !== course.id) return false;
+          const eqMat = String(e.materia || '').trim().toUpperCase();
+          if (eqMat && eqMat !== item.sigla) return false;
+          const hasTurmaInTeam =
+            (Array.isArray(e.turmas) && e.turmas.some((t) => normKey(t) === item.turmaKey)) ||
+            (Array.isArray(e.escalaAulas) &&
+              e.escalaAulas.some((a) => normKey(a.turma) === item.turmaKey));
+          return hasTurmaInTeam || matchedDesigs.some((d) => d.equipeId === e.id);
+        });
+
+        let resolvedFromDetailedSchedule = false;
+        for (const eq of matchingCourseTeams) {
+          const aulas = Array.isArray(eq.escalaAulas) ? eq.escalaAulas : [];
+          const matchedEscala =
+            aulas.find(
+              (a) =>
+                normalizeIso(a.data) === item.iso &&
+                normKey(a.turma) === item.turmaKey &&
+                (!a.horario || normalizeSlot(a.horario) === item.slotId)
+            ) ||
+            aulas.find(
+              (a) => normalizeIso(a.data) === item.iso && normKey(a.turma) === item.turmaKey
+            );
+          if (matchedEscala) {
+            resolvedFromDetailedSchedule = true;
+            const escalaSlots = [
+              { id: matchedEscala.prof01Id, nome: matchedEscala.prof01Nome },
+              { id: matchedEscala.prof02Id, nome: matchedEscala.prof02Nome },
+              { id: matchedEscala.prof03Id, nome: matchedEscala.prof03Nome },
+              { id: matchedEscala.prof04Id, nome: matchedEscala.prof04Nome }
+            ];
+            for (const p of escalaSlots) {
+              addResolvedProf(p.id, p.nome);
+            }
+          }
+        }
+
+        // 2. Se ainda não encontrou via escalaAulas, usa professoresEscalados persistidos na linha do horário CFTP
+        if (!resolvedFromDetailedSchedule && Array.isArray(item.r.professoresEscalados) && item.r.professoresEscalados.length > 0) {
+          resolvedFromDetailedSchedule = true;
+          for (const p of item.r.professoresEscalados) {
+            addResolvedProf(p.id, p.nome);
+          }
+        }
+
+        // 3. Fallback: designações + equipe base (com suporte a períodos de múltiplos Professores 01)
+        if (!resolvedFromDetailedSchedule) {
+          const fallbackEquipes: Array<{ eq?: EquipeProfessoresCursoFormacao; d?: DesignacaoEquipeTurmaCftp }> =
+            matchedDesigs.length > 0
+              ? matchedDesigs.map((d) => ({ eq: equipesCftpList.find((e) => e.id === d.equipeId), d }))
+              : matchingCourseTeams.map((eq) => ({ eq }));
+
+          for (const { eq, d } of fallbackEquipes) {
+            const matchedPeriodo01 = Array.isArray(eq?.periodosProf01)
+              ? eq.periodosProf01.find((p) => {
+                  const ini = normalizeIso(p.dataInicio);
+                  const fim = normalizeIso(p.dataFim);
+                  return (!ini || item.iso >= ini) && (!fim || item.iso <= fim);
+                })
+              : undefined;
+            const slots = [
+              {
+                id: matchedPeriodo01?.prof01Id || eq?.equipe01Id,
+                nome: matchedPeriodo01?.prof01Nome || d?.equipe01 || eq?.equipe01
+              },
+              { id: eq?.equipe02Id, nome: d?.equipe02 || eq?.equipe02 },
+              { id: eq?.equipe03Id, nome: d?.equipe03 || eq?.equipe03 },
+              { id: eq?.equipe04Id, nome: d?.equipe04 || eq?.equipe04 },
+              { id: eq?.equipe05Id, nome: d?.equipe05 || eq?.equipe05 },
+              { id: eq?.equipe06Id, nome: d?.equipe06 || eq?.equipe06 }
+            ];
+            for (const s of slots) {
+              addResolvedProf(s.id, s.nome);
             }
           }
         }

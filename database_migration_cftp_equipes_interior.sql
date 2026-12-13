@@ -1,0 +1,167 @@
+-- ============================================================================
+-- MIGRAÇÃO SQL — CURSO DE FORMAÇÃO (CFTP):
+--   • Lotação dos Professores (RMBH / Interior) em USUARIOS
+--   • Equipes CFTP com múltiplos Professores 01 em datas distintas,
+--     turmas vinculadas, quantidade de professores e escala detalhada por aula
+--   • Professores escalados sincronizados no Horário do CFTP
+--   • Disponibilidade de Professores do Interior por período(s) no CFTP
+-- Compatível com MySQL 5.7 / 8.0+ e MariaDB 10.3+ (100% idempotente)
+-- ============================================================================
+
+DELIMITER $$
+
+DROP PROCEDURE IF EXISTS `sp_cftp_migrar_equipes_interior`$$
+
+CREATE PROCEDURE `sp_cftp_migrar_equipes_interior`()
+BEGIN
+  -- --------------------------------------------------------------------------
+  -- 1. USUARIOS — Coluna PROFESSOR_LOTACAO ('RMBH' ou 'Interior') e índice
+  -- --------------------------------------------------------------------------
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'USUARIOS'
+  ) > 0 THEN
+    IF (
+      SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'USUARIOS'
+        AND COLUMN_NAME = 'PROFESSOR_LOTACAO'
+    ) = 0 THEN
+      ALTER TABLE `USUARIOS`
+        ADD COLUMN `PROFESSOR_LOTACAO` VARCHAR(20) DEFAULT NULL;
+    END IF;
+
+    IF (
+      SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'USUARIOS'
+        AND INDEX_NAME = 'idx_usuarios_professor_lotacao'
+    ) = 0 THEN
+      CREATE INDEX `idx_usuarios_professor_lotacao`
+        ON `USUARIOS` (`PROFESSOR_LOTACAO`);
+    END IF;
+  END IF;
+
+  -- --------------------------------------------------------------------------
+  -- 2. EQUIPE_PROFESSORES_CURSO_FORMACAO — Garantir tabela e novas colunas
+  --    (TURMAS_JSON, QTD_PROFESSORES, PERIODOS_PROF01_JSON, ESCALA_AULAS_JSON)
+  -- --------------------------------------------------------------------------
+  CREATE TABLE IF NOT EXISTS `EQUIPE_PROFESSORES_CURSO_FORMACAO` (
+    `ID_EQUIPE_CFTP` VARCHAR(64) NOT NULL,
+    `CURSO_ID` VARCHAR(64) NOT NULL,
+    `MATERIA` VARCHAR(20) DEFAULT NULL,
+    `NOME_EQUIPE` VARCHAR(255) NOT NULL,
+    `EQUIPE_01_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_01_NOME` VARCHAR(255) NOT NULL,
+    `EQUIPE_02_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_02_NOME` VARCHAR(255) DEFAULT NULL,
+    `EQUIPE_03_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_03_NOME` VARCHAR(255) DEFAULT NULL,
+    `EQUIPE_04_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_04_NOME` VARCHAR(255) DEFAULT NULL,
+    `EQUIPE_05_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_05_NOME` VARCHAR(255) DEFAULT NULL,
+    `EQUIPE_06_ID` VARCHAR(64) DEFAULT NULL,
+    `EQUIPE_06_NOME` VARCHAR(255) DEFAULT NULL,
+    `TURMAS_JSON` LONGTEXT DEFAULT NULL,
+    `QTD_PROFESSORES` INT NOT NULL DEFAULT 3,
+    `PERIODOS_PROF01_JSON` LONGTEXT DEFAULT NULL,
+    `ESCALA_AULAS_JSON` LONGTEXT DEFAULT NULL,
+    `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL,
+    `CRIADO_POR_NOME` VARCHAR(255) DEFAULT NULL,
+    `DATA_CRIACAO` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `DATA_ATUALIZACAO` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`ID_EQUIPE_CFTP`),
+    KEY `idx_equipe_cftp_curso` (`CURSO_ID`),
+    KEY `idx_equipe_cftp_materia` (`MATERIA`)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'EQUIPE_PROFESSORES_CURSO_FORMACAO'
+      AND COLUMN_NAME = 'TURMAS_JSON'
+  ) = 0 THEN
+    ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO`
+      ADD COLUMN `TURMAS_JSON` LONGTEXT DEFAULT NULL;
+  END IF;
+
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'EQUIPE_PROFESSORES_CURSO_FORMACAO'
+      AND COLUMN_NAME = 'QTD_PROFESSORES'
+  ) = 0 THEN
+    ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO`
+      ADD COLUMN `QTD_PROFESSORES` INT NOT NULL DEFAULT 3;
+  END IF;
+
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'EQUIPE_PROFESSORES_CURSO_FORMACAO'
+      AND COLUMN_NAME = 'PERIODOS_PROF01_JSON'
+  ) = 0 THEN
+    ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO`
+      ADD COLUMN `PERIODOS_PROF01_JSON` LONGTEXT DEFAULT NULL;
+  END IF;
+
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'EQUIPE_PROFESSORES_CURSO_FORMACAO'
+      AND COLUMN_NAME = 'ESCALA_AULAS_JSON'
+  ) = 0 THEN
+    ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO`
+      ADD COLUMN `ESCALA_AULAS_JSON` LONGTEXT DEFAULT NULL;
+  END IF;
+
+  -- --------------------------------------------------------------------------
+  -- 3. HORARIO_MODULO_CFTP — Coluna PROFESSORES_ESCALADOS_JSON
+  --    Sincroniza automaticamente os professores (01, 02, 03, 04 e Interior)
+  --    em cada linha do horário oficial do CFTP.
+  -- --------------------------------------------------------------------------
+  IF (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'HORARIO_MODULO_CFTP'
+  ) > 0 THEN
+    IF (
+      SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'HORARIO_MODULO_CFTP'
+        AND COLUMN_NAME = 'PROFESSORES_ESCALADOS_JSON'
+    ) = 0 THEN
+      ALTER TABLE `HORARIO_MODULO_CFTP`
+        ADD COLUMN `PROFESSORES_ESCALADOS_JSON` LONGTEXT DEFAULT NULL;
+    END IF;
+  END IF;
+
+  -- --------------------------------------------------------------------------
+  -- 4. DISPONIBILIDADE_PROF_INTERIOR_CFTP — Períodos de disponibilidade de
+  --    Professores do Interior para escalação automática no CFTP
+  -- --------------------------------------------------------------------------
+  CREATE TABLE IF NOT EXISTS `DISPONIBILIDADE_PROF_INTERIOR_CFTP` (
+    `ID_DISP_INTERIOR` VARCHAR(64) NOT NULL,
+    `CURSO_ID` VARCHAR(64) NOT NULL,
+    `PROFESSOR_ID` VARCHAR(64) NOT NULL,
+    `PROFESSOR_NOME` VARCHAR(255) NOT NULL,
+    `PROFESSOR_SIGLA` VARCHAR(32) DEFAULT NULL,
+    `MATERIA` VARCHAR(20) NOT NULL,
+    `PERIODOS_JSON` LONGTEXT NOT NULL,
+    `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL,
+    `CRIADO_POR_NOME` VARCHAR(255) DEFAULT NULL,
+    `DATA_CRIACAO` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `DATA_ATUALIZACAO` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`ID_DISP_INTERIOR`),
+    UNIQUE KEY `uk_disp_interior_curso_prof_mat` (`CURSO_ID`, `PROFESSOR_ID`, `MATERIA`),
+    KEY `idx_disp_interior_curso` (`CURSO_ID`),
+    KEY `idx_disp_interior_prof` (`PROFESSOR_ID`)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+END$$
+
+DELIMITER ;
+
+CALL `sp_cftp_migrar_equipes_interior`();
+DROP PROCEDURE IF EXISTS `sp_cftp_migrar_equipes_interior`;

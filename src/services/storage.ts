@@ -27,6 +27,7 @@ import {
   ProfessorEquipe,
   AuxiliarTabelaEquipe,
   EquipeProfessoresCursoFormacao,
+  DisponibilidadeProfessorInteriorCftp,
   TurmaCftp,
   AlunoTurmaCftp,
   DesignacaoEquipeTurmaCftp,
@@ -116,6 +117,7 @@ export interface AppState {
   equipesCalendario: EquipeCalendario[];
   auxiliarTabelaEquipe?: AuxiliarTabelaEquipe[];
   equipesProfessoresCftp?: EquipeProfessoresCursoFormacao[];
+  disponibilidadesProfInteriorCftp?: DisponibilidadeProfessorInteriorCftp[];
   turmasCftp?: TurmaCftp[];
   alunosTurmaCftp?: AlunoTurmaCftp[];
   designacoesEquipeCftp?: DesignacaoEquipeTurmaCftp[];
@@ -198,6 +200,7 @@ class StorageService {
     equipesCalendario: [],
     auxiliarTabelaEquipe: [],
     equipesProfessoresCftp: [],
+    disponibilidadesProfInteriorCftp: [],
     turmasCftp: [],
     alunosTurmaCftp: [],
     designacoesEquipeCftp: [],
@@ -492,6 +495,7 @@ class StorageService {
         { url: '/api/equipes-calendario', apply: (d) => { if (Array.isArray(d)) this.state.equipesCalendario = d; } },
         { url: '/api/auxiliar-tabela-equipe', apply: (d) => { if (Array.isArray(d)) this.state.auxiliarTabelaEquipe = d; } },
         { url: '/api/equipe-professores-cftp', apply: (d) => { if (Array.isArray(d)) this.state.equipesProfessoresCftp = d; } },
+        { url: '/api/disponibilidade-prof-interior-cftp', apply: (d) => { if (Array.isArray(d)) this.state.disponibilidadesProfInteriorCftp = d; } },
         { url: '/api/turmas-cftp', apply: (d) => { if (Array.isArray(d)) this.state.turmasCftp = d; } },
         { url: '/api/alunos-turma-cftp', apply: (d) => { if (Array.isArray(d)) this.state.alunosTurmaCftp = d; } },
         { url: '/api/designacoes-equipe-cftp', apply: (d) => { if (Array.isArray(d)) this.state.designacoesEquipeCftp = d; } }
@@ -641,6 +645,7 @@ class StorageService {
         equipesCalendarioRes,
         auxiliarTabelaEquipeRes,
         equipesProfessoresCftpRes,
+        disponibilidadesProfInteriorCftpRes,
         turmasCftpRes,
         alunosTurmaCftpRes,
         designacoesEquipeCftpRes,
@@ -702,6 +707,7 @@ class StorageService {
         fetchSync('/api/equipes-calendario'),
         fetchSync('/api/auxiliar-tabela-equipe'),
         fetchSync('/api/equipe-professores-cftp'),
+        fetchSync('/api/disponibilidade-prof-interior-cftp'),
         fetchSync('/api/turmas-cftp'),
         fetchSync('/api/alunos-turma-cftp'),
         fetchSync('/api/designacoes-equipe-cftp'),
@@ -764,6 +770,7 @@ class StorageService {
       this.state.equipesCalendario = equipesCalendarioRes || [];
       this.state.auxiliarTabelaEquipe = auxiliarTabelaEquipeRes || [];
       this.state.equipesProfessoresCftp = equipesProfessoresCftpRes || [];
+      this.state.disponibilidadesProfInteriorCftp = disponibilidadesProfInteriorCftpRes || [];
       this.state.turmasCftp = turmasCftpRes || [];
       this.state.alunosTurmaCftp = alunosTurmaCftpRes || [];
       this.state.designacoesEquipeCftp = designacoesEquipeCftpRes || [];
@@ -3996,6 +4003,51 @@ class StorageService {
       if (!res.ok) return { success: false, error: data.error };
 
       await this.refreshFromServer();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  // --- DISPONIBILIDADE PROFESSORES DO INTERIOR NO CFTP ---
+  public getDisponibilidadesProfInteriorCftp(): DisponibilidadeProfessorInteriorCftp[] {
+    return this.state.disponibilidadesProfInteriorCftp || [];
+  }
+
+  public async saveDisponibilidadeProfInteriorCftp(payload: {
+    id?: string;
+    cursoId: string;
+    professorId: string;
+    professorNome: string;
+    professorSigla?: string;
+    materia: 'MEAF' | 'TAP' | 'DP';
+    periodos: Array<{ dataInicio: string; dataFim: string }>;
+  }): Promise<{ success: boolean; id?: string; deleted?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/disponibilidade-prof-interior-cftp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
+      await this.refreshDomains(['calendar']);
+      return { success: true, id: data.id, deleted: Boolean(data.deleted) };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteDisponibilidadeProfInteriorCftp(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/disponibilidade-prof-interior-cftp/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
+      await this.refreshDomains(['calendar']);
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
