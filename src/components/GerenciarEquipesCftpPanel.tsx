@@ -1,0 +1,2199 @@
+import React, { useMemo, useState, useEffect } from 'react';
+import {
+  AcademyCourse,
+  Department,
+  DesignacaoEquipeTurmaCftp,
+  EquipeProfessoresCursoFormacao,
+  EscalaAulaEquipeCftp,
+  GestaoCursosAulaSessao,
+  GestaoCursosHoraAula,
+  TeacherLevel,
+  TeacherSubject,
+  Unit,
+  User,
+  canTeacherLevelAssumePost,
+  getUserTeacherSubjects,
+  isProfessorEffectivelyActiveForSubject,
+  normalizeTeacherLevel
+} from '../types';
+import { storage } from '../services/storage';
+import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
+import {
+  CFTP_MONTHLY_HOUR_LIMIT,
+  ProfessorEscalaResumo,
+  buildManualTeamSchedule,
+  canonicalTurmaKey,
+  completarEquipesCftp,
+  detectTurmaScheduleConflicts,
+  extractTurmaLessonsFromCourse,
+  getEffectiveTeamTurmas,
+  getProfessorSiglaDisplay
+} from '../utils/cftpEquipeScheduler';
+import {
+  AlertTriangle,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Edit2,
+  Filter,
+  Layers,
+  MapPin,
+  Printer,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Users,
+  X
+} from 'lucide-react';
+
+const CFTP_TEAM_NAMES = [
+  'Alfa',
+  'Bravo',
+  'Charlie',
+  'Delta',
+  'Eco',
+  'Foxtrot',
+  'Golf',
+  'Hotel',
+  'Índia',
+  'Juliet',
+  'Kilo',
+  'Lima',
+  'Mike',
+  'November',
+  'Oscar',
+  'Papa',
+  'Quebec',
+  'Romeu',
+  'Sierra',
+  'Tango',
+  'Uniforme',
+  'Victor',
+  'Whiskey',
+  'X-Ray',
+  'Yankee',
+  'Zulu'
+] as const;
+
+interface GerenciarEquipesCftpPanelProps {
+  currentUser: User;
+  users: User[];
+  units: Unit[];
+  departments: Department[];
+  formacaoCourses: AcademyCourse[];
+  selectedCourseId: string;
+  onSelectCourseId: (courseId: string) => void;
+  equipesProfessoresCftp: EquipeProfessoresCursoFormacao[];
+  designacoesEquipeCftp: DesignacaoEquipeTurmaCftp[];
+  horasAulaRecords: GestaoCursosHoraAula[];
+  aulasSessoes: GestaoCursosAulaSessao[];
+  formatCftpCourseLabel: (crs: AcademyCourse) => string;
+  getDeduplicatedCourseTurmas: (crs: AcademyCourse | null) => string[];
+  onRefresh: () => void;
+  onCancelTab: () => void;
+  onRequestDeleteTeam: (team: EquipeProfessoresCursoFormacao) => void;
+  onSuccessMessage: (msg: string) => void;
+  onErrorMessage: (msg: string) => void;
+}
+
+const normalizeSearch = (s?: string) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+const formatBrDate = (iso?: string): string => {
+  if (!iso) return '—';
+  const clean = iso.slice(0, 10);
+  const parts = clean.split('-');
+  if (parts.length !== 3) return iso;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+};
+
+const formatWeekdayShort = (iso?: string): string => {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '';
+  const d = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+  if (isNaN(d.getTime())) return '';
+  const days = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  return days[d.getUTCDay()] || '';
+};
+
+const formatMesLabel = (ym: string): string => {
+  const [y, m] = ym.split('-');
+  if (!y || !m) return ym;
+  return `${m}/${y}`;
+};
+
+const renderLotacaoBadge = (lotacao?: 'RMBH' | 'Interior') => (
+  <span
+    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+      lotacao === 'RMBH'
+        ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+        : lotacao === 'Interior'
+        ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+        : 'bg-slate-800 text-slate-400 border-slate-700'
+    }`}
+  >
+    <MapPin className="w-2.5 h-2.5" />
+    {lotacao || 'S/ Lot.'}
+  </span>
+);
+
+export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps> = ({
+  currentUser,
+  users,
+  units,
+  departments,
+  formacaoCourses,
+  selectedCourseId,
+  onSelectCourseId,
+  equipesProfessoresCftp,
+  designacoesEquipeCftp,
+  horasAulaRecords,
+  aulasSessoes,
+  formatCftpCourseLabel,
+  getDeduplicatedCourseTurmas,
+  onRefresh,
+  onCancelTab,
+  onRequestDeleteTeam,
+  onSuccessMessage,
+  onErrorMessage
+}) => {
+  const getDefaultSubject = (): TeacherSubject => {
+    if (
+      currentUser.coordinatorSubject === 'MEAF' ||
+      currentUser.coordinatorSubject === 'TAP' ||
+      currentUser.coordinatorSubject === 'DP'
+    ) {
+      return currentUser.coordinatorSubject;
+    }
+    if (
+      currentUser.teacherSubject === 'MEAF' ||
+      currentUser.teacherSubject === 'TAP' ||
+      currentUser.teacherSubject === 'DP'
+    ) {
+      return currentUser.teacherSubject;
+    }
+    return 'MEAF';
+  };
+
+  // --- Form state (Criar / Editar Equipe: apenas Professor 01 + Turmas) ---
+  const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
+  const [materia, setMateria] = useState<TeacherSubject>(getDefaultSubject);
+  const [apelido, setApelido] = useState<string>('Alfa');
+  const [qtdProfessores, setQtdProfessores] = useState<3 | 4>(3);
+  const [prof01Id, setProf01Id] = useState<string>('');
+  const [prof01Name, setProf01Name] = useState<string>('');
+  const [prof01Search, setProf01Search] = useState<string>('');
+  const [prof01DropdownOpen, setProf01DropdownOpen] = useState<boolean>(false);
+  const [selectedTurmas, setSelectedTurmas] = useState<string[]>([]);
+  const [data1, setData1] = useState<string>('');
+  const [data2, setData2] = useState<string>('');
+  const [savingForm, setSavingForm] = useState<boolean>(false);
+  const [pending240Confirm, setPending240Confirm] = useState<{
+    profName: string;
+    hours: number;
+  } | null>(null);
+
+  // --- CFTP Groups state ---
+  const [expandedCftpId, setExpandedCftpId] = useState<string | null>(selectedCourseId || null);
+  const [groupSubjectFilter, setGroupSubjectFilter] = useState<Record<string, 'ALL' | TeacherSubject>>({});
+  const [manualDrafts, setManualDrafts] = useState<
+    Record<
+      string,
+      {
+        prof02Id: string;
+        prof03Id: string;
+        prof04Id: string;
+        qtdProfessores: 3 | 4;
+      }
+    >
+  >({});
+  const [savingTeamId, setSavingTeamId] = useState<string | null>(null);
+  const [completingCftpId, setCompletingCftpId] = useState<string | null>(null);
+  const [cftpWarningsMap, setCftpWarningsMap] = useState<Record<string, string[]>>({});
+  const [cftpSummariesMap, setCftpSummariesMap] = useState<Record<string, ProfessorEscalaResumo[]>>({});
+
+  // --- Schedule table filters per CFTP group ---
+  const [scheduleFilterEquipe, setScheduleFilterEquipe] = useState<Record<string, string>>({});
+  const [scheduleFilterTurma, setScheduleFilterTurma] = useState<Record<string, string>>({});
+  const [scheduleFilterMes, setScheduleFilterMes] = useState<Record<string, string>>({});
+  const [scheduleOnlyMudancas, setScheduleOnlyMudancas] = useState<Record<string, boolean>>({});
+
+  // Pools of teachers, units, departments
+  const allUnits = useMemo(
+    () => (storage.getAllUnits().length > 0 ? storage.getAllUnits() : units),
+    [units]
+  );
+  const allDepts = useMemo(
+    () => (storage.getAllDepartments().length > 0 ? storage.getAllDepartments() : departments),
+    [departments]
+  );
+
+  const teachersPool = useMemo(() => {
+    const map = new Map<string, User>();
+    users.filter((u) => Boolean(u.isTeacher)).forEach((u) => map.set(u.id, u));
+    storage.getProfessorUsersUnscoped().forEach((u) => map.set(u.id, u));
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [users]);
+
+  const userById = useMemo(() => {
+    const m = new Map<string, User>();
+    teachersPool.forEach((u) => m.set(u.id, u));
+    return m;
+  }, [teachersPool]);
+
+  const getAnnualHours = (teacher: User): number => {
+    const currentYear = new Date().getFullYear();
+    const sumFromRecords = horasAulaRecords
+      .filter((r) => r.professorId === teacher.id && (!r.anoFolha || r.anoFolha === currentYear))
+      .reduce((acc, r) => acc + Number(r.horas || 0), 0);
+    return Math.max(sumFromRecords, Number(teacher.horaAulaTotal || 0));
+  };
+
+  const selectedCourse = useMemo(() => {
+    if (!formacaoCourses.length) return null;
+    return formacaoCourses.find((c) => c.id === selectedCourseId) || formacaoCourses[0];
+  }, [formacaoCourses, selectedCourseId]);
+
+  useEffect(() => {
+    if (selectedCourse && selectedCourse.id !== selectedCourseId) {
+      onSelectCourseId(selectedCourse.id);
+    }
+  }, [selectedCourse, selectedCourseId, onSelectCourseId]);
+
+  const getFirstAvailableTeamName = (
+    cursoId: string,
+    mat: TeacherSubject,
+    ignoreId?: string | null,
+    extraUsed?: string
+  ): string => {
+    const used = new Set(
+      equipesProfessoresCftp
+        .filter(
+          (eq) =>
+            eq.cursoId === cursoId &&
+            (eq.materia || '').toUpperCase().trim() === mat &&
+            eq.id !== ignoreId
+        )
+        .map((eq) => (eq.apelidoEquipe || '').trim().toLowerCase())
+    );
+    if (extraUsed) used.add(extraUsed.trim().toLowerCase());
+    return CFTP_TEAM_NAMES.find((n) => !used.has(n.toLowerCase())) || CFTP_TEAM_NAMES[0];
+  };
+
+  const resetFormForCourse = (
+    crs: AcademyCourse | null,
+    overrideMateria?: TeacherSubject,
+    justSavedApelido?: string
+  ) => {
+    const nextMat = overrideMateria || getDefaultSubject();
+    setEditingTeamId(null);
+    setMateria(nextMat);
+    setApelido(crs ? getFirstAvailableTeamName(crs.id, nextMat, null, justSavedApelido) : 'Alfa');
+    setQtdProfessores(3);
+    setProf01Id('');
+    setProf01Name('');
+    setProf01Search('');
+    setProf01DropdownOpen(false);
+    setSelectedTurmas([]);
+    const sDate = (crs?.startDate || (crs?.dates && crs.dates[0]) || '').slice(0, 10);
+    const eDate = (
+      crs?.endDate ||
+      (crs?.dates && crs.dates.length > 1 ? crs.dates[crs.dates.length - 1] : sDate) ||
+      ''
+    ).slice(0, 10);
+    setData1(sDate);
+    setData2(eDate);
+  };
+
+  // Sync default apelido & dates when course changes (only if not editing)
+  useEffect(() => {
+    if (!selectedCourse || editingTeamId) return;
+    const used = new Set(
+      equipesProfessoresCftp
+        .filter(
+          (eq) =>
+            eq.cursoId === selectedCourse.id &&
+            (eq.materia || '').toUpperCase().trim() === materia
+        )
+        .map((eq) => (eq.apelidoEquipe || '').trim().toLowerCase())
+    );
+    if (used.has(apelido.trim().toLowerCase())) {
+      setApelido(getFirstAvailableTeamName(selectedCourse.id, materia, null));
+    }
+    if (!data1) {
+      const sDate = (selectedCourse.startDate || (selectedCourse.dates && selectedCourse.dates[0]) || '').slice(0, 10);
+      setData1(sDate);
+    }
+    if (!data2) {
+      const sDate = (selectedCourse.startDate || (selectedCourse.dates && selectedCourse.dates[0]) || '').slice(0, 10);
+      const eDate = (
+        selectedCourse.endDate ||
+        (selectedCourse.dates && selectedCourse.dates.length > 1 ? selectedCourse.dates[selectedCourse.dates.length - 1] : sDate) ||
+        ''
+      ).slice(0, 10);
+      setData2(eDate);
+    }
+  }, [selectedCourse?.id, materia]);
+
+  // Eligible teachers for selected subject in the Create/Edit form
+  const getEligibleTeachersForSubject = (subj: TeacherSubject): User[] =>
+    teachersPool.filter((u) => {
+      if (!u.isTeacher) return false;
+      if (!isProfessorEffectivelyActiveForSubject(u, subj, 'cftp')) return false;
+      const subjs = getUserTeacherSubjects(u);
+      return subjs.includes(subj) || (u.teacherSubject || '').toUpperCase().trim() === subj;
+    });
+
+  const eligibleProf01List = useMemo(() => {
+    const base = getEligibleTeachersForSubject(materia);
+    const q = normalizeSearch(prof01Search);
+    return base
+      .filter((u) => {
+        if (!q) return true;
+        const uUnit = allUnits.find((un) => un.id === u.unitId);
+        const uDept = allDepts.find((dp) => dp.id === (u.departmentId || uUnit?.departmentId));
+        return (
+          normalizeSearch(u.name).includes(q) ||
+          normalizeSearch(u.professorSigla).includes(q) ||
+          normalizeSearch(u.masp).includes(q) ||
+          normalizeSearch(u.professorLotacao).includes(q) ||
+          normalizeTeacherLevel(u.teacherLevel).includes(q) ||
+          normalizeSearch(uUnit?.name).includes(q) ||
+          normalizeSearch(uDept?.name).includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aC = canTeacherLevelAssumePost(a.teacherLevel, '01') ? 0 : 1;
+        const bC = canTeacherLevelAssumePost(b.teacherLevel, '01') ? 0 : 1;
+        if (aC !== bC) return aC - bC;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+  }, [teachersPool, materia, prof01Search, allUnits, allDepts]);
+
+  // Available turmas for the selected course, with lesson count & date range & assignment ownership
+  const courseTurmasInfo = useMemo(() => {
+    if (!selectedCourse) return [];
+    const turmas = getDeduplicatedCourseTurmas(selectedCourse);
+    const teamsOfSameCourseSubject = equipesProfessoresCftp.filter(
+      (eq) =>
+        eq.cursoId === selectedCourse.id &&
+        (eq.materia || '').toUpperCase().trim() === materia &&
+        eq.id !== editingTeamId
+    );
+    return turmas.map((turmaLabel) => {
+      const tk = canonicalTurmaKey(turmaLabel);
+      const lessons = extractTurmaLessonsFromCourse(selectedCourse, [turmaLabel], materia);
+      const dates = lessons.map((l) => l.data).sort();
+      const takenByTeam = teamsOfSameCourseSubject.find((eq) =>
+        getEffectiveTeamTurmas(eq, designacoesEquipeCftp).some((t) => canonicalTurmaKey(t) === tk)
+      );
+      return {
+        turmaLabel,
+        lessonCount: lessons.length,
+        totalHours: lessons.length * 2,
+        firstDate: dates[0] || '',
+        lastDate: dates[dates.length - 1] || '',
+        takenByTeam
+      };
+    });
+  }, [selectedCourse, materia, equipesProfessoresCftp, designacoesEquipeCftp, editingTeamId]);
+
+  // Conflicts between selected turmas for the team being created/edited
+  const selectedTurmasConflicts = useMemo(
+    () => detectTurmaScheduleConflicts(selectedCourse, selectedTurmas, materia),
+    [selectedCourse, selectedTurmas, materia]
+  );
+
+  // Selected turmas total lesson stats
+  const selectedTurmasLessons = useMemo(
+    () => extractTurmaLessonsFromCourse(selectedCourse, selectedTurmas, materia),
+    [selectedCourse, selectedTurmas, materia]
+  );
+
+  // Auto-update data1 & data2 whenever selectedTurmas changes
+  const handleToggleTurma = (turmaLabel: string) => {
+    setSelectedTurmas((prev) => {
+      const tk = canonicalTurmaKey(turmaLabel);
+      const exists = prev.some((t) => canonicalTurmaKey(t) === tk);
+      const next = exists
+        ? prev.filter((t) => canonicalTurmaKey(t) !== tk)
+        : [...prev, turmaLabel];
+
+      const lessons = extractTurmaLessonsFromCourse(selectedCourse, next, materia);
+      if (lessons.length > 0) {
+        const sortedDates = lessons.map((l) => l.data).sort();
+        setData1(sortedDates[0]);
+        setData2(sortedDates[sortedDates.length - 1]);
+      } else if (selectedCourse) {
+        const sDate = (selectedCourse.startDate || '').slice(0, 10);
+        const eDate = (selectedCourse.endDate || sDate || '').slice(0, 10);
+        setData1(sDate);
+        setData2(eDate);
+      }
+      return next;
+    });
+  };
+
+  const executeSaveForm = async () => {
+    if (!selectedCourse) return;
+    setSavingForm(true);
+    try {
+      const existingTeam = editingTeamId
+        ? equipesProfessoresCftp.find((eq) => eq.id === editingTeamId)
+        : undefined;
+
+      const cftpLabel = formatCftpCourseLabel(selectedCourse);
+      const teamDraft: EquipeProfessoresCursoFormacao = {
+        id: editingTeamId || '',
+        cursoId: selectedCourse.id,
+        materia,
+        cftp: cftpLabel,
+        apelidoEquipe: apelido,
+        equipe01: prof01Name.trim() || undefined,
+        equipe01Id: prof01Id || undefined,
+        equipe02: existingTeam?.equipe02,
+        equipe02Id: existingTeam?.equipe02Id,
+        equipe03: existingTeam?.equipe03,
+        equipe03Id: existingTeam?.equipe03Id,
+        equipe04: qtdProfessores >= 4 ? existingTeam?.equipe04 : undefined,
+        equipe04Id: qtdProfessores >= 4 ? existingTeam?.equipe04Id : undefined,
+        data1,
+        data2,
+        turmas: selectedTurmas,
+        qtdProfessores,
+        createdAt: existingTeam?.createdAt || new Date().toISOString()
+      };
+
+      // Build initial schedule if editing didn't already have rotations, or update Prof 01 across schedule
+      const schedule = buildManualTeamSchedule(
+        teamDraft,
+        selectedCourse,
+        teachersPool,
+        designacoesEquipeCftp
+      );
+
+      const res = await storage.saveEquipeProfessoresCftp({
+        id: editingTeamId || undefined,
+        cursoId: selectedCourse.id,
+        materia,
+        cftp: cftpLabel,
+        apelidoEquipe: apelido,
+        equipe01: teamDraft.equipe01,
+        equipe01Id: teamDraft.equipe01Id,
+        equipe02: teamDraft.equipe02,
+        equipe02Id: teamDraft.equipe02Id,
+        equipe03: teamDraft.equipe03,
+        equipe03Id: teamDraft.equipe03Id,
+        equipe04: teamDraft.equipe04,
+        equipe04Id: teamDraft.equipe04Id,
+        data1,
+        data2,
+        turmas: selectedTurmas,
+        qtdProfessores,
+        escalaAulas: schedule
+      });
+
+      if (!res.success) {
+        throw new Error(res.error || 'Erro ao salvar equipe.');
+      }
+
+      setPending240Confirm(null);
+      setExpandedCftpId(selectedCourse.id);
+      onSuccessMessage(
+        editingTeamId
+          ? `Equipe "${apelido}" (${materia}) atualizada com ${selectedTurmas.length} turma(s)!`
+          : `Equipe "${apelido}" (${materia}) criada com Professor 01 (${prof01Name}) e ${selectedTurmas.length} turma(s)! Abra o grupo do CFTP abaixo para definir os professores 02, 03${qtdProfessores >= 4 ? ' e 04' : ''} ou clique em "Completar equipes".`
+      );
+      resetFormForCourse(selectedCourse, materia, apelido);
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err.message || 'Erro ao salvar equipe.');
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    onErrorMessage('');
+    onSuccessMessage('');
+
+    if (!selectedCourse) {
+      onErrorMessage('Selecione um CFTP antes de criar a equipe.');
+      return;
+    }
+    if (!prof01Id || !prof01Name.trim()) {
+      onErrorMessage('Selecione o Professor 01 para criar a equipe.');
+      return;
+    }
+    if (selectedTurmas.length === 0) {
+      onErrorMessage('Selecione pelo menos 1 turma do horário do CFTP para esta equipe.');
+      return;
+    }
+    if (!data1 || !data2) {
+      onErrorMessage('Informe o período (início e fim) da equipe.');
+      return;
+    }
+    if (data2 < data1) {
+      onErrorMessage('A data final da equipe deve ser igual ou posterior à data inicial.');
+      return;
+    }
+
+    const dup = equipesProfessoresCftp.find(
+      (eq) =>
+        eq.cursoId === selectedCourse.id &&
+        (eq.materia || '').toUpperCase().trim() === materia &&
+        (eq.apelidoEquipe || '').trim().toLowerCase() === apelido.trim().toLowerCase() &&
+        eq.id !== editingTeamId
+    );
+    if (dup) {
+      onErrorMessage(`Já existe uma equipe "${apelido}" para ${materia} neste CFTP.`);
+      return;
+    }
+
+    const p01User = userById.get(prof01Id);
+    if (p01User) {
+      const hrs = getAnnualHours(p01User);
+      if (hrs >= 240) {
+        setPending240Confirm({ profName: p01User.name, hours: hrs });
+        return;
+      }
+    }
+
+    await executeSaveForm();
+  };
+
+  const handleStartEditTeam = (team: EquipeProfessoresCursoFormacao) => {
+    onSelectCourseId(team.cursoId);
+    setEditingTeamId(team.id);
+    setMateria(team.materia);
+    setApelido(team.apelidoEquipe);
+    setQtdProfessores((team.qtdProfessores || 3) >= 4 ? 4 : 3);
+    setProf01Id(team.equipe01Id || '');
+    setProf01Name(team.equipe01 || '');
+    setProf01Search(team.equipe01 || '');
+    setSelectedTurmas(getEffectiveTeamTurmas(team, designacoesEquipeCftp));
+    setData1((team.data1 || '').slice(0, 10));
+    setData2((team.data2 || '').slice(0, 10));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // --- CFTP Groups computation ---
+  const cftpGroups = useMemo(() => {
+    const byCourse = new Map<string, EquipeProfessoresCursoFormacao[]>();
+    for (const eq of equipesProfessoresCftp) {
+      const list = byCourse.get(eq.cursoId) || [];
+      list.push(eq);
+      byCourse.set(eq.cursoId, list);
+    }
+
+    // Include every course that has at least 1 team, sorted newest first
+    const groups: Array<{
+      cursoId: string;
+      course: AcademyCourse | null;
+      label: string;
+      teams: EquipeProfessoresCursoFormacao[];
+    }> = [];
+
+    for (const [cursoId, teams] of byCourse.entries()) {
+      const course = formacaoCourses.find((c) => c.id === cursoId) || null;
+      const label = course ? formatCftpCourseLabel(course) : teams[0]?.cftp || 'CFTP';
+      const sortedTeams = [...teams].sort(
+        (a, b) =>
+          a.materia.localeCompare(b.materia, 'pt-BR') ||
+          a.apelidoEquipe.localeCompare(b.apelidoEquipe, 'pt-BR')
+      );
+      groups.push({ cursoId, course, label, teams: sortedTeams });
+    }
+
+    return groups.sort((a, b) => {
+      const ad = (a.course?.startDate || '').slice(0, 10);
+      const bd = (b.course?.startDate || '').slice(0, 10);
+      return bd.localeCompare(ad) || a.label.localeCompare(b.label, 'pt-BR');
+    });
+  }, [equipesProfessoresCftp, formacaoCourses, formatCftpCourseLabel]);
+
+  // Get/set draft for manual selection of Prof 02, 03, 04
+  const getTeamDraft = (team: EquipeProfessoresCursoFormacao) => {
+    const existing = manualDrafts[team.id];
+    if (existing) return existing;
+    return {
+      prof02Id: team.equipe02Id || '',
+      prof03Id: team.equipe03Id || '',
+      prof04Id: team.equipe04Id || '',
+      qtdProfessores: ((team.qtdProfessores || 3) >= 4 || Boolean(team.equipe04Id || team.equipe04)
+        ? 4
+        : 3) as 3 | 4
+    };
+  };
+
+  const updateTeamDraft = (
+    team: EquipeProfessoresCursoFormacao,
+    patch: Partial<{ prof02Id: string; prof03Id: string; prof04Id: string; qtdProfessores: 3 | 4 }>
+  ) => {
+    const current = getTeamDraft(team);
+    setManualDrafts((prev) => ({
+      ...prev,
+      [team.id]: { ...current, ...patch }
+    }));
+  };
+
+  const handleSaveManualTeamMembers = async (
+    team: EquipeProfessoresCursoFormacao,
+    course: AcademyCourse | null
+  ) => {
+    onErrorMessage('');
+    onSuccessMessage('');
+    const draft = getTeamDraft(team);
+    const chosenIds = [
+      team.equipe01Id,
+      draft.prof02Id,
+      draft.prof03Id,
+      draft.qtdProfessores >= 4 ? draft.prof04Id : ''
+    ].filter(Boolean);
+
+    if (new Set(chosenIds).size !== chosenIds.length) {
+      onErrorMessage('Não é permitido selecionar o mesmo professor em dois postos da mesma equipe.');
+      return;
+    }
+
+    const p02 = draft.prof02Id ? userById.get(draft.prof02Id) : undefined;
+    const p03 = draft.prof03Id ? userById.get(draft.prof03Id) : undefined;
+    const p04 = draft.qtdProfessores >= 4 && draft.prof04Id ? userById.get(draft.prof04Id) : undefined;
+    const turmas = getEffectiveTeamTurmas(team, designacoesEquipeCftp);
+
+    const updatedTeamObj: EquipeProfessoresCursoFormacao = {
+      ...team,
+      turmas,
+      qtdProfessores: draft.qtdProfessores,
+      equipe02Id: p02?.id || undefined,
+      equipe02: p02?.name || undefined,
+      equipe03Id: p03?.id || undefined,
+      equipe03: p03?.name || undefined,
+      equipe04Id: draft.qtdProfessores >= 4 ? p04?.id || undefined : undefined,
+      equipe04: draft.qtdProfessores >= 4 ? p04?.name || undefined : undefined
+    };
+
+    const schedule = buildManualTeamSchedule(
+      updatedTeamObj,
+      course,
+      teachersPool,
+      designacoesEquipeCftp
+    );
+
+    setSavingTeamId(team.id);
+    try {
+      const res = await storage.saveEquipeProfessoresCftp({
+        id: team.id,
+        cursoId: team.cursoId,
+        materia: team.materia,
+        cftp: team.cftp,
+        apelidoEquipe: team.apelidoEquipe,
+        equipe01: updatedTeamObj.equipe01,
+        equipe01Id: updatedTeamObj.equipe01Id,
+        equipe02: updatedTeamObj.equipe02,
+        equipe02Id: updatedTeamObj.equipe02Id,
+        equipe03: updatedTeamObj.equipe03,
+        equipe03Id: updatedTeamObj.equipe03Id,
+        equipe04: updatedTeamObj.equipe04,
+        equipe04Id: updatedTeamObj.equipe04Id,
+        data1: team.data1,
+        data2: team.data2,
+        turmas,
+        qtdProfessores: draft.qtdProfessores,
+        escalaAulas: schedule
+      });
+      if (!res.success) {
+        throw new Error(res.error || 'Erro ao salvar professores da equipe.');
+      }
+      setManualDrafts((prev) => {
+        const next = { ...prev };
+        delete next[team.id];
+        return next;
+      });
+      onSuccessMessage(`Professores da equipe "${team.apelidoEquipe}" (${team.materia}) salvos com sucesso!`);
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err.message || 'Erro ao salvar professores da equipe.');
+    } finally {
+      setSavingTeamId(null);
+    }
+  };
+
+  // --- "Completar equipes" handler ---
+  const handleCompletarEquipes = async (
+    course: AcademyCourse | null,
+    groupTeams: EquipeProfessoresCursoFormacao[],
+    subjectFilter: 'ALL' | TeacherSubject
+  ) => {
+    if (!course) {
+      onErrorMessage('Curso CFTP não localizado para completar as equipes.');
+      return;
+    }
+    onErrorMessage('');
+    onSuccessMessage('');
+    setCompletingCftpId(course.id);
+
+    try {
+      // Apply any unsaved qtdProfessores toggles from manualDrafts before running
+      const teamsPrepared = groupTeams.map((t) => {
+        const draft = manualDrafts[t.id];
+        return draft
+          ? { ...t, qtdProfessores: draft.qtdProfessores }
+          : t;
+      });
+
+      const result = completarEquipesCftp({
+        course,
+        teams: teamsPrepared,
+        allSystemTeams: equipesProfessoresCftp,
+        designacoes: designacoesEquipeCftp,
+        teachersPool,
+        horasAulaRecords,
+        aulasSessoes,
+        subjectFilter
+      });
+
+      // Persist every updated team
+      for (const upd of result.updatedTeams) {
+        const res = await storage.saveEquipeProfessoresCftp({
+          id: upd.id,
+          cursoId: upd.cursoId,
+          materia: upd.materia,
+          cftp: upd.cftp,
+          apelidoEquipe: upd.apelidoEquipe,
+          equipe01: upd.equipe01,
+          equipe01Id: upd.equipe01Id,
+          equipe02: upd.equipe02,
+          equipe02Id: upd.equipe02Id,
+          equipe03: upd.equipe03,
+          equipe03Id: upd.equipe03Id,
+          equipe04: upd.equipe04,
+          equipe04Id: upd.equipe04Id,
+          data1: upd.data1,
+          data2: upd.data2,
+          turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
+          qtdProfessores: upd.qtdProfessores || 3,
+          escalaAulas: upd.escalaAulas || []
+        });
+        if (!res.success) {
+          throw new Error(res.error || `Erro ao salvar escala da equipe ${upd.apelidoEquipe}.`);
+        }
+      }
+
+      // Clear manual drafts for updated teams
+      setManualDrafts((prev) => {
+        const next = { ...prev };
+        result.updatedTeams.forEach((u) => delete next[u.id]);
+        return next;
+      });
+
+      setCftpWarningsMap((prev) => ({ ...prev, [course.id]: result.warnings }));
+      setCftpSummariesMap((prev) => ({ ...prev, [course.id]: result.teacherSummaries }));
+
+      onSuccessMessage(
+        `Equipes completadas com sucesso! ${result.totalLessonsScheduled} aula(s) escalada(s) entre ${result.updatedTeams.length} equipe(s) com ${result.totalMudancas} mudança(s) registrada(s), respeitando o limite de ${CFTP_MONTHLY_HOUR_LIMIT}h/mês, permanência na equipe e divisão justa.`
+      );
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err.message || 'Erro ao completar equipes automaticamente.');
+    } finally {
+      setCompletingCftpId(null);
+    }
+  };
+
+  // Compute teacher summary directly from saved `escalaAulas` for a CFTP group (works even after page reload)
+  const computeSummariesFromTeams = (
+    groupTeams: EquipeProfessoresCursoFormacao[],
+    course: AcademyCourse | null
+  ): ProfessorEscalaResumo[] => {
+    const map = new Map<
+      string,
+      {
+        professorId: string;
+        fallbackName: string;
+        fallbackSigla: string;
+        totalAulas: number;
+        totalHoras: number;
+        horasPorMes: Record<string, number>;
+        equipes: Set<string>;
+        postos: Set<string>;
+      }
+    >();
+
+    for (const t of groupTeams) {
+      const aulas: EscalaAulaEquipeCftp[] =
+        Array.isArray(t.escalaAulas) && t.escalaAulas.length > 0
+          ? t.escalaAulas
+          : buildManualTeamSchedule(t, course, teachersPool, designacoesEquipeCftp);
+      for (const a of aulas) {
+        const mes = (a.data || '').slice(0, 7);
+        const hrs = Number(a.horas || 2);
+        const slots: Array<{ id?: string; nome?: string; sigla?: string; posto: string }> = [
+          { id: a.prof01Id, nome: a.prof01Nome, sigla: a.prof01Sigla, posto: '01' },
+          { id: a.prof02Id, nome: a.prof02Nome, sigla: a.prof02Sigla, posto: '02' },
+          { id: a.prof03Id, nome: a.prof03Nome, sigla: a.prof03Sigla, posto: '03' },
+          { id: a.prof04Id, nome: a.prof04Nome, sigla: a.prof04Sigla, posto: '04' }
+        ];
+        for (const s of slots) {
+          const key = s.id || s.nome;
+          if (!key) continue;
+          let entry = map.get(key);
+          if (!entry) {
+            entry = {
+              professorId: s.id || key,
+              fallbackName: s.nome || 'Professor',
+              fallbackSigla: s.sigla || '',
+              totalAulas: 0,
+              totalHoras: 0,
+              horasPorMes: {},
+              equipes: new Set(),
+              postos: new Set()
+            };
+            map.set(key, entry);
+          }
+          entry.totalAulas += 1;
+          entry.totalHoras += hrs;
+          if (mes) entry.horasPorMes[mes] = (entry.horasPorMes[mes] || 0) + hrs;
+          entry.equipes.add(`${t.apelidoEquipe} (${t.materia})`);
+          entry.postos.add(s.posto);
+        }
+      }
+    }
+
+    return Array.from(map.values())
+      .map((e) => {
+        const u = userById.get(e.professorId);
+        const vals = Object.values(e.horasPorMes);
+        return {
+          professorId: e.professorId,
+          nome: u?.name || e.fallbackName,
+          sigla: e.fallbackSigla || getProfessorSiglaDisplay(u, e.fallbackName),
+          lotacao: u?.professorLotacao,
+          nivel: normalizeTeacherLevel(u?.teacherLevel),
+          totalAulas: e.totalAulas,
+          totalHoras: e.totalHoras,
+          horasPorMes: e.horasPorMes,
+          picoMensalHoras: vals.length > 0 ? Math.max(...vals) : 0,
+          equipesParticipadas: Array.from(e.equipes).sort(),
+          postosAssumidos: Array.from(e.postos).sort()
+        };
+      })
+      .sort((a, b) => b.totalHoras - a.totalHoras || a.nome.localeCompare(b.nome, 'pt-BR'));
+  };
+
+  // Print schedule list for a CFTP group
+  const handlePrintScheduleList = (
+    cftpLabel: string,
+    rows: Array<{ team: EquipeProfessoresCursoFormacao; aula: EscalaAulaEquipeCftp }>,
+    equipeFilterLabel: string,
+    turmaFilterLabel: string
+  ) => {
+    const printDate = new Date().toLocaleDateString('pt-BR');
+    const bodyHtml = rows
+      .map(({ team, aula }) => {
+        const profLines = [
+          aula.prof01Nome ? `<strong>01:</strong> [${escapeHtmlText(aula.prof01Sigla || '—')}] ${escapeHtmlText(aula.prof01Nome)}` : '',
+          aula.prof02Nome ? `<strong>02:</strong> [${escapeHtmlText(aula.prof02Sigla || '—')}] ${escapeHtmlText(aula.prof02Nome)}` : '',
+          aula.prof03Nome ? `<strong>03:</strong> [${escapeHtmlText(aula.prof03Sigla || '—')}] ${escapeHtmlText(aula.prof03Nome)}` : '',
+          aula.prof04Nome ? `<strong>04:</strong> [${escapeHtmlText(aula.prof04Sigla || '—')}] ${escapeHtmlText(aula.prof04Nome)}` : ''
+        ]
+          .filter(Boolean)
+          .join('<br/>');
+
+        const mudancasHtml =
+          Array.isArray(aula.mudancas) && aula.mudancas.length > 0
+            ? aula.mudancas
+                .map(
+                  (m) =>
+                    `<div style="margin-bottom:3px;padding:2px 4px;background:#fef3c7;border-left:2px solid #d97706;">` +
+                    `<strong>P${escapeHtmlText(m.posto)}: ${escapeHtmlText(m.anteriorSigla || '—')} → ${escapeHtmlText(m.novoSigla)}</strong><br/>` +
+                    `<span style="font-size:9px;">${escapeHtmlText(formatBrDate(aula.data))} • ${escapeHtmlText(aula.horario)} • Turma ${escapeHtmlText(aula.turma)}</span>` +
+                    (m.motivo ? `<br/><span style="font-size:9px;color:#6b7280;">${escapeHtmlText(m.motivo)}</span>` : '') +
+                    `</div>`
+                )
+                .join('')
+            : '<span style="color:#9ca3af;">—</span>';
+
+        return `
+          <tr>
+            <td style="font-family:monospace;white-space:nowrap;">${escapeHtmlText(formatBrDate(aula.data))} (${escapeHtmlText(formatWeekdayShort(aula.data))})</td>
+            <td style="font-family:monospace;white-space:nowrap;">${escapeHtmlText(aula.horario)}</td>
+            <td style="font-family:monospace;font-weight:700;">${escapeHtmlText(aula.turma)}</td>
+            <td><strong>${escapeHtmlText(team.apelidoEquipe)}</strong> (${escapeHtmlText(team.materia)})</td>
+            <td>${profLines || '—'}</td>
+            <td>${mudancasHtml}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const title = `Escala de Professores — ${cftpLabel}`;
+    const html = `
+      <!DOCTYPE html>
+      <html lang="pt-BR">
+      <head>
+        <meta charset="UTF-8" />
+        <title>${escapeHtmlText(title)}</title>
+        <style>
+          body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 18px; font-size: 10px; }
+          h1 { font-size: 15px; margin: 0 0 4px 0; text-transform: uppercase; }
+          .meta { font-size: 10px; color: #4b5563; margin-bottom: 12px; }
+          table { width: 100%; border-collapse: collapse; }
+          th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: top; }
+          th { background: #0f172a; color: #ffffff; font-size: 9px; text-transform: uppercase; }
+          tr:nth-child(even) { background: #f8fafc; }
+          @media print { body { margin: 10mm; } }
+        </style>
+      </head>
+      <body>
+        <h1>${escapeHtmlText(title)}</h1>
+        <div class="meta">
+          Emitido em: <strong>${escapeHtmlText(printDate)}</strong> •
+          Filtro Equipe: <strong>${escapeHtmlText(equipeFilterLabel)}</strong> •
+          Filtro Turma: <strong>${escapeHtmlText(turmaFilterLabel)}</strong> •
+          Total de aulas: <strong>${rows.length}</strong>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Horário</th>
+              <th>Turma</th>
+              <th>Equipe / Matéria</th>
+              <th>Professores Escalados</th>
+              <th>Mudanças (Sigla / Data / Hora / Turma)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${bodyHtml || '<tr><td colspan="6" style="text-align:center;padding:14px;">Nenhuma aula listada.</td></tr>'}
+          </tbody>
+        </table>
+      </body>
+      </html>
+    `;
+    printDocumentInPage(html, title);
+  };
+
+  if (formacaoCourses.length === 0) {
+    return (
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div>
+            <h2 className="text-base font-bold text-white">Gerenciar Equipes</h2>
+            <p className="text-xs text-slate-400">
+              Cadastre primeiro um curso de formação CFTP para criar equipes de professores.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancelTab}
+            className="px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-300"
+          >
+            Voltar ao CFTP
+          </button>
+        </div>
+        <div className="py-8 text-center text-xs text-slate-400">
+          Nenhum curso de formação CFTP cadastrado até o momento.
+        </div>
+      </div>
+    );
+  }
+
+  const usedTeamNamesInSelected = new Set(
+    equipesProfessoresCftp
+      .filter(
+        (eq) =>
+          selectedCourse &&
+          eq.cursoId === selectedCourse.id &&
+          (eq.materia || '').toUpperCase().trim() === materia &&
+          eq.id !== editingTeamId
+      )
+      .map((eq) => (eq.apelidoEquipe || '').trim().toLowerCase())
+  );
+
+  const selectedProf01Obj = prof01Id ? userById.get(prof01Id) : undefined;
+  const selectedProf01Lvl = selectedProf01Obj ? normalizeTeacherLevel(selectedProf01Obj.teacherLevel) : null;
+
+  return (
+    <div className="space-y-6">
+      {/* 1) FORMULÁRIO: CRIAR / EDITAR EQUIPE (APENAS PROFESSOR 01 + TURMAS DO HORÁRIO CFTP) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <h2 className="text-base font-bold text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-amber-400" />
+              <span>
+                {editingTeamId
+                  ? `Editar Equipe "${apelido}" (${materia})`
+                  : 'Criar Nova Equipe — Professor 01 e Turmas do CFTP'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Ao criar a equipe, informe apenas o <strong className="text-amber-300">Professor 01</strong> e escolha as{' '}
+              <strong className="text-amber-300">turmas</strong> de acordo com o horário do CFTP. Os professores 02, 03 e 04 serão definidos nos grupos por CFTP abaixo (manualmente ou pelo botão <strong>Completar equipes</strong>).
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {editingTeamId && (
+              <button
+                type="button"
+                onClick={() => resetFormForCourse(selectedCourse, materia)}
+                className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                Cancelar Edição
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCancelTab}
+              className="px-3 py-1.5 rounded-lg border border-red-500/40 bg-slate-950 hover:bg-red-500/10 text-xs font-semibold text-red-300"
+            >
+              Voltar ao CFTP
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmitForm} className="space-y-5 text-xs">
+          {/* Linha 1: CFTP, Matéria, Apelido, Qtd Professores, Datas */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div className="md:col-span-4">
+              <label className="block text-slate-200 font-semibold mb-1.5">
+                CFTP (Curso de Formação) *
+              </label>
+              <select
+                value={selectedCourse?.id || ''}
+                onChange={(e) => {
+                  const found = formacaoCourses.find((c) => c.id === e.target.value) || null;
+                  if (found) {
+                    onSelectCourseId(found.id);
+                    resetFormForCourse(found, materia);
+                  }
+                }}
+                disabled={Boolean(editingTeamId)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-amber-300 font-bold focus:border-amber-500 focus:outline-none disabled:opacity-70"
+                required
+              >
+                {formacaoCourses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatCftpCourseLabel(c)} ({formatBrDate((c.startDate || '').slice(0, 10))} a{' '}
+                    {formatBrDate((c.endDate || '').slice(0, 10))})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-200 font-semibold mb-1.5">Matéria *</label>
+              <select
+                value={materia}
+                onChange={(e) => {
+                  const nextMat = e.target.value as TeacherSubject;
+                  setMateria(nextMat);
+                  setSelectedTurmas([]);
+                  setProf01Id('');
+                  setProf01Name('');
+                  setProf01Search('');
+                  if (selectedCourse) {
+                    setApelido(getFirstAvailableTeamName(selectedCourse.id, nextMat, editingTeamId));
+                  }
+                }}
+                className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-white font-bold focus:border-amber-400 focus:outline-none"
+                required
+              >
+                <option value="MEAF">MEAF</option>
+                <option value="TAP">TAP</option>
+                <option value="DP">DP</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-200 font-semibold mb-1.5">Equipe *</label>
+              <select
+                value={apelido}
+                onChange={(e) => setApelido(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white font-semibold focus:border-amber-500 focus:outline-none"
+                required
+              >
+                {CFTP_TEAM_NAMES.map((n) => {
+                  const isUsed = usedTeamNamesInSelected.has(n.toLowerCase());
+                  return (
+                    <option key={n} value={n} disabled={isUsed}>
+                      {isUsed ? `${n} (Já cadastrada)` : n}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-slate-200 font-semibold mb-1.5">Postos na Equipe</label>
+              <select
+                value={qtdProfessores}
+                onChange={(e) => setQtdProfessores(Number(e.target.value) === 4 ? 4 : 3)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white font-semibold focus:border-amber-500 focus:outline-none"
+              >
+                <option value={3}>3 Prof. (01, 02, 03)</option>
+                <option value={4}>4 Prof. (01, 02, 03, 04)</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2 grid grid-cols-1 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block text-[10px] text-slate-400 font-semibold mb-1">Início</label>
+                  <input
+                    type="date"
+                    value={data1}
+                    onChange={(e) => setData1(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-[11px] text-white font-mono focus:border-amber-500 focus:outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-400 font-semibold mb-1">Fim</label>
+                  <input
+                    type="date"
+                    value={data2}
+                    min={data1 || undefined}
+                    onChange={(e) => setData2(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-[11px] text-white font-mono focus:border-amber-500 focus:outline-none"
+                    required
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Linha 2: APENAS Professor 01 */}
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-white">Professor 01 (Chefe da Equipe) *</span>
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                  Posto 01 • Ativo CFTP ({materia})
+                </span>
+              </div>
+              {selectedProf01Obj && (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="font-mono font-bold text-amber-300">
+                    [{getProfessorSiglaDisplay(selectedProf01Obj)}]
+                  </span>
+                  {renderLotacaoBadge(selectedProf01Obj.professorLotacao)}
+                  <span className="font-mono text-slate-400">
+                    {getAnnualHours(selectedProf01Obj)} h/a no ano
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={prof01Search}
+                placeholder={`Busque o Professor 01 de ${materia} por nome, sigla, MASP ou lotação (RMBH/Interior)...`}
+                onFocus={() => setProf01DropdownOpen(true)}
+                onBlur={() => setTimeout(() => setProf01DropdownOpen(false), 180)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setProf01Search(v);
+                  setProf01DropdownOpen(true);
+                  if (v !== prof01Name) {
+                    setProf01Id('');
+                    setProf01Name('');
+                  }
+                }}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-500 focus:outline-none"
+              />
+              {prof01Search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProf01Id('');
+                    setProf01Name('');
+                    setProf01Search('');
+                    setProf01DropdownOpen(true);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  title="Limpar seleção"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {prof01DropdownOpen && (
+                <div className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-xl divide-y divide-slate-800">
+                  {eligibleProf01List.length === 0 ? (
+                    <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                      Nenhum professor ativo em CFTP para {materia} encontrado.
+                    </div>
+                  ) : (
+                    eligibleProf01List.map((t) => {
+                      const lvl = normalizeTeacherLevel(t.teacherLevel);
+                      const isCompat = canTeacherLevelAssumePost(lvl, '01');
+                      const hrs = getAnnualHours(t);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setProf01Id(t.id);
+                            setProf01Name(t.name);
+                            setProf01Search(t.name);
+                            setProf01DropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition ${
+                            prof01Id === t.id ? 'bg-amber-500/20 text-white' : 'hover:bg-slate-800 text-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                              <span className="truncate">{t.name}</span>
+                              <span className="text-[10px] font-mono font-bold text-amber-300">
+                                [{getProfessorSiglaDisplay(t)}]
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded border ${
+                                  lvl === '01'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                                }`}
+                              >
+                                Prof {lvl}
+                              </span>
+                              {renderLotacaoBadge(t.professorLotacao)}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-[11px] font-mono text-slate-300">{hrs} h/a</div>
+                            {!isCompat && (
+                              <div className="text-[9px] text-rose-400 font-bold">Requer Prof 01</div>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            {selectedProf01Lvl && !canTeacherLevelAssumePost(selectedProf01Lvl, '01') && (
+              <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                Atenção: o professor selecionado possui numérica <strong>{selectedProf01Lvl}</strong> (recomendado numérica <strong>01</strong> para o Posto 01).
+              </div>
+            )}
+          </div>
+
+          {/* Linha 3: Seleção de Turmas de acordo com o Horário do CFTP */}
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-amber-400" />
+                  <span>Turmas da Equipe (conforme horário importado do CFTP para {materia}) *</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Selecione as turmas que esta equipe ministrará. O período e as aulas da equipe são sincronizados automaticamente pelo horário do CFTP.
+                </p>
+              </div>
+              <div className="text-[11px] font-mono text-amber-300 font-bold">
+                {selectedTurmas.length} turma(s) • {selectedTurmasLessons.length} aula(s) ({selectedTurmasLessons.length * 2} h/a)
+              </div>
+            </div>
+
+            {courseTurmasInfo.length === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg">
+                Nenhuma turma encontrada no horário ou cadastro de turmas deste CFTP. Importe o horário do CFTP ou cadastre turmas na aba <strong>Gerenciar turmas</strong>.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {courseTurmasInfo.map((info) => {
+                  const isSelected = selectedTurmas.some(
+                    (t) => canonicalTurmaKey(t) === canonicalTurmaKey(info.turmaLabel)
+                  );
+                  const isTaken = Boolean(info.takenByTeam);
+                  return (
+                    <button
+                      key={info.turmaLabel}
+                      type="button"
+                      onClick={() => handleToggleTurma(info.turmaLabel)}
+                      className={`text-left p-3 rounded-xl border transition space-y-1 ${
+                        isSelected
+                          ? 'bg-amber-500/15 border-amber-400 text-white shadow'
+                          : isTaken
+                          ? 'bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700'
+                          : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-amber-500/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-black text-xs flex items-center gap-1.5">
+                          <span
+                            className={`w-4 h-4 rounded border flex items-center justify-center ${
+                              isSelected
+                                ? 'bg-amber-400 border-amber-400 text-slate-950'
+                                : 'border-slate-600 bg-slate-950'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3 h-3" />}
+                          </span>
+                          <span>Turma {info.turmaLabel}</span>
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
+                          {info.lessonCount} aula(s) • {info.totalHours}h
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        {info.firstDate
+                          ? `${formatBrDate(info.firstDate)} a ${formatBrDate(info.lastDate)}`
+                          : 'Sem aulas de ' + materia + ' no horário'}
+                      </div>
+                      {isTaken && info.takenByTeam && (
+                        <div className="text-[10px] text-sky-300 font-semibold">
+                          Já vinculada à equipe {info.takenByTeam.apelidoEquipe} ({info.takenByTeam.equipe01 || 'Sem P01'})
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {selectedTurmasConflicts.length > 0 && (
+              <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-[11px] text-amber-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Atenção: {selectedTurmasConflicts.length} conflito(s) de horário entre as turmas selecionadas para esta mesma equipe:
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {selectedTurmasConflicts.slice(0, 8).map((c, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded bg-slate-950/70 border border-amber-500/30 font-mono text-[10px]"
+                    >
+                      {formatBrDate(c.data)} {c.horario} ({c.turmas.join(' × ')})
+                    </span>
+                  ))}
+                  {selectedTurmasConflicts.length > 8 && (
+                    <span className="text-[10px] text-amber-300">
+                      +{selectedTurmasConflicts.length - 8} conflito(s)
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap justify-end items-center gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => resetFormForCourse(selectedCourse, materia)}
+              className="px-4 py-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold"
+            >
+              Limpar
+            </button>
+            <button
+              type="submit"
+              disabled={savingForm}
+              className="bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs px-5 py-2 rounded-lg transition flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingForm ? 'Salvando...' : editingTeamId ? 'Atualizar Equipe' : 'Criar Equipe (Professor 01 + Turmas)'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* 2) GRUPOS DE EQUIPES SEPARADOS POR CFTP */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Layers className="w-4 h-4 text-amber-400" />
+              <span>Grupos de Equipes por CFTP ({cftpGroups.length})</span>
+            </h3>
+            <p className="text-xs text-slate-400">
+              Clique em um grupo de CFTP para visualizar as equipes criadas com seu Professor 01, definir manualmente os professores 02, 03 e 04 ou clicar em <strong className="text-cyan-300">Completar equipes</strong> para gerar automaticamente a escala equilibrada (≤ 36h/mês).
+            </p>
+          </div>
+        </div>
+
+        {cftpGroups.length === 0 ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+            Nenhuma equipe criada ainda. Use o formulário acima para criar a primeira equipe com Professor 01 e turmas.
+          </div>
+        ) : (
+          cftpGroups.map((group) => {
+            const isExpanded = expandedCftpId === group.cursoId;
+            const subjFilter = groupSubjectFilter[group.cursoId] || 'ALL';
+            const visibleTeams =
+              subjFilter === 'ALL'
+                ? group.teams
+                : group.teams.filter((t) => t.materia === subjFilter);
+
+            const allTurmasInGroup: string[] = Array.from(
+              new Set<string>(
+                visibleTeams.flatMap((t) => getEffectiveTeamTurmas(t, designacoesEquipeCftp))
+              )
+            ).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+
+            // Gather all schedule rows for the filterable schedule list
+            const allScheduleRows = visibleTeams.flatMap((team) => {
+              const aulas: EscalaAulaEquipeCftp[] =
+                Array.isArray(team.escalaAulas) && team.escalaAulas.length > 0
+                  ? team.escalaAulas
+                  : buildManualTeamSchedule(team, group.course, teachersPool, designacoesEquipeCftp);
+              return aulas.map((aula) => ({ team, aula }));
+            });
+
+            allScheduleRows.sort(
+              (a, b) =>
+                (a.aula.data || '').localeCompare(b.aula.data || '') ||
+                (a.aula.horario || '').localeCompare(b.aula.horario || '') ||
+                a.team.apelidoEquipe.localeCompare(b.team.apelidoEquipe, 'pt-BR') ||
+                (a.aula.turma || '').localeCompare(b.aula.turma || '', 'pt-BR', { numeric: true })
+            );
+
+            const availableMonths: string[] = Array.from(
+              new Set<string>(allScheduleRows.map((r) => (r.aula.data || '').slice(0, 7)).filter(Boolean))
+            ).sort();
+
+            const eqFilterVal = scheduleFilterEquipe[group.cursoId] || '';
+            const turmaFilterVal = scheduleFilterTurma[group.cursoId] || '';
+            const mesFilterVal = scheduleFilterMes[group.cursoId] || '';
+            const onlyMud = Boolean(scheduleOnlyMudancas[group.cursoId]);
+
+            const filteredScheduleRows = allScheduleRows.filter(({ team, aula }) => {
+              if (eqFilterVal && team.id !== eqFilterVal) return false;
+              if (turmaFilterVal && canonicalTurmaKey(aula.turma) !== canonicalTurmaKey(turmaFilterVal)) return false;
+              if (mesFilterVal && (aula.data || '').slice(0, 7) !== mesFilterVal) return false;
+              if (onlyMud && (!aula.mudancas || aula.mudancas.length === 0)) return false;
+              return true;
+            });
+
+            const totalMudancasInGroup = allScheduleRows.reduce(
+              (acc, r) => acc + (r.aula.mudancas?.length || 0),
+              0
+            );
+
+            const groupSummaries =
+              cftpSummariesMap[group.cursoId] && subjFilter === 'ALL'
+                ? cftpSummariesMap[group.cursoId]
+                : computeSummariesFromTeams(visibleTeams, group.course);
+
+            const groupWarnings = cftpWarningsMap[group.cursoId] || [];
+
+            return (
+              <div
+                key={group.cursoId}
+                className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-lg"
+              >
+                {/* Cabeçalho clicável do Grupo CFTP */}
+                <button
+                  type="button"
+                  onClick={() => setExpandedCftpId(isExpanded ? null : group.cursoId)}
+                  className="w-full px-5 py-4 bg-slate-950/70 hover:bg-slate-950 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                      {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                    </div>
+                    <div>
+                      <div className="text-sm font-black text-white">{group.label}</div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {group.course
+                          ? `Período: ${formatBrDate((group.course.startDate || '').slice(0, 10))} a ${formatBrDate(
+                              (group.course.endDate || '').slice(0, 10)
+                            )}`
+                          : 'Curso de Formação CFTP'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                      {group.teams.length} equipe(s)
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-mono">
+                      {allTurmasInGroup.length} turma(s)
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-emerald-300 font-mono">
+                      {allScheduleRows.length} aula(s)
+                    </span>
+                    {totalMudancasInGroup > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold">
+                        {totalMudancasInGroup} mudança(s)
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                {/* Conteúdo Expandido do Grupo CFTP */}
+                {isExpanded && (
+                  <div className="p-5 space-y-6 border-t border-slate-800">
+                    {/* Barra de Ações do Grupo: Filtro de Matéria + Botão "Completar equipes" */}
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-400 mr-1">Matéria:</span>
+                        {(['ALL', 'MEAF', 'TAP', 'DP'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() =>
+                              setGroupSubjectFilter((prev) => ({ ...prev, [group.cursoId]: m }))
+                            }
+                            className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                              subjFilter === m
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {m === 'ALL' ? 'Todas' : m}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] text-slate-400">
+                          Escala ≤ {CFTP_MONTHLY_HOUR_LIMIT}h/mês • Permanência máxima • Divisão justa
+                        </span>
+                        <button
+                          type="button"
+                          disabled={completingCftpId === group.cursoId || visibleTeams.length === 0}
+                          onClick={() => handleCompletarEquipes(group.course, group.teams, subjFilter)}
+                          className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow transition flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span>
+                            {completingCftpId === group.cursoId
+                              ? 'Completando equipes...'
+                              : 'Completar equipes'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {groupWarnings.length > 0 && (
+                      <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 space-y-1 text-xs text-amber-200">
+                        {groupWarnings.map((w, idx) => (
+                          <div key={idx} className="flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Cards das Equipes Criadas no CFTP */}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                      {visibleTeams.map((team) => {
+                        const draft = getTeamDraft(team);
+                        const teamTurmas = getEffectiveTeamTurmas(team, designacoesEquipeCftp);
+                        const p01User = team.equipe01Id ? userById.get(team.equipe01Id) : undefined;
+                        const subjEligible = getEligibleTeachersForSubject(team.materia);
+                        const isDirty = Boolean(manualDrafts[team.id]);
+                        const teamAulasCount =
+                          Array.isArray(team.escalaAulas) && team.escalaAulas.length > 0
+                            ? team.escalaAulas.length
+                            : extractTurmaLessonsFromCourse(group.course, teamTurmas, team.materia).length;
+                        const teamMudancasCount = (team.escalaAulas || []).reduce(
+                          (acc, a) => acc + (a.mudancas?.length || 0),
+                          0
+                        );
+
+                        const renderPostSelector = (
+                          posto: '02' | '03' | '04',
+                          value: string,
+                          onChange: (val: string) => void
+                        ) => {
+                          const otherIds = new Set(
+                            [
+                              team.equipe01Id,
+                              posto !== '02' ? draft.prof02Id : '',
+                              posto !== '03' ? draft.prof03Id : '',
+                              posto !== '04' && draft.qtdProfessores >= 4 ? draft.prof04Id : ''
+                            ].filter(Boolean)
+                          );
+
+                          const sortedOpts = [...subjEligible]
+                            .filter((u) => !otherIds.has(u.id))
+                            .sort((a, b) => {
+                              const aC = canTeacherLevelAssumePost(a.teacherLevel, posto) ? 0 : 1;
+                              const bC = canTeacherLevelAssumePost(b.teacherLevel, posto) ? 0 : 1;
+                              if (aC !== bC) return aC - bC;
+                              return a.name.localeCompare(b.name, 'pt-BR');
+                            });
+
+                          const chosenUser = value ? userById.get(value) : undefined;
+
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <label className="text-[11px] font-bold text-slate-300">
+                                  Professor {posto}
+                                </label>
+                                {chosenUser && (
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[10px] font-mono font-bold text-amber-300">
+                                      [{getProfessorSiglaDisplay(chosenUser)}]
+                                    </span>
+                                    {renderLotacaoBadge(chosenUser.professorLotacao)}
+                                  </div>
+                                )}
+                              </div>
+                              <select
+                                value={value}
+                                onChange={(e) => onChange(e.target.value)}
+                                className="w-full bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none"
+                              >
+                                <option value="">— Não definido (escolher ou usar Completar equipes) —</option>
+                                {sortedOpts.map((u) => {
+                                  const lvl = normalizeTeacherLevel(u.teacherLevel);
+                                  const compat = canTeacherLevelAssumePost(lvl, posto);
+                                  return (
+                                    <option key={u.id} value={u.id}>
+                                      [{getProfessorSiglaDisplay(u)}] {u.name} • Prof {lvl} •{' '}
+                                      {u.professorLotacao || 'S/Lot'} ({getAnnualHours(u)}h/ano)
+                                      {!compat ? ` [Numérica > ${posto}]` : ''}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <div
+                            key={team.id}
+                            className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3"
+                          >
+                            {/* Header da Equipe */}
+                            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-black text-white">
+                                    Equipe {team.apelidoEquipe}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-bold">
+                                    {team.materia}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {teamAulasCount} aula(s) ({teamAulasCount * 2}h)
+                                  </span>
+                                  {teamMudancasCount > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold">
+                                      {teamMudancasCount} mudança(s)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                                  <span className="text-slate-400">Turmas:</span>
+                                  {teamTurmas.length > 0 ? (
+                                    teamTurmas.map((t) => (
+                                      <span
+                                        key={t}
+                                        className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-mono font-bold"
+                                      >
+                                        {t}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    <span className="text-rose-400 font-semibold">
+                                      Nenhuma turma vinculada (edite a equipe)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  Período: {formatBrDate(team.data1)} a {formatBrDate(team.data2)}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditTeam(team)}
+                                  className="p-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-amber-400 transition"
+                                  title="Editar Professor 01 e Turmas da equipe"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRequestDeleteTeam(team)}
+                                  className="p-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-rose-400 transition"
+                                  title="Excluir equipe"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Professor 01 (fixo da criação da equipe) */}
+                            <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <div className="text-[10px] font-bold uppercase text-emerald-400">
+                                  Professor 01 (Chefe)
+                                </div>
+                                <div className="text-xs font-bold text-white flex flex-wrap items-center gap-1.5">
+                                  <span>{p01User?.name || team.equipe01 || 'Não definido'}</span>
+                                  {(p01User || team.equipe01) && (
+                                    <span className="font-mono text-[10px] text-amber-300">
+                                      [{getProfessorSiglaDisplay(p01User, team.equipe01)}]
+                                    </span>
+                                  )}
+                                  {p01User && renderLotacaoBadge(p01User.professorLotacao)}
+                                </div>
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.qtdProfessores === 4}
+                                  onChange={(e) =>
+                                    updateTeamDraft(team, {
+                                      qtdProfessores: e.target.checked ? 4 : 3,
+                                      prof04Id: e.target.checked ? draft.prof04Id : ''
+                                    })
+                                  }
+                                  className="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                                />
+                                <span>Incluir Prof. 04</span>
+                              </label>
+                            </div>
+
+                            {/* Seletores Manuais para Prof 02, 03 e (caso haja) 04 */}
+                            <div className="space-y-2.5">
+                              {renderPostSelector('02', draft.prof02Id, (val) =>
+                                updateTeamDraft(team, { prof02Id: val })
+                              )}
+                              {renderPostSelector('03', draft.prof03Id, (val) =>
+                                updateTeamDraft(team, { prof03Id: val })
+                              )}
+                              {draft.qtdProfessores === 4 &&
+                                renderPostSelector('04', draft.prof04Id, (val) =>
+                                  updateTeamDraft(team, { prof04Id: val })
+                                )}
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                              <span className="text-[10px] text-slate-500">
+                                {isDirty ? 'Alterações pendentes nesta equipe' : 'Escala salva'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={savingTeamId === team.id}
+                                onClick={() => handleSaveManualTeamMembers(team, group.course)}
+                                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition ${
+                                  isDirty
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
+                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                                } disabled:opacity-50`}
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                <span>
+                                  {savingTeamId === team.id ? 'Salvando...' : 'Salvar Professores'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Resumo de Distribuição de Aulas por Professor (36h/mês & Justiça) */}
+                    {groupSummaries.length > 0 && (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                            <span>
+                              Distribuição de Carga Horária por Professor neste CFTP ({groupSummaries.length} docente(s))
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-slate-400">
+                            Limite mensal alvo: <strong className="text-emerald-300">≤ {CFTP_MONTHLY_HOUR_LIMIT}h/mês</strong> (18 aulas)
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                              <tr>
+                                <th className="py-2 px-3">Professor / Sigla</th>
+                                <th className="py-2 px-3">Lotação</th>
+                                <th className="py-2 px-3">Equipes / Postos</th>
+                                <th className="py-2 px-3 text-center">Total Aulas</th>
+                                <th className="py-2 px-3 text-center">Total Horas</th>
+                                <th className="py-2 px-3 text-center">Pico Mensal</th>
+                                <th className="py-2 px-3">Detalhamento Mensal</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70">
+                              {groupSummaries.map((s) => (
+                                <tr key={s.professorId} className="hover:bg-slate-900/50">
+                                  <td className="py-2 px-3">
+                                    <span className="font-mono font-black text-amber-300 mr-1.5">
+                                      [{s.sigla}]
+                                    </span>
+                                    <span className="font-semibold text-slate-100">{s.nome}</span>
+                                  </td>
+                                  <td className="py-2 px-3">{renderLotacaoBadge(s.lotacao)}</td>
+                                  <td className="py-2 px-3 text-slate-300">
+                                    {s.equipesParticipadas.join(', ')}{' '}
+                                    <span className="text-slate-500 font-mono">
+                                      (P{s.postosAssumidos.join('/P')})
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-mono font-bold text-slate-200">
+                                    {s.totalAulas}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-mono font-bold text-amber-300">
+                                    {s.totalHoras} h/a
+                                  </td>
+                                  <td className="py-2 px-3 text-center">
+                                    <span
+                                      className={`inline-flex px-2 py-0.5 rounded font-mono font-bold border ${
+                                        s.picoMensalHoras <= CFTP_MONTHLY_HOUR_LIMIT
+                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                          : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                      }`}
+                                    >
+                                      {s.picoMensalHoras} h/mês
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3">
+                                    <div className="flex flex-wrap gap-1">
+                                      {(Object.entries(s.horasPorMes) as [string, number][])
+                                        .sort(([a], [b]) => a.localeCompare(b))
+                                        .map(([m, hrs]) => (
+                                          <span
+                                            key={m}
+                                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
+                                              Number(hrs) <= CFTP_MONTHLY_HOUR_LIMIT
+                                                ? 'bg-slate-900 text-slate-300 border-slate-700'
+                                                : 'bg-rose-950/60 text-rose-300 border-rose-500/40'
+                                            }`}
+                                          >
+                                            {formatMesLabel(m)}: {hrs}h
+                                          </span>
+                                        ))}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* LISTA DE HORÁRIOS DOS PROFESSORES (FILTRÁVEL POR TURMA OU POR EQUIPE + COLUNA SEPARADA DE MUDANÇAS) */}
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-4 py-3.5 bg-slate-900/90 border-b border-slate-800 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-black text-white flex items-center gap-1.5 uppercase tracking-wider">
+                              <Calendar className="w-4 h-4 text-amber-400" />
+                              <span>
+                                Lista de Horários dos Professores — {group.label} ({filteredScheduleRows.length} aula(s))
+                              </span>
+                            </h4>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Filtre por <strong className="text-amber-300">Equipe</strong> ou por{' '}
+                              <strong className="text-amber-300">Turma</strong>. As mudanças de professores aparecem na coluna separada <strong>Mudanças</strong> com sigla, data, hora e turma.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={filteredScheduleRows.length === 0}
+                            onClick={() => {
+                              const eqName = eqFilterVal
+                                ? visibleTeams.find((t) => t.id === eqFilterVal)?.apelidoEquipe || 'Selecionada'
+                                : 'Todas';
+                              handlePrintScheduleList(
+                                group.label,
+                                filteredScheduleRows,
+                                eqName,
+                                turmaFilterVal || 'Todas'
+                              );
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Imprimir Lista</span>
+                          </button>
+                        </div>
+
+                        {/* Filtros da Lista */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1 flex items-center gap-1">
+                              <Filter className="w-3 h-3 text-amber-400" /> Filtrar por Equipe
+                            </label>
+                            <select
+                              value={eqFilterVal}
+                              onChange={(e) =>
+                                setScheduleFilterEquipe((prev) => ({
+                                  ...prev,
+                                  [group.cursoId]: e.target.value
+                                }))
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                            >
+                              <option value="">Todas as equipes ({visibleTeams.length})</option>
+                              {visibleTeams.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  Equipe {t.apelidoEquipe} ({t.materia}) — P01: {t.equipe01 || '—'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1 flex items-center gap-1">
+                              <Layers className="w-3 h-3 text-amber-400" /> Filtrar por Turma
+                            </label>
+                            <select
+                              value={turmaFilterVal}
+                              onChange={(e) =>
+                                setScheduleFilterTurma((prev) => ({
+                                  ...prev,
+                                  [group.cursoId]: e.target.value
+                                }))
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                            >
+                              <option value="">Todas as turmas ({allTurmasInGroup.length})</option>
+                              {allTurmasInGroup.map((tr) => (
+                                <option key={tr} value={tr}>
+                                  Turma {tr}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1 flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-amber-400" /> Filtrar por Mês
+                            </label>
+                            <select
+                              value={mesFilterVal}
+                              onChange={(e) =>
+                                setScheduleFilterMes((prev) => ({
+                                  ...prev,
+                                  [group.cursoId]: e.target.value
+                                }))
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                            >
+                              <option value="">Todos os meses</option>
+                              {availableMonths.map((m) => (
+                                <option key={m} value={m}>
+                                  {formatMesLabel(m)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-end">
+                            <label className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-xs text-slate-200 cursor-pointer hover:border-cyan-500/50">
+                              <input
+                                type="checkbox"
+                                checked={onlyMud}
+                                onChange={(e) =>
+                                  setScheduleOnlyMudancas((prev) => ({
+                                    ...prev,
+                                    [group.cursoId]: e.target.checked
+                                  }))
+                                }
+                                className="rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
+                              />
+                              <span className="font-semibold">Somente com mudanças</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      {filteredScheduleRows.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          Nenhuma aula encontrada para os filtros selecionados. Verifique se as equipes possuem turmas vinculadas com horário importado no CFTP.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+                          <table className="w-full text-left text-xs text-slate-200">
+                            <thead className="bg-slate-900 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800 sticky top-0 z-10">
+                              <tr>
+                                <th className="py-2.5 px-3">Data</th>
+                                <th className="py-2.5 px-3">Horário</th>
+                                <th className="py-2.5 px-3">Turma</th>
+                                <th className="py-2.5 px-3">Equipe / Matéria</th>
+                                <th className="py-2.5 px-3">Professores</th>
+                                <th className="py-2.5 px-3 bg-cyan-950/40 text-cyan-300 border-l border-cyan-500/30">
+                                  Mudanças (Sigla • Data • Hora • Turma)
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70">
+                              {filteredScheduleRows.map(({ team, aula }, rowIdx) => {
+                                const hasMud = Array.isArray(aula.mudancas) && aula.mudancas.length > 0;
+                                const profEntries = [
+                                  { posto: '01', id: aula.prof01Id, nome: aula.prof01Nome, sigla: aula.prof01Sigla },
+                                  { posto: '02', id: aula.prof02Id, nome: aula.prof02Nome, sigla: aula.prof02Sigla },
+                                  { posto: '03', id: aula.prof03Id, nome: aula.prof03Nome, sigla: aula.prof03Sigla },
+                                  { posto: '04', id: aula.prof04Id, nome: aula.prof04Nome, sigla: aula.prof04Sigla }
+                                ].filter((p) => Boolean(p.nome || p.sigla));
+
+                                return (
+                                  <tr
+                                    key={`${team.id}-${aula.key}-${rowIdx}`}
+                                    className={hasMud ? 'bg-cyan-950/15 hover:bg-cyan-950/25' : 'hover:bg-slate-900/50'}
+                                  >
+                                    <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                                      <div className="font-bold text-slate-100">{formatBrDate(aula.data)}</div>
+                                      <div className="text-[10px] text-slate-500">{formatWeekdayShort(aula.data)}</div>
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono text-amber-300 whitespace-nowrap">
+                                      {aula.horario}
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono font-black text-amber-300">
+                                        {aula.turma}
+                                      </span>
+                                      {aula.sala && (
+                                        <div className="text-[10px] text-slate-500 mt-0.5">{aula.sala}</div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <div className="font-bold text-white">{team.apelidoEquipe}</div>
+                                      <div className="text-[10px] font-mono text-amber-400">{team.materia}</div>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      {profEntries.length === 0 ? (
+                                        <span className="text-slate-500">—</span>
+                                      ) : (
+                                        <div className="space-y-1">
+                                          {profEntries.map((pe) => {
+                                            const uObj = pe.id ? userById.get(pe.id) : undefined;
+                                            return (
+                                              <div
+                                                key={pe.posto}
+                                                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                                              >
+                                                <span
+                                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black ${
+                                                    pe.posto === '01'
+                                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                                      : pe.posto === '02'
+                                                      ? 'bg-sky-500/20 text-sky-300'
+                                                      : pe.posto === '03'
+                                                      ? 'bg-amber-500/20 text-amber-300'
+                                                      : 'bg-purple-500/20 text-purple-300'
+                                                  }`}
+                                                >
+                                                  P{pe.posto}
+                                                </span>
+                                                <span className="font-mono font-bold text-amber-300">
+                                                  [{pe.sigla || getProfessorSiglaDisplay(uObj, pe.nome)}]
+                                                </span>
+                                                <span className="text-slate-200">{pe.nome}</span>
+                                                {uObj?.professorLotacao && renderLotacaoBadge(uObj.professorLotacao)}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </td>
+                                    {/* COLUNA SEPARADA DE MUDANÇAS */}
+                                    <td className="py-2.5 px-3 border-l border-cyan-500/20 bg-cyan-950/10 align-top">
+                                      {hasMud ? (
+                                        <div className="space-y-1.5">
+                                          {aula.mudancas!.map((m, mIdx) => (
+                                            <div
+                                              key={mIdx}
+                                              className="bg-amber-500/15 border border-amber-500/40 rounded-lg px-2.5 py-1.5 space-y-0.5"
+                                            >
+                                              <div className="flex flex-wrap items-center gap-1 text-[11px] font-bold text-amber-200">
+                                                <span className="font-mono text-[10px] px-1 rounded bg-amber-500 text-slate-950">
+                                                  P{m.posto}
+                                                </span>
+                                                <span className="font-mono">
+                                                  {m.anteriorSigla || '—'} → {m.novoSigla}
+                                                </span>
+                                              </div>
+                                              <div className="text-[10px] font-mono text-slate-200">
+                                                {formatBrDate(aula.data)} • {aula.horario} • Turma {aula.turma}
+                                              </div>
+                                              {m.motivo && (
+                                                <div className="text-[10px] text-amber-300/90">
+                                                  {m.motivo}
+                                                </div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <span className="text-slate-600 text-[11px]">Sem mudança</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Modal Confirmação >= 240h/ano para Professor 01 */}
+      {pending240Confirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2.5 text-amber-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold text-white">Atenção — Limite Anual de 240h</h3>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              O professor <strong>{pending240Confirm.profName}</strong> já possui{' '}
+              <strong className="text-amber-300">{pending240Confirm.hours} h/a</strong> no ano corrente (igual ou superior a 240h). Deseja confirmar a criação da equipe mesmo assim?
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPending240Confirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={executeSaveForm}
+                disabled={savingForm}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Confirmar e Salvar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,11 +1,11 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
-import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save } from 'lucide-react';
+import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save, Unlink, MapPin } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -135,12 +135,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [teacherSubjects, setTeacherSubjects] = useState<Array<'MEAF' | 'TAP' | 'DP'>>(['MEAF']);
   const [teacherLevel, setTeacherLevel] = useState<TeacherLevel>('03');
   const [professorSigla, setProfessorSigla] = useState('');
+  const [professorLotacao, setProfessorLotacao] = useState<ProfessorLotacao>('RMBH');
   const [teacherGroupSubjectFilter, setTeacherGroupSubjectFilter] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
   const [teacherGroupSearch, setTeacherGroupSearch] = useState('');
   const [teacherGroupLevelFilter, setTeacherGroupLevelFilter] = useState<'' | '01' | '02' | '03'>('');
   const [savingTeacherLevelId, setSavingTeacherLevelId] = useState<string | null>(null);
   const [editingSiglaMap, setEditingSiglaMap] = useState<Record<string, string>>({});
   const [includeHoursOnPrint, setIncludeHoursOnPrint] = useState(true);
+  const [unlinkProfTarget, setUnlinkProfTarget] = useState<User | null>(null);
+  const [unlinkingProf, setUnlinkingProf] = useState(false);
 
   // Modal "Novo Professor" (busca por MASP na Acadepol)
   const [showAddProfessorModal, setShowAddProfessorModal] = useState(false);
@@ -157,9 +160,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
     teacherSubjects?: Array<'MEAF' | 'TAP' | 'DP'>;
     teacherLevel?: string;
     professorSigla?: string;
+    professorLotacao?: ProfessorLotacao;
   } | null>(null);
   const [addProfLevel, setAddProfLevel] = useState<'01' | '02' | '03'>('03');
   const [addProfSigla, setAddProfSigla] = useState('');
+  const [addProfLotacao, setAddProfLotacao] = useState<ProfessorLotacao>('RMBH');
   const [addProfSaving, setAddProfSaving] = useState(false);
   const [addProfError, setAddProfError] = useState('');
   const [isCourseCoordinator, setIsCourseCoordinator] = useState(false);
@@ -330,6 +335,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         (u.masp || '').toLowerCase().includes(term) ||
         formatMasp(u.masp).toLowerCase().includes(term) ||
         (u.professorSigla || '').toLowerCase().includes(term) ||
+        (u.professorLotacao || '').toLowerCase().includes(term) ||
         (uUnit?.name || '').toLowerCase().includes(term) ||
         (uDept?.name || '').toLowerCase().includes(term)
       );
@@ -361,6 +367,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     payload: {
       subject?: 'MEAF' | 'TAP' | 'DP';
       professorSigla?: string;
+      professorLotacao?: ProfessorLotacao;
       professorAtivoCftp?: boolean;
       professorAtivoItinerante?: boolean;
       professorAtivoCta?: boolean;
@@ -394,6 +401,34 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }
   };
 
+  const handleConfirmUnlinkProfessorSubject = async () => {
+    if (!unlinkProfTarget || !canEditTeacherLevel) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setUnlinkingProf(true);
+    try {
+      const res = await storage.unlinkProfessorFromSubject(unlinkProfTarget.id, activeSubjectGroupCode);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao desvincular professor da matéria.');
+      } else {
+        const remaining = res.remainingSubjects || [];
+        if (res.isTeacher === false || remaining.length === 0) {
+          setSuccessMsg(
+            `${unlinkProfTarget.name} foi desvinculado(a) de ${activeSubjectGroupCode} e deixou de ser professor(a) na Academia de Polícia por não possuir outras matérias vinculadas.`
+          );
+        } else {
+          setSuccessMsg(
+            `${unlinkProfTarget.name} foi desvinculado(a) da matéria ${activeSubjectGroupCode}. Permanece vinculado(a) em: ${remaining.join(', ')}.`
+          );
+        }
+        setUnlinkProfTarget(null);
+        onRefresh();
+      }
+    } finally {
+      setUnlinkingProf(false);
+    }
+  };
+
   const handleSearchAddProfessorMasp = async () => {
     setAddProfError('');
     setAddProfFoundUser(null);
@@ -410,6 +445,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       } else {
         setAddProfFoundUser(res.user);
         setAddProfSigla(res.user.professorSigla || '');
+        setAddProfLotacao(res.user.professorLotacao === 'Interior' ? 'Interior' : 'RMBH');
         const existingLvl = String(res.user.teacherLevel || '03').padStart(2, '0');
         setAddProfLevel(existingLvl === '01' || existingLvl === '02' ? existingLvl : '03');
       }
@@ -432,7 +468,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
         masp: addProfFoundUser.masp,
         subject: activeSubjectGroupCode,
         teacherLevel: addProfLevel,
-        professorSigla: cleanSigla
+        professorSigla: cleanSigla,
+        professorLotacao: addProfLotacao
       });
       if (!res.success) {
         setAddProfError(res.error || 'Erro ao vincular professor.');
@@ -441,9 +478,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
         setAddProfMasp('');
         setAddProfFoundUser(null);
         setAddProfSigla('');
+        setAddProfLotacao('RMBH');
         setAddProfLevel('03');
         setSuccessMsg(
-          `Professor ${addProfFoundUser.name} vinculado à matéria ${activeSubjectGroupCode} (${addProfLevel} • ${cleanSigla}) com status inicial INATIVO em CFTP e Itinerante.`
+          `Professor ${addProfFoundUser.name} vinculado à matéria ${activeSubjectGroupCode} (${addProfLevel} • ${cleanSigla} • Lotação: ${addProfLotacao}) com status inicial INATIVO em CFTP e Itinerante.`
         );
         onRefresh();
       }
@@ -458,7 +496,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
       .map((prof, idx) => {
         const pUnit = allTeacherGroupUnits.find((un) => un.id === prof.unitId);
         const pDept = allTeacherGroupDepts.find((dp) => dp.id === (prof.departmentId || pUnit?.departmentId));
-        const lotacao = [pUnit?.name, pDept?.name].filter(Boolean).join(' / ') || 'Não informada';
+        const lotacaoUnidade = [pUnit?.name, pDept?.name].filter(Boolean).join(' / ') || 'Não informada';
+        const lotacaoProf = prof.professorLotacao || 'Não informada';
         const subjs = getUserTeacherSubjects(prof).join(', ') || activeSubjectGroupCode;
         const lvl = normalizeTeacherLevel(prof.teacherLevel);
         const hours = getProfessorTaughtHours(prof);
@@ -468,7 +507,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
             <td>${escapeHtmlText(subjs)}</td>
             <td><strong>${escapeHtmlText(prof.name)}</strong></td>
             <td style="font-family:monospace;text-align:center;">${escapeHtmlText(formatMasp(prof.masp))}</td>
-            <td>${escapeHtmlText(lotacao)}</td>
+            <td style="text-align:center;font-weight:700;">${escapeHtmlText(lotacaoProf)}</td>
+            <td>${escapeHtmlText(lotacaoUnidade)}</td>
             <td style="font-family:monospace;text-align:center;font-weight:700;">${escapeHtmlText(prof.professorSigla || '-')}</td>
             <td style="font-family:monospace;text-align:center;font-weight:700;">${escapeHtmlText(lvl)}</td>
             ${includeHoursOnPrint ? `<td style="font-family:monospace;text-align:center;font-weight:700;">${hours} h/a</td>` : ''}
@@ -508,14 +548,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
               <th>Matéria</th>
               <th>Nome Completo</th>
               <th style="text-align:center;">MASP</th>
-              <th>Lotação</th>
+              <th style="text-align:center;">Lotação</th>
+              <th>Unidade / Departamento</th>
               <th style="text-align:center;">Sigla</th>
               <th style="text-align:center;">Numérica</th>
               ${includeHoursOnPrint ? '<th style="text-align:center;">Horas-Aula</th>' : ''}
             </tr>
           </thead>
           <tbody>
-            ${rowsHtml || `<tr><td colspan="${includeHoursOnPrint ? 8 : 7}" style="text-align:center;padding:16px;">Nenhum professor listado.</td></tr>`}
+            ${rowsHtml || `<tr><td colspan="${includeHoursOnPrint ? 9 : 8}" style="text-align:center;padding:16px;">Nenhum professor listado.</td></tr>`}
           </tbody>
         </table>
       </body>
@@ -704,6 +745,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       const normLvl = normalizeTeacherLevel(usr.teacherLevel);
       setTeacherLevel(normLvl);
       setProfessorSigla(usr.professorSigla || '');
+      setProfessorLotacao(usr.professorLotacao === 'Interior' ? 'Interior' : 'RMBH');
       setIsCourseCoordinator(Boolean(usr.isCourseCoordinator));
       setCoordinatorSubject(usr.coordinatorSubject || 'MEAF');
       setCanManageFormacaoCourses(Boolean(usr.canManageFormacaoCourses));
@@ -751,6 +793,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setTeacherSubjects(['MEAF']);
       setTeacherLevel('03');
       setProfessorSigla('');
+      setProfessorLotacao('RMBH');
       setIsCourseCoordinator(false);
       setCoordinatorSubject('MEAF');
       setCanManageFormacaoCourses(false);
@@ -916,6 +959,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           teacherSubjects: canManageTeachers ? (isTeacher ? teacherSubjects : []) : editingUser.teacherSubjects,
           teacherLevel: canManageTeachers && isTeacher && canEditTeacherLevel ? teacherLevel : undefined,
           professorSigla: canManageTeachers ? (professorSigla.trim() || undefined) : editingUser.professorSigla,
+          professorLotacao: canManageTeachers ? (isTeacher ? professorLotacao : undefined) : editingUser.professorLotacao,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
           canManageFormacaoCourses: finalCanManageFormacao,
@@ -951,6 +995,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           teacherSubjects: canManageTeachers && isTeacher ? teacherSubjects : undefined,
           teacherLevel: canManageTeachers && isTeacher ? (canEditTeacherLevel ? teacherLevel : '03') : undefined,
           professorSigla: canManageTeachers ? (professorSigla.trim() || undefined) : undefined,
+          professorLotacao: canManageTeachers && isTeacher ? professorLotacao : undefined,
           isCourseCoordinator: finalIsCoordinator,
           coordinatorSubject: finalCoordinatorSubject,
           canManageFormacaoCourses: finalCanManageFormacao,
@@ -1981,12 +2026,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                     <tr>
                       <th className="py-3 px-3">Professor / Matéria</th>
-                      <th className="py-3 px-3">MASP / Lotação</th>
+                      <th className="py-3 px-3">MASP / Unidade</th>
+                      <th className="py-3 px-3 text-center">Lotação</th>
                       <th className="py-3 px-3">Sigla</th>
                       <th className="py-3 px-3 text-center">Disp. Professor ({activeSubjectGroupCode})</th>
                       <th className="py-3 px-3 text-center">Status {activeSubjectGroupCode} (CFTP / Itin. / CTA)</th>
                       <th className="py-3 px-3 text-center">Horas-Aula</th>
-                      <th className="py-3 px-3 text-right">Numérica (01 / 02 / 03)</th>
+                      <th className="py-3 px-3 text-right">Numérica / Ação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
@@ -2010,11 +2056,26 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       const effCta = ativoCta && dispCta;
                       const taughtHours = getProfessorTaughtHours(prof);
                       const hourColorCls = getAnnualHourColorClass(taughtHours);
+                      const currentLotacao: ProfessorLotacao | '' = prof.professorLotacao === 'RMBH' || prof.professorLotacao === 'Interior' ? prof.professorLotacao : '';
 
                       return (
                         <tr key={prof.id} className="hover:bg-slate-800/40 transition">
                           <td className="py-3 px-3">
-                            <div className="font-bold text-slate-100">{prof.name}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-100">{prof.name}</span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  currentLotacao === 'RMBH'
+                                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                                    : currentLotacao === 'Interior'
+                                    ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                <MapPin className="w-2.5 h-2.5" />
+                                Lotação: {currentLotacao || 'Não informada'}
+                              </span>
+                            </div>
                             <div className="flex flex-wrap items-center gap-1 mt-0.5">
                               {(profSubjs.length > 0 ? profSubjs : [activeSubjectGroupCode]).map((s) => (
                                 <span key={s} className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded">
@@ -2030,6 +2091,52 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               {pUnit?.name || 'Sem unidade'}
                             </div>
                             {pDept && <div className="text-[10px] text-slate-500 truncate max-w-[200px]">{pDept.name}</div>}
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            {canEditTeacherLevel ? (
+                              <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                                {(['RMBH', 'Interior'] as ProfessorLotacao[]).map((loc) => {
+                                  const active = currentLotacao === loc;
+                                  return (
+                                    <button
+                                      key={loc}
+                                      type="button"
+                                      disabled={isSavingThis}
+                                      onClick={() => {
+                                        if (active) return;
+                                        handleUpdateProfAcadepolField(
+                                          prof,
+                                          { professorLotacao: loc },
+                                          `Lotação do professor ${prof.name} atualizada para ${loc}.`
+                                        );
+                                      }}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
+                                        active
+                                          ? loc === 'RMBH'
+                                            ? 'bg-sky-500 text-slate-950 shadow'
+                                            : 'bg-violet-500 text-slate-950 shadow'
+                                          : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                      } disabled:opacity-50`}
+                                      title={`Definir lotação de ${prof.name} como ${loc}`}
+                                    >
+                                      {loc}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                                  currentLotacao === 'RMBH'
+                                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                                    : currentLotacao === 'Interior'
+                                    ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                {currentLotacao || 'Não informada'}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-3">
                             {canEditTeacherLevel ? (
@@ -2155,37 +2262,51 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             </span>
                           </td>
                           <td className="py-3 px-3 text-right">
-                            {canEditTeacherLevel ? (
-                              <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-                                {ACTIVE_TEACHER_LEVELS.map((lvl) => {
-                                  const active = currentLvl === lvl;
-                                  return (
-                                    <button
-                                      key={lvl}
-                                      type="button"
-                                      disabled={isSavingThis}
-                                      onClick={() => handleQuickUpdateTeacherLevel(prof, lvl)}
-                                      className={`px-2.5 py-1 rounded-lg font-mono text-xs font-black transition ${
-                                        active
-                                          ? lvl === '01'
-                                            ? 'bg-emerald-500 text-slate-950 shadow'
-                                            : lvl === '02'
-                                            ? 'bg-sky-500 text-slate-950 shadow'
-                                            : 'bg-amber-500 text-slate-950 shadow'
-                                          : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                                      } disabled:opacity-50`}
-                                      title={`Definir ${prof.name} como Professor ${lvl}`}
-                                    >
-                                      {lvl}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs font-black text-amber-300">
-                                Professor {currentLvl}
-                              </span>
-                            )}
+                            <div className="flex flex-col items-end gap-1.5">
+                              {canEditTeacherLevel ? (
+                                <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                                  {ACTIVE_TEACHER_LEVELS.map((lvl) => {
+                                    const active = currentLvl === lvl;
+                                    return (
+                                      <button
+                                        key={lvl}
+                                        type="button"
+                                        disabled={isSavingThis}
+                                        onClick={() => handleQuickUpdateTeacherLevel(prof, lvl)}
+                                        className={`px-2.5 py-1 rounded-lg font-mono text-xs font-black transition ${
+                                          active
+                                            ? lvl === '01'
+                                              ? 'bg-emerald-500 text-slate-950 shadow'
+                                              : lvl === '02'
+                                              ? 'bg-sky-500 text-slate-950 shadow'
+                                              : 'bg-amber-500 text-slate-950 shadow'
+                                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                        } disabled:opacity-50`}
+                                        title={`Definir ${prof.name} como Professor ${lvl}`}
+                                      >
+                                        {lvl}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-xs font-black text-amber-300">
+                                  Professor {currentLvl}
+                                </span>
+                              )}
+                              {canEditTeacherLevel && (
+                                <button
+                                  type="button"
+                                  disabled={isSavingThis}
+                                  onClick={() => setUnlinkProfTarget(prof)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-500/40 text-[10px] font-bold transition disabled:opacity-50"
+                                  title={`Desvincular ${prof.name} da matéria ${activeSubjectGroupCode}`}
+                                >
+                                  <Unlink className="w-3 h-3" />
+                                  <span>Desvincular</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2546,13 +2667,25 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     {usr.isTeacher && (
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         <span className="bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold">
-                          Prof ({usr.teacherSubject || 'MEAF'}) • {normalizeTeacherLevel(usr.teacherLevel)}
+                          Prof ({(getUserTeacherSubjects(usr).join(', ') || usr.teacherSubject || 'MEAF')}) • {normalizeTeacherLevel(usr.teacherLevel)}
                         </span>
                         {usr.professorSigla && (
                           <span className="bg-slate-950 text-amber-300 border border-slate-700 px-1.5 py-0.5 rounded text-[10px] font-mono font-black">
                             [{usr.professorSigla}]
                           </span>
                         )}
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            usr.professorLotacao === 'RMBH'
+                              ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                              : usr.professorLotacao === 'Interior'
+                              ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                          }`}
+                        >
+                          <MapPin className="w-2.5 h-2.5" />
+                          Lotação: {usr.professorLotacao || 'Não informada'}
+                        </span>
                       </div>
                     )}
                   </td>
@@ -3561,6 +3694,30 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             <option value="03">03 — Pode assumir postos 03 e 04 (Padrão)</option>
                           </select>
                         </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-xs font-semibold text-amber-400 uppercase tracking-wider mb-1">
+                            Lotação do Professor (RMBH ou Interior)
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            {(['RMBH', 'Interior'] as ProfessorLotacao[]).map((loc) => (
+                              <button
+                                key={loc}
+                                type="button"
+                                onClick={() => setProfessorLotacao(loc)}
+                                className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                                  professorLotacao === loc
+                                    ? loc === 'RMBH'
+                                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                      : 'bg-violet-500/20 border-violet-400 text-violet-200'
+                                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                                }`}
+                              >
+                                <MapPin className="w-3.5 h-3.5" />
+                                <span>{loc}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </>
                     )}
                   </>
@@ -4449,7 +4606,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
                   <div>
                     <label className="block text-[11px] font-semibold text-amber-400 uppercase mb-1">
                       Numérica do Professor
@@ -4476,6 +4633,19 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       maxLength={32}
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-100 uppercase"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-amber-400 uppercase mb-1">
+                      Lotação *
+                    </label>
+                    <select
+                      value={addProfLotacao}
+                      onChange={(e) => setAddProfLotacao(e.target.value as ProfessorLotacao)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-100"
+                    >
+                      <option value="RMBH">RMBH</option>
+                      <option value="Interior">Interior</option>
+                    </select>
                   </div>
                 </div>
 
@@ -4505,6 +4675,83 @@ export const UserModule: React.FC<UserModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Confirmar Desvinculação de Professor da Matéria */}
+      {unlinkProfTarget && (() => {
+        const remainingSubjs = getUserTeacherSubjects(unlinkProfTarget).filter((s) => s !== activeSubjectGroupCode);
+        const willCeaseBeingTeacher = remainingSubjs.length === 0;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+            <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400 shrink-0">
+                    <Unlink className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-100">
+                      Desvincular Professor
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Matéria selecionada: <span className="font-mono font-bold text-amber-300">{activeSubjectGroupCode}</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={unlinkingProf}
+                  onClick={() => setUnlinkProfTarget(null)}
+                  className="text-slate-400 hover:text-slate-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs text-slate-300">
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+                  <div className="font-bold text-slate-100 text-sm">{unlinkProfTarget.name}</div>
+                  <div className="font-mono text-[11px] text-amber-400">
+                    MASP: {formatMasp(unlinkProfTarget.masp)} {unlinkProfTarget.professorSigla ? `• [${unlinkProfTarget.professorSigla}]` : ''}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Lotação: <strong className="text-slate-200">{unlinkProfTarget.professorLotacao || 'Não informada'}</strong>
+                  </div>
+                </div>
+
+                {willCeaseBeingTeacher ? (
+                  <div className="bg-rose-950/50 border border-rose-500/40 rounded-xl p-3 text-rose-200 leading-relaxed">
+                    <strong>Atenção:</strong> Este usuário não está vinculado a nenhuma outra matéria. Ao desvincular de <strong>{activeSubjectGroupCode}</strong>, ele <strong>deixará de ser professor na Academia de Polícia</strong>.
+                  </div>
+                ) : (
+                  <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 text-amber-200 leading-relaxed">
+                    O usuário deixará de ser professor da matéria <strong>{activeSubjectGroupCode}</strong>, permanecendo vinculado apenas em: <strong>{remainingSubjs.join(', ')}</strong>.
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  disabled={unlinkingProf}
+                  onClick={() => setUnlinkProfTarget(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={unlinkingProf}
+                  onClick={handleConfirmUnlinkProfessorSubject}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow flex items-center gap-1.5 transition"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  <span>{unlinkingProf ? 'Desvinculando...' : 'Confirmar Desvinculação'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Criar / Editar Equipe da Unidade */}
       {showEquipeModal && selectedUnitObj && (

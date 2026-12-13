@@ -133,6 +133,7 @@ export interface User {
   teacherLevel?: TeacherLevel;
   professorSigla?: string;
   professor_sigla?: string;
+  professorLotacao?: ProfessorLotacao;
   professorAtivoCftp?: boolean;
   professorAtivoItinerante?: boolean;
   professorAtivoCta?: boolean;
@@ -158,6 +159,7 @@ export interface User {
   createdAt: string;
 }
 
+export type ProfessorLotacao = 'RMBH' | 'Interior';
 export type ProfessorModality = 'cftp' | 'itinerante' | 'cta';
 
 export interface ProfessorSubjectConfig {
@@ -1056,6 +1058,40 @@ export interface AcademyCourse {
   createdAt: string;
 }
 
+export interface EscalaAulaMudancaCftp {
+  posto: '02' | '03' | '04';
+  anteriorId?: string;
+  anteriorNome?: string;
+  anteriorSigla?: string;
+  novoId: string;
+  novoNome: string;
+  novoSigla: string;
+  motivo?: string;
+}
+
+export interface EscalaAulaEquipeCftp {
+  key: string;
+  data: string; // YYYY-MM-DD
+  horario: string;
+  turma: string;
+  sala?: string;
+  disciplina?: string;
+  horas: number; // default 2h/a
+  prof01Id?: string;
+  prof01Nome?: string;
+  prof01Sigla?: string;
+  prof02Id?: string;
+  prof02Nome?: string;
+  prof02Sigla?: string;
+  prof03Id?: string;
+  prof03Nome?: string;
+  prof03Sigla?: string;
+  prof04Id?: string;
+  prof04Nome?: string;
+  prof04Sigla?: string;
+  mudancas?: EscalaAulaMudancaCftp[];
+}
+
 export interface EquipeProfessoresCursoFormacao {
   id: string;
   cursoId: string;
@@ -1074,6 +1110,9 @@ export interface EquipeProfessoresCursoFormacao {
   equipe04Id?: string;
   equipe05Id?: string;
   equipe06Id?: string;
+  turmas?: string[];
+  qtdProfessores?: number;
+  escalaAulas?: EscalaAulaEquipeCftp[];
   data1: string;
   data2: string;
   criadoPorId?: string;

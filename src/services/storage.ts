@@ -1585,6 +1585,7 @@ class StorageService {
     subject: 'MEAF' | 'TAP' | 'DP';
     teacherLevel: '01' | '02' | '03';
     professorSigla: string;
+    professorLotacao?: 'RMBH' | 'Interior';
   }): Promise<{ success: boolean; error?: string }> {
     try {
       const res = await fetch('/api/users/acadepol-add-professor', {
@@ -1601,12 +1602,52 @@ class StorageService {
     }
   }
 
+  public async unlinkProfessorFromSubject(
+    userId: string,
+    subject: 'MEAF' | 'TAP' | 'DP'
+  ): Promise<{ success: boolean; isTeacher?: boolean; remainingSubjects?: string[]; error?: string }> {
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(userId)}/professor-unlink-subject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subject, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao desvincular professor da matéria.' };
+      this.state.users = this.state.users.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              isTeacher: Boolean(data.isTeacher),
+              teacherSubject: data.teacherSubject || undefined,
+              teacherSubjects: Array.isArray(data.teacherSubjects) ? data.teacherSubjects : [],
+              professorConfigPorMateria: data.professorConfigPorMateria || {}
+            }
+          : u
+      );
+      if (this.state.currentUser && this.state.currentUser.id === userId) {
+        const updated = this.state.users.find((u) => u.id === userId);
+        if (updated) this.state.currentUser = { ...this.state.currentUser, ...updated };
+      }
+      this.notifyListeners();
+      await this.refreshDomains(['users']);
+      return {
+        success: true,
+        isTeacher: Boolean(data.isTeacher),
+        remainingSubjects: Array.isArray(data.teacherSubjects) ? data.teacherSubjects : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de conexão ao desvincular professor.' };
+    }
+  }
+
   public async updateProfessorAcadepolConfig(
     userId: string,
     payload: {
       subject?: 'MEAF' | 'TAP' | 'DP';
       teacherLevel?: '01' | '02' | '03';
       professorSigla?: string;
+      professorLotacao?: 'RMBH' | 'Interior';
       professorAtivoCftp?: boolean;
       professorAtivoItinerante?: boolean;
       professorAtivoCta?: boolean;
@@ -1628,6 +1669,7 @@ class StorageService {
               teacherLevel: (data.teacherLevel || u.teacherLevel) as TeacherLevel,
               professorSigla: data.professorSigla ?? u.professorSigla,
               professor_sigla: data.professorSigla ?? u.professor_sigla,
+              professorLotacao: data.professorLotacao ?? u.professorLotacao,
               professorAtivoCftp: data.professorAtivoCftp ?? u.professorAtivoCftp,
               professorAtivoItinerante: data.professorAtivoItinerante ?? u.professorAtivoItinerante,
               professorAtivoCta: data.professorAtivoCta ?? u.professorAtivoCta,

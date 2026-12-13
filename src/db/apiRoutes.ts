@@ -276,6 +276,7 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
       }
 
       await safeAddColumn(existing, 'PROFESSOR_MATERIAS_JSON', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_MATERIAS_JSON` TEXT DEFAULT NULL');
+      await safeAddColumn(existing, 'PROFESSOR_LOTACAO', "ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_LOTACAO` VARCHAR(20) DEFAULT NULL");
       await safeAddColumn(existing, 'PROFESSOR_ATIVO_CFTP', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CFTP` TINYINT(1) NOT NULL DEFAULT 1');
       await safeAddColumn(existing, 'PROFESSOR_ATIVO_ITINERANTE', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_ITINERANTE` TINYINT(1) NOT NULL DEFAULT 1');
       await safeAddColumn(existing, 'PROFESSOR_ATIVO_CTA', 'ALTER TABLE `USUARIOS` ADD COLUMN `PROFESSOR_ATIVO_CTA` TINYINT(1) NOT NULL DEFAULT 1');
@@ -525,6 +526,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
             NIVEL_PROFESSOR_USUARIOS as teacher_level,
             SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+            PROFESSOR_LOTACAO as professor_lotacao,
             PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
             PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
             PROFESSOR_ATIVO_CTA as professor_ativo_cta,
@@ -675,6 +677,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       teacherLevel: Boolean(dbUser.is_teacher) ? normalizeTeacherLevelServer(dbUser.teacher_level) : undefined,
       professorSigla: dbUser.professor_sigla || '',
       professor_sigla: dbUser.professor_sigla || '',
+      professorLotacao: (dbUser.professor_lotacao === 'Interior' ? 'Interior' : dbUser.professor_lotacao === 'RMBH' ? 'RMBH' : undefined) as 'RMBH' | 'Interior' | undefined,
       professorAtivoCftp: dbUser.professor_ativo_cftp === undefined || dbUser.professor_ativo_cftp === null ? true : Boolean(dbUser.professor_ativo_cftp),
       professorAtivoItinerante: dbUser.professor_ativo_itinerante === undefined || dbUser.professor_ativo_itinerante === null ? true : Boolean(dbUser.professor_ativo_itinerante),
       professorAtivoCta: dbUser.professor_ativo_cta === undefined || dbUser.professor_ativo_cta === null ? true : Boolean(dbUser.professor_ativo_cta),
@@ -946,6 +949,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
           NIVEL_PROFESSOR_USUARIOS as teacher_level,
           SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+          PROFESSOR_LOTACAO as professor_lotacao,
           PROFESSOR_ATIVO_CFTP as professor_ativo_cftp,
           PROFESSOR_ATIVO_ITINERANTE as professor_ativo_itinerante,
           PROFESSOR_ATIVO_CTA as professor_ativo_cta,
@@ -1055,6 +1059,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         teacherLevel: Boolean(u.is_teacher) ? normalizeTeacherLevelServer(u.teacher_level) : undefined,
         professorSigla: u.professor_sigla || '',
         professor_sigla: u.professor_sigla || '',
+        professorLotacao: (u.professor_lotacao === 'Interior' ? 'Interior' : u.professor_lotacao === 'RMBH' ? 'RMBH' : undefined) as 'RMBH' | 'Interior' | undefined,
         professorAtivoCftp: u.professor_ativo_cftp === undefined || u.professor_ativo_cftp === null ? true : Boolean(u.professor_ativo_cftp),
         professorAtivoItinerante: u.professor_ativo_itinerante === undefined || u.professor_ativo_itinerante === null ? true : Boolean(u.professor_ativo_itinerante),
         professorAtivoCta: u.professor_ativo_cta === undefined || u.professor_ativo_cta === null ? true : Boolean(u.professor_ativo_cta),
@@ -1102,7 +1107,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     const {
       masp, name, phone, cargo, numeroOperador, role, roles, departmentId, unitId, managementScope,
       canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
-      professorSigla, professor_sigla,
+      professorSigla, professor_sigla, professorLotacao,
       isCourseCoordinator, coordinatorSubject, canManageFormacaoCourses, canManageContinuadoCourses, canCreateAcademyCourses,
       canManageCanilAndAnimals, canRegisterCanilMeds, canAdministerCanilMeds, canViewAllCanilReports,
       catFuncao, catAeronaveIds, catHabilitacoes,
@@ -1111,6 +1116,8 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     const cleanMasp = (masp || '').replace(/\D/g, '');
     const finalNumeroOperador = sanitizeNumeroOperadorServer(numeroOperador);
     const siglaProf = professorSigla || professor_sigla || null;
+    const finalProfLotacao: 'RMBH' | 'Interior' | null =
+      professorLotacao === 'Interior' ? 'Interior' : professorLotacao === 'RMBH' ? 'RMBH' : null;
     const userRoles = parseUserRoles(roles, role);
     const rolesJson = JSON.stringify(userRoles);
     const userScope = managementScope === 'department' ? 'department' : 'unit';
@@ -1216,14 +1223,14 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
           PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
-          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS,
+          EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS, PROFESSOR_LOTACAO,
           COORDENACAO_CURSO_USUARIOS, MATERIA_COORDENACAO_USUARIOS, PODE_GERIR_FORMACAO_USUARIOS,
           PODE_GERIR_CONTINUADO_USUARIOS, PODE_CRIAR_CURSOS_USUARIOS,
           PODE_CRIAR_BAIAS_ANIMAIS_USUARIOS, PODE_CADASTRAR_MED_CANIL_USUARIOS,
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON, NUMERO_OPERADOR_USUARIOS,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -1244,6 +1251,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           finalTeacherSubjectsJson,
           finalTeacherLevel,
           siglaProf,
+          finalIsTeacher ? (finalProfLotacao || 'RMBH') : null,
           finalIsCoordinator ? 1 : 0,
           finalCoordinatorSubject,
           finalCanManageFormacao ? 1 : 0,
@@ -1803,6 +1811,13 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
         ? sanitizeNumeroOperadorServer(updates.numeroOperador)
         : sanitizeNumeroOperadorServer(rows[0].numero_operador);
 
+    const nextProfLotacaoParam: 'RMBH' | 'Interior' | null =
+      updates.professorLotacao === 'Interior'
+        ? 'Interior'
+        : updates.professorLotacao === 'RMBH'
+        ? 'RMBH'
+        : null;
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -1824,6 +1839,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           PROFESSOR_MATERIAS_JSON = CASE WHEN ? = '[]' THEN NULL ELSE COALESCE(?, PROFESSOR_MATERIAS_JSON) END,
           NIVEL_PROFESSOR_USUARIOS = ?,
           SIGLA_PROFESSOR_USUARIOS = COALESCE(?, SIGLA_PROFESSOR_USUARIOS),
+          PROFESSOR_LOTACAO = COALESCE(?, PROFESSOR_LOTACAO),
           COORDENACAO_CURSO_USUARIOS = ?,
           MATERIA_COORDENACAO_USUARIOS = ?,
           PODE_GERIR_FORMACAO_USUARIOS = COALESCE(?, PODE_GERIR_FORMACAO_USUARIOS),
@@ -1858,6 +1874,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           nextTeacherSubjectsJsonParam,
           nextTeacherLevel,
           updates.professorSigla ?? updates.professor_sigla ?? null,
+          nextProfLotacaoParam,
           nextIsCoordinator,
           nextCoordinatorSubject,
           updates.canManageFormacaoCourses !== undefined ? (updates.canManageFormacaoCourses ? 1 : 0) : null,
@@ -1955,7 +1972,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
               u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
               u.EH_PROFESSOR_USUARIOS as isTeacher, u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
               u.PROFESSOR_MATERIAS_JSON as teacherSubjectsJson, u.NIVEL_PROFESSOR_USUARIOS as teacherLevel,
-              u.SIGLA_PROFESSOR_USUARIOS as professorSigla,
+              u.SIGLA_PROFESSOR_USUARIOS as professorSigla, u.PROFESSOR_LOTACAO as professorLotacao,
               un.NOME_UNIDADES as unitName, dp.NOME_DEPARTAMENTOS as departmentName
        FROM USUARIOS u
        LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
@@ -1967,6 +1984,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
       return res.status(404).json({ error: 'Nenhum usuário encontrado com o MASP informado.' });
     }
     const u = rows[0];
+    const normLotacao = u.professorLotacao === 'RMBH' || u.professorLotacao === 'Interior' ? u.professorLotacao : undefined;
     return res.json({
       id: u.id,
       masp: u.masp,
@@ -1980,7 +1998,8 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
       teacherSubject: u.teacherSubject || undefined,
       teacherSubjects: parseTeacherSubjectsServer(u.teacherSubjectsJson, u.teacherSubject),
       teacherLevel: normalizeTeacherLevelServer(u.teacherLevel),
-      professorSigla: u.professorSigla || ''
+      professorSigla: u.professorSigla || '',
+      professorLotacao: normLotacao
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Erro ao buscar usuário por MASP.' });
@@ -1990,11 +2009,12 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
 // Adicionar novo professor por MASP na matéria da unidade Acadepol (inicia INATIVO em CFTP e Itinerante)
 apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Response) => {
   try {
-    const { masp, subject, teacherLevel, professorSigla, actor } = req.body || {};
+    const { masp, subject, teacherLevel, professorSigla, professorLotacao, actor } = req.body || {};
     const cleanMasp = String(masp || '').replace(/\D/g, '').trim();
     const cleanSubj = String(subject || '').trim().toUpperCase();
     const cleanLevel = String(teacherLevel || '03').trim().padStart(2, '0');
     const cleanSigla = String(professorSigla || '').trim().toUpperCase().slice(0, 64);
+    const cleanLotacao: 'RMBH' | 'Interior' = professorLotacao === 'Interior' ? 'Interior' : 'RMBH';
 
     if (!cleanMasp) return res.status(400).json({ error: 'Informe o MASP do policial.' });
     if (!['MEAF', 'TAP', 'DP'].includes(cleanSubj)) return res.status(400).json({ error: 'Matéria inválida.' });
@@ -2014,6 +2034,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
               DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
               PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
               PROFESSOR_CONFIG_POR_MATERIA_JSON as config_por_materia_json,
+              PROFESSOR_LOTACAO as professor_lotacao,
               PROFESSOR_ATIVO_CFTP as ativo_cftp,
               PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante,
               PROFESSOR_ATIVO_CTA as ativo_cta
@@ -2056,6 +2077,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
            PROFESSOR_MATERIAS_JSON = ?,
            NIVEL_PROFESSOR_USUARIOS = ?,
            SIGLA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_LOTACAO = ?,
            PROFESSOR_ATIVO_CFTP = ?,
            PROFESSOR_ATIVO_ITINERANTE = ?,
            PROFESSOR_ATIVO_CTA = ?,
@@ -2066,6 +2088,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
         JSON.stringify(currentSubjs),
         cleanLevel,
         cleanSigla,
+        cleanLotacao,
         nextLegacyCftp,
         nextLegacyItin,
         nextLegacyCta,
@@ -2077,7 +2100,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
     await insertAuditLog(
       'Usuários',
       'Adicionar Professor Acadepol',
-      `Professor ${target.name} (MASP: ${target.masp}) vinculado à matéria ${cleanSubj} • Numérica ${cleanLevel} • Sigla ${cleanSigla} (Inativo inicial em CFTP, Itinerante e CTA nesta matéria).`,
+      `Professor ${target.name} (MASP: ${target.masp}) vinculado à matéria ${cleanSubj} • Numérica ${cleanLevel} • Sigla ${cleanSigla} • Lotação ${cleanLotacao} (Inativo inicial em CFTP, Itinerante e CTA nesta matéria).`,
       perm.dbActor || actor,
       req.ip
     );
@@ -2089,6 +2112,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
       teacherSubjects: currentSubjs,
       teacherLevel: cleanLevel,
       professorSigla: cleanSigla,
+      professorLotacao: cleanLotacao,
       professorAtivoCftp: Boolean(nextLegacyCftp),
       professorAtivoItinerante: Boolean(nextLegacyItin),
       professorAtivoCta: Boolean(nextLegacyCta),
@@ -2096,6 +2120,91 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Erro ao vincular professor.' });
+  }
+});
+
+// Desvincular professor de uma matéria específica (se ficar sem nenhuma matéria, deixa de ser professor da Academia)
+apiRouter.post('/users/:id/professor-unlink-subject', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { subject, actor } = req.body || {};
+    const cleanSubj = String(subject || '').trim().toUpperCase();
+    if (!['MEAF', 'TAP', 'DP'].includes(cleanSubj)) {
+      return res.status(400).json({ error: 'Matéria inválida para desvinculação.' });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosCatColumns(pool);
+
+    const perm = await verifyAcadepolActor(pool, actor);
+    if (!perm.allowed) {
+      return res.status(403).json({
+        error: 'Apenas usuários vinculados à Academia de Polícia (ou perfil Geral) podem desvincular professores.'
+      });
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
+              PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
+              PROFESSOR_CONFIG_POR_MATERIA_JSON as config_por_materia_json
+       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Professor não encontrado.' });
+    }
+    const cur = rows[0];
+    const currentSubjs = parseTeacherSubjectsServer(cur.teacher_subjects_json, cur.teacher_subject);
+    const remainingSubjs = currentSubjs.filter((s) => s !== cleanSubj);
+    const configMap = parseProfessorConfigPorMateriaServer(cur.config_por_materia_json);
+    delete configMap[cleanSubj as 'MEAF' | 'TAP' | 'DP'];
+
+    const stillTeacher = remainingSubjs.length > 0;
+    const nextPrimarySubject = stillTeacher ? remainingSubjs[0] : null;
+    const nextPrimaryCfg = nextPrimarySubject ? configMap[nextPrimarySubject] : undefined;
+
+    await pool.query(
+      `UPDATE USUARIOS
+       SET EH_PROFESSOR_USUARIOS = ?,
+           DISCIPLINA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_MATERIAS_JSON = ?,
+           PROFESSOR_CONFIG_POR_MATERIA_JSON = ?,
+           PROFESSOR_ATIVO_CFTP = COALESCE(?, PROFESSOR_ATIVO_CFTP),
+           PROFESSOR_ATIVO_ITINERANTE = COALESCE(?, PROFESSOR_ATIVO_ITINERANTE),
+           PROFESSOR_ATIVO_CTA = COALESCE(?, PROFESSOR_ATIVO_CTA)
+       WHERE ID_USUARIOS = ?`,
+      [
+        stillTeacher ? 1 : 0,
+        nextPrimarySubject,
+        stillTeacher ? JSON.stringify(remainingSubjs) : null,
+        stillTeacher ? JSON.stringify(configMap) : null,
+        nextPrimaryCfg?.ativoCftp !== undefined ? (nextPrimaryCfg.ativoCftp ? 1 : 0) : null,
+        nextPrimaryCfg?.ativoItinerante !== undefined ? (nextPrimaryCfg.ativoItinerante ? 1 : 0) : null,
+        nextPrimaryCfg?.ativoCta !== undefined ? (nextPrimaryCfg.ativoCta ? 1 : 0) : null,
+        id
+      ]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Desvincular Professor Matéria',
+      stillTeacher
+        ? `Professor ${cur.name} (MASP: ${cur.masp}) desvinculado da matéria ${cleanSubj}. Permanece vinculado a: ${remainingSubjs.join(', ')}.`
+        : `Professor ${cur.name} (MASP: ${cur.masp}) desvinculado da matéria ${cleanSubj} e removido da condição de professor da Academia de Polícia (sem matérias restantes).`,
+      perm.dbActor || actor,
+      req.ip
+    );
+
+    return res.json({
+      success: true,
+      isTeacher: stillTeacher,
+      teacherSubject: nextPrimarySubject,
+      teacherSubjects: remainingSubjs,
+      professorConfigPorMateria: stillTeacher ? configMap : {}
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao desvincular professor da matéria.' });
   }
 });
 
@@ -2107,6 +2216,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       subject,
       teacherLevel,
       professorSigla,
+      professorLotacao,
       professorAtivoCftp,
       professorAtivoItinerante,
       professorAtivoCta,
@@ -2128,6 +2238,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
               DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject, PROFESSOR_MATERIAS_JSON as teacher_subjects_json,
               NIVEL_PROFESSOR_USUARIOS as teacher_level, SIGLA_PROFESSOR_USUARIOS as professor_sigla,
+              PROFESSOR_LOTACAO as professor_lotacao,
               PROFESSOR_ATIVO_CFTP as ativo_cftp, PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante,
               PROFESSOR_ATIVO_CTA as ativo_cta,
               PROFESSOR_DISPONIVEL_CFTP as disp_cftp, PROFESSOR_DISPONIVEL_ITINERANTE as disp_itin,
@@ -2212,10 +2323,22 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       if (professorAtivoCta !== undefined) nextAtivoCta = professorAtivoCta ? 1 : 0;
     }
 
+    const nextProfLotacao: 'RMBH' | 'Interior' | null =
+      professorLotacao === 'Interior'
+        ? 'Interior'
+        : professorLotacao === 'RMBH'
+        ? 'RMBH'
+        : cur.professor_lotacao === 'Interior'
+        ? 'Interior'
+        : cur.professor_lotacao === 'RMBH'
+        ? 'RMBH'
+        : null;
+
     await pool.query(
       `UPDATE USUARIOS
        SET NIVEL_PROFESSOR_USUARIOS = ?,
            SIGLA_PROFESSOR_USUARIOS = ?,
+           PROFESSOR_LOTACAO = ?,
            PROFESSOR_ATIVO_CFTP = ?,
            PROFESSOR_ATIVO_ITINERANTE = ?,
            PROFESSOR_ATIVO_CTA = ?,
@@ -2226,6 +2349,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       [
         nextLevel,
         nextSigla || null,
+        nextProfLotacao,
         nextAtivoCftp,
         nextAtivoItin,
         nextAtivoCta,
@@ -2239,7 +2363,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
     await insertAuditLog(
       'Usuários',
       'Configurar Professor Acadepol',
-      `Professor ${cur.name} (MASP: ${cur.masp}) atualizado${targetSubj ? ` [${targetSubj}]` : ''}: Numérica=${nextLevel}, Sigla=${nextSigla || 'N/I'}, AtivoCFTP=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCftp : nextAtivoCftp)}, AtivoItinerante=${Boolean(targetSubj ? configMap[targetSubj]?.ativoItinerante : nextAtivoItin)}, AtivoCTA=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCta : nextAtivoCta)}.`,
+      `Professor ${cur.name} (MASP: ${cur.masp}) atualizado${targetSubj ? ` [${targetSubj}]` : ''}: Numérica=${nextLevel}, Sigla=${nextSigla || 'N/I'}, Lotação=${nextProfLotacao || 'N/I'}, AtivoCFTP=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCftp : nextAtivoCftp)}, AtivoItinerante=${Boolean(targetSubj ? configMap[targetSubj]?.ativoItinerante : nextAtivoItin)}, AtivoCTA=${Boolean(targetSubj ? configMap[targetSubj]?.ativoCta : nextAtivoCta)}.`,
       perm.dbActor || actor,
       req.ip
     );
@@ -2248,6 +2372,7 @@ apiRouter.patch('/users/:id/professor-acadepol', async (req: Request, res: Respo
       success: true,
       teacherLevel: nextLevel,
       professorSigla: nextSigla,
+      professorLotacao: nextProfLotacao || undefined,
       professorAtivoCftp: Boolean(nextAtivoCftp),
       professorAtivoItinerante: Boolean(nextAtivoItin),
       professorAtivoCta: Boolean(nextAtivoCta),
@@ -9651,9 +9776,93 @@ const verifyCanManageFormacaoTeams = async (pool: any, actor: any): Promise<bool
   return Boolean(actor.canManageFormacaoCourses);
 };
 
+let equipeProfessoresCftpColsEnsured = false;
+async function ensureEquipeProfessoresCftpColumns(pool: any): Promise<void> {
+  if (equipeProfessoresCftpColsEnsured) return;
+  try {
+    const [cols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPE_PROFESSORES_CURSO_FORMACAO'`
+    );
+    const existing = new Set<string>((cols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+    if (existing.size === 0) return;
+    if (!existing.has('TURMAS_JSON')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `TURMAS_JSON` LONGTEXT DEFAULT NULL');
+    }
+    if (!existing.has('QTD_PROFESSORES')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `QTD_PROFESSORES` INT NOT NULL DEFAULT 3');
+    }
+    if (!existing.has('ESCALA_AULAS_JSON')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `ESCALA_AULAS_JSON` LONGTEXT DEFAULT NULL');
+    }
+    equipeProfessoresCftpColsEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao verificar colunas extras de EQUIPE_PROFESSORES_CURSO_FORMACAO:', err);
+  }
+}
+
+const sanitizeEquipeTurmasServer = (raw: any): string[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim().slice(0, 32);
+    const key = clean.toUpperCase().replace(/\s+/g, '');
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 60) break;
+  }
+  return out;
+};
+
+const sanitizeEquipeEscalaAulasServer = (raw: any): any[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r: any) => r && typeof r === 'object' && r.data && r.turma)
+    .slice(0, 2000)
+    .map((r: any) => ({
+      key: String(r.key || `${r.data}|${r.horario || ''}|${r.turma}`).slice(0, 120),
+      data: formatIsoDateField(r.data),
+      horario: String(r.horario || '').trim().slice(0, 48),
+      turma: String(r.turma || '').trim().slice(0, 32),
+      sala: r.sala ? String(r.sala).trim().slice(0, 64) : undefined,
+      disciplina: r.disciplina ? String(r.disciplina).trim().slice(0, 120) : undefined,
+      horas: Math.max(1, Math.min(12, Number(r.horas) || 2)),
+      prof01Id: r.prof01Id ? String(r.prof01Id).trim().slice(0, 64) : undefined,
+      prof01Nome: r.prof01Nome ? String(r.prof01Nome).trim().slice(0, 150) : undefined,
+      prof01Sigla: r.prof01Sigla ? String(r.prof01Sigla).trim().slice(0, 32) : undefined,
+      prof02Id: r.prof02Id ? String(r.prof02Id).trim().slice(0, 64) : undefined,
+      prof02Nome: r.prof02Nome ? String(r.prof02Nome).trim().slice(0, 150) : undefined,
+      prof02Sigla: r.prof02Sigla ? String(r.prof02Sigla).trim().slice(0, 32) : undefined,
+      prof03Id: r.prof03Id ? String(r.prof03Id).trim().slice(0, 64) : undefined,
+      prof03Nome: r.prof03Nome ? String(r.prof03Nome).trim().slice(0, 150) : undefined,
+      prof03Sigla: r.prof03Sigla ? String(r.prof03Sigla).trim().slice(0, 32) : undefined,
+      prof04Id: r.prof04Id ? String(r.prof04Id).trim().slice(0, 64) : undefined,
+      prof04Nome: r.prof04Nome ? String(r.prof04Nome).trim().slice(0, 150) : undefined,
+      prof04Sigla: r.prof04Sigla ? String(r.prof04Sigla).trim().slice(0, 32) : undefined,
+      mudancas: Array.isArray(r.mudancas)
+        ? r.mudancas
+            .filter((m: any) => m && ['02', '03', '04'].includes(String(m.posto)))
+            .slice(0, 6)
+            .map((m: any) => ({
+              posto: String(m.posto) as '02' | '03' | '04',
+              anteriorId: m.anteriorId ? String(m.anteriorId).slice(0, 64) : undefined,
+              anteriorNome: m.anteriorNome ? String(m.anteriorNome).slice(0, 150) : undefined,
+              anteriorSigla: m.anteriorSigla ? String(m.anteriorSigla).slice(0, 32) : undefined,
+              novoId: String(m.novoId || '').slice(0, 64),
+              novoNome: String(m.novoNome || '').slice(0, 150),
+              novoSigla: String(m.novoSigla || '').slice(0, 32),
+              motivo: m.motivo ? String(m.motivo).slice(0, 100) : undefined
+            }))
+        : []
+    }));
+};
+
 apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
+    await ensureEquipeProfessoresCftpColumns(pool);
     const { cursoId } = req.query;
     const params: any[] = [];
     let sql = `
@@ -9675,6 +9884,9 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
         EQUIPE_04_ID as equipe_04_id,
         EQUIPE_05_ID as equipe_05_id,
         EQUIPE_06_ID as equipe_06_id,
+        TURMAS_JSON as turmas_json,
+        QTD_PROFESSORES as qtd_professores,
+        ESCALA_AULAS_JSON as escala_aulas_json,
         DATA_1 as data_1,
         DATA_2 as data_2,
         CRIADO_POR_ID as criado_por_id,
@@ -9690,31 +9902,50 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
     sql += ' ORDER BY DATA_CRIACAO DESC';
 
     const [rows]: any = await pool.query(sql, params);
-    const mapped = (rows || []).map((r: any) => ({
-      id: r.id,
-      cursoId: r.curso_id,
-      materia: r.materia,
-      cftp: r.cftp,
-      apelidoEquipe: r.apelido_equipe,
-      equipe01: r.equipe_01 || undefined,
-      equipe02: r.equipe_02 || undefined,
-      equipe03: r.equipe_03 || undefined,
-      equipe04: r.equipe_04 || undefined,
-      equipe05: r.equipe_05 || undefined,
-      equipe06: r.equipe_06 || undefined,
-      equipe01Id: r.equipe_01_id || undefined,
-      equipe02Id: r.equipe_02_id || undefined,
-      equipe03Id: r.equipe_03_id || undefined,
-      equipe04Id: r.equipe_04_id || undefined,
-      equipe05Id: r.equipe_05_id || undefined,
-      equipe06Id: r.equipe_06_id || undefined,
-      data1: formatIsoDateField(r.data_1),
-      data2: formatIsoDateField(r.data_2),
-      criadoPorId: r.criado_por_id || undefined,
-      criadoPorNome: r.criado_por_nome || undefined,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at
-    }));
+    const mapped = (rows || []).map((r: any) => {
+      let turmas: string[] = [];
+      let escalaAulas: any[] = [];
+      try {
+        if (r.turmas_json) {
+          const parsed = typeof r.turmas_json === 'string' ? JSON.parse(r.turmas_json) : r.turmas_json;
+          if (Array.isArray(parsed)) turmas = parsed;
+        }
+      } catch {}
+      try {
+        if (r.escala_aulas_json) {
+          const parsed = typeof r.escala_aulas_json === 'string' ? JSON.parse(r.escala_aulas_json) : r.escala_aulas_json;
+          if (Array.isArray(parsed)) escalaAulas = parsed;
+        }
+      } catch {}
+      return {
+        id: r.id,
+        cursoId: r.curso_id,
+        materia: r.materia,
+        cftp: r.cftp,
+        apelidoEquipe: r.apelido_equipe,
+        equipe01: r.equipe_01 || undefined,
+        equipe02: r.equipe_02 || undefined,
+        equipe03: r.equipe_03 || undefined,
+        equipe04: r.equipe_04 || undefined,
+        equipe05: r.equipe_05 || undefined,
+        equipe06: r.equipe_06 || undefined,
+        equipe01Id: r.equipe_01_id || undefined,
+        equipe02Id: r.equipe_02_id || undefined,
+        equipe03Id: r.equipe_03_id || undefined,
+        equipe04Id: r.equipe_04_id || undefined,
+        equipe05Id: r.equipe_05_id || undefined,
+        equipe06Id: r.equipe_06_id || undefined,
+        turmas,
+        qtdProfessores: Number(r.qtd_professores) >= 4 ? 4 : 3,
+        escalaAulas,
+        data1: formatIsoDateField(r.data_1),
+        data2: formatIsoDateField(r.data_2),
+        criadoPorId: r.criado_por_id || undefined,
+        criadoPorNome: r.criado_por_nome || undefined,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+      };
+    });
     return res.json(mapped);
   } catch (err: any) {
     if (err.code === 'ER_NO_SUCH_TABLE') {
@@ -9727,6 +9958,7 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
 const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forcedId?: string) => {
   try {
     const pool = getPool();
+    await ensureEquipeProfessoresCftpColumns(pool);
     const {
       id: bodyId,
       cursoId,
@@ -9745,6 +9977,9 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       equipe04Id,
       equipe05Id,
       equipe06Id,
+      turmas,
+      qtdProfessores,
+      escalaAulas,
       data1,
       data2,
       actor
@@ -9760,7 +9995,7 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
     }
 
     const [courseRows]: any = await pool.query(
-      'SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, TIPO_CURSOS_ACADEMIA as type, CODIGO_CURSOS_ACADEMIA as code, MODULO_CURSOS_ACADEMIA as module, DATA_INICIO_CURSOS_ACADEMIA as start_date, DATA_FIM_CURSOS_ACADEMIA as end_date FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ?',
+      'SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, TIPO_CURSOS_ACADEMIA as type, CODIGO_CURSOS_ACADEMIA as code, MODULO_CURSOS_ACADEMIA as module, DATA_INICIO_CURSOS_ACADEMIA as start_date, DATA_FIM_CURSOS_ACADEMIA as end_date, HORARIO_MODULO_JSON as schedule_json FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ?',
       [cursoId]
     );
     if (!courseRows || courseRows.length === 0) {
@@ -9813,6 +10048,10 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       });
     }
 
+    const cleanTurmas = sanitizeEquipeTurmasServer(turmas);
+    const cleanQtdProfs = Number(qtdProfessores) >= 4 ? 4 : 3;
+    const cleanEscalaAulas = sanitizeEquipeEscalaAulasServer(escalaAulas);
+
     await pool.query(
       `INSERT INTO EQUIPE_PROFESSORES_CURSO_FORMACAO (
         ID_EQUIPE_PROFESSORES_CFTP,
@@ -9832,12 +10071,15 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         EQUIPE_04_ID,
         EQUIPE_05_ID,
         EQUIPE_06_ID,
+        TURMAS_JSON,
+        QTD_PROFESSORES,
+        ESCALA_AULAS_JSON,
         DATA_1,
         DATA_2,
         CRIADO_POR_ID,
         CRIADO_POR_NOME,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
       ON DUPLICATE KEY UPDATE
         CURSO_ID_EQUIPE_PROFESSORES_CFTP = VALUES(CURSO_ID_EQUIPE_PROFESSORES_CFTP),
         MATERIA = VALUES(MATERIA),
@@ -9855,6 +10097,9 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         EQUIPE_04_ID = VALUES(EQUIPE_04_ID),
         EQUIPE_05_ID = VALUES(EQUIPE_05_ID),
         EQUIPE_06_ID = VALUES(EQUIPE_06_ID),
+        TURMAS_JSON = VALUES(TURMAS_JSON),
+        QTD_PROFESSORES = VALUES(QTD_PROFESSORES),
+        ESCALA_AULAS_JSON = VALUES(ESCALA_AULAS_JSON),
         DATA_1 = VALUES(DATA_1),
         DATA_2 = VALUES(DATA_2)`,
       [
@@ -9875,6 +10120,9 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         equipe04Id || null,
         equipe05Id || null,
         equipe06Id || null,
+        cleanTurmas.length > 0 ? JSON.stringify(cleanTurmas) : null,
+        cleanQtdProfs,
+        cleanEscalaAulas.length > 0 ? JSON.stringify(cleanEscalaAulas) : null,
         cleanData1,
         cleanData2,
         actor?.id || null,
@@ -9882,7 +10130,86 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       ]
     );
 
-    await insertAuditLog('Cursos', forcedId || bodyId ? 'Editar' : 'Criar', `Equipe de professores "${cleanApelido}" (${cleanMateria}) salva para ${cleanCftp}`, actor, req.ip);
+    // Sincroniza automaticamente DESIGNACAO_EQUIPE_TURMA_CFTP com as turmas selecionadas da equipe
+    if (Array.isArray(turmas)) {
+      try {
+        await pool.query('DELETE FROM DESIGNACAO_EQUIPE_TURMA_CFTP WHERE EQUIPE_ID = ?', [recordId]);
+        if (cleanTurmas.length > 0) {
+          let scheduleRows: any[] = [];
+          try {
+            if (selectedCourse.schedule_json) {
+              scheduleRows = typeof selectedCourse.schedule_json === 'string'
+                ? JSON.parse(selectedCourse.schedule_json)
+                : selectedCourse.schedule_json;
+            }
+          } catch {}
+          if (!Array.isArray(scheduleRows)) scheduleRows = [];
+
+          for (const turmaLabel of cleanTurmas) {
+            const tKey = normalizeCftpTurmaKey(turmaLabel);
+            const matchedDates = scheduleRows
+              .filter((r: any) => {
+                if (normalizeCftpTurmaKey(r?.turma || '') !== tKey) return false;
+                const sig = String(r?.sigla || '').trim().toUpperCase();
+                if (sig) return sig === cleanMateria;
+                return true;
+              })
+              .map((r: any) => {
+                const raw = String(r?.data || '').trim();
+                const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+                if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+                const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+                return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : '';
+              })
+              .filter(Boolean)
+              .sort();
+
+            const pAula = matchedDates[0] || cleanData1;
+            const uAula = matchedDates[matchedDates.length - 1] || cleanData2;
+            const desigId = `desig-eq-${recordId.slice(-10)}-${tKey}-${Date.now()}-${Math.floor(Math.random() * 1000)}`.slice(0, 64);
+
+            await pool.query(
+              `INSERT INTO DESIGNACAO_EQUIPE_TURMA_CFTP (
+                ID_DESIGNACAO_EQUIPE_CFTP,
+                CURSO_ID_DESIGNACAO_EQUIPE_CFTP,
+                TURMA_CFTP_ID,
+                TURMA,
+                CFTP,
+                MATERIA,
+                EQUIPE_ID,
+                APELIDO_EQUIPE,
+                PRIMEIRA_AULA,
+                ULTIMA_AULA,
+                PRIMEIRA_AULA_TURMA,
+                ULTIMA_AULA_TURMA,
+                CRIADO_POR_ID,
+                CRIADO_POR_NOME,
+                DATA_CRIACAO
+              ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+              [
+                desigId,
+                cursoId,
+                turmaLabel,
+                cleanCftp,
+                cleanMateria,
+                recordId,
+                cleanApelido,
+                pAula,
+                uAula,
+                pAula,
+                uAula,
+                actor?.id || null,
+                actor?.name || null
+              ]
+            );
+          }
+        }
+      } catch (syncErr) {
+        console.warn('Aviso ao sincronizar DESIGNACAO_EQUIPE_TURMA_CFTP:', syncErr);
+      }
+    }
+
+    await insertAuditLog('Cursos', forcedId || bodyId ? 'Editar' : 'Criar', `Equipe de professores "${cleanApelido}" (${cleanMateria}) salva para ${cleanCftp}${cleanTurmas.length > 0 ? ` • Turmas: ${cleanTurmas.join(', ')}` : ''}`, actor, req.ip);
     return res.json({ success: true, id: recordId });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -9908,6 +10235,9 @@ apiRouter.delete('/equipe-professores-cftp/:id', async (req: Request, res: Respo
       return res.status(403).json({ error: 'Apenas usuários com permissão "Pode gerir cursos de formações" podem excluir equipes.' });
     }
 
+    try {
+      await pool.query('DELETE FROM DESIGNACAO_EQUIPE_TURMA_CFTP WHERE EQUIPE_ID = ?', [id]);
+    } catch {}
     await pool.query('DELETE FROM EQUIPE_PROFESSORES_CURSO_FORMACAO WHERE ID_EQUIPE_PROFESSORES_CFTP = ?', [id]);
     await insertAuditLog('Cursos', 'Excluir', `Excluída equipe de professores CFTP ID ${id}`, actor, req.ip);
     return res.json({ success: true });
