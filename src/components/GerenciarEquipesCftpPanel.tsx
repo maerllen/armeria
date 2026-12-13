@@ -145,7 +145,7 @@ const renderLotacaoBadge = (lotacao?: 'RMBH' | 'Interior') => (
       lotacao === 'RMBH'
         ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
         : lotacao === 'Interior'
-        ? 'bg-violet-500/15 text-violet-300 border-violet-500/40'
+        ? 'bg-emerald-700 text-white border-emerald-500'
         : 'bg-slate-800 text-slate-400 border-slate-700'
     }`}
   >
@@ -2091,8 +2091,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                               }}
                               className={`px-3.5 py-2 rounded-xl border font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
                                 isInteriorOpen
-                                  ? 'bg-violet-500 text-slate-950 border-violet-400 shadow'
-                                  : 'bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border-violet-500/40'
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow'
+                                  : 'bg-emerald-700 hover:bg-emerald-600 text-white border-emerald-500 shadow-sm'
                               }`}
                             >
                               <MapPin className="w-3.5 h-3.5" />
@@ -2146,16 +2146,16 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
                       return (
-                        <div className="bg-violet-950/20 border border-violet-500/40 rounded-2xl p-4 space-y-4">
-                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-violet-500/25 pb-3">
+                        <div className="bg-slate-900 border border-emerald-500/50 rounded-2xl p-4 space-y-4">
+                          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-emerald-500/30 pb-3">
                             <div>
-                              <h4 className="text-xs font-black text-violet-200 uppercase tracking-wider flex items-center gap-1.5">
-                                <MapPin className="w-4 h-4 text-violet-400" />
+                              <h4 className="text-xs font-black text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                                <MapPin className="w-4 h-4 text-emerald-400" />
                                 <span>Professores do Interior — Disponibilidade neste CFTP ({interiorTeachers.length})</span>
                               </h4>
-                              <p className="text-[11px] text-slate-300 mt-0.5">
+                              <p className="text-[11px] text-slate-200 mt-0.5">
                                 Selecione um professor do Interior e informe um ou mais períodos (de 1 ou mais dias) em que ele estará disponível. Ele será alocado em{' '}
-                                <strong className="text-violet-200">todas as aulas compatíveis</strong> como <strong className="font-mono">02, 03 ou 04</strong> (conforme sua numérica), priorizando substituir professores com{' '}
+                                <strong className="text-emerald-300">todas as aulas compatíveis</strong> como <strong className="font-mono">02, 03 ou 04</strong> (conforme sua numérica), priorizando substituir professores com{' '}
                                 <strong className="text-amber-300">mais horas-aula no mês</strong>, sem nunca substituir o Professor 01.
                               </p>
                             </div>
@@ -2166,14 +2166,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 value={interiorSearchTerm}
                                 onChange={(e) => setInteriorSearchTerm(e.target.value)}
                                 placeholder="Buscar prof. do Interior..."
-                                className="w-full bg-slate-950 border border-violet-500/30 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-violet-400 focus:outline-none"
+                                className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-400 focus:border-emerald-400 focus:outline-none"
                               />
                             </div>
                           </div>
 
                           {interiorTeachers.length === 0 ? (
-                            <div className="py-6 text-center text-xs text-slate-400">
-                              Nenhum professor ativo em CFTP com lotação <strong className="text-violet-300">Interior</strong> encontrado. Cadastre a lotação como <strong>Interior</strong> no módulo <strong>Usuários</strong>.
+                            <div className="py-6 text-center text-xs text-slate-300">
+                              Nenhum professor ativo em CFTP com lotação <strong className="text-emerald-300">Interior</strong> encontrado. Cadastre a lotação como <strong>Interior</strong> no módulo <strong>Usuários</strong>.
                             </div>
                           ) : (
                             <div className="space-y-2">
@@ -2195,8 +2195,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                     key={prof.id}
                                     className={`rounded-xl border transition overflow-hidden ${
                                       isProfSelected
-                                        ? 'bg-slate-950 border-violet-400 shadow-lg'
-                                        : 'bg-slate-950/70 border-slate-800 hover:border-violet-500/40'
+                                        ? 'bg-slate-950 border-emerald-400 shadow-lg'
+                                        : 'bg-slate-950/80 border-slate-800 hover:border-emerald-500/50'
                                     }`}
                                   >
                                     <button
@@ -2208,9 +2208,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                     >
                                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                                         {isProfSelected ? (
-                                          <ChevronDown className="w-4 h-4 text-violet-400 shrink-0" />
+                                          <ChevronDown className="w-4 h-4 text-emerald-400 shrink-0" />
                                         ) : (
-                                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                                         )}
                                         <span className="font-mono font-black text-xs text-amber-300">
                                           [{getProfessorSiglaDisplay(prof)}]
@@ -2268,7 +2268,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                     : [{ dataInicio: defStart, dataFim: defStart }]
                                                 );
                                               }}
-                                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-amber-300 focus:border-violet-400 focus:outline-none"
+                                              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-amber-300 focus:border-emerald-400 focus:outline-none"
                                             >
                                               {(profSubjs.length > 0 ? profSubjs : (['MEAF', 'TAP', 'DP'] as TeacherSubject[])).map((s) => (
                                                 <option key={s} value={s}>
@@ -2276,7 +2276,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 </option>
                                               ))}
                                             </select>
-                                            <span className="text-[10px] text-slate-400">
+                                            <span className="text-[10px] text-slate-300">
                                               Para 1 único dia, mantenha Início e Fim iguais; para vários dias, informe o intervalo.
                                             </span>
                                           </div>
@@ -2294,7 +2294,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 { dataInicio: nextDay, dataFim: nextDay }
                                               ]);
                                             }}
-                                            className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 text-[11px] font-bold flex items-center gap-1"
+                                            className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-500 text-white text-[11px] font-bold flex items-center gap-1"
                                           >
                                             <CalendarPlus className="w-3.5 h-3.5" />
                                             <span>+ Adicionar período</span>
@@ -2314,11 +2314,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 key={pIdx}
                                                 className="flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs"
                                               >
-                                                <span className="text-[10px] font-mono font-bold text-violet-300">
+                                                <span className="text-[10px] font-mono font-bold text-emerald-300">
                                                   Período #{pIdx + 1}
                                                 </span>
                                                 <div className="flex items-center gap-1.5">
-                                                  <span className="text-[10px] text-slate-400">De:</span>
+                                                  <span className="text-[10px] text-slate-300">De:</span>
                                                   <input
                                                     type="date"
                                                     value={per.dataInicio}
@@ -2335,11 +2335,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                         )
                                                       );
                                                     }}
-                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-violet-400 focus:outline-none"
+                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-emerald-400 focus:outline-none"
                                                   />
                                                 </div>
                                                 <div className="flex items-center gap-1.5">
-                                                  <span className="text-[10px] text-slate-400">Até:</span>
+                                                  <span className="text-[10px] text-slate-300">Até:</span>
                                                   <input
                                                     type="date"
                                                     value={per.dataFim}
@@ -2350,7 +2350,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                         prev.map((item, i) => (i === pIdx ? { ...item, dataFim: v } : item))
                                                       );
                                                     }}
-                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-violet-400 focus:outline-none"
+                                                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white focus:border-emerald-400 focus:outline-none"
                                                   />
                                                 </div>
                                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">
@@ -2397,7 +2397,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                             onClick={() =>
                                               handleSaveAndAllocateInteriorProfessor(group.course, group.teams, prof)
                                             }
-                                            className="px-4 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow transition"
+                                            className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow transition"
                                           >
                                             <Sparkles className="w-3.5 h-3.5" />
                                             <span>
