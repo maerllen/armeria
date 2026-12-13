@@ -10111,7 +10111,7 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
     }
 
     const [courseRows]: any = await pool.query(
-      'SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, TIPO_CURSOS_ACADEMIA as type, CODIGO_CURSOS_ACADEMIA as code, MODULO_CURSOS_ACADEMIA as module, DATA_INICIO_CURSOS_ACADEMIA as start_date, DATA_FIM_CURSOS_ACADEMIA as end_date, HORARIO_MODULO_JSON as schedule_json FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ?',
+      'SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, TIPO_CURSOS_ACADEMIA as type, CODIGO_CURSOS_ACADEMIA as code, MODULO_CURSOS_ACADEMIA as module, DATA_INICIO_CURSOS_ACADEMIA as start_date, DATA_FIM_CURSOS_ACADEMIA as end_date FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ?',
       [cursoId]
     );
     if (!courseRows || courseRows.length === 0) {
@@ -10321,13 +10321,14 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         if (cleanTurmas.length > 0) {
           let scheduleRows: any[] = [];
           try {
-            if (selectedCourse.schedule_json) {
-              scheduleRows = typeof selectedCourse.schedule_json === 'string'
-                ? JSON.parse(selectedCourse.schedule_json)
-                : selectedCourse.schedule_json;
-            }
+            const [hmSchedRows]: any = await pool.query(
+              `SELECT DATA_HORARIO_MODULO_CFTP as data, TURMA_HORARIO_MODULO_CFTP as turma, SIGLA_HORARIO_MODULO_CFTP as sigla
+               FROM HORARIO_MODULO_CFTP
+               WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?`,
+              [cursoId]
+            );
+            if (Array.isArray(hmSchedRows)) scheduleRows = hmSchedRows;
           } catch {}
-          if (!Array.isArray(scheduleRows)) scheduleRows = [];
 
           for (const turmaLabel of cleanTurmas) {
             const tKey = normalizeCftpTurmaKey(turmaLabel);
