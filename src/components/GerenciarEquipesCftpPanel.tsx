@@ -2157,9 +2157,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 <span>Professores do Interior — Disponibilidade neste CFTP ({interiorTeachers.length})</span>
                               </h4>
                               <p className="text-[11px] text-slate-200 mt-0.5">
-                                Selecione um professor do Interior e informe um ou mais períodos (de 1 ou mais dias) em que ele estará disponível. Ele será alocado em{' '}
-                                <strong className="text-emerald-300">todas as aulas compatíveis</strong> como <strong className="font-mono">02, 03 ou 04</strong> (conforme sua numérica), priorizando substituir professores com{' '}
-                                <strong className="text-amber-300">mais horas-aula no mês</strong>, sem nunca substituir o Professor 01.
+                                Selecione um professor do Interior e informe um ou mais períodos (de 1 ou mais dias) em que ele estará disponível. Ele será alocado no{' '}
+                                <strong className="text-emerald-300">maior número possível de aulas</strong> como <strong className="font-mono">02, 03 ou 04</strong> (conforme sua numérica), priorizando substituir professores com{' '}
+                                <strong className="text-amber-300">mais horas-aula no mês</strong>, sem nunca substituir o Professor 01. Havendo mais de uma aula no mesmo horário, evita equipes com restrição de preferência; se houver apenas uma opção no horário, a restrição é ignorada para garantir a aula.
                               </p>
                             </div>
                             <div className="relative w-full md:w-64 shrink-0">

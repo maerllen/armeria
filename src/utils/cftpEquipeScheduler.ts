@@ -906,12 +906,14 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
         interface CandidateSlot {
           ref: SlotLessonRef;
           posto: '02' | '03' | '04';
+          hasAvoid: boolean;
           isVacant: boolean;
           occupantId?: string;
           occupantNome?: string;
           occupantSigla?: string;
           occupantMonthHours: number;
           occupantYearHours: number;
+          occupantIsProf01Level: boolean;
           postRank: number;
         }
 
@@ -936,6 +938,8 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
             const occSigla = posto === '02' ? aula.prof02Sigla : posto === '03' ? aula.prof03Sigla : aula.prof04Sigla;
 
             // Check mutual `prefiroNaoTrabalharCom` against remaining team members in this lesson
+            // (If there is another conflict-free lesson in the same time slot, that one is strictly preferred;
+            //  if ALL lessons in this time slot conflict, the preference is ignored so the Interior professor maximizes lessons!)
             const remainingIds = [
               aula.prof01Id,
               posto !== '02' ? aula.prof02Id : undefined,
@@ -943,10 +947,13 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
               posto !== '04' ? aula.prof04Id : undefined
             ].filter(Boolean) as string[];
 
-            if (hasAvoidConflict(intProf.id, remainingIds)) continue;
+            const hasAvoid = hasAvoidConflict(intProf.id, remainingIds);
 
             const occMonthHrs = occId ? getMonthHours(occId, mes) : -1;
             const occYearHrs = occId ? getYearHours(occId, ano) : -1;
+            const occIsProf01Level = Boolean(
+              occId && normalizeTeacherLevel(userById.get(occId)?.teacherLevel) === '01'
+            );
             // Prefer matching the professor's natural post tier when hours are tied
             const postRank =
               (intLevel === '02' && posto === '02') || (intLevel === '03' && posto === '03') ? 0 : 1;
@@ -954,12 +961,14 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
             candidates.push({
               ref,
               posto,
+              hasAvoid,
               isVacant: !occId,
               occupantId: occId,
               occupantNome: occNome,
               occupantSigla: occSigla,
               occupantMonthHours: occMonthHrs,
               occupantYearHours: occYearHrs,
+              occupantIsProf01Level: occIsProf01Level,
               postRank
             });
           }
@@ -968,10 +977,13 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
         if (candidates.length === 0) continue;
 
         // Priority:
-        // 1) Vacant compatible post first (fills open slot without displacing anyone)
-        // 2) Among occupied posts, ALWAYS prioritize replacing the professor with the HIGHEST monthly hours!
-        // 3) Tie-breaker: highest annual hours, natural numerical post match, team alphabetical
+        // 1) Avoid `prefiroNaoTrabalharCom` whenever there is ANY conflict-free lesson/post in this time slot;
+        //    if ALL options in this time slot have a conflict, still allocate (ignore restriction to maximize Interior lessons)
+        // 2) Vacant compatible post first (fills open slot without displacing anyone)
+        // 3) Among occupied posts, ALWAYS prioritize replacing the professor with the HIGHEST monthly hours!
+        //    (tie-breakers: highest annual hours, freeing a Prof 01 occupying 02/03/04, natural post match, alphabetical)
         candidates.sort((a, b) => {
+          if (a.hasAvoid !== b.hasAvoid) return a.hasAvoid ? 1 : -1;
           if (a.isVacant !== b.isVacant) return a.isVacant ? -1 : 1;
           if (!a.isVacant && !b.isVacant) {
             if (b.occupantMonthHours !== a.occupantMonthHours) {
@@ -979,6 +991,9 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
             }
             if (b.occupantYearHours !== a.occupantYearHours) {
               return b.occupantYearHours - a.occupantYearHours;
+            }
+            if (a.occupantIsProf01Level !== b.occupantIsProf01Level) {
+              return a.occupantIsProf01Level ? -1 : 1;
             }
           }
           if (a.postRank !== b.postRank) return a.postRank - b.postRank;
@@ -1019,6 +1034,9 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
         if (!Array.isArray(aula.mudancas)) aula.mudancas = [];
         // Remove any prior change entry for the exact same post on this lesson so it stays clean
         aula.mudancas = aula.mudancas.filter((m) => m.posto !== chosen.posto);
+        const baseMotivo = chosen.occupantId
+          ? `Prof. Interior (substituiu maior carga mensal: ${chosen.occupantMonthHours}h/mês)`
+          : 'Prof. Interior disponível no período';
         aula.mudancas.push({
           posto: chosen.posto,
           anteriorId: chosen.occupantId,
@@ -1027,9 +1045,9 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
           novoId: intProf.id,
           novoNome: intProf.name,
           novoSigla: intSigla,
-          motivo: chosen.occupantId
-            ? `Prof. Interior (substituiu maior carga mensal: ${chosen.occupantMonthHours}h/mês)`
-            : 'Prof. Interior disponível no período'
+          motivo: chosen.hasAvoid
+            ? `${baseMotivo} • preferência ignorada (única aula no horário)`
+            : baseMotivo
         });
 
         protectedInteriorSlots.add(`${team.id}|${aula.key}|${chosen.posto}`);
@@ -1417,6 +1435,17 @@ export const completarEquipesCftp = (params: {
       teamIncumbent.set(team.id, { '02': null, '03': null, '04': null });
     }
 
+    // Contabiliza previamente as horas já reservadas como Professor 01 neste CFTP
+    // (evita que Professores 01 que já têm carga como 01 pareçam ter 0h na divisão justa)
+    for (const item of allWorkItems) {
+      if (item.assigned.prof01Id) {
+        cftpAssignedHours.set(
+          item.assigned.prof01Id,
+          (cftpAssignedHours.get(item.assigned.prof01Id) || 0) + item.lesson.horas
+        );
+      }
+    }
+
     for (const item of allWorkItems) {
       if (!item.existingPastItem) continue;
       const inc = teamIncumbent.get(item.team.id)!;
@@ -1452,6 +1481,8 @@ export const completarEquipesCftp = (params: {
       const baseCandidates = eligibleTeachers.filter((u) => !usedInThisLesson.has(u.id));
       if (baseCandidates.length === 0) return { prof: null };
 
+      const isProf01User = (u: User): boolean => normalizeTeacherLevel(u.teacherLevel) === '01';
+
       const compatFreeCandidates = baseCandidates.filter(
         (u) =>
           canTeacherLevelAssumePost(u.teacherLevel, posto) &&
@@ -1460,8 +1491,34 @@ export const completarEquipesCftp = (params: {
           getMonthHours(u.id, mes) + hrs <= CFTP_MONTHLY_HOUR_LIMIT &&
           getYearHours(u.id, ano) + hrs <= CFTP_ANNUAL_HOUR_LIMIT
       );
+      const non01CompatFree = compatFreeCandidates.filter((u) => !isProf01User(u));
+      const non01PortariaCompatFree = hasPortaria
+        ? non01CompatFree.filter((u) => portariaIds.has(u.id))
+        : non01CompatFree;
+      const referenceNon01Pool =
+        non01PortariaCompatFree.length > 0 ? non01PortariaCompatFree : non01CompatFree;
+      const hasNon01Option = referenceNon01Pool.length > 0;
+      const minNon01Hours = hasNon01Option
+        ? Math.min(...referenceNon01Pool.map((u) => cftpAssignedHours.get(u.id) || 0))
+        : 0;
+
+      // Regra: de preferência NÃO colocar Professores 01 em postos 02, 03 ou 04;
+      // só permitir sem penalidade se não houver outro docente 02/03 livre OU se o Prof. 01 da portaria
+      // estiver claramente defasado em horas em relação a todos os docentes 02/03 disponíveis (diferença >= 4h).
+      const shouldPenalizeProf01 = (u: User): boolean => {
+        if (!isProf01User(u)) return false;
+        if (!hasNon01Option) return false;
+        const inPortaria = !hasPortaria || portariaIds.has(u.id);
+        if (!inPortaria) return true;
+        const uHrs = cftpAssignedHours.get(u.id) || 0;
+        const needsHoursToKeepParityWithPortaria = minNon01Hours - uHrs >= CFTP_LESSON_HOURS * 2;
+        return !needsHoursToKeepParityWithPortaria;
+      };
+
       const minFairHours =
-        compatFreeCandidates.length > 0
+        referenceNon01Pool.length > 0
+          ? minNon01Hours
+          : compatFreeCandidates.length > 0
           ? Math.min(...compatFreeCandidates.map((u) => cftpAssignedHours.get(u.id) || 0))
           : 0;
 
@@ -1485,10 +1542,12 @@ export const completarEquipesCftp = (params: {
             rotationReason = `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês)`;
           } else if (incYearAfter > CFTP_ANNUAL_HOUR_LIMIT) {
             rotationReason = `Limite anual (${CFTP_ANNUAL_HOUR_LIMIT}h/ano)`;
+          } else if (shouldPenalizeProf01(incUser)) {
+            rotationReason = 'Prioridade para docentes 02/03 neste posto';
           } else if (
             isNewMonth &&
             incumbent.streak >= 4 &&
-            compatFreeCandidates.some((c) => c.id !== incUser.id) &&
+            compatFreeCandidates.some((c) => c.id !== incUser.id && !shouldPenalizeProf01(c)) &&
             incAssigned - minFairHours >= 12
           ) {
             rotationReason = 'Equilíbrio justo de aulas entre docentes';
@@ -1511,6 +1570,7 @@ export const completarEquipesCftp = (params: {
         const incompat = canTeacherLevelAssumePost(u.teacherLevel, posto) ? 0 : 1;
         const avoid = hasAvoidConflict(u.id, otherIds) ? 1 : 0;
         const notPortaria = hasPortaria && !portariaIds.has(u.id) ? 1 : 0;
+        const prof01Penalty = shouldPenalizeProf01(u) ? 1 : 0;
         const cftpHrs = cftpAssignedHours.get(u.id) || 0;
         const isInc = incumbent?.profId === u.id ? 0 : 1;
 
@@ -1522,6 +1582,7 @@ export const completarEquipesCftp = (params: {
           avoid,
           over240,
           notPortaria,
+          prof01Penalty,
           over220,
           cftpHrs,
           mHours,
@@ -1538,6 +1599,7 @@ export const completarEquipesCftp = (params: {
           a.avoid - b.avoid ||
           a.over240 - b.over240 ||
           a.notPortaria - b.notPortaria ||
+          a.prof01Penalty - b.prof01Penalty ||
           a.over220 - b.over220 ||
           a.cftpHrs - b.cftpHrs ||
           a.mHours - b.mHours ||
