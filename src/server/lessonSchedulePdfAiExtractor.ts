@@ -1,4 +1,8 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  createServerGeminiClient,
+  generateContentWithRetryAndFallback
+} from './geminiRetry';
 import type {
   AiParsedScheduleLesson,
   AiScheduleAnalysisResponse,
@@ -10,24 +14,10 @@ import type {
 
 const MAX_PDF_BASE64_LENGTH = 35 * 1024 * 1024; // ~25MB binary PDF
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    const err: any = new Error(
-      'Chave GEMINI_API_KEY não configurada no servidor. Configure a chave no painel Settings > Secrets.'
-    );
-    err.statusCode = 503;
-    throw err;
-  }
-
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
-      }
-    }
-  });
+function getGeminiClient() {
+  return createServerGeminiClient(
+    'Chave GEMINI_API_KEY não configurada no servidor. Configure a chave no painel Settings > Secrets.'
+  );
 }
 
 function validatePdfBase64(rawBase64: string): string {
@@ -411,7 +401,6 @@ export async function analyzeLessonSchedulePdfWithGemini(
 ): Promise<AiScheduleAnalysisResponse> {
   const cleanBase64 = validatePdfBase64(pdfBase64);
   const ai = getGeminiClient();
-  const modelUsed = 'gemini-4-hydrogen';
 
   // 1. Carregar EXCLUSIVAMENTE as armas reais do banco de dados: Academia de Polícia Civil / MEAF
   const meafWeapons = await fetchAcadepolMeafWeapons(pool);
@@ -427,10 +416,9 @@ export async function analyzeLessonSchedulePdfWithGemini(
     meafContextLines
   ].filter(Boolean);
 
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: modelUsed,
+  const { response, modelUsed } = await generateContentWithRetryAndFallback(
+    ai,
+    {
       contents: {
         parts: [
           {
@@ -495,28 +483,11 @@ export async function analyzeLessonSchedulePdfWithGemini(
           required: ['pagesDetected', 'lessons']
         }
       }
-    });
-  } catch (err: any) {
-    const status = Number(err?.status || err?.statusCode || 0);
-    const rawMsg = String(err?.message || 'Erro desconhecido na API de IA.');
-    if (status === 403 || status === 400 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-      const wrapped: any = new Error(
-        'Não foi possível autenticar a chave da API Gemini. Verifique a chave configurada em Settings > Secrets.'
-      );
-      wrapped.statusCode = status || 403;
-      throw wrapped;
+    },
+    {
+      contextLabel: 'Falha na leitura do cronograma PDF por IA'
     }
-    if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      const wrapped: any = new Error(
-        'Limite de requisições da API Gemini atingido no momento. Aguarde alguns instantes e tente novamente.'
-      );
-      wrapped.statusCode = 429;
-      throw wrapped;
-    }
-    const wrapped: any = new Error(`Falha na leitura do cronograma PDF por IA: ${rawMsg}`);
-    wrapped.statusCode = status >= 400 && status < 600 ? status : 502;
-    throw wrapped;
-  }
+  );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {

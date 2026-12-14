@@ -1,4 +1,8 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  createServerGeminiClient,
+  generateContentWithRetryAndFallback
+} from './geminiRetry';
 
 export interface AiExtractedExercise {
   exercicio: string;
@@ -25,24 +29,10 @@ export interface AiTafExtractionResult {
 
 const MAX_PDF_BASE64_LENGTH = 35 * 1024 * 1024; // ~25MB binary PDF
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    const err: any = new Error(
-      'Chave GEMINI_API_KEY não configurada no servidor. Configure a chave no painel Settings > Secrets ou utilize a opção de Leitura Local (PDF Digital).'
-    );
-    err.statusCode = 503;
-    throw err;
-  }
-
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
-      }
-    }
-  });
+function getGeminiClient() {
+  return createServerGeminiClient(
+    'Chave GEMINI_API_KEY não configurada no servidor. Configure a chave no painel Settings > Secrets ou utilize a opção de Leitura Local (PDF Digital).'
+  );
 }
 
 function validatePdfBase64(rawBase64: string): string {
@@ -114,7 +104,6 @@ export async function extractTafResultsWithGemini(
 ): Promise<AiTafExtractionResult> {
   const cleanBase64 = validatePdfBase64(pdfBase64);
   const ai = getGeminiClient();
-  const modelUsed = 'gemini-4-hydrogen';
 
   const contextHints: string[] = [
     'Analise integralmente o PDF de relatório de TAF anexo e extraia todos os policiais avaliados e seus resultados individuais entre parênteses.'
@@ -130,10 +119,9 @@ export async function extractTafResultsWithGemini(
     );
   }
 
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: modelUsed,
+  const { response, modelUsed } = await generateContentWithRetryAndFallback(
+    ai,
+    {
       contents: {
         parts: [
           {
@@ -229,28 +217,12 @@ export async function extractTafResultsWithGemini(
           required: ['pagesDetected', 'records']
         }
       }
-    });
-  } catch (err: any) {
-    const status = Number(err?.status || err?.statusCode || 0);
-    const rawMsg = String(err?.message || 'Erro desconhecido na API de IA.');
-    if (status === 403 || status === 400 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-      const wrapped: any = new Error(
-        'Não foi possível autenticar a chave da API Gemini. Verifique a chave configurada em Settings > Secrets ou utilize a Leitura Local (PDF Digital).'
-      );
-      wrapped.statusCode = status || 403;
-      throw wrapped;
+    },
+    {
+      contextLabel: 'Falha na leitura do PDF por IA',
+      extraHintOnFailure: 'Você também pode utilizar a opção de Leitura Local (PDF Digital).'
     }
-    if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      const wrapped: any = new Error(
-        'Limite de requisições da API Gemini atingido no momento. Aguarde alguns instantes ou utilize a Leitura Local (PDF Digital).'
-      );
-      wrapped.statusCode = 429;
-      throw wrapped;
-    }
-    const wrapped: any = new Error(`Falha na leitura do PDF por IA: ${rawMsg}`);
-    wrapped.statusCode = status >= 400 && status < 600 ? status : 502;
-    throw wrapped;
-  }
+  );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
