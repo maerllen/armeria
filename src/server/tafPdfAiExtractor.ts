@@ -1,7 +1,8 @@
 import { Type } from '@google/genai';
 import {
   createServerGeminiClient,
-  generateContentWithRetryAndFallback
+  generateContentWithRetryAndFallback,
+  parseGeminiJsonResponse
 } from './geminiRetry';
 
 export interface AiExtractedExercise {
@@ -233,7 +234,7 @@ export async function extractTafResultsWithGemini(
 
   let parsed: any;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = parseGeminiJsonResponse(rawText);
   } catch {
     const err: any = new Error('A resposta estruturada da IA não pôde ser interpretada como JSON válido.');
     err.statusCode = 502;

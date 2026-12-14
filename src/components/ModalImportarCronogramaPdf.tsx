@@ -473,11 +473,37 @@ export const ModalImportarCronogramaPdf: React.FC<ModalImportarCronogramaPdfProp
         })
       });
 
-      const data = await res.json();
+      const rawResponseText = await res.text();
       if (stageTimer) clearInterval(stageTimer);
 
+      let data: any = null;
+      if (rawResponseText && rawResponseText.trim()) {
+        try {
+          data = JSON.parse(rawResponseText);
+        } catch {
+          data = null;
+        }
+      }
+
       if (!res.ok) {
-        throw new Error(data?.error || 'Falha ao analisar o cronograma em PDF.');
+        if (data?.error) {
+          throw new Error(String(data.error));
+        }
+        if (res.status === 413) {
+          throw new Error('O arquivo PDF é grande demais para o limite de envio do servidor. Tente um PDF menor ou compactado.');
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error(
+            `O servidor ou o serviço de IA excedeu o tempo limite de resposta (${res.status}). Aguarde alguns segundos e clique em "Iniciar Análise do Documento" novamente.`
+          );
+        }
+        throw new Error(`Falha ao analisar o cronograma em PDF (HTTP ${res.status}). Tente novamente em alguns instantes.`);
+      }
+
+      if (!data || typeof data !== 'object') {
+        throw new Error(
+          'O servidor retornou uma resposta inesperada durante a leitura do PDF. Aguarde alguns segundos e tente novamente.'
+        );
       }
 
       const payload = data as AiScheduleAnalysisResponse;

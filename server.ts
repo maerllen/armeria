@@ -35,6 +35,19 @@ async function startServer() {
   // Mount MySQL CRUD endpoints
   app.use('/api', apiRouter);
 
+  // Ensure any Express middleware error on /api (e.g. 413 Payload Too Large, invalid JSON) always responds with JSON
+  app.use('/api', (err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!err) return next();
+    const status = Number(err?.status || err?.statusCode || (err?.type === 'entity.too.large' ? 413 : 500));
+    const message =
+      err?.type === 'entity.too.large'
+        ? 'O arquivo enviado excede o tamanho máximo suportado pelo servidor.'
+        : err?.message || 'Erro interno ao processar requisição na API.';
+    if (!res.headersSent) {
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  });
+
   // Mount HTTPS PDF delivery route for Make.com / WhatsApp reports
   registerRelatoriosArquivosRoute(app, { getPool });
 
