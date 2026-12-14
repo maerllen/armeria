@@ -122,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'unidade',
-      label: 'Unidades e Deptos',
+      label: 'Departamentos e Unidades',
       icon: Building2,
       visible: allowedModules.includes('unidade')
     },

@@ -69,22 +69,33 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`ID_DEPARTAMENTOS\` VARCHAR(64) NOT NULL,
         \`NOME_DEPARTAMENTOS\` VARCHAR(255) NOT NULL,
         \`CODIGO_DEPARTAMENTOS\` VARCHAR(64) DEFAULT NULL,
+        \`CIDADE_DEPARTAMENTOS\` VARCHAR(120) DEFAULT NULL,
+        \`ESTADO_DEPARTAMENTOS\` VARCHAR(2) DEFAULT NULL,
+        \`TIPO_ESTRUTURA_DEPARTAMENTOS\` VARCHAR(32) NOT NULL DEFAULT 'PADRAO',
+        \`POSSUI_AERONAVES_DEPARTAMENTOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`LOGO_URL_DEPARTAMENTOS\` LONGTEXT DEFAULT NULL,
         \`DATA_CRIACAO_DEPARTAMENTOS\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_DEPARTAMENTOS\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // 2. UNIDADES
+    // 2. UNIDADES (Unidades, Regionais, Divisões, Coordenações e Sede de Departamento)
     await connection.query(`
       CREATE TABLE IF NOT EXISTS \`UNIDADES\` (
         \`ID_UNIDADES\` VARCHAR(64) NOT NULL,
         \`DEPARTAMENTO_ID_UNIDADES\` VARCHAR(64) DEFAULT NULL,
+        \`PARENT_UNIDADE_ID\` VARCHAR(64) DEFAULT NULL,
+        \`TIPO_UNIDADE\` VARCHAR(32) NOT NULL DEFAULT 'UNIDADE',
         \`NOME_UNIDADES\` VARCHAR(255) NOT NULL,
+        \`SIGLA_UNIDADES\` VARCHAR(64) DEFAULT NULL,
+        \`CIDADE_UNIDADES\` VARCHAR(120) DEFAULT NULL,
+        \`ESTADO_UNIDADES\` VARCHAR(2) DEFAULT NULL,
+        \`POSSUI_AERONAVES_UNIDADES\` TINYINT(1) NOT NULL DEFAULT 0,
         \`LOGO_URL_UNIDADES\` LONGTEXT DEFAULT NULL,
         \`DATA_CRIACAO_UNIDADES\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_UNIDADES\`),
-        KEY \`idx_unidades_dept\` (\`DEPARTAMENTO_ID_UNIDADES\`)
+        KEY \`idx_unidades_dept\` (\`DEPARTAMENTO_ID_UNIDADES\`),
+        KEY \`idx_unidades_parent\` (\`PARENT_UNIDADE_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
@@ -102,6 +113,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`ROLES_USUARIOS\` TEXT NULL,
         \`DEPARTAMENTO_ID_USUARIOS\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID_USUARIOS\` VARCHAR(64) DEFAULT NULL,
+        \`NIVEL_VINCULO_USUARIOS\` VARCHAR(32) NOT NULL DEFAULT 'UNIDADE',
         \`ABRANGENCIA_GESTAO_USUARIOS\` VARCHAR(32) NOT NULL DEFAULT 'unit',
         \`PODE_MOVER_MUNICAO_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`PODE_MOVER_ARMAS_USUARIOS\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -3203,6 +3215,10 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       `);
     }
 
+    // Garante estrutura hierárquica de Departamentos (Regional / Divisão / Coordenação) e migração COE
+    await ensureOrgHierarchySchema(currentPool, connection);
+    logs.push('Hierarquia organizacional (Departamentos, Regionais, Divisões, Coordenações e Unidades) e migração COE verificadas.');
+
     await connection.query('SET FOREIGN_KEY_CHECKS = 1;');
     connection.release();
 
@@ -3219,4 +3235,245 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       log: logs,
     };
   }
+}
+
+let orgHierarchyPromise: Promise<void> | null = null;
+
+/**
+ * Garante de forma idempotente as colunas de hierarquia organizacional em DEPARTAMENTOS, UNIDADES e USUARIOS,
+ * e migra a estrutura da COE (Departamento com Coordenações COC, CORE, CAP, CAT mantendo IDs, dados e usuários).
+ */
+export async function ensureOrgHierarchySchema(
+  poolArg?: mysql.Pool,
+  existingConn?: mysql.PoolConnection
+): Promise<void> {
+  if (!existingConn && orgHierarchyPromise) {
+    return orgHierarchyPromise;
+  }
+
+  const run = async () => {
+    const p = poolArg || getPool();
+    const conn = existingConn || (await p.getConnection());
+    try {
+      const addColIfMissing = async (table: string, col: string, ddl: string) => {
+        try {
+          const [cols]: any = await conn.query(
+            `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
+            [table, col]
+          );
+          if (!cols || cols.length === 0) {
+            await conn.query(ddl);
+          }
+        } catch (err: any) {
+          if (err?.code !== 'ER_DUP_FIELDNAME') {
+            console.warn(`[ensureOrgHierarchySchema] Falha ao adicionar ${table}.${col}:`, err?.message || err);
+          }
+        }
+      };
+
+      // 1. DEPARTAMENTOS
+      await addColIfMissing(
+        'DEPARTAMENTOS',
+        'CIDADE_DEPARTAMENTOS',
+        'ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `CIDADE_DEPARTAMENTOS` VARCHAR(120) DEFAULT NULL AFTER `CODIGO_DEPARTAMENTOS`'
+      );
+      await addColIfMissing(
+        'DEPARTAMENTOS',
+        'ESTADO_DEPARTAMENTOS',
+        'ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `ESTADO_DEPARTAMENTOS` VARCHAR(2) DEFAULT NULL AFTER `CIDADE_DEPARTAMENTOS`'
+      );
+      await addColIfMissing(
+        'DEPARTAMENTOS',
+        'TIPO_ESTRUTURA_DEPARTAMENTOS',
+        "ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `TIPO_ESTRUTURA_DEPARTAMENTOS` VARCHAR(32) NOT NULL DEFAULT 'PADRAO' AFTER `ESTADO_DEPARTAMENTOS`"
+      );
+      await addColIfMissing(
+        'DEPARTAMENTOS',
+        'POSSUI_AERONAVES_DEPARTAMENTOS',
+        'ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `POSSUI_AERONAVES_DEPARTAMENTOS` TINYINT(1) NOT NULL DEFAULT 0 AFTER `TIPO_ESTRUTURA_DEPARTAMENTOS`'
+      );
+
+      // 2. UNIDADES
+      await addColIfMissing(
+        'UNIDADES',
+        'PARENT_UNIDADE_ID',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `PARENT_UNIDADE_ID` VARCHAR(64) DEFAULT NULL AFTER `DEPARTAMENTO_ID_UNIDADES`'
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'TIPO_UNIDADE',
+        "ALTER TABLE `UNIDADES` ADD COLUMN `TIPO_UNIDADE` VARCHAR(32) NOT NULL DEFAULT 'UNIDADE' AFTER `PARENT_UNIDADE_ID`"
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'SIGLA_UNIDADES',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `SIGLA_UNIDADES` VARCHAR(64) DEFAULT NULL AFTER `NOME_UNIDADES`'
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'CIDADE_UNIDADES',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `CIDADE_UNIDADES` VARCHAR(120) DEFAULT NULL AFTER `SIGLA_UNIDADES`'
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'ESTADO_UNIDADES',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `ESTADO_UNIDADES` VARCHAR(2) DEFAULT NULL AFTER `CIDADE_UNIDADES`'
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'POSSUI_AERONAVES_UNIDADES',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `POSSUI_AERONAVES_UNIDADES` TINYINT(1) NOT NULL DEFAULT 0 AFTER `ESTADO_UNIDADES`'
+      );
+
+      try {
+        const [idxRows]: any = await conn.query(
+          `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'UNIDADES' AND INDEX_NAME = 'idx_unidades_parent' LIMIT 1`
+        );
+        if (!idxRows || idxRows.length === 0) {
+          await conn.query('ALTER TABLE `UNIDADES` ADD KEY `idx_unidades_parent` (`PARENT_UNIDADE_ID`)');
+        }
+      } catch {}
+
+      // 3. USUARIOS
+      await addColIfMissing(
+        'USUARIOS',
+        'NIVEL_VINCULO_USUARIOS',
+        "ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_VINCULO_USUARIOS` VARCHAR(32) NOT NULL DEFAULT 'UNIDADE' AFTER `UNIDADE_ID_USUARIOS`"
+      );
+
+      // 4. Migração idempotente da COE -> Departamento do tipo COORDENACAO com Coordenadorias COC, CORE, CAP, CAT
+      const [coeDeptRows]: any = await conn.query(
+        `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS
+         FROM DEPARTAMENTOS
+         WHERE ID_DEPARTAMENTOS = 'dept-coe'
+            OR UPPER(TRIM(COALESCE(CODIGO_DEPARTAMENTOS, ''))) IN ('COE', 'DOE-COE')
+            OR UPPER(NOME_DEPARTAMENTOS) LIKE '%(COE)%'
+         ORDER BY (ID_DEPARTAMENTOS = 'dept-coe') DESC
+         LIMIT 1`
+      );
+
+      if (coeDeptRows && coeDeptRows.length > 0) {
+        const coeDeptId = String(coeDeptRows[0].ID_DEPARTAMENTOS);
+
+        await conn.query(
+          `UPDATE DEPARTAMENTOS
+           SET TIPO_ESTRUTURA_DEPARTAMENTOS = 'COORDENACAO',
+               POSSUI_AERONAVES_DEPARTAMENTOS = 1,
+               CODIGO_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(CODIGO_DEPARTAMENTOS), ''), 'COE'),
+               CIDADE_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(CIDADE_DEPARTAMENTOS), ''), 'Belo Horizonte'),
+               ESTADO_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(ESTADO_DEPARTAMENTOS), ''), 'MG')
+           WHERE ID_DEPARTAMENTOS = ?`,
+          [coeDeptId]
+        );
+
+        const [coeUnits]: any = await conn.query(
+          `SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES
+           FROM UNIDADES
+           WHERE DEPARTAMENTO_ID_UNIDADES = ?
+              OR UPPER(TRIM(NOME_UNIDADES)) IN ('COC', 'CORE', 'CAP', 'CAT')`,
+          [coeDeptId]
+        );
+
+        const coordIds: string[] = [];
+        const sedeDeptUnitIds: string[] = [];
+
+        for (const u of coeUnits || []) {
+          const uId = String(u.ID_UNIDADES);
+          const uNameNorm = String(u.NOME_UNIDADES || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase()
+            .trim();
+
+          let matchedCoordSigla: string | null = null;
+          if (uNameNorm === 'COC' || /\bCOC\b/.test(uNameNorm)) matchedCoordSigla = 'COC';
+          else if (uNameNorm === 'CORE' || /\bCORE\b/.test(uNameNorm)) matchedCoordSigla = 'CORE';
+          else if (uNameNorm === 'CAP' || /\bCAP\b/.test(uNameNorm)) matchedCoordSigla = 'CAP';
+          else if (uNameNorm === 'CAT' || /\bCAT\b/.test(uNameNorm)) matchedCoordSigla = 'CAT';
+
+          if (matchedCoordSigla) {
+            coordIds.push(uId);
+            const hasAircraft = matchedCoordSigla === 'CAT' ? 1 : 0;
+            await conn.query(
+              `UPDATE UNIDADES
+               SET DEPARTAMENTO_ID_UNIDADES = ?,
+                   TIPO_UNIDADE = 'COORDENACAO',
+                   PARENT_UNIDADE_ID = NULL,
+                   SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), ?),
+                   POSSUI_AERONAVES_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_AERONAVES_UNIDADES END
+               WHERE ID_UNIDADES = ?`,
+              [coeDeptId, matchedCoordSigla, hasAircraft, uId]
+            );
+          } else if (uId === 'unit-coe-insp' || uNameNorm === 'COE' || uNameNorm === 'INSPETORIA COE') {
+            sedeDeptUnitIds.push(uId);
+            await conn.query(
+              `UPDATE UNIDADES
+               SET DEPARTAMENTO_ID_UNIDADES = ?,
+                   TIPO_UNIDADE = 'DEPARTAMENTO',
+                   PARENT_UNIDADE_ID = NULL,
+                   SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), 'COE')
+               WHERE ID_UNIDADES = ?`,
+              [coeDeptId, uId]
+            );
+          }
+        }
+
+        if (coordIds.length > 0) {
+          const ph = coordIds.map(() => '?').join(', ');
+          await conn.query(
+            `UPDATE USUARIOS
+             SET DEPARTAMENTO_ID_USUARIOS = ?,
+                 NIVEL_VINCULO_USUARIOS = 'COORDENACAO'
+             WHERE UNIDADE_ID_USUARIOS IN (${ph})`,
+            [coeDeptId, ...coordIds]
+          );
+        }
+
+        if (sedeDeptUnitIds.length > 0) {
+          const ph = sedeDeptUnitIds.map(() => '?').join(', ');
+          await conn.query(
+            `UPDATE USUARIOS
+             SET DEPARTAMENTO_ID_USUARIOS = ?,
+                 NIVEL_VINCULO_USUARIOS = 'DEPARTAMENTO'
+             WHERE UNIDADE_ID_USUARIOS IN (${ph})`,
+            [coeDeptId, ...sedeDeptUnitIds]
+          );
+        }
+      }
+
+      // 5. Garantir que ACADEMIA DE POLICIA permaneça como está (PADRAO)
+      await conn.query(
+        `UPDATE DEPARTAMENTOS
+         SET TIPO_ESTRUTURA_DEPARTAMENTOS = 'PADRAO'
+         WHERE ID_DEPARTAMENTOS = 'dept-acad'
+            OR UPPER(NOME_DEPARTAMENTOS) LIKE '%ACADEMIA DE POLICIA%'
+            OR UPPER(NOME_DEPARTAMENTOS) LIKE '%ACADEMIA DE POLÍCIA%'
+            OR UPPER(COALESCE(CODIGO_DEPARTAMENTOS, '')) LIKE '%ACADEPOL%'`
+      );
+
+      // 6. Usuários sem unidade vinculada mas com departamento vinculado recebem nível DEPARTAMENTO
+      await conn.query(
+        `UPDATE USUARIOS
+         SET NIVEL_VINCULO_USUARIOS = 'DEPARTAMENTO'
+         WHERE (UNIDADE_ID_USUARIOS IS NULL OR TRIM(UNIDADE_ID_USUARIOS) = '')
+           AND DEPARTAMENTO_ID_USUARIOS IS NOT NULL
+           AND TRIM(DEPARTAMENTO_ID_USUARIOS) <> ''`
+      );
+    } finally {
+      if (!existingConn) {
+        conn.release();
+      }
+    }
+  };
+
+  if (existingConn) {
+    await run();
+    return;
+  }
+
+  orgHierarchyPromise = run().catch((err) => {
+    orgHierarchyPromise = null;
+    throw err;
+  });
+  return orgHierarchyPromise;
 }

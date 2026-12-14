@@ -2827,7 +2827,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
               {catAeronaves.length === 0 ? (
                 <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
-                  Nenhuma aeronave cadastrada para a unidade CAT. Cadastre aeronaves no módulo Unidades/Deptos.
+                  Nenhuma aeronave cadastrada para a unidade CAT. Cadastre aeronaves no módulo Departamentos e Unidades.
                 </p>
               ) : !selectedAeronave ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

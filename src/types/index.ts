@@ -121,6 +121,7 @@ export interface User {
   activeRole?: UserRole;
   departmentId: string;
   unitId: string;
+  nivelVinculo?: UserOrgBindingLevel;
   canMoveAmmunition: boolean;
   canMoveWeapons: boolean;
   hasSystemAccess: boolean;
@@ -441,11 +442,25 @@ export interface EquipeUnidade {
 
 export const DEFAULT_SYSTEM_LOGO = '/assets/aistudio/Distintivo_da_Pol_cia_Civil_de_Minas_Gerais_15bab05c.png';
 
+export type DepartmentStructureType = 'PADRAO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO';
+export type UnitOrgType = 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'DEPARTAMENTO';
+export type UserOrgBindingLevel = 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'UNIDADE';
+
+export const BRAZILIAN_STATES = [
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
+  'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI',
+  'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'
+] as const;
+
 export interface Department {
   id: string;
   name: string;
   code: string;
   logoUrl?: string;
+  cidade?: string;
+  estado?: string;
+  tipoEstrutura?: DepartmentStructureType;
+  possuiAeronaves?: boolean;
   createdAt: string;
 }
 
@@ -454,18 +469,87 @@ export interface Unit {
   name: string;
   departmentId: string;
   logoUrl?: string;
+  tipoUnidade?: UnitOrgType;
+  parentUnitId?: string | null;
+  sigla?: string;
+  cidade?: string;
+  estado?: string;
+  possuiAeronaves?: boolean;
   createdAt: string;
+}
+
+export function getDeptStructureLabel(tipo?: DepartmentStructureType | string | null): string {
+  switch (String(tipo || '').toUpperCase()) {
+    case 'REGIONAL':
+      return 'Regional';
+    case 'DIVISAO':
+      return 'Divisão';
+    case 'COORDENACAO':
+      return 'Coordenação';
+    default:
+      return 'Padrão';
+  }
+}
+
+export function getUnitOrgTypeLabel(tipo?: UnitOrgType | string | null): string {
+  switch (String(tipo || '').toUpperCase()) {
+    case 'REGIONAL':
+      return 'Regional';
+    case 'DIVISAO':
+      return 'Divisão';
+    case 'COORDENACAO':
+      return 'Coordenação';
+    case 'DEPARTAMENTO':
+      return 'Departamento';
+    default:
+      return 'Unidade';
+  }
+}
+
+export function getUnitDisplayName(unit?: Unit | null): string {
+  if (!unit) return '';
+  const name = String(unit.name || '').trim();
+  const sigla = String(unit.sigla || '').trim();
+  if (!sigla) return name;
+  if (name.toUpperCase() === sigla.toUpperCase()) return name;
+  if (name.toUpperCase().includes(`(${sigla.toUpperCase()})`)) return name;
+  return `${name} (${sigla})`;
+}
+
+/**
+ * Determina se uma Regional, Divisão, Coordenação ou Unidade pode cadastrar aeronaves:
+ * - Compatibilidade retroativa: unidade/coordenação CAT sempre permite.
+ * - Para Regional, Divisão ou Coordenação: o Departamento deve possuir aeronaves E a própria subdivisão deve marcar que possui aeronaves.
+ * - Para Unidade: o Departamento deve informar que possui unidade contendo aeronaves.
+ */
+export function canOrgNodeHaveAircraft(unit?: Unit | null, department?: Department | null): boolean {
+  if (!unit) return false;
+  if (isCatUnitName(unit.name) || isCatUnitName(unit.sigla)) return true;
+  if (!department?.possuiAeronaves) return false;
+  const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
+  if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+    return Boolean(unit.possuiAeronaves);
+  }
+  return true;
 }
 
 /**
  * Retorna a logo a ser exibida seguindo a hierarquia do sistema:
  * 1. Logo da Unidade (caso cadastrada)
- * 2. Logo do Departamento (caso a unidade não tenha logo)
- * 3. Logo Padrão (Distintivo PCMG, caso o departamento não tenha logo)
+ * 2. Logo da Regional/Divisão pai (caso exista)
+ * 3. Logo do Departamento (caso a unidade não tenha logo)
+ * 4. Logo Padrão (Distintivo PCMG, caso o departamento não tenha logo)
  */
-export function getSystemLogo(unit?: Unit | null, department?: Department | null): string {
+export function getSystemLogo(
+  unit?: Unit | null,
+  department?: Department | null,
+  parentUnit?: Unit | null
+): string {
   if (unit?.logoUrl && unit.logoUrl.trim()) {
     return unit.logoUrl.trim();
+  }
+  if (parentUnit?.logoUrl && parentUnit.logoUrl.trim()) {
+    return parentUnit.logoUrl.trim();
   }
   if (department?.logoUrl && department.logoUrl.trim()) {
     return department.logoUrl.trim();

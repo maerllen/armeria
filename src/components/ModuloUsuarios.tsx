@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -123,6 +123,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(['Policial']);
   const [deptId, setDeptId] = useState('');
   const [unitId, setUnitId] = useState('');
+  const [nivelVinculo, setNivelVinculo] = useState<UserOrgBindingLevel>('UNIDADE');
+  const [selectedSubdivisionId, setSelectedSubdivisionId] = useState('');
   const [canMoveAmmo, setCanMoveAmmo] = useState(false);
   const [canMoveWeapons, setCanMoveWeapons] = useState(false);
   const [hasSystemAccess, setHasSystemAccess] = useState(true);
@@ -618,12 +620,54 @@ export const UserModule: React.FC<UserModuleProps> = ({
     canGrantRole(r) || (editingUser && (editingUser.roles?.includes(r) || editingUser.role === r))
   );
 
-  // Filtered units based on selected department in form
-  const availableUnitsForForm = units.filter(u => u.departmentId === (deptId || currentUser.departmentId));
-  const formEffectiveUnitId = isRestrictedRegistrar ? currentUser.unitId : (unitId || currentUser.unitId);
+  // Hierarquia organizacional no formulário (Departamento -> Regional/Divisão/Coordenação -> Unidade)
+  const formTargetDeptId = isRestrictedRegistrar ? currentUser.departmentId : (deptId || currentUser.departmentId);
+  const formTargetDept = departments.find(d => d.id === formTargetDeptId);
+  const availableUnitsForForm = units.filter(u => u.departmentId === formTargetDeptId);
+  const formDeptSedeNode = availableUnitsForForm.find(u => u.tipoUnidade === 'DEPARTAMENTO');
+  const formDeptStructure = formTargetDept && isAcadepolDepartmentObj(formTargetDept)
+    ? 'PADRAO'
+    : (formTargetDept?.tipoEstrutura || 'PADRAO');
+  const formRegionais = availableUnitsForForm.filter(u => u.tipoUnidade === 'REGIONAL');
+  const formDivisoes = availableUnitsForForm.filter(u => u.tipoUnidade === 'DIVISAO');
+  const formCoordenacoes = availableUnitsForForm.filter(u => u.tipoUnidade === 'COORDENACAO');
+  const formAllRegularUnits = availableUnitsForForm.filter(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE');
+  const formSubdivisions = formDeptStructure === 'REGIONAL' ? formRegionais : formDeptStructure === 'DIVISAO' ? formDivisoes : [];
+  const formFilteredChildUnits = (formDeptStructure === 'REGIONAL' || formDeptStructure === 'DIVISAO')
+    ? (selectedSubdivisionId
+        ? formAllRegularUnits.filter(u => u.parentUnitId === selectedSubdivisionId)
+        : formAllRegularUnits)
+    : formAllRegularUnits;
+
+  const allowedBindingLevelsForForm: Array<{ value: UserOrgBindingLevel; label: string }> = useMemo(() => {
+    const opts: Array<{ value: UserOrgBindingLevel; label: string }> = [
+      { value: 'DEPARTAMENTO', label: 'Departamento (Lotação Direta)' }
+    ];
+    if (formDeptStructure === 'REGIONAL') {
+      opts.push({ value: 'REGIONAL', label: 'Regional' });
+      opts.push({ value: 'UNIDADE', label: 'Unidade (vinculada à Regional)' });
+    } else if (formDeptStructure === 'DIVISAO') {
+      opts.push({ value: 'DIVISAO', label: 'Divisão' });
+      opts.push({ value: 'UNIDADE', label: 'Unidade (vinculada à Divisão)' });
+    } else if (formDeptStructure === 'COORDENACAO') {
+      opts.push({ value: 'COORDENACAO', label: 'Coordenação / Coordenadoria' });
+      if (formAllRegularUnits.length > 0) {
+        opts.push({ value: 'UNIDADE', label: 'Unidade' });
+      }
+    } else {
+      opts.push({ value: 'UNIDADE', label: 'Unidade' });
+    }
+    return opts;
+  }, [formDeptStructure, formAllRegularUnits.length]);
+
+  const formEffectiveUnitId = isRestrictedRegistrar
+    ? currentUser.unitId
+    : nivelVinculo === 'DEPARTAMENTO'
+    ? (formDeptSedeNode?.id || '')
+    : (unitId || '');
   const formEffectiveUnit = units.find(u => u.id === formEffectiveUnitId);
-  const isFormUnitCat = isCatUnitName(formEffectiveUnit?.name);
-  const isFormUnitCore = isCoreUnitName(formEffectiveUnit?.name);
+  const isFormUnitCat = canOrgNodeHaveAircraft(formEffectiveUnit, formTargetDept);
+  const isFormUnitCore = isCoreUnitName(formEffectiveUnit?.name) || isCoreUnitName(formEffectiveUnit?.sigla);
   const allAeronaves = storage.getAeronaves();
   const allEquipesUnidade = storage.getEquipesUnidade();
   const allSystemUsersUnfiltered = useMemo(() => {
@@ -692,8 +736,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }));
   };
 
-  const pruneCatHabilitacoesByUnit = (nextUnitId: string, nextUnitName?: string | null) => {
-    if (!isCatUnitName(nextUnitName)) {
+  const pruneCatHabilitacoesByUnit = (
+    nextUnitId: string,
+    nextUnitObj?: Unit | null,
+    nextDeptObj?: Department | null
+  ) => {
+    const resolvedUnit = nextUnitObj ?? (nextUnitId ? units.find(u => u.id === nextUnitId) || null : null);
+    const resolvedDept = nextDeptObj ?? (resolvedUnit ? departments.find(d => d.id === resolvedUnit.departmentId) || null : null);
+    if (!canOrgNodeHaveAircraft(resolvedUnit, resolvedDept)) {
       setCatHabilitacoesMap(createEmptyCatHabilitacoesMap());
       return;
     }
@@ -731,8 +781,27 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setRole(usr.role);
       const userRoles = usr.roles && usr.roles.length > 0 ? usr.roles : [usr.role];
       setSelectedRoles(userRoles);
-      setDeptId(isRestrictedRegistrar ? currentUser.departmentId : usr.departmentId);
-      setUnitId(isRestrictedRegistrar ? currentUser.unitId : usr.unitId);
+      const resolvedDeptId = isRestrictedRegistrar ? currentUser.departmentId : usr.departmentId;
+      const resolvedUnitId = isRestrictedRegistrar ? currentUser.unitId : usr.unitId;
+      const resolvedUnitObj = units.find(u => u.id === resolvedUnitId);
+      setDeptId(resolvedDeptId);
+      setUnitId(resolvedUnitId);
+      if (!resolvedUnitId || resolvedUnitObj?.tipoUnidade === 'DEPARTAMENTO' || usr.nivelVinculo === 'DEPARTAMENTO') {
+        setNivelVinculo('DEPARTAMENTO');
+        setSelectedSubdivisionId('');
+      } else if (resolvedUnitObj?.tipoUnidade === 'REGIONAL') {
+        setNivelVinculo('REGIONAL');
+        setSelectedSubdivisionId(resolvedUnitObj.id);
+      } else if (resolvedUnitObj?.tipoUnidade === 'DIVISAO') {
+        setNivelVinculo('DIVISAO');
+        setSelectedSubdivisionId(resolvedUnitObj.id);
+      } else if (resolvedUnitObj?.tipoUnidade === 'COORDENACAO') {
+        setNivelVinculo('COORDENACAO');
+        setSelectedSubdivisionId('');
+      } else {
+        setNivelVinculo(usr.nivelVinculo || 'UNIDADE');
+        setSelectedSubdivisionId(resolvedUnitObj?.parentUnitId || '');
+      }
       setCanMoveAmmo(isRestrictedRegistrar ? false : usr.canMoveAmmunition);
       setCanMoveWeapons(isRestrictedRegistrar ? false : usr.canMoveWeapons);
       setHasSystemAccess(usr.hasSystemAccess);
@@ -765,24 +834,73 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setNumeroOperador('');
       setRole('Policial');
       setSelectedRoles(['Policial']);
+      const isDeptCardSelected = Boolean(selectedUnitId && selectedUnitId.startsWith('__DEPT__:'));
+      const deptCardId = isDeptCardSelected && selectedUnitId ? selectedUnitId.replace('__DEPT__:', '') : '';
       const activeSelectedUnit =
-        selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__'
+        selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && !isDeptCardSelected
           ? units.find(u => u.id === selectedUnitId)
           : undefined;
       const initialDept = isRestrictedRegistrar
         ? currentUser.departmentId
+        : isDeptCardSelected
+        ? deptCardId
         : activeSelectedUnit
         ? activeSelectedUnit.departmentId
         : (isGeral ? (departments[0]?.id || '') : currentUser.departmentId);
       setDeptId(initialDept);
+      const initialDeptObj = departments.find(d => d.id === initialDept);
+      const initialDeptStruct = initialDeptObj && isAcadepolDepartmentObj(initialDeptObj)
+        ? 'PADRAO'
+        : (initialDeptObj?.tipoEstrutura || 'PADRAO');
       const initialUnits = units.filter(u => u.departmentId === initialDept);
-      setUnitId(
-        isRestrictedRegistrar
-          ? currentUser.unitId
-          : activeSelectedUnit
-          ? activeSelectedUnit.id
-          : (initialUnits[0]?.id || '')
-      );
+
+      if (isRestrictedRegistrar) {
+        setUnitId(currentUser.unitId);
+        const curUnitObj = units.find(u => u.id === currentUser.unitId);
+        setNivelVinculo(currentUser.nivelVinculo || curUnitObj?.tipoUnidade || 'UNIDADE');
+        setSelectedSubdivisionId(curUnitObj?.parentUnitId || '');
+      } else if (isDeptCardSelected) {
+        const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
+        setNivelVinculo('DEPARTAMENTO');
+        setUnitId(sede?.id || '');
+        setSelectedSubdivisionId('');
+      } else if (activeSelectedUnit) {
+        setUnitId(activeSelectedUnit.id);
+        setNivelVinculo(activeSelectedUnit.tipoUnidade || 'UNIDADE');
+        setSelectedSubdivisionId(activeSelectedUnit.parentUnitId || '');
+      } else if (initialDeptStruct === 'COORDENACAO') {
+        const firstCoord = initialUnits.find(u => u.tipoUnidade === 'COORDENACAO');
+        if (firstCoord) {
+          setNivelVinculo('COORDENACAO');
+          setUnitId(firstCoord.id);
+        } else {
+          const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
+          setNivelVinculo('DEPARTAMENTO');
+          setUnitId(sede?.id || '');
+        }
+        setSelectedSubdivisionId('');
+      } else if (initialDeptStruct === 'REGIONAL' || initialDeptStruct === 'DIVISAO') {
+        const firstSub = initialUnits.find(u => u.tipoUnidade === initialDeptStruct);
+        const firstChild = firstSub ? initialUnits.find(u => u.parentUnitId === firstSub.id) : initialUnits.find(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE');
+        if (firstChild) {
+          setNivelVinculo('UNIDADE');
+          setSelectedSubdivisionId(firstChild.parentUnitId || firstSub?.id || '');
+          setUnitId(firstChild.id);
+        } else if (firstSub) {
+          setNivelVinculo(initialDeptStruct);
+          setSelectedSubdivisionId(firstSub.id);
+          setUnitId(firstSub.id);
+        } else {
+          setNivelVinculo('DEPARTAMENTO');
+          setSelectedSubdivisionId('');
+          setUnitId('');
+        }
+      } else {
+        const firstUnit = initialUnits.find(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE') || initialUnits[0];
+        setNivelVinculo(firstUnit ? (firstUnit.tipoUnidade || 'UNIDADE') : 'DEPARTAMENTO');
+        setUnitId(firstUnit?.id || '');
+        setSelectedSubdivisionId('');
+      }
       setCanMoveAmmo(false);
       setCanMoveWeapons(false);
       setHasSystemAccess(true);
@@ -899,7 +1017,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
     try {
       const targetDeptId = isRestrictedRegistrar ? currentUser.departmentId : (deptId || currentUser.departmentId);
-      const targetUnitId = isRestrictedRegistrar ? currentUser.unitId : (unitId || currentUser.unitId);
+      const targetDeptObj = departments.find(d => d.id === targetDeptId);
+      const targetDeptSedeNode = units.find(u => u.departmentId === targetDeptId && u.tipoUnidade === 'DEPARTAMENTO');
+
+      const targetNivelVinculo: UserOrgBindingLevel = isRestrictedRegistrar
+        ? (currentUser.nivelVinculo || (units.find(u => u.id === currentUser.unitId)?.tipoUnidade || 'UNIDADE'))
+        : nivelVinculo;
+
+      const targetUnitId = isRestrictedRegistrar
+        ? currentUser.unitId
+        : targetNivelVinculo === 'DEPARTAMENTO'
+        ? (targetDeptSedeNode?.id || '')
+        : unitId;
+
+      if (!isRestrictedRegistrar && targetNivelVinculo !== 'DEPARTAMENTO' && !targetUnitId) {
+        setErrorMsg(`Selecione a ${getUnitOrgTypeLabel(targetNivelVinculo)} para vincular o policial.`);
+        return;
+      }
+
       const finalCanMoveAmmo = isRestrictedRegistrar ? false : canMoveAmmo;
       const finalCanMoveWeapons = isRestrictedRegistrar ? false : canMoveWeapons;
       const finalManagementScope = managementScope || 'unit';
@@ -921,7 +1056,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         : Boolean(editingUser?.canCreateAcademyCourses);
 
       const targetUnitObj = units.find(u => u.id === targetUnitId);
-      const targetUnitIsCat = isCatUnitName(targetUnitObj?.name);
+      const targetUnitIsCat = canOrgNodeHaveAircraft(targetUnitObj, targetDeptObj);
       const validCatAeronaveIdSet = new Set(
         storage
           .getAeronaves()
@@ -953,7 +1088,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         new Set(finalCatHabilitacoes.flatMap(h => h.aeronaveIds))
       );
 
-      const targetUnitIsCore = isCoreUnitName(targetUnitObj?.name);
+      const targetUnitIsCore = isCoreUnitName(targetUnitObj?.name) || isCoreUnitName(targetUnitObj?.sigla);
       const cleanNumOp = targetUnitIsCore ? numeroOperador.replace(/\D/g, '').slice(0, 2) : (editingUser?.numeroOperador || '');
 
       if (editingUser) {
@@ -967,6 +1102,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           roles: selectedRoles,
           departmentId: targetDeptId,
           unitId: targetUnitId,
+          nivelVinculo: targetNivelVinculo,
           canMoveAmmunition: finalCanMoveAmmo,
           canMoveWeapons: finalCanMoveWeapons,
           hasSystemAccess,
@@ -1003,6 +1139,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           roles: selectedRoles,
           departmentId: targetDeptId,
           unitId: targetUnitId,
+          nivelVinculo: targetNivelVinculo,
           canMoveAmmunition: finalCanMoveAmmo,
           canMoveWeapons: finalCanMoveWeapons,
           hasSystemAccess,
@@ -1434,17 +1571,44 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   const visibleUnitIdsSet = useMemo(() => new Set(visibleUnits.map(u => u.id)), [visibleUnits]);
 
+  const visibleDeptIdsSet = useMemo(() => new Set(visibleDepts.map(d => d.id)), [visibleDepts]);
+
   const usersCountByUnit = useMemo(() => {
     const map = new Map<string, { total: number; activeAccess: number }>();
     for (const u of users) {
-      const key = u.unitId && visibleUnitIdsSet.has(u.unitId) ? u.unitId : '__SEM_UNIDADE__';
+      let key = '__SEM_UNIDADE__';
+      if (u.unitId && visibleUnitIdsSet.has(u.unitId)) {
+        key = u.unitId;
+      } else if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO')) {
+        key = `__DEPT__:${u.departmentId}`;
+      }
       const curr = map.get(key) || { total: 0, activeAccess: 0 };
       curr.total += 1;
       if (u.hasSystemAccess) curr.activeAccess += 1;
       map.set(key, curr);
     }
     return map;
-  }, [users, visibleUnitIdsSet]);
+  }, [users, visibleUnitIdsSet, visibleDeptIdsSet]);
+
+  const deptDirectCards = useMemo(() => {
+    const uTerm = unitSearchTerm.trim().toLowerCase();
+    return visibleDepts
+      .filter(d => {
+        const stats = usersCountByUnit.get(`__DEPT__:${d.id}`);
+        if (!stats || stats.total === 0) return false;
+        if (unitDeptFilter && d.id !== unitDeptFilter) return false;
+        if (!uTerm) return true;
+        return (
+          (d.name || '').toLowerCase().includes(uTerm) ||
+          (d.code || '').toLowerCase().includes(uTerm)
+        );
+      })
+      .map(d => ({
+        key: `__DEPT__:${d.id}`,
+        dept: d,
+        stats: usersCountByUnit.get(`__DEPT__:${d.id}`) || { total: 0, activeAccess: 0 }
+      }));
+  }, [visibleDepts, usersCountByUnit, unitDeptFilter, unitSearchTerm]);
 
   const filteredUnitsList = useMemo(() => {
     const uTerm = unitSearchTerm.trim().toLowerCase();
@@ -1452,33 +1616,51 @@ export const UserModule: React.FC<UserModuleProps> = ({
       if (unitDeptFilter && u.departmentId !== unitDeptFilter) return false;
       if (!uTerm) return true;
       const dept = departments.find(d => d.id === u.departmentId);
+      const parent = u.parentUnitId ? units.find(p => p.id === u.parentUnitId) : undefined;
       return (
         (u.name || '').toLowerCase().includes(uTerm) ||
+        (u.sigla || '').toLowerCase().includes(uTerm) ||
+        (parent?.name || '').toLowerCase().includes(uTerm) ||
+        (parent?.sigla || '').toLowerCase().includes(uTerm) ||
         (dept?.name || '').toLowerCase().includes(uTerm) ||
         (dept?.code || '').toLowerCase().includes(uTerm)
       );
     });
-  }, [visibleUnits, unitSearchTerm, unitDeptFilter, departments]);
+  }, [visibleUnits, unitSearchTerm, unitDeptFilter, departments, units]);
 
   const unassignedCount = usersCountByUnit.get('__SEM_UNIDADE__')?.total || 0;
 
+  const selectedDeptDirectObj = useMemo(() => {
+    if (!selectedUnitId || !selectedUnitId.startsWith('__DEPT__:')) return null;
+    const dId = selectedUnitId.replace('__DEPT__:', '');
+    return departments.find(d => d.id === dId) || null;
+  }, [selectedUnitId, departments]);
+
   const selectedUnitObj = useMemo(
-    () => (selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' ? visibleUnits.find(u => u.id === selectedUnitId) || null : null),
+    () => (selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && !selectedUnitId.startsWith('__DEPT__:') ? visibleUnits.find(u => u.id === selectedUnitId) || null : null),
     [selectedUnitId, visibleUnits]
   );
 
   const selectedUnitDeptObj = useMemo(
-    () => (selectedUnitObj ? departments.find(d => d.id === selectedUnitObj.departmentId) || null : null),
-    [selectedUnitObj, departments]
+    () => (selectedDeptDirectObj || (selectedUnitObj ? departments.find(d => d.id === selectedUnitObj.departmentId) || null : null)),
+    [selectedDeptDirectObj, selectedUnitObj, departments]
   );
 
   const usersInSelectedUnit = useMemo(() => {
     if (!selectedUnitId) return [];
     if (selectedUnitId === '__SEM_UNIDADE__') {
-      return users.filter(u => !u.unitId || !visibleUnitIdsSet.has(u.unitId));
+      return users.filter(u => {
+        if (u.unitId && visibleUnitIdsSet.has(u.unitId)) return false;
+        if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO')) return false;
+        return true;
+      });
+    }
+    if (selectedUnitId.startsWith('__DEPT__:')) {
+      const dId = selectedUnitId.replace('__DEPT__:', '');
+      return users.filter(u => u.departmentId === dId && (!u.unitId || !visibleUnitIdsSet.has(u.unitId)));
     }
     return users.filter(u => u.unitId === selectedUnitId);
-  }, [selectedUnitId, users, visibleUnitIdsSet]);
+  }, [selectedUnitId, users, visibleUnitIdsSet, visibleDeptIdsSet]);
 
   const availableCargoFilterOptions = useMemo(() => {
     const set = new Set<string>(cargosList);
@@ -1491,7 +1673,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   }, [usersInSelectedUnit]);
 
   const unitEquipes = useMemo(() => {
-    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__') return [];
+    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__' || selectedUnitId.startsWith('__DEPT__:')) return [];
     return allEquipesUnidade
       .filter(eq => eq.unitId === selectedUnitId)
       .sort((a, b) => {
@@ -1656,9 +1838,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
             <h1 className="text-xl font-bold text-slate-100">
               {selectedUnitId === '__PROFESSORES_MATERIA__'
                 ? `Professores — ${activeSubjectGroupCode}`
+                : selectedDeptDirectObj
+                ? `Policiais Cadastrados — ${selectedDeptDirectObj.name} (Departamento)`
                 : selectedUnitId
-                ? `Policiais Cadastrados — ${selectedUnitObj ? selectedUnitObj.name : 'Sem Unidade Vinculada'}`
-                : 'Gestão de Usuários por Unidade'}
+                ? `Policiais Cadastrados — ${selectedUnitObj ? getUnitDisplayName(selectedUnitObj) : 'Sem Unidade Vinculada'}`
+                : 'Gestão de Usuários por Lotação'}
             </h1>
             <p className="text-xs text-slate-400">
               {selectedUnitId === '__PROFESSORES_MATERIA__'
@@ -1794,10 +1978,56 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </button>
               )}
 
+              {deptDirectCards.map(({ key, dept, stats }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectUnit(key)}
+                  className="group text-left bg-slate-900 hover:bg-slate-800/90 border border-amber-500/30 hover:border-amber-400 rounded-2xl p-5 shadow-sm transition flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5 w-full">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="p-2.5 bg-amber-500/15 text-amber-400 rounded-xl border border-amber-500/30">
+                        <Building className="w-5 h-5" />
+                      </div>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        Departamento
+                      </span>
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-100 group-hover:text-amber-300 transition">
+                        {dept.name}
+                      </h2>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Lotação direta no departamento ({dept.code || 'Sede'})
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-800/80 w-full">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-amber-400 font-bold font-mono">
+                        {stats.total} {stats.total === 1 ? 'Cadastrado' : 'Cadastrados'}
+                      </span>
+                      {stats.total > 0 && (
+                        <span className="text-[11px] text-slate-400">
+                          ({stats.activeAccess} ativo{stats.activeAccess === 1 ? '' : 's'})
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-bold text-slate-400 group-hover:text-amber-400 flex items-center gap-1 transition">
+                      <span>Abrir</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </div>
+                </button>
+              ))}
+
               {filteredUnitsList.map((u) => {
                 const dept = departments.find(d => d.id === u.departmentId);
+                const parentNode = u.parentUnitId ? units.find(p => p.id === u.parentUnitId) : undefined;
                 const stats = usersCountByUnit.get(u.id) || { total: 0, activeAccess: 0 };
                 const isOwnUnit = u.id === currentUser.unitId;
+                const nodeTypeLabel = getUnitOrgTypeLabel(u.tipoUnidade);
 
                 return (
                   <button
@@ -1812,9 +2042,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <Building2 className="w-5 h-5" />
                         </div>
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                            {nodeTypeLabel}
+                          </span>
                           {isOwnUnit && (
                             <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                              Sua Unidade
+                              Sua Lotação
                             </span>
                           )}
                           {dept && (
@@ -1827,8 +2060,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
                       <div>
                         <h2 className="text-base font-bold text-slate-100 group-hover:text-amber-300 transition">
-                          {u.name}
+                          {getUnitDisplayName(u)}
                         </h2>
+                        {parentNode && (
+                          <p className="text-[11px] text-cyan-400/90 mt-0.5 line-clamp-1">
+                            {getUnitOrgTypeLabel(parentNode.tipoUnidade)}: {getUnitDisplayName(parentNode)}
+                          </p>
+                        )}
                         {dept && (
                           <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
                             {dept.name}
@@ -2357,8 +2595,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-sm sm:text-base font-bold text-slate-100">
-                      {selectedUnitObj ? selectedUnitObj.name : 'Sem Unidade Vinculada'}
+                      {selectedDeptDirectObj
+                        ? `${selectedDeptDirectObj.name} (Lotação Direta)`
+                        : selectedUnitObj
+                        ? getUnitDisplayName(selectedUnitObj)
+                        : 'Sem Unidade Vinculada'}
                     </h2>
+                    {selectedUnitObj && (
+                      <span className="text-[10px] font-bold uppercase bg-slate-800 text-slate-200 px-2 py-0.5 rounded border border-slate-700">
+                        {getUnitOrgTypeLabel(selectedUnitObj.tipoUnidade)}
+                      </span>
+                    )}
                     {selectedUnitDeptObj && (
                       <span className="text-[10px] font-mono font-bold bg-amber-500/10 text-amber-400 px-2 py-0.5 rounded border border-amber-500/20">
                         {selectedUnitDeptObj.code || selectedUnitDeptObj.name}
@@ -2366,7 +2613,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     )}
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Total na unidade: <strong className="text-slate-200">{usersInSelectedUnit.length}</strong> policial(is)
+                    Total nesta lotação: <strong className="text-slate-200">{usersInSelectedUnit.length}</strong> policial(is)
                     {hasActiveUnitFilters && (
                       <> • Exibindo <strong className="text-amber-400">{filteredUnitUsers.length}</strong> com os filtros aplicados</>
                     )}
@@ -2375,17 +2622,22 @@ export const UserModule: React.FC<UserModuleProps> = ({
               </div>
             </div>
 
-            {visibleUnits.length > 1 && (
+            {(visibleUnits.length > 1 || deptDirectCards.length > 0) && (
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-400 font-semibold whitespace-nowrap">Trocar Unidade:</span>
+                <span className="text-[11px] text-slate-400 font-semibold whitespace-nowrap">Trocar Lotação:</span>
                 <select
                   value={selectedUnitId}
                   onChange={(e) => handleSelectUnit(e.target.value)}
                   className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                 >
+                  {deptDirectCards.map(({ key, dept, stats }) => (
+                    <option key={key} value={key}>
+                      [Depto] {dept.name} ({stats.total})
+                    </option>
+                  ))}
                   {visibleUnits.map(u => (
                     <option key={u.id} value={u.id}>
-                      {u.name} ({usersCountByUnit.get(u.id)?.total || 0})
+                      [{getUnitOrgTypeLabel(u.tipoUnidade)}] {getUnitDisplayName(u)} ({usersCountByUnit.get(u.id)?.total || 0})
                     </option>
                   ))}
                   {unassignedCount > 0 && (
@@ -2397,7 +2649,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           </div>
 
           {/* Painel de Equipes da Unidade (após selecionar uma unidade válida) */}
-          {selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && (
+          {selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && !selectedUnitId.startsWith('__DEPT__:') && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -3391,59 +3643,232 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <>
-                    {/* Departamento */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                        Departamento
-                      </label>
-                      <select
-                        value={deptId}
-                        onChange={(e) => {
-                          setDeptId(e.target.value);
-                          const depUnits = units.filter(u => u.departmentId === e.target.value);
-                          const nextUnit = depUnits[0];
-                          setUnitId(nextUnit?.id || '');
-                          pruneCatHabilitacoesByUnit(nextUnit?.id || '', nextUnit?.name);
-                        }}
-                        disabled={!isGeral}
-                        className={`w-full border rounded-xl px-3.5 py-2 text-sm ${
-                          !isGeral
-                            ? 'bg-slate-950/60 border-slate-800 text-slate-400 cursor-not-allowed'
-                            : 'bg-slate-950 border-slate-700 text-slate-100'
-                        }`}
-                      >
-                        {departments.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name}
-                          </option>
-                        ))}
-                      </select>
+                  <div className="sm:col-span-2 bg-slate-950/50 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <Building className="w-3.5 h-3.5" />
+                        <span>Lotação Organizacional</span>
+                      </span>
+                      {formTargetDept && (
+                        <span className="text-[10px] text-slate-400">
+                          Estrutura: <strong className="text-slate-200">{formDeptStructure === 'REGIONAL' ? 'Regional' : formDeptStructure === 'DIVISAO' ? 'Divisão' : formDeptStructure === 'COORDENACAO' ? 'Coordenação' : 'Padrão'}</strong>
+                        </span>
+                      )}
                     </div>
 
-                    {/* Unidade */}
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                        Unidade
-                      </label>
-                      <select
-                        value={unitId}
-                        onChange={(e) => {
-                          const nextUnitId = e.target.value;
-                          setUnitId(nextUnitId);
-                          const nextUnitObj = units.find(u => u.id === nextUnitId);
-                          pruneCatHabilitacoesByUnit(nextUnitId, nextUnitObj?.name);
-                        }}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
-                      >
-                        {availableUnitsForForm.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Departamento */}
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                          Departamento
+                        </label>
+                        <select
+                          value={deptId}
+                          onChange={(e) => {
+                            const nextDeptId = e.target.value;
+                            setDeptId(nextDeptId);
+                            const nextDeptObj = departments.find(d => d.id === nextDeptId);
+                            const nextStruct = nextDeptObj && isAcadepolDepartmentObj(nextDeptObj)
+                              ? 'PADRAO'
+                              : (nextDeptObj?.tipoEstrutura || 'PADRAO');
+                            const depUnits = units.filter(u => u.departmentId === nextDeptId);
+                            if (nextStruct === 'COORDENACAO') {
+                              const firstCoord = depUnits.find(u => u.tipoUnidade === 'COORDENACAO');
+                              if (firstCoord) {
+                                setNivelVinculo('COORDENACAO');
+                                setUnitId(firstCoord.id);
+                                setSelectedSubdivisionId('');
+                                pruneCatHabilitacoesByUnit(firstCoord.id, firstCoord, nextDeptObj);
+                              } else {
+                                const sede = depUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
+                                setNivelVinculo('DEPARTAMENTO');
+                                setUnitId(sede?.id || '');
+                                setSelectedSubdivisionId('');
+                                pruneCatHabilitacoesByUnit(sede?.id || '', sede || null, nextDeptObj);
+                              }
+                            } else if (nextStruct === 'REGIONAL' || nextStruct === 'DIVISAO') {
+                              const firstSub = depUnits.find(u => u.tipoUnidade === nextStruct);
+                              const firstChild = firstSub ? depUnits.find(u => u.parentUnitId === firstSub.id) : depUnits.find(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE');
+                              if (firstChild) {
+                                setNivelVinculo('UNIDADE');
+                                setSelectedSubdivisionId(firstChild.parentUnitId || firstSub?.id || '');
+                                setUnitId(firstChild.id);
+                                pruneCatHabilitacoesByUnit(firstChild.id, firstChild, nextDeptObj);
+                              } else if (firstSub) {
+                                setNivelVinculo(nextStruct);
+                                setSelectedSubdivisionId(firstSub.id);
+                                setUnitId(firstSub.id);
+                                pruneCatHabilitacoesByUnit(firstSub.id, firstSub, nextDeptObj);
+                              } else {
+                                setNivelVinculo('DEPARTAMENTO');
+                                setSelectedSubdivisionId('');
+                                setUnitId('');
+                                pruneCatHabilitacoesByUnit('', null, nextDeptObj);
+                              }
+                            } else {
+                              const firstUnit = depUnits.find(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE') || depUnits[0];
+                              setNivelVinculo(firstUnit ? (firstUnit.tipoUnidade || 'UNIDADE') : 'DEPARTAMENTO');
+                              setSelectedSubdivisionId('');
+                              setUnitId(firstUnit?.id || '');
+                              pruneCatHabilitacoesByUnit(firstUnit?.id || '', firstUnit || null, nextDeptObj);
+                            }
+                          }}
+                          disabled={!isGeral}
+                          className={`w-full border rounded-xl px-3.5 py-2 text-sm ${
+                            !isGeral
+                              ? 'bg-slate-950/60 border-slate-800 text-slate-400 cursor-not-allowed'
+                              : 'bg-slate-950 border-slate-700 text-slate-100'
+                          }`}
+                        >
+                          {departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Nível de Vínculo */}
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                          Vincular Policial a
+                        </label>
+                        <select
+                          value={nivelVinculo}
+                          onChange={(e) => {
+                            const nextLevel = e.target.value as UserOrgBindingLevel;
+                            setNivelVinculo(nextLevel);
+                            if (nextLevel === 'DEPARTAMENTO') {
+                              setSelectedSubdivisionId('');
+                              const sedeId = formDeptSedeNode?.id || '';
+                              setUnitId(sedeId);
+                              pruneCatHabilitacoesByUnit(sedeId, formDeptSedeNode || null, formTargetDept);
+                            } else if (nextLevel === 'REGIONAL') {
+                              const first = formRegionais[0];
+                              setSelectedSubdivisionId(first?.id || '');
+                              setUnitId(first?.id || '');
+                              pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
+                            } else if (nextLevel === 'DIVISAO') {
+                              const first = formDivisoes[0];
+                              setSelectedSubdivisionId(first?.id || '');
+                              setUnitId(first?.id || '');
+                              pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
+                            } else if (nextLevel === 'COORDENACAO') {
+                              const first = formCoordenacoes[0];
+                              setSelectedSubdivisionId('');
+                              setUnitId(first?.id || '');
+                              pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
+                            } else {
+                              // UNIDADE
+                              const firstSub = formSubdivisions[0];
+                              const subId = firstSub?.id || '';
+                              setSelectedSubdivisionId(subId);
+                              const candidates = subId
+                                ? formAllRegularUnits.filter(u => u.parentUnitId === subId)
+                                : formAllRegularUnits;
+                              const firstUnit = candidates[0] || formAllRegularUnits[0];
+                              setUnitId(firstUnit?.id || '');
+                              pruneCatHabilitacoesByUnit(firstUnit?.id || '', firstUnit || null, formTargetDept);
+                            }
+                          }}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                        >
+                          {allowedBindingLevelsForForm.map(opt => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Destino conforme Nível de Vínculo */}
+                      {nivelVinculo === 'DEPARTAMENTO' ? (
+                        <div className="sm:col-span-2 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>
+                            Policial vinculado diretamente ao departamento <strong>{formTargetDept?.name || 'selecionado'}</strong>.
+                          </span>
+                        </div>
+                      ) : nivelVinculo === 'REGIONAL' || nivelVinculo === 'DIVISAO' || nivelVinculo === 'COORDENACAO' ? (
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                            {getUnitOrgTypeLabel(nivelVinculo)}
+                          </label>
+                          <select
+                            value={unitId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setUnitId(nextId);
+                              const nextObj = availableUnitsForForm.find(u => u.id === nextId);
+                              pruneCatHabilitacoesByUnit(nextId, nextObj || null, formTargetDept);
+                            }}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                          >
+                            <option value="">Selecione...</option>
+                            {(nivelVinculo === 'REGIONAL' ? formRegionais : nivelVinculo === 'DIVISAO' ? formDivisoes : formCoordenacoes).map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {getUnitDisplayName(u)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <>
+                          {(formDeptStructure === 'REGIONAL' || formDeptStructure === 'DIVISAO') && (
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                                {formDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'}
+                              </label>
+                              <select
+                                value={selectedSubdivisionId}
+                                onChange={(e) => {
+                                  const nextSubId = e.target.value;
+                                  setSelectedSubdivisionId(nextSubId);
+                                  const nextChildren = nextSubId
+                                    ? formAllRegularUnits.filter(u => u.parentUnitId === nextSubId)
+                                    : formAllRegularUnits;
+                                  const firstChild = nextChildren[0];
+                                  setUnitId(firstChild?.id || '');
+                                  pruneCatHabilitacoesByUnit(firstChild?.id || '', firstChild || null, formTargetDept);
+                                }}
+                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                              >
+                                <option value="">Todas ({formDeptStructure === 'REGIONAL' ? 'Regionais' : 'Divisões'})</option>
+                                {formSubdivisions.map(sub => (
+                                  <option key={sub.id} value={sub.id}>
+                                    {getUnitDisplayName(sub)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          <div className={(formDeptStructure === 'REGIONAL' || formDeptStructure === 'DIVISAO') ? '' : 'sm:col-span-2'}>
+                            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                              Unidade
+                            </label>
+                            <select
+                              value={unitId}
+                              onChange={(e) => {
+                                const nextUnitId = e.target.value;
+                                setUnitId(nextUnitId);
+                                const nextUnitObj = units.find(u => u.id === nextUnitId);
+                                pruneCatHabilitacoesByUnit(nextUnitId, nextUnitObj || null, formTargetDept);
+                              }}
+                              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                            >
+                              <option value="">Selecione a Unidade...</option>
+                              {formFilteredChildUnits.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {getUnitDisplayName(u)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      )}
                     </div>
-                  </>
+                  </div>
                 )}
 
                 {/* Número de Operador — Exclusivo Unidade CORE (2 dígitos numéricos) */}
@@ -3469,14 +3894,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </div>
                 )}
 
-                {/* Configuração Operacional — Unidade CAT (Múltiplas Funções e Aeronaves por Função) */}
+                {/* Configuração Operacional — Unidade com Aeronaves (Múltiplas Funções e Aeronaves por Função) */}
                 {isFormUnitCat && (
                   <div className="sm:col-span-2 bg-sky-500/5 border border-sky-500/30 rounded-xl p-4 space-y-3">
                     <div className="space-y-1">
                       <div className="flex items-center space-x-2">
                         <Plane className="w-4 h-4 text-sky-400 shrink-0" />
                         <span className="text-xs font-bold text-sky-300 uppercase tracking-wider">
-                          Vinculação Operacional — Unidade CAT (Habilitações por Aeronave)
+                          Vinculação Operacional — Habilitações por Aeronave ({formEffectiveUnit ? getUnitDisplayName(formEffectiveUnit) : 'Aeronaves'})
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400">
@@ -3486,7 +3911,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
                     {catUnitAeronaves.length === 0 && (
                       <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
-                        Nenhuma aeronave cadastrada nesta unidade CAT ainda. Usuários Armeiro ou Administrador podem cadastrá-las em <strong>Unidades/Deptos</strong> clicando na unidade CAT.
+                        Nenhuma aeronave cadastrada neste local ainda. Usuários Armeiro ou Administrador podem cadastrá-las em <strong>Departamentos e Unidades</strong>.
                       </p>
                     )}
 

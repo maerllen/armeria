@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getPool, dbConfig } from './mysql';
+import { getPool, dbConfig, ensureOrgHierarchySchema } from './mysql';
 import { registerWhatsappRoutes } from './whatsappRoutes';
 import { registerDesempenhoRoutes } from './desempenhoRoutes';
 import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
@@ -497,19 +497,116 @@ async function verifyMeafAdminOrArmeiroActor(pool: any, actor: any): Promise<{ a
   return { allowed: false };
 }
 
-async function isUnitIdCatServer(pool: any, unitId?: string | null): Promise<boolean> {
+const VALID_BR_UFS_SERVER = new Set([
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
+  'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI',
+  'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'
+]);
+
+function sanitizeUfServer(raw?: any): string | null {
+  const s = String(raw || '').trim().toUpperCase();
+  return VALID_BR_UFS_SERVER.has(s) ? s : null;
+}
+
+function sanitizeLogoUrlServer(raw?: any): string | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (
+    s.startsWith('data:image/') ||
+    s.startsWith('/assets/') ||
+    s.startsWith('https://') ||
+    s.startsWith('http://')
+  ) {
+    return s;
+  }
+  return null;
+}
+
+function isAcadepolDepartmentServer(name?: string | null, code?: string | null, id?: string | null): boolean {
+  const hay = `${String(id || '')} ${String(name || '')} ${String(code || '')}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return hay.includes('ACADEMIA DE POLICIA') || hay.includes('ACADEPOL') || hay.includes('DEPT-ACAD');
+}
+
+function sanitizeDeptStructureServer(
+  raw?: any,
+  name?: string | null,
+  code?: string | null,
+  id?: string | null
+): 'PADRAO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' {
+  if (isAcadepolDepartmentServer(name, code, id)) return 'PADRAO';
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'REGIONAL' || s === 'DIVISAO' || s === 'COORDENACAO' || s === 'PADRAO') {
+    return s;
+  }
+  return 'PADRAO';
+}
+
+function sanitizeUnitOrgTypeServer(raw?: any): 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'DEPARTAMENTO' {
+  const s = String(raw || '').trim().toUpperCase();
+  if (
+    s === 'UNIDADE' ||
+    s === 'REGIONAL' ||
+    s === 'DIVISAO' ||
+    s === 'COORDENACAO' ||
+    s === 'DEPARTAMENTO'
+  ) {
+    return s;
+  }
+  return 'UNIDADE';
+}
+
+function sanitizeUserBindingLevelServer(
+  raw?: any,
+  unitId?: string | null
+): 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'UNIDADE' {
+  const s = String(raw || '').trim().toUpperCase();
+  if (
+    s === 'DEPARTAMENTO' ||
+    s === 'REGIONAL' ||
+    s === 'DIVISAO' ||
+    s === 'COORDENACAO' ||
+    s === 'UNIDADE'
+  ) {
+    return s;
+  }
+  return unitId ? 'UNIDADE' : 'DEPARTAMENTO';
+}
+
+async function canUnitIdHaveAircraftServer(pool: any, unitId?: string | null): Promise<boolean> {
   const cleanId = String(unitId || '').trim();
   if (!cleanId) return false;
   try {
+    await ensureOrgHierarchySchema(pool);
     const [rows]: any = await pool.query(
-      'SELECT NOME_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      `SELECT u.NOME_UNIDADES, u.SIGLA_UNIDADES, u.TIPO_UNIDADE, u.POSSUI_AERONAVES_UNIDADES,
+              d.POSSUI_AERONAVES_DEPARTAMENTOS
+       FROM UNIDADES u
+       LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_UNIDADES
+       WHERE u.ID_UNIDADES = ?
+       LIMIT 1`,
       [cleanId]
     );
     if (!rows || rows.length === 0) return false;
-    return isCatUnitNameServer(rows[0].NOME_UNIDADES);
+    const row = rows[0];
+    if (isCatUnitNameServer(row.NOME_UNIDADES) || isCatUnitNameServer(row.SIGLA_UNIDADES)) {
+      return true;
+    }
+    if (!row.POSSUI_AERONAVES_DEPARTAMENTOS) return false;
+    const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
+    if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+      return Boolean(row.POSSUI_AERONAVES_UNIDADES);
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+async function isUnitIdCatServer(pool: any, unitId?: string | null): Promise<boolean> {
+  return canUnitIdHaveAircraftServer(pool, unitId);
 }
 
 // -------------------------------------------------------------
@@ -526,6 +623,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
     try {
       pool = getPool();
       await ensureUsuariosCatColumns(pool);
+      await ensureOrgHierarchySchema(pool);
       try {
         [rows] = await pool.query(`
           SELECT 
@@ -540,6 +638,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             ROLES_USUARIOS as roles_json,
             DEPARTAMENTO_ID_USUARIOS as department_id,
             UNIDADE_ID_USUARIOS as unit_id,
+            NIVEL_VINCULO_USUARIOS as nivel_vinculo,
             ABRANGENCIA_GESTAO_USUARIOS as management_scope,
             PODE_MOVER_MUNICAO_USUARIOS as can_move_ammo,
             PODE_MOVER_ARMAS_USUARIOS as can_move_weapons,
@@ -689,6 +788,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       activeRole: activeRole,
       departmentId: dbUser.department_id || '',
       unitId: dbUser.unit_id || '',
+      nivelVinculo: sanitizeUserBindingLevelServer(dbUser.nivel_vinculo, dbUser.unit_id),
       managementScope: (dbUser.management_scope as any) || 'unit',
       canMoveAmmunition: Boolean(dbUser.can_move_ammo),
       canMoveWeapons: Boolean(dbUser.can_move_weapons),
@@ -798,8 +898,33 @@ apiRouter.post('/auth/change-password', async (req: Request, res: Response) => {
 apiRouter.get('/departments', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
-    const [rows]: any = await pool.query('SELECT ID_DEPARTAMENTOS as id, NOME_DEPARTAMENTOS as name, CODIGO_DEPARTAMENTOS as code, LOGO_URL_DEPARTAMENTOS as logoUrl, DATA_CRIACAO_DEPARTAMENTOS as createdAt FROM DEPARTAMENTOS ORDER BY DATA_CRIACAO_DEPARTAMENTOS ASC');
-    return res.json(rows || []);
+    await ensureOrgHierarchySchema(pool);
+    const [rows]: any = await pool.query(
+      `SELECT
+        ID_DEPARTAMENTOS as id,
+        NOME_DEPARTAMENTOS as name,
+        CODIGO_DEPARTAMENTOS as code,
+        CIDADE_DEPARTAMENTOS as cidade,
+        ESTADO_DEPARTAMENTOS as estado,
+        TIPO_ESTRUTURA_DEPARTAMENTOS as tipoEstrutura,
+        POSSUI_AERONAVES_DEPARTAMENTOS as possuiAeronaves,
+        LOGO_URL_DEPARTAMENTOS as logoUrl,
+        DATA_CRIACAO_DEPARTAMENTOS as createdAt
+      FROM DEPARTAMENTOS
+      ORDER BY DATA_CRIACAO_DEPARTAMENTOS ASC`
+    );
+    const mapped = (rows || []).map((r: any) => ({
+      id: r.id,
+      name: r.name,
+      code: r.code || '',
+      cidade: r.cidade || '',
+      estado: r.estado || '',
+      tipoEstrutura: sanitizeDeptStructureServer(r.tipoEstrutura, r.name, r.code, r.id),
+      possuiAeronaves: Boolean(r.possuiAeronaves),
+      logoUrl: r.logoUrl || undefined,
+      createdAt: r.createdAt
+    }));
+    return res.json(mapped);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -807,16 +932,60 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
 
 apiRouter.post('/departments', async (req: Request, res: Response) => {
   try {
-    const { name, code, logoUrl, actor } = req.body;
+    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, actor } = req.body || {};
+    const cleanName = String(name || '').trim().slice(0, 255);
+    const cleanCode = String(code || '').trim().slice(0, 64);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Informe o nome do departamento.' });
+    }
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
+
+    if (actor?.id) {
+      const check = await verifyAcadepolActor(pool, actor);
+      if (check.dbActor && !check.isGeral) {
+        return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem cadastrar departamentos.' });
+      }
+    }
+
+    const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
+    const cleanEstado = sanitizeUfServer(estado);
+    const cleanTipoEstrutura = sanitizeDeptStructureServer(tipoEstrutura, cleanName, cleanCode, null);
+    const cleanPossuiAeronaves = isAcadepolDepartmentServer(cleanName, cleanCode, null)
+      ? 0
+      : possuiAeronaves
+        ? 1
+        : 0;
+    const cleanLogo = sanitizeLogoUrlServer(logoUrl);
+
     const id = `dept-${Date.now()}`;
     await pool.query(
-      'INSERT INTO DEPARTAMENTOS (ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS) VALUES (?, ?, ?, ?, NOW())',
-      [id, name, code || '', logoUrl || null]
+      `INSERT INTO DEPARTAMENTOS (
+        ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
+        CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS,
+        POSSUI_AERONAVES_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanLogo]
     );
 
-    await insertAuditLog('Unidade', 'Criar', `Criado departamento: ${name} (${code})`, actor, req.ip);
-    return res.json({ id, name, code, logoUrl: logoUrl || undefined, createdAt: new Date().toISOString() });
+    await insertAuditLog(
+      'Unidade',
+      'Criar',
+      `Criado departamento: ${cleanName} (${cleanCode}) — ${cleanTipoEstrutura}`,
+      actor,
+      req.ip
+    );
+    return res.json({
+      id,
+      name: cleanName,
+      code: cleanCode,
+      cidade: cleanCidade || '',
+      estado: cleanEstado || '',
+      tipoEstrutura: cleanTipoEstrutura,
+      possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      logoUrl: cleanLogo || undefined,
+      createdAt: new Date().toISOString()
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -825,15 +994,81 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
 apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, code, logoUrl, actor } = req.body;
+    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, actor } = req.body || {};
+    const cleanName = String(name || '').trim().slice(0, 255);
+    const cleanCode = String(code || '').trim().slice(0, 64);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Informe o nome do departamento.' });
+    }
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
+
+    if (actor?.id) {
+      const check = await verifyAcadepolActor(pool, actor);
+      if (check.dbActor && !check.isGeral) {
+        return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem editar departamentos.' });
+      }
+    }
+
+    const [existingRows]: any = await pool.query(
+      `SELECT ID_DEPARTAMENTOS, CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS,
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS
+       FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Departamento não encontrado.' });
+    }
+    const existing = existingRows[0];
+
+    const cleanCidade =
+      cidade !== undefined
+        ? String(cidade || '').trim().slice(0, 120) || null
+        : existing.CIDADE_DEPARTAMENTOS || null;
+    const cleanEstado =
+      estado !== undefined ? sanitizeUfServer(estado) : existing.ESTADO_DEPARTAMENTOS || null;
+    const cleanTipoEstrutura = sanitizeDeptStructureServer(
+      tipoEstrutura !== undefined ? tipoEstrutura : existing.TIPO_ESTRUTURA_DEPARTAMENTOS,
+      cleanName,
+      cleanCode,
+      id
+    );
+    const cleanPossuiAeronaves = isAcadepolDepartmentServer(cleanName, cleanCode, id)
+      ? 0
+      : possuiAeronaves !== undefined
+        ? possuiAeronaves
+          ? 1
+          : 0
+        : existing.POSSUI_AERONAVES_DEPARTAMENTOS
+          ? 1
+          : 0;
+    const cleanLogo =
+      logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_DEPARTAMENTOS || null;
+
     await pool.query(
-      'UPDATE DEPARTAMENTOS SET NOME_DEPARTAMENTOS = ?, CODIGO_DEPARTAMENTOS = ?, LOGO_URL_DEPARTAMENTOS = ? WHERE ID_DEPARTAMENTOS = ?',
-      [name, code, logoUrl !== undefined ? (logoUrl || null) : null, id]
+      `UPDATE DEPARTAMENTOS
+       SET NOME_DEPARTAMENTOS = ?,
+           CODIGO_DEPARTAMENTOS = ?,
+           CIDADE_DEPARTAMENTOS = ?,
+           ESTADO_DEPARTAMENTOS = ?,
+           TIPO_ESTRUTURA_DEPARTAMENTOS = ?,
+           POSSUI_AERONAVES_DEPARTAMENTOS = ?,
+           LOGO_URL_DEPARTAMENTOS = ?
+       WHERE ID_DEPARTAMENTOS = ?`,
+      [cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanLogo, id]
     );
 
-    await insertAuditLog('Unidade', 'Editar', `Atualizado departamento: ${name}`, actor, req.ip);
-    return res.json({ id, name, code, logoUrl: logoUrl || undefined });
+    await insertAuditLog('Unidade', 'Editar', `Atualizado departamento: ${cleanName}`, actor, req.ip);
+    return res.json({
+      id,
+      name: cleanName,
+      code: cleanCode,
+      cidade: cleanCidade || '',
+      estado: cleanEstado || '',
+      tipoEstrutura: cleanTipoEstrutura,
+      possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      logoUrl: cleanLogo || undefined
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -842,18 +1077,42 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
 apiRouter.delete('/departments/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const actor = req.body.actor;
+    const actor = req.body?.actor;
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
 
-    const [deptRows]: any = await pool.query('SELECT ID_DEPARTAMENTOS as id, NOME_DEPARTAMENTOS as name FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ?', [id]);
+    if (actor?.id) {
+      const check = await verifyAcadepolActor(pool, actor);
+      if (check.dbActor && !check.isGeral) {
+        return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem excluir departamentos.' });
+      }
+    }
+
+    const [deptRows]: any = await pool.query(
+      'SELECT ID_DEPARTAMENTOS as id, NOME_DEPARTAMENTOS as name FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ?',
+      [id]
+    );
     if (!deptRows || deptRows.length === 0) {
       return res.status(404).json({ error: 'Departamento não encontrado' });
     }
 
-    const [units]: any = await pool.query('SELECT COUNT(*) as cnt FROM UNIDADES WHERE DEPARTAMENTO_ID_UNIDADES = ?', [id]);
+    const [units]: any = await pool.query(
+      'SELECT COUNT(*) as cnt FROM UNIDADES WHERE DEPARTAMENTO_ID_UNIDADES = ?',
+      [id]
+    );
     if (units[0].cnt > 0) {
       return res.status(400).json({
-        error: `Não é possível excluir o departamento "${deptRows[0].name}" porque existem ${units[0].cnt} unidade(s) vinculada(s) a ele.`
+        error: `Não é possível excluir o departamento "${deptRows[0].name}" porque existem ${units[0].cnt} regional(is)/divisão(ões)/coordenação(ões)/unidade(s) vinculada(s) a ele.`
+      });
+    }
+
+    const [usersCnt]: any = await pool.query(
+      'SELECT COUNT(*) as cnt FROM USUARIOS WHERE DEPARTAMENTO_ID_USUARIOS = ?',
+      [id]
+    );
+    if (usersCnt[0].cnt > 0) {
+      return res.status(400).json({
+        error: `Não é possível excluir o departamento "${deptRows[0].name}" porque existem ${usersCnt[0].cnt} policial(is) vinculado(s) a ele.`
       });
     }
 
@@ -866,13 +1125,42 @@ apiRouter.delete('/departments/:id', async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// UNITS
+// UNITS (Unidades, Regionais, Divisões, Coordenações e Sede Dept)
 // -------------------------------------------------------------
 apiRouter.get('/units', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
-    const [rows]: any = await pool.query('SELECT ID_UNIDADES as id, NOME_UNIDADES as name, DEPARTAMENTO_ID_UNIDADES as departmentId, LOGO_URL_UNIDADES as logoUrl, DATA_CRIACAO_UNIDADES as createdAt FROM UNIDADES ORDER BY DATA_CRIACAO_UNIDADES ASC');
-    return res.json(rows || []);
+    await ensureOrgHierarchySchema(pool);
+    const [rows]: any = await pool.query(
+      `SELECT
+        ID_UNIDADES as id,
+        NOME_UNIDADES as name,
+        DEPARTAMENTO_ID_UNIDADES as departmentId,
+        PARENT_UNIDADE_ID as parentUnitId,
+        TIPO_UNIDADE as tipoUnidade,
+        SIGLA_UNIDADES as sigla,
+        CIDADE_UNIDADES as cidade,
+        ESTADO_UNIDADES as estado,
+        POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
+        LOGO_URL_UNIDADES as logoUrl,
+        DATA_CRIACAO_UNIDADES as createdAt
+      FROM UNIDADES
+      ORDER BY DATA_CRIACAO_UNIDADES ASC`
+    );
+    const mapped = (rows || []).map((r: any) => ({
+      id: r.id,
+      name: r.name,
+      departmentId: r.departmentId || '',
+      parentUnitId: r.parentUnitId || null,
+      tipoUnidade: sanitizeUnitOrgTypeServer(r.tipoUnidade),
+      sigla: r.sigla || '',
+      cidade: r.cidade || '',
+      estado: r.estado || '',
+      possuiAeronaves: Boolean(r.possuiAeronaves),
+      logoUrl: r.logoUrl || undefined,
+      createdAt: r.createdAt
+    }));
+    return res.json(mapped);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -880,16 +1168,125 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
 
 apiRouter.post('/units', async (req: Request, res: Response) => {
   try {
-    const { name, departmentId, logoUrl, actor } = req.body;
+    const {
+      name,
+      departmentId,
+      parentUnitId,
+      tipoUnidade,
+      sigla,
+      cidade,
+      estado,
+      possuiAeronaves,
+      logoUrl,
+      actor
+    } = req.body || {};
+
+    const cleanName = String(name || '').trim().slice(0, 255);
+    const cleanDeptId = String(departmentId || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Informe o nome completo.' });
+    }
+    if (!cleanDeptId) {
+      return res.status(400).json({ error: 'Selecione o departamento pertencente.' });
+    }
+
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
+
+    const [deptRows]: any = await pool.query(
+      `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS
+       FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
+      [cleanDeptId]
+    );
+    if (!deptRows || deptRows.length === 0) {
+      return res.status(404).json({ error: 'Departamento não encontrado.' });
+    }
+    const dept = deptRows[0];
+    const deptStructure = sanitizeDeptStructureServer(
+      dept.TIPO_ESTRUTURA_DEPARTAMENTOS,
+      dept.NOME_DEPARTAMENTOS,
+      dept.CODIGO_DEPARTAMENTOS,
+      dept.ID_DEPARTAMENTOS
+    );
+    const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
+
+    const cleanTipo = sanitizeUnitOrgTypeServer(tipoUnidade);
+    let cleanParentId: string | null = parentUnitId ? String(parentUnitId).trim() : null;
+
+    if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'COORDENACAO' || cleanTipo === 'DEPARTAMENTO') {
+      cleanParentId = null;
+    } else if (deptStructure === 'REGIONAL' || deptStructure === 'DIVISAO') {
+      if (!cleanParentId) {
+        const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
+        return res.status(400).json({
+          error: `Para este departamento, a unidade deve ser vinculada a uma ${expectedLabel}.`
+        });
+      }
+      const [parentRows]: any = await pool.query(
+        'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, TIPO_UNIDADE FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [cleanParentId]
+      );
+      if (
+        !parentRows ||
+        parentRows.length === 0 ||
+        String(parentRows[0].DEPARTAMENTO_ID_UNIDADES) !== cleanDeptId ||
+        String(parentRows[0].TIPO_UNIDADE).toUpperCase() !== deptStructure
+      ) {
+        const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
+        return res.status(400).json({
+          error: `${expectedLabel} selecionada é inválida para este departamento.`
+        });
+      }
+    }
+
+    const cleanSigla = String(sigla || '').trim().slice(0, 64) || null;
+    const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
+    const cleanEstado = sanitizeUfServer(estado);
+    const cleanPossuiAeronaves =
+      deptHasAircraft &&
+      (cleanTipo === 'UNIDADE' ? true : Boolean(possuiAeronaves))
+        ? 1
+        : isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
+          ? 1
+          : 0;
+    const cleanLogo = sanitizeLogoUrlServer(logoUrl);
+
     const id = `unit-${Date.now()}`;
     await pool.query(
-      'INSERT INTO UNIDADES (ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES) VALUES (?, ?, ?, ?, NOW())',
-      [id, departmentId || null, name, logoUrl || null]
+      `INSERT INTO UNIDADES (
+        ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
+        NOME_UNIDADES, SIGLA_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
+        POSSUI_AERONAVES_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        id,
+        cleanDeptId,
+        cleanParentId,
+        cleanTipo,
+        cleanName,
+        cleanSigla,
+        cleanCidade,
+        cleanEstado,
+        cleanPossuiAeronaves,
+        cleanLogo
+      ]
     );
 
-    await insertAuditLog('Unidade', 'Criar', `Criada unidade: ${name}`, actor, req.ip);
-    return res.json({ id, name, departmentId, logoUrl: logoUrl || undefined, createdAt: new Date().toISOString() });
+    await insertAuditLog('Unidade', 'Criar', `Criado (${cleanTipo}): ${cleanName}`, actor, req.ip);
+    return res.json({
+      id,
+      name: cleanName,
+      departmentId: cleanDeptId,
+      parentUnitId: cleanParentId,
+      tipoUnidade: cleanTipo,
+      sigla: cleanSigla || '',
+      cidade: cleanCidade || '',
+      estado: cleanEstado || '',
+      possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      logoUrl: cleanLogo || undefined,
+      createdAt: new Date().toISOString()
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -898,30 +1295,179 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
 apiRouter.put('/units/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, departmentId, logoUrl, actor } = req.body;
+    const {
+      name,
+      departmentId,
+      parentUnitId,
+      tipoUnidade,
+      sigla,
+      cidade,
+      estado,
+      possuiAeronaves,
+      logoUrl,
+      actor
+    } = req.body || {};
+
+    const cleanName = String(name || '').trim().slice(0, 255);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Informe o nome completo.' });
+    }
+
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Registro não encontrado.' });
+    }
+    const existing = existingRows[0];
+
+    const cleanDeptId = String(departmentId || existing.DEPARTAMENTO_ID_UNIDADES || '').trim();
+    const [deptRows]: any = await pool.query(
+      `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS
+       FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
+      [cleanDeptId]
+    );
+    if (!deptRows || deptRows.length === 0) {
+      return res.status(404).json({ error: 'Departamento não encontrado.' });
+    }
+    const dept = deptRows[0];
+    const deptStructure = sanitizeDeptStructureServer(
+      dept.TIPO_ESTRUTURA_DEPARTAMENTOS,
+      dept.NOME_DEPARTAMENTOS,
+      dept.CODIGO_DEPARTAMENTOS,
+      dept.ID_DEPARTAMENTOS
+    );
+    const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
+
+    const cleanTipo = sanitizeUnitOrgTypeServer(
+      tipoUnidade !== undefined ? tipoUnidade : existing.TIPO_UNIDADE
+    );
+    let cleanParentId: string | null =
+      parentUnitId !== undefined
+        ? parentUnitId
+          ? String(parentUnitId).trim()
+          : null
+        : existing.PARENT_UNIDADE_ID || null;
+
+    if (cleanParentId === id) {
+      return res.status(400).json({ error: 'Uma unidade não pode ser vinculada a si mesma.' });
+    }
+
+    if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'COORDENACAO' || cleanTipo === 'DEPARTAMENTO') {
+      cleanParentId = null;
+    } else if (deptStructure === 'REGIONAL' || deptStructure === 'DIVISAO') {
+      if (!cleanParentId) {
+        const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
+        return res.status(400).json({
+          error: `Para este departamento, a unidade deve ser vinculada a uma ${expectedLabel}.`
+        });
+      }
+      const [parentRows]: any = await pool.query(
+        'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, TIPO_UNIDADE FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [cleanParentId]
+      );
+      if (
+        !parentRows ||
+        parentRows.length === 0 ||
+        String(parentRows[0].DEPARTAMENTO_ID_UNIDADES) !== cleanDeptId ||
+        String(parentRows[0].TIPO_UNIDADE).toUpperCase() !== deptStructure
+      ) {
+        const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
+        return res.status(400).json({
+          error: `${expectedLabel} selecionada é inválida para este departamento.`
+        });
+      }
+    }
+
+    const cleanSigla =
+      sigla !== undefined ? String(sigla || '').trim().slice(0, 64) || null : existing.SIGLA_UNIDADES || null;
+    const cleanCidade =
+      cidade !== undefined ? String(cidade || '').trim().slice(0, 120) || null : existing.CIDADE_UNIDADES || null;
+    const cleanEstado =
+      estado !== undefined ? sanitizeUfServer(estado) : existing.ESTADO_UNIDADES || null;
+    const requestedHasAircraft =
+      possuiAeronaves !== undefined ? Boolean(possuiAeronaves) : Boolean(existing.POSSUI_AERONAVES_UNIDADES);
+    const cleanPossuiAeronaves =
+      isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
+        ? 1
+        : deptHasAircraft && (cleanTipo === 'UNIDADE' ? true : requestedHasAircraft)
+          ? 1
+          : 0;
+    const cleanLogo =
+      logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_UNIDADES || null;
+
     await pool.query(
-      'UPDATE UNIDADES SET NOME_UNIDADES = ?, DEPARTAMENTO_ID_UNIDADES = ?, LOGO_URL_UNIDADES = ? WHERE ID_UNIDADES = ?',
-      [name, departmentId || null, logoUrl !== undefined ? (logoUrl || null) : null, id]
+      `UPDATE UNIDADES
+       SET NOME_UNIDADES = ?,
+           DEPARTAMENTO_ID_UNIDADES = ?,
+           PARENT_UNIDADE_ID = ?,
+           TIPO_UNIDADE = ?,
+           SIGLA_UNIDADES = ?,
+           CIDADE_UNIDADES = ?,
+           ESTADO_UNIDADES = ?,
+           POSSUI_AERONAVES_UNIDADES = ?,
+           LOGO_URL_UNIDADES = ?
+       WHERE ID_UNIDADES = ?`,
+      [
+        cleanName,
+        cleanDeptId,
+        cleanParentId,
+        cleanTipo,
+        cleanSigla,
+        cleanCidade,
+        cleanEstado,
+        cleanPossuiAeronaves,
+        cleanLogo,
+        id
+      ]
     );
 
-    await insertAuditLog('Unidade', 'Editar', `Atualizada unidade: ${name}`, actor, req.ip);
-    return res.json({ id, name, departmentId, logoUrl: logoUrl || undefined });
+    await insertAuditLog('Unidade', 'Editar', `Atualizado (${cleanTipo}): ${cleanName}`, actor, req.ip);
+    return res.json({
+      id,
+      name: cleanName,
+      departmentId: cleanDeptId,
+      parentUnitId: cleanParentId,
+      tipoUnidade: cleanTipo,
+      sigla: cleanSigla || '',
+      cidade: cleanCidade || '',
+      estado: cleanEstado || '',
+      possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      logoUrl: cleanLogo || undefined
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 });
 
-
 apiRouter.delete('/units/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const actor = req.body.actor;
+    const actor = req.body?.actor;
     const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
 
-    const [unitRows]: any = await pool.query('SELECT ID_UNIDADES as id, NOME_UNIDADES as name FROM UNIDADES WHERE ID_UNIDADES = ?', [id]);
+    const [unitRows]: any = await pool.query(
+      'SELECT ID_UNIDADES as id, NOME_UNIDADES as name, TIPO_UNIDADE as tipo FROM UNIDADES WHERE ID_UNIDADES = ?',
+      [id]
+    );
     if (!unitRows || unitRows.length === 0) {
-      return res.status(404).json({ error: 'Unidade não encontrada' });
+      return res.status(404).json({ error: 'Registro não encontrado' });
+    }
+
+    const [childUnitsCnt]: any = await pool.query(
+      'SELECT COUNT(*) as cnt FROM UNIDADES WHERE PARENT_UNIDADE_ID = ?',
+      [id]
+    );
+    if (childUnitsCnt[0].cnt > 0) {
+      return res.status(400).json({
+        error: `Não é possível excluir "${unitRows[0].name}" pois existem ${childUnitsCnt[0].cnt} unidade(s) vinculada(s) a ela.`
+      });
     }
 
     const [usersCnt]: any = await pool.query('SELECT COUNT(*) as cnt FROM USUARIOS WHERE UNIDADE_ID_USUARIOS = ?', [id]);
@@ -929,12 +1475,12 @@ apiRouter.delete('/units/:id', async (req: Request, res: Response) => {
 
     if (usersCnt[0].cnt > 0 || weapsCnt[0].cnt > 0) {
       return res.status(400).json({
-        error: `Não é possível excluir a unidade "${unitRows[0].name}" pois possui ${usersCnt[0].cnt} policial(is) e ${weapsCnt[0].cnt} arma(s) cadastrada(s).`
+        error: `Não é possível excluir "${unitRows[0].name}" pois possui ${usersCnt[0].cnt} policial(is) e ${weapsCnt[0].cnt} arma(s) cadastrada(s).`
       });
     }
 
     await pool.query('DELETE FROM UNIDADES WHERE ID_UNIDADES = ?', [id]);
-    await insertAuditLog('Unidade', 'Excluir', `Excluída unidade: ${unitRows[0].name}`, actor, req.ip);
+    await insertAuditLog('Unidade', 'Excluir', `Excluído (${unitRows[0].tipo || 'UNIDADE'}): ${unitRows[0].name}`, actor, req.ip);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -948,6 +1494,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
   try {
     const pool = getPool();
     await ensureUsuariosCatColumns(pool);
+    await ensureOrgHierarchySchema(pool);
     let users: any[] = [];
     try {
       const [rows]: any = await pool.query(`
@@ -963,6 +1510,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           ROLES_USUARIOS as roles_json,
           DEPARTAMENTO_ID_USUARIOS as department_id,
           UNIDADE_ID_USUARIOS as unit_id,
+          NIVEL_VINCULO_USUARIOS as nivel_vinculo,
           ABRANGENCIA_GESTAO_USUARIOS as management_scope,
           PODE_MOVER_MUNICAO_USUARIOS as can_move_ammo,
           PODE_MOVER_ARMAS_USUARIOS as can_move_weapons,
@@ -1071,6 +1619,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         roles: parseUserRoles(u.roles_json, u.role),
         departmentId: u.department_id || '',
         unitId: u.unit_id || '',
+        nivelVinculo: sanitizeUserBindingLevelServer(u.nivel_vinculo, u.unit_id),
         managementScope: (u.management_scope as any) || 'unit',
         canMoveAmmunition: Boolean(u.can_move_ammo),
         canMoveWeapons: Boolean(u.can_move_weapons),
@@ -1128,7 +1677,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
 apiRouter.post('/users', async (req: Request, res: Response) => {
   try {
     const {
-      masp, name, phone, cargo, numeroOperador, role, roles, departmentId, unitId, managementScope,
+      masp, name, phone, cargo, numeroOperador, role, roles, departmentId, unitId, nivelVinculo, managementScope,
       canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
       professorSigla, professor_sigla, professorLotacao,
       isCourseCoordinator, coordinatorSubject, canManageFormacaoCourses, canManageContinuadoCourses, canCreateAcademyCourses,
@@ -1238,13 +1787,15 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       }
     }
 
+    const cleanNivelVinculo = sanitizeUserBindingLevelServer(nivelVinculo, unitId);
+    await ensureOrgHierarchySchema(pool);
     const id = `usr-${Date.now()}`;
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
       await pool.query(
         `INSERT INTO USUARIOS (
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
-          PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
+          PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, NIVEL_VINCULO_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
           EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS, PROFESSOR_LOTACAO,
           COORDENACAO_CURSO_USUARIOS, MATERIA_COORDENACAO_USUARIOS, PODE_GERIR_FORMACAO_USUARIOS,
@@ -1253,7 +1804,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON, NUMERO_OPERADOR_USUARIOS,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -1265,6 +1816,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           rolesJson,
           departmentId || null,
           unitId || null,
+          cleanNivelVinculo,
           userScope,
           canMoveAmmunition ? 1 : 0,
           canMoveWeapons ? 1 : 0,
@@ -1608,6 +2160,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
 
     const pool = getPool();
     await ensureUsuariosCatColumns(pool);
+    await ensureOrgHierarchySchema(pool);
     let rows: any[] = [];
     try {
       const [res]: any = await pool.query(`
@@ -1622,6 +2175,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           ROLES_USUARIOS as roles_json,
           DEPARTAMENTO_ID_USUARIOS as department_id,
           UNIDADE_ID_USUARIOS as unit_id,
+          NIVEL_VINCULO_USUARIOS as nivel_vinculo,
           ABRANGENCIA_GESTAO_USUARIOS as management_scope,
           PODE_MOVER_MUNICAO_USUARIOS as can_move_ammo,
           PODE_MOVER_ARMAS_USUARIOS as can_move_weapons,
@@ -1877,6 +2431,15 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
         ? 'RMBH'
         : null;
 
+    const nextUnitIdValue =
+      updates.unitId !== undefined
+        ? (String(updates.unitId || '').trim() || null)
+        : (rows[0].unit_id || null);
+    const nextNivelVinculoValue =
+      updates.nivelVinculo !== undefined
+        ? sanitizeUserBindingLevelServer(updates.nivelVinculo, nextUnitIdValue)
+        : sanitizeUserBindingLevelServer(rows[0].nivel_vinculo, nextUnitIdValue);
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -1888,7 +2451,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           PERFIL_USUARIOS = COALESCE(?, PERFIL_USUARIOS),
           ROLES_USUARIOS = COALESCE(?, ROLES_USUARIOS),
           DEPARTAMENTO_ID_USUARIOS = COALESCE(?, DEPARTAMENTO_ID_USUARIOS),
-          UNIDADE_ID_USUARIOS = COALESCE(?, UNIDADE_ID_USUARIOS),
+          UNIDADE_ID_USUARIOS = ?,
+          NIVEL_VINCULO_USUARIOS = ?,
           ABRANGENCIA_GESTAO_USUARIOS = COALESCE(?, ABRANGENCIA_GESTAO_USUARIOS),
           PODE_MOVER_MUNICAO_USUARIOS = COALESCE(?, PODE_MOVER_MUNICAO_USUARIOS),
           PODE_MOVER_ARMAS_USUARIOS = COALESCE(?, PODE_MOVER_ARMAS_USUARIOS),
@@ -1921,7 +2485,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.role ?? null,
           rolesJson,
           updates.departmentId ?? null,
-          updates.unitId ?? null,
+          nextUnitIdValue,
+          nextNivelVinculoValue,
           userScope,
           updates.canMoveAmmunition !== undefined ? (updates.canMoveAmmunition ? 1 : 0) : null,
           updates.canMoveWeapons !== undefined ? (updates.canMoveWeapons ? 1 : 0) : null,
@@ -20348,9 +20913,10 @@ apiRouter.post('/aeronaves', async (req: Request, res: Response) => {
 
     const targetUnitName = String(uRows[0].NOME_UNIDADES || '');
     const targetUnitDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES || '').trim();
-    if (!isCatUnitNameServer(targetUnitName)) {
+    const canHaveAircraft = await canUnitIdHaveAircraftServer(pool, unitId);
+    if (!canHaveAircraft) {
       return res.status(403).json({
-        error: 'O cadastro de aeronaves é permitido exclusivamente para a unidade CAT.'
+        error: 'O cadastro de aeronaves não está habilitado para esta regional/divisão/coordenação ou unidade.'
       });
     }
 
@@ -20359,7 +20925,7 @@ apiRouter.post('/aeronaves', async (req: Request, res: Response) => {
     if (!isGeral && unitId !== actorUnitId) {
       if (!actorDeptId || targetUnitDeptId !== actorDeptId) {
         return res.status(403).json({
-          error: 'Você só pode cadastrar aeronaves em unidades CAT vinculadas ao seu departamento.'
+          error: 'Você só pode cadastrar aeronaves em unidades vinculadas ao seu departamento.'
         });
       }
     }
@@ -20460,9 +21026,10 @@ apiRouter.put('/aeronaves/:id', async (req: Request, res: Response) => {
     if (!uRows || uRows.length === 0) {
       return res.status(404).json({ error: 'Unidade selecionada não encontrada.' });
     }
-    if (!isCatUnitNameServer(uRows[0].NOME_UNIDADES)) {
+    const canHaveAircraft = await canUnitIdHaveAircraftServer(pool, targetUnitId);
+    if (!canHaveAircraft) {
       return res.status(403).json({
-        error: 'Aeronaves só podem permanecer vinculadas à unidade CAT.'
+        error: 'O cadastro de aeronaves não está habilitado para esta regional/divisão/coordenação ou unidade.'
       });
     }
 
@@ -20475,7 +21042,7 @@ apiRouter.put('/aeronaves/:id', async (req: Request, res: Response) => {
         (Boolean(actorDeptId) && (existing.DEPARTAMENTO_ID === actorDeptId || targetUnitDeptId === actorDeptId));
       if (!existingAllowed || (actorDeptId && targetUnitDeptId && targetUnitDeptId !== actorDeptId)) {
         return res.status(403).json({
-          error: 'Você só pode editar aeronaves de unidades CAT vinculadas ao seu departamento.'
+          error: 'Você só pode editar aeronaves de unidades vinculadas ao seu departamento.'
         });
       }
     }

@@ -1,8 +1,39 @@
-import React, { useState } from 'react';
-import { User, Department, Unit, ViaturaUnidade, AeronaveUnidade, TipoAeronave, isCatUnitName, DEFAULT_SYSTEM_LOGO, getSystemLogo } from '../types';
+import React, { useMemo, useState } from 'react';
+import {
+  User,
+  Department,
+  DepartmentStructureType,
+  Unit,
+  UnitOrgType,
+  ViaturaUnidade,
+  AeronaveUnidade,
+  TipoAeronave,
+  BRAZILIAN_STATES,
+  DEFAULT_SYSTEM_LOGO,
+  getSystemLogo,
+  isAcadepolDepartmentObj,
+  getDeptStructureLabel,
+  getUnitOrgTypeLabel,
+  canOrgNodeHaveAircraft
+} from '../types';
 import { storage } from '../services/storage';
 import { formatPlacaViatura, isValidPlacaViatura } from '../utils/masks';
-import { Building2, Plus, Edit2, Trash2, AlertCircle, Shield, Check, Search, ChevronDown, ChevronUp, Building, Image as ImageIcon, Upload, X as CloseIcon, Info, Car, Plane } from 'lucide-react';
+import {
+  Building2,
+  Plus,
+  Edit2,
+  Trash2,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Upload,
+  X as CloseIcon,
+  Car,
+  Plane,
+  MapPin,
+  Layers,
+  GitBranch
+} from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -25,21 +56,38 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [showUnitModal, setShowUnitModal] = useState(false);
   const [showViaturaModal, setShowViaturaModal] = useState(false);
   const [showAeronaveModal, setShowAeronaveModal] = useState(false);
+
   const [editingDept, setEditingDept] = useState<Department | null>(null);
   const [editingUnit, setEditingUnit] = useState<Unit | null>(null);
   const [editingViatura, setEditingViatura] = useState<ViaturaUnidade | null>(null);
   const [editingAeronave, setEditingAeronave] = useState<AeronaveUnidade | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ type: 'dept' | 'unit' | 'viatura' | 'aeronave'; item: any; name: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    type: 'dept' | 'unit' | 'viatura' | 'aeronave';
+    item: any;
+    name: string;
+  } | null>(null);
 
-  // Form states
+  // Department form states
   const [deptName, setDeptName] = useState('');
   const [deptCode, setDeptCode] = useState('');
+  const [deptCidade, setDeptCidade] = useState('');
+  const [deptEstado, setDeptEstado] = useState('MG');
+  const [deptTipoEstrutura, setDeptTipoEstrutura] = useState<DepartmentStructureType>('REGIONAL');
+  const [deptPossuiAeronaves, setDeptPossuiAeronaves] = useState(false);
   const [deptLogoUrl, setDeptLogoUrl] = useState('');
+
+  // Org node (Regional / Divisão / Coordenação / Unidade) form states
+  const [unitModalType, setUnitModalType] = useState<UnitOrgType>('UNIDADE');
   const [unitName, setUnitName] = useState('');
+  const [unitSigla, setUnitSigla] = useState('');
+  const [unitCidade, setUnitCidade] = useState('');
+  const [unitEstado, setUnitEstado] = useState('MG');
+  const [unitPossuiAeronaves, setUnitPossuiAeronaves] = useState(false);
   const [selectedDeptId, setSelectedDeptId] = useState('');
+  const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
 
-  // Viatura form & unit selection states
+  // Viatura form & node selection states
   const [viaturaPlaca, setViaturaPlaca] = useState('');
   const [viaturaDescricao, setViaturaDescricao] = useState('');
   const [viaturaUnitId, setViaturaUnitId] = useState('');
@@ -47,7 +95,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [selectedUnitIdForViaturas, setSelectedUnitIdForViaturas] = useState<string | null>(null);
   const [savingViatura, setSavingViatura] = useState(false);
 
-  // Aeronave form states (exclusivo unidade CAT)
+  // Aeronave form states
   const [aeronaveTipo, setAeronaveTipo] = useState<'' | TipoAeronave>('');
   const [aeronavePrefixo, setAeronavePrefixo] = useState('');
   const [aeronaveDescricao, setAeronaveDescricao] = useState('');
@@ -66,7 +114,24 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const canManageViaturas = isGeral || isAdmin || isArmeiro;
   const canDeleteViaturas = isGeral || isAdmin;
 
-  // Helper for reading image files as Base64 Data URL
+  const unitById = useMemo(() => {
+    const map = new Map<string, Unit>();
+    units.forEach((u) => map.set(u.id, u));
+    return map;
+  }, [units]);
+
+  const deptById = useMemo(() => {
+    const map = new Map<string, Department>();
+    departments.forEach((d) => map.set(d.id, d));
+    return map;
+  }, [departments]);
+
+  const getEffectiveDeptStructure = (dept?: Department | null): DepartmentStructureType => {
+    if (!dept) return 'PADRAO';
+    if (isAcadepolDepartmentObj(dept, dept.id)) return 'PADRAO';
+    return (dept.tipoEstrutura as DepartmentStructureType) || 'PADRAO';
+  };
+
   const handleImageUpload = (file: File, setter: (val: string) => void) => {
     if (!file.type.startsWith('image/')) {
       setErrorMsg('Por favor, selecione um arquivo de imagem válido (PNG, JPG, SVG, WebP).');
@@ -88,13 +153,23 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   // Filter departments & units based on user profile
   const visibleDepts = isGeral
     ? departments
-    : departments.filter(d => d.id === currentUser.departmentId);
+    : departments.filter((d) => d.id === currentUser.departmentId);
 
   const visibleUnits = isGeral
     ? units
     : isAdminOrArmeiro
-    ? units.filter(u => u.departmentId === currentUser.departmentId)
-    : units.filter(u => u.id === currentUser.unitId);
+      ? units.filter((u) => u.departmentId === currentUser.departmentId)
+      : units.filter((u) => u.id === currentUser.unitId || u.departmentId === currentUser.departmentId);
+
+  // Check if department modal is editing/creating Academia de Polícia
+  const deptFormIsAcadepol = useMemo(() => {
+    if (editingDept && isAcadepolDepartmentObj(editingDept, editingDept.id)) return true;
+    const hay = `${deptName} ${deptCode}`
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    return hay.includes('ACADEMIA DE POLICIA') || hay.includes('ACADEPOL');
+  }, [editingDept, deptName, deptCode]);
 
   // Handlers for Department
   const handleOpenDeptModal = (dept?: Department) => {
@@ -103,11 +178,19 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setEditingDept(dept);
       setDeptName(dept.name);
       setDeptCode(dept.code);
+      setDeptCidade(dept.cidade || '');
+      setDeptEstado(dept.estado || 'MG');
+      setDeptTipoEstrutura(getEffectiveDeptStructure(dept));
+      setDeptPossuiAeronaves(Boolean(dept.possuiAeronaves));
       setDeptLogoUrl(dept.logoUrl || '');
     } else {
       setEditingDept(null);
       setDeptName('');
       setDeptCode('');
+      setDeptCidade('');
+      setDeptEstado('MG');
+      setDeptTipoEstrutura('REGIONAL');
+      setDeptPossuiAeronaves(false);
       setDeptLogoUrl('');
     }
     setShowDeptModal(true);
@@ -118,12 +201,39 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
 
+    if (!deptFormIsAcadepol && (!deptCidade.trim() || !deptEstado.trim())) {
+      setErrorMsg('Informe a cidade e o estado (UF) do departamento.');
+      return;
+    }
+
+    const finalTipo: DepartmentStructureType = deptFormIsAcadepol ? 'PADRAO' : deptTipoEstrutura;
+    const finalPossuiAeronaves = deptFormIsAcadepol ? false : deptPossuiAeronaves;
+
     try {
       if (editingDept) {
-        await storage.updateDepartment(editingDept.id, deptName.trim(), deptCode.trim(), deptLogoUrl.trim() || undefined);
+        await storage.updateDepartment(
+          editingDept.id,
+          deptName.trim(),
+          deptCode.trim(),
+          deptLogoUrl.trim() || undefined,
+          {
+            cidade: deptCidade.trim(),
+            estado: deptEstado.trim().toUpperCase(),
+            tipoEstrutura: finalTipo,
+            possuiAeronaves: finalPossuiAeronaves
+          }
+        );
         setSuccessMsg('Departamento atualizado com sucesso.');
       } else {
-        await storage.addDepartment({ name: deptName.trim(), code: deptCode.trim(), logoUrl: deptLogoUrl.trim() || undefined });
+        await storage.addDepartment({
+          name: deptName.trim(),
+          code: deptCode.trim(),
+          logoUrl: deptLogoUrl.trim() || undefined,
+          cidade: deptCidade.trim(),
+          estado: deptEstado.trim().toUpperCase(),
+          tipoEstrutura: finalTipo,
+          possuiAeronaves: finalPossuiAeronaves
+        });
         setSuccessMsg('Novo departamento cadastrado com sucesso.');
       }
       setShowDeptModal(false);
@@ -138,22 +248,62 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   };
 
   const handleDeleteUnit = (unit: Unit) => {
-    setDeleteTarget({ type: 'unit', item: unit, name: `unidade "${unit.name}"` });
+    const label = getUnitOrgTypeLabel(unit.tipoUnidade).toLowerCase();
+    setDeleteTarget({ type: 'unit', item: unit, name: `${label} "${unit.name}"` });
   };
 
-  // Handlers for Unit
-  const handleOpenUnitModal = (unit?: Unit) => {
+  // Handlers for Regional / Divisão / Coordenação / Unidade modal
+  const handleOpenUnitModal = (opts?: {
+    unit?: Unit;
+    presetDeptId?: string;
+    presetType?: UnitOrgType;
+    presetParentId?: string;
+  }) => {
     setErrorMsg('');
+    const unit = opts?.unit;
     if (unit) {
       setEditingUnit(unit);
+      setUnitModalType(unit.tipoUnidade || 'UNIDADE');
       setUnitName(unit.name);
+      setUnitSigla(unit.sigla || '');
+      setUnitCidade(unit.cidade || '');
+      setUnitEstado(unit.estado || 'MG');
+      setUnitPossuiAeronaves(Boolean(unit.possuiAeronaves));
       setSelectedDeptId(unit.departmentId);
+      setSelectedParentUnitId(unit.parentUnitId || '');
       setUnitLogoUrl(unit.logoUrl || '');
     } else {
+      const initialDeptId =
+        opts?.presetDeptId ||
+        (isAdminOrArmeiro ? currentUser.departmentId : visibleDepts[0]?.id || '');
+      const initialDept = deptById.get(initialDeptId);
+      const initialDeptStructure = getEffectiveDeptStructure(initialDept);
+      let initialType: UnitOrgType = opts?.presetType || 'UNIDADE';
+      if (!opts?.presetType && initialDeptStructure === 'COORDENACAO') {
+        initialType = 'COORDENACAO';
+      }
+
+      let initialParentId = opts?.presetParentId || '';
+      if (
+        !initialParentId &&
+        initialType === 'UNIDADE' &&
+        (initialDeptStructure === 'REGIONAL' || initialDeptStructure === 'DIVISAO')
+      ) {
+        const firstSub = units.find(
+          (u) => u.departmentId === initialDeptId && u.tipoUnidade === initialDeptStructure
+        );
+        initialParentId = firstSub?.id || '';
+      }
+
       setEditingUnit(null);
+      setUnitModalType(initialType);
       setUnitName('');
-      // If Admin or Armeiro, auto select their department
-      setSelectedDeptId(isAdminOrArmeiro ? currentUser.departmentId : (departments[0]?.id || ''));
+      setUnitSigla('');
+      setUnitCidade(initialDept?.cidade || '');
+      setUnitEstado(initialDept?.estado || 'MG');
+      setUnitPossuiAeronaves(false);
+      setSelectedDeptId(initialDeptId);
+      setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
     }
     setShowUnitModal(true);
@@ -165,25 +315,88 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     setSuccessMsg('');
 
     if (!selectedDeptId) {
-      setErrorMsg('Selecione um departamento para a unidade.');
+      setErrorMsg('Selecione um departamento.');
       return;
     }
 
+    const targetDept = deptById.get(selectedDeptId);
+    const targetDeptStructure = getEffectiveDeptStructure(targetDept);
+    const isAcadepol = isAcadepolDepartmentObj(targetDept, selectedDeptId);
+    const isSubdivision =
+      unitModalType === 'REGIONAL' ||
+      unitModalType === 'DIVISAO' ||
+      unitModalType === 'COORDENACAO';
+
+    if (!unitName.trim()) {
+      setErrorMsg('Informe o nome completo.');
+      return;
+    }
+
+    if (isSubdivision && !unitSigla.trim()) {
+      setErrorMsg(`Informe a sigla da ${getUnitOrgTypeLabel(unitModalType).toLowerCase()}.`);
+      return;
+    }
+
+    if (unitModalType === 'UNIDADE' && !isAcadepol) {
+      if (targetDeptStructure === 'REGIONAL' && !selectedParentUnitId) {
+        setErrorMsg('Selecione a Regional à qual esta unidade pertence.');
+        return;
+      }
+      if (targetDeptStructure === 'DIVISAO' && !selectedParentUnitId) {
+        setErrorMsg('Selecione a Divisão à qual esta unidade pertence.');
+        return;
+      }
+      if ((targetDeptStructure === 'REGIONAL' || targetDeptStructure === 'DIVISAO') && !unitSigla.trim()) {
+        setErrorMsg('Informe a sigla da unidade.');
+        return;
+      }
+      if ((targetDeptStructure === 'REGIONAL' || targetDeptStructure === 'DIVISAO') && (!unitCidade.trim() || !unitEstado.trim())) {
+        setErrorMsg('Informe a cidade e o estado (UF) da unidade.');
+        return;
+      }
+    }
+
+    const payloadExtra = {
+      tipoUnidade: unitModalType,
+      parentUnitId: isSubdivision ? null : selectedParentUnitId || null,
+      sigla: unitSigla.trim(),
+      cidade: unitModalType === 'UNIDADE' ? unitCidade.trim() : undefined,
+      estado: unitModalType === 'UNIDADE' ? unitEstado.trim().toUpperCase() : undefined,
+      possuiAeronaves: targetDept?.possuiAeronaves
+        ? isSubdivision
+          ? unitPossuiAeronaves
+          : true
+        : false
+    };
+
     try {
+      const label = getUnitOrgTypeLabel(unitModalType);
       if (editingUnit) {
-        await storage.updateUnit(editingUnit.id, unitName.trim(), selectedDeptId, unitLogoUrl.trim() || undefined);
-        setSuccessMsg('Unidade atualizada com sucesso.');
+        await storage.updateUnit(
+          editingUnit.id,
+          unitName.trim(),
+          selectedDeptId,
+          unitLogoUrl.trim() || undefined,
+          payloadExtra
+        );
+        setSuccessMsg(`${label} atualizada com sucesso.`);
       } else {
-        await storage.addUnit({ name: unitName.trim(), departmentId: selectedDeptId, logoUrl: unitLogoUrl.trim() || undefined });
-        setSuccessMsg('Nova unidade cadastrada com sucesso.');
+        await storage.addUnit({
+          name: unitName.trim(),
+          departmentId: selectedDeptId,
+          logoUrl: unitLogoUrl.trim() || undefined,
+          ...payloadExtra
+        });
+        setSuccessMsg(`${label} cadastrada com sucesso.`);
       }
       setShowUnitModal(false);
       onRefresh();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Erro ao salvar unidade.');
+      setErrorMsg(err.message || 'Erro ao salvar registro.');
     }
   };
 
+  // Viaturas handlers
   const handleOpenViaturaModal = (viatura?: ViaturaUnidade, presetUnitId?: string) => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -219,12 +432,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       return;
     }
     if (!viaturaUnitId) {
-      setErrorMsg('Selecione a unidade à qual a viatura pertence.');
+      setErrorMsg('Selecione a lotação à qual a viatura pertence.');
       return;
     }
     const parsedOcupacao = Math.max(1, Math.min(50, Math.floor(Number(viaturaOcupacaoMaxima) || 5)));
 
-    const targetUnit = units.find(u => u.id === viaturaUnitId);
+    const targetUnit = units.find((u) => u.id === viaturaUnitId);
     setSavingViatura(true);
     try {
       const payload: Partial<ViaturaUnidade> = {
@@ -260,6 +473,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     });
   };
 
+  // Aeronaves handlers
   const handleOpenAeronaveModal = (aeronave?: AeronaveUnidade, presetUnitId?: string) => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -303,9 +517,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setErrorMsg('Informe a descrição da aeronave.');
       return;
     }
-    const targetUnit = units.find(u => u.id === aeronaveUnitId);
-    if (!targetUnit || !isCatUnitName(targetUnit.name)) {
-      setErrorMsg('O cadastro de aeronaves é permitido exclusivamente para a unidade CAT.');
+    const targetUnit = units.find((u) => u.id === aeronaveUnitId);
+    const targetDept = targetUnit ? deptById.get(targetUnit.departmentId) : undefined;
+    if (!targetUnit || !canOrgNodeHaveAircraft(targetUnit, targetDept)) {
+      setErrorMsg('O cadastro de aeronaves não está habilitado para esta regional/divisão/coordenação ou unidade.');
       return;
     }
 
@@ -354,7 +569,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         setSuccessMsg(`Departamento "${deleteTarget.item.name}" excluído com sucesso.`);
       } else if (deleteTarget.type === 'unit') {
         await storage.deleteUnit(deleteTarget.item.id);
-        setSuccessMsg(`Unidade "${deleteTarget.item.name}" excluída com sucesso.`);
+        setSuccessMsg(`"${deleteTarget.item.name}" excluído com sucesso.`);
+        if (selectedUnitIdForViaturas === deleteTarget.item.id) {
+          setSelectedUnitIdForViaturas(null);
+        }
       } else if (deleteTarget.type === 'aeronave') {
         const res = await storage.deleteAeronave(deleteTarget.item.id);
         if (!res.success) {
@@ -378,26 +596,211 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     }
   };
 
-  // Toggle accordion expansion
   const toggleDeptExpand = (deptId: string) => {
-    setExpandedDeptIds(prev =>
-      prev.includes(deptId) ? prev.filter(id => id !== deptId) : [...prev, deptId]
+    setExpandedDeptIds((prev) =>
+      prev.includes(deptId) ? prev.filter((id) => id !== deptId) : [...prev, deptId]
     );
   };
 
-  // Search filter for departments and units
+  const allUsersCache = storage.getAllUsers();
+  const allWeaponsCache = storage.getAllWeaponsForAdmin({ role: 'Geral' } as User);
+  const allViaturasCache = storage.getViaturas();
+  const allAeronavesCache = storage.getAeronaves();
+
+  // Search filter
   const term = searchTerm.toLowerCase().trim();
-  const filteredDepts = visibleDepts.filter(dept => {
+  const filteredDepts = visibleDepts.filter((dept) => {
     if (!term) return true;
-    const deptUnits = visibleUnits.filter(u => u.departmentId === dept.id);
-    const matchesDept = dept.name.toLowerCase().includes(term) || dept.code.toLowerCase().includes(term);
-    const matchesUnit = deptUnits.some(u => u.name.toLowerCase().includes(term));
+    const deptNodes = visibleUnits.filter((u) => u.departmentId === dept.id);
+    const matchesDept =
+      dept.name.toLowerCase().includes(term) ||
+      dept.code.toLowerCase().includes(term) ||
+      (dept.cidade || '').toLowerCase().includes(term) ||
+      (dept.estado || '').toLowerCase().includes(term);
+    const matchesUnit = deptNodes.some(
+      (u) =>
+        u.name.toLowerCase().includes(term) ||
+        (u.sigla || '').toLowerCase().includes(term) ||
+        (u.cidade || '').toLowerCase().includes(term)
+    );
     return matchesDept || matchesUnit;
   });
 
+  // Reusable card renderer for a Coordenação or Unidade
+  const renderOrgNodeCard = (node: Unit, dept: Department, parentNode?: Unit | null) => {
+    const nodeUserCount = allUsersCache.filter((u) => u.unitId === node.id).length;
+    const nodeWeaponCount = allWeaponsCache.filter((w) => w.unitId === node.id).length;
+    const nodeViaturaCount = allViaturasCache.filter((v) => v.unitId === node.id).length;
+    const nodeHasAircraft = canOrgNodeHaveAircraft(node, dept);
+    const nodeAeronaveCount = nodeHasAircraft
+      ? allAeronavesCache.filter((a) => a.unitId === node.id).length
+      : 0;
+    const effectiveLogo = getSystemLogo(node, dept, parentNode);
+    const isSelected = selectedUnitIdForViaturas === node.id;
+    const typeLabel = getUnitOrgTypeLabel(node.tipoUnidade);
+
+    return (
+      <div
+        key={node.id}
+        onClick={() => {
+          if (!canManageViaturas) return;
+          setSelectedUnitIdForViaturas((prev) => (prev === node.id ? null : node.id));
+        }}
+        className={`bg-slate-900 border rounded-xl p-4 flex flex-col justify-between space-y-3 transition ${
+          canManageViaturas ? 'cursor-pointer' : ''
+        } ${
+          isSelected
+            ? 'border-cyan-400 ring-1 ring-cyan-400/40 shadow-md shadow-cyan-500/10'
+            : 'border-slate-800 hover:border-slate-700'
+        }`}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <img
+                src={effectiveLogo}
+                alt={`Logo ${node.name}`}
+                className="w-9 h-9 object-contain rounded-lg bg-slate-950 p-1 border border-slate-700 shadow-sm shrink-0"
+                onError={(e) => {
+                  if (e.currentTarget.src !== window.location.origin + DEFAULT_SYSTEM_LOGO) {
+                    e.currentTarget.src = DEFAULT_SYSTEM_LOGO;
+                  }
+                }}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {node.sigla && (
+                    <span className="text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/30">
+                      {node.sigla}
+                    </span>
+                  )}
+                  <span className="text-[10px] font-semibold bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded border border-slate-700">
+                    {typeLabel}
+                  </span>
+                  {nodeHasAircraft && (
+                    <span className="text-[10px] font-semibold bg-sky-500/15 text-sky-300 px-1.5 py-0.5 rounded border border-sky-500/30 inline-flex items-center gap-0.5">
+                      <Plane className="w-2.5 h-2.5" />
+                      <span>Aeronaves</span>
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-bold text-slate-200 text-sm mt-1 truncate" title={node.name}>
+                  {node.name}
+                </h3>
+                <span className="text-[10px] text-slate-400 block">
+                  {node.logoUrl && node.logoUrl.trim()
+                    ? '★ Logo Exclusiva'
+                    : parentNode?.logoUrl && parentNode.logoUrl.trim()
+                      ? `↳ Herdada de ${parentNode.sigla || parentNode.name}`
+                      : dept.logoUrl && dept.logoUrl.trim()
+                        ? '↳ Herdada do Depto'
+                        : '↳ Logo Padrão'}
+                </span>
+              </div>
+            </div>
+            {!isPolicial && (
+              <div className="flex items-center space-x-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenUnitModal({ unit: node });
+                  }}
+                  className="p-1 text-slate-400 hover:text-amber-400 rounded"
+                  title={`Editar ${typeLabel}`}
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+                {isGeral && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteUnit(node);
+                    }}
+                    className="p-1 text-slate-400 hover:text-red-400 rounded"
+                    title={`Excluir ${typeLabel}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2 space-y-0.5 text-[11px] text-slate-400">
+            {parentNode ? (
+              <p>
+                Pertence a:{' '}
+                <span className="text-slate-300 font-semibold">
+                  {parentNode.sigla ? `${parentNode.name} (${parentNode.sigla})` : parentNode.name}
+                </span>
+              </p>
+            ) : (
+              <p>
+                Departamento: <span className="text-slate-300 font-semibold">{dept.name}</span>
+              </p>
+            )}
+            {(node.cidade || node.estado) && (
+              <p className="flex items-center gap-1 text-slate-400">
+                <MapPin className="w-3 h-3 text-slate-500 shrink-0" />
+                <span>{[node.cidade, node.estado].filter(Boolean).join(' / ')}</span>
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-400">
+            <span>
+              Policiais: <strong className="text-slate-200">{nodeUserCount}</strong>
+            </span>
+            <span>
+              Armas: <strong className="text-amber-400">{nodeWeaponCount}</strong>
+            </span>
+            <span>
+              Viaturas: <strong className="text-cyan-400">{nodeViaturaCount}</strong>
+            </span>
+            {nodeHasAircraft && (
+              <span>
+                Aeronaves: <strong className="text-sky-400">{nodeAeronaveCount}</strong>
+              </span>
+            )}
+          </div>
+          {canManageViaturas && (
+            <div className="flex items-center justify-between text-[10px] pt-1">
+              <span className={isSelected ? 'text-cyan-300 font-bold' : 'text-slate-500'}>
+                {isSelected
+                  ? nodeHasAircraft
+                    ? '✓ Selecionado — Viaturas e Aeronaves abaixo'
+                    : '✓ Selecionado — Viaturas abaixo'
+                  : nodeHasAircraft
+                    ? 'Clique para gerenciar viaturas e aeronaves'
+                    : 'Clique para gerenciar viaturas'}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Current modal department metadata
+  const modalSelectedDept = deptById.get(selectedDeptId) || null;
+  const modalSelectedDeptStructure = getEffectiveDeptStructure(modalSelectedDept);
+  const modalSelectedDeptIsAcadepol = isAcadepolDepartmentObj(modalSelectedDept, selectedDeptId);
+  const modalAvailableParents = useMemo(() => {
+    if (!selectedDeptId) return [];
+    if (modalSelectedDeptStructure !== 'REGIONAL' && modalSelectedDeptStructure !== 'DIVISAO') {
+      return [];
+    }
+    return units.filter(
+      (u) => u.departmentId === selectedDeptId && u.tipoUnidade === modalSelectedDeptStructure
+    );
+  }, [units, selectedDeptId, modalSelectedDeptStructure]);
+
   return (
     <div className="space-y-6">
-      
       {/* Module Title Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -406,9 +809,9 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
               <Building2 className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-100">Gestão de Unidades e Departamentos</h1>
+              <h1 className="text-xl font-bold text-slate-100">Departamentos e Unidades</h1>
               <p className="text-xs text-slate-400">
-                Selecione um departamento para visualizar as unidades vinculadas.
+                Gerencie departamentos, regionais, divisões, coordenações, unidades, viaturas e aeronaves.
               </p>
             </div>
           </div>
@@ -432,7 +835,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
               className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-4 py-2.5 rounded-xl shadow transition flex items-center space-x-1.5"
             >
               <Plus className="w-4 h-4" />
-              <span>Nova Unidade</span>
+              <span>Nova Unidade / Estrutura</span>
             </button>
           </div>
         )}
@@ -445,7 +848,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           type="text"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="Pesquisar por nome ou código do departamento ou nome da unidade..."
+          placeholder="Pesquisar por departamento, sigla, cidade, regional, divisão, coordenação ou unidade..."
           className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
         />
         {searchTerm && (
@@ -461,7 +864,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       <TopLayerAlert type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
       <TopLayerAlert type="error" message={errorMsg} onClose={() => setErrorMsg('')} />
 
-      {/* Departments & Units List Accordion */}
+      {/* Departments & Organizational Hierarchy List */}
       <div className="space-y-4">
         {filteredDepts.length === 0 ? (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-slate-500 text-xs italic">
@@ -469,21 +872,66 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           </div>
         ) : (
           filteredDepts.map((dept) => {
-            const deptUnits = visibleUnits.filter(u => u.departmentId === dept.id && (!term || u.name.toLowerCase().includes(term) || dept.name.toLowerCase().includes(term) || dept.code.toLowerCase().includes(term)));
+            const deptStructure = getEffectiveDeptStructure(dept);
+            const isAcadepol = isAcadepolDepartmentObj(dept, dept.id);
+            const allDeptNodes = visibleUnits.filter((u) => u.departmentId === dept.id);
+
+            const sedeNode = allDeptNodes.find((u) => u.tipoUnidade === 'DEPARTAMENTO') || null;
+            const subdivisions = allDeptNodes.filter(
+              (u) =>
+                u.tipoUnidade === 'REGIONAL' ||
+                u.tipoUnidade === 'DIVISAO' ||
+                u.tipoUnidade === 'COORDENACAO'
+            );
+            const regularUnits = allDeptNodes.filter(
+              (u) => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE'
+            );
+
+            const matchesTerm = (u: Unit) =>
+              !term ||
+              u.name.toLowerCase().includes(term) ||
+              (u.sigla || '').toLowerCase().includes(term) ||
+              (u.cidade || '').toLowerCase().includes(term) ||
+              dept.name.toLowerCase().includes(term) ||
+              dept.code.toLowerCase().includes(term);
+
+            const deptDirectUsersCount = allUsersCache.filter(
+              (u) =>
+                u.departmentId === dept.id &&
+                (u.nivelVinculo === 'DEPARTAMENTO' ||
+                  !u.unitId ||
+                  (sedeNode && u.unitId === sedeNode.id))
+            ).length;
+
             const isExpanded = term !== '' || expandedDeptIds.includes(dept.id);
 
+            const summaryText =
+              deptStructure === 'COORDENACAO'
+                ? `${subdivisions.filter((s) => s.tipoUnidade === 'COORDENACAO').length} coordenadoria(s)`
+                : deptStructure === 'REGIONAL'
+                  ? `${subdivisions.filter((s) => s.tipoUnidade === 'REGIONAL').length} regional(is) • ${regularUnits.length} unidade(s)`
+                  : deptStructure === 'DIVISAO'
+                    ? `${subdivisions.filter((s) => s.tipoUnidade === 'DIVISAO').length} divisão(ões) • ${regularUnits.length} unidade(s)`
+                    : `${regularUnits.length} unidade(s) cadastrada(s)`;
+
             return (
-              <div key={dept.id} className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm transition">
-                
-                {/* Department Header Clickable Row */}
-                <div 
+              <div
+                key={dept.id}
+                className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm transition"
+              >
+                {/* Department Header */}
+                <div
                   onClick={() => toggleDeptExpand(dept.id)}
-                  className="bg-slate-800/80 hover:bg-slate-800 px-6 py-4 border-b border-slate-700/60 flex items-center justify-between cursor-pointer select-none transition"
+                  className="bg-slate-800/80 hover:bg-slate-800 px-6 py-4 border-b border-slate-700/60 flex items-center justify-between cursor-pointer select-none transition gap-3"
                 >
-                  <div className="flex items-center space-x-3.5">
+                  <div className="flex items-center space-x-3.5 min-w-0">
                     <div className="relative shrink-0">
                       <img
-                        src={dept.logoUrl && dept.logoUrl.trim() ? dept.logoUrl.trim() : DEFAULT_SYSTEM_LOGO}
+                        src={
+                          dept.logoUrl && dept.logoUrl.trim()
+                            ? dept.logoUrl.trim()
+                            : DEFAULT_SYSTEM_LOGO
+                        }
                         alt={`Logo ${dept.name}`}
                         className="w-11 h-11 object-contain rounded-xl bg-slate-950 p-1 border border-amber-500/30 shadow-md shadow-amber-500/5"
                         onError={(e) => {
@@ -493,12 +941,24 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         }}
                       />
                     </div>
-                    <div>
-                      <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                    <div className="min-w-0">
+                      <div className="flex items-center flex-wrap gap-2">
                         <span className="text-xs font-mono font-bold bg-amber-500/10 text-amber-400 px-2 py-0.5 rounded border border-amber-500/20">
                           {dept.code}
                         </span>
                         <h2 className="text-base font-bold text-slate-100">{dept.name}</h2>
+                        {!isAcadepol && (
+                          <span className="text-[10px] bg-indigo-500/15 text-indigo-300 px-2 py-0.5 rounded border border-indigo-500/30 font-semibold inline-flex items-center gap-1">
+                            <Layers className="w-3 h-3" />
+                            <span>{getDeptStructureLabel(deptStructure)}</span>
+                          </span>
+                        )}
+                        {dept.possuiAeronaves && (
+                          <span className="text-[10px] bg-sky-500/15 text-sky-300 px-2 py-0.5 rounded border border-sky-500/30 font-semibold inline-flex items-center gap-1">
+                            <Plane className="w-3 h-3" />
+                            <span>Possui Aeronaves</span>
+                          </span>
+                        )}
                         {dept.logoUrl && dept.logoUrl.trim() ? (
                           <span className="text-[10px] bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 font-medium">
                             Logo Própria
@@ -509,15 +969,29 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        {deptUnits.length} unidade(s) cadastrada(s)
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 mt-1">
+                        <span>{summaryText}</span>
+                        {(dept.cidade || dept.estado) && (
+                          <span className="inline-flex items-center gap-1 text-slate-300">
+                            <MapPin className="w-3 h-3 text-amber-400/80" />
+                            {[dept.cidade, dept.estado].filter(Boolean).join(' / ')}
+                          </span>
+                        )}
+                        {deptDirectUsersCount > 0 && (
+                          <span className="text-slate-400">
+                            Policiais no Depto: <strong className="text-slate-200">{deptDirectUsersCount}</strong>
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center space-x-3">
+                  <div className="flex items-center space-x-2 shrink-0">
                     {isGeral && (
-                      <div className="flex items-center space-x-1 mr-2" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="flex items-center space-x-1 mr-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           onClick={() => handleOpenDeptModal(dept)}
                           className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-700/80 rounded-lg transition"
@@ -536,258 +1010,466 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     )}
 
                     <div className="text-slate-400 bg-slate-950/60 p-2 rounded-xl border border-slate-800 flex items-center justify-center">
-                      {isExpanded ? <ChevronUp className="w-5 h-5 text-amber-400" /> : <ChevronDown className="w-5 h-5" />}
+                      {isExpanded ? (
+                        <ChevronUp className="w-5 h-5 text-amber-400" />
+                      ) : (
+                        <ChevronDown className="w-5 h-5" />
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Units List (Shown when Expanded) */}
+                {/* Expanded Department Body */}
                 {isExpanded && (
-                  <div className="p-6 bg-slate-950/40 border-t border-slate-800/60">
-                    {deptUnits.length === 0 ? (
-                      <p className="text-xs text-slate-500 italic py-2">
-                        Nenhuma unidade vinculada a este departamento.
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {deptUnits.map((unit) => {
-                          const unitUserCount = storage.getAllUsers().filter(u => u.unitId === unit.id).length;
-                          const unitWeaponCount = storage.getAllWeaponsForAdmin({ role: 'Geral' } as User).filter(w => w.unitId === unit.id).length;
-                          const unitViaturaCount = storage.getViaturas().filter(v => v.unitId === unit.id).length;
-                          const unitIsCat = isCatUnitName(unit.name);
-                          const unitAeronaveCount = unitIsCat
-                            ? storage.getAeronaves().filter(a => a.unitId === unit.id).length
-                            : 0;
-                          const effectiveUnitLogo = getSystemLogo(unit, dept);
-                          const isSelectedUnit = selectedUnitIdForViaturas === unit.id;
-
-                          return (
-                            <div
-                              key={unit.id}
-                              onClick={() => {
-                                if (!canManageViaturas) return;
-                                setSelectedUnitIdForViaturas(prev => (prev === unit.id ? null : unit.id));
-                              }}
-                              className={`bg-slate-900 border rounded-xl p-4 flex flex-col justify-between space-y-3 transition ${
-                                canManageViaturas ? 'cursor-pointer' : ''
-                              } ${
-                                isSelectedUnit
-                                  ? 'border-cyan-400 ring-1 ring-cyan-400/40 shadow-md shadow-cyan-500/10'
-                                  : 'border-slate-800 hover:border-slate-700'
+                  <div className="p-6 bg-slate-950/40 border-t border-slate-800/60 space-y-5">
+                    {/* Department contextual quick actions + Sede bar if present */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      {sedeNode ? (
+                        <div className="flex flex-wrap items-center gap-3 bg-slate-900/90 border border-slate-800 rounded-xl px-3.5 py-2 text-xs">
+                          <span className="font-bold text-amber-300">
+                            Sede do Departamento ({dept.code || dept.name}):
+                          </span>
+                          <span className="text-slate-400">
+                            Policiais:{' '}
+                            <strong className="text-slate-200">
+                              {allUsersCache.filter((u) => u.unitId === sedeNode.id).length}
+                            </strong>
+                          </span>
+                          <span className="text-slate-400">
+                            Armas:{' '}
+                            <strong className="text-amber-400">
+                              {allWeaponsCache.filter((w) => w.unitId === sedeNode.id).length}
+                            </strong>
+                          </span>
+                          <span className="text-slate-400">
+                            Viaturas:{' '}
+                            <strong className="text-cyan-400">
+                              {allViaturasCache.filter((v) => v.unitId === sedeNode.id).length}
+                            </strong>
+                          </span>
+                          {canManageViaturas && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedUnitIdForViaturas((prev) =>
+                                  prev === sedeNode.id ? null : sedeNode.id
+                                )
+                              }
+                              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition ${
+                                selectedUnitIdForViaturas === sedeNode.id
+                                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-cyan-500/40 hover:text-cyan-300'
                               }`}
                             >
-                              <div>
-                                <div className="flex items-start justify-between">
-                                  <div className="flex items-center space-x-2.5">
-                                    <img
-                                      src={effectiveUnitLogo}
-                                      alt={`Logo ${unit.name}`}
-                                      className="w-9 h-9 object-contain rounded-lg bg-slate-950 p-1 border border-slate-700 shadow-sm shrink-0"
-                                      onError={(e) => {
-                                        if (e.currentTarget.src !== window.location.origin + DEFAULT_SYSTEM_LOGO) {
-                                          e.currentTarget.src = DEFAULT_SYSTEM_LOGO;
-                                        }
-                                      }}
-                                    />
-                                    <div>
-                                      <h3 className="font-bold text-slate-200 text-sm">{unit.name}</h3>
-                                      <span className="text-[10px] text-slate-400 block">
-                                        {unit.logoUrl && unit.logoUrl.trim()
-                                          ? '★ Logo Exclusiva'
-                                          : dept.logoUrl && dept.logoUrl.trim()
-                                          ? '↳ Herdada do Depto'
-                                          : '↳ Logo Padrão'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  {!isPolicial && (
-                                    <div className="flex items-center space-x-1">
-                                      <button
-                                        onClick={(e) => { e.stopPropagation(); handleOpenUnitModal(unit); }}
-                                        className="p-1 text-slate-400 hover:text-amber-400 rounded"
-                                        title="Editar Unidade"
-                                      >
-                                        <Edit2 className="w-3.5 h-3.5" />
-                                      </button>
-                                      {isGeral && (
-                                        <button
-                                          onClick={(e) => { e.stopPropagation(); handleDeleteUnit(unit); }}
-                                          className="p-1 text-slate-400 hover:text-red-400 rounded"
-                                          title="Excluir Unidade"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-400 mt-2">
-                                  Pertence a: <span className="text-slate-300 font-semibold">{dept.name}</span>
-                                </p>
-                              </div>
+                              {selectedUnitIdForViaturas === sedeNode.id
+                                ? '✓ Frota da Sede Aberta'
+                                : 'Gerenciar Viaturas da Sede'}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div />
+                      )}
 
-                              <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-400">
-                                  <span>Policiais: <strong className="text-slate-200">{unitUserCount}</strong></span>
-                                  <span>Armas: <strong className="text-amber-400">{unitWeaponCount}</strong></span>
-                                  <span>
-                                    Viaturas: <strong className="text-cyan-400">{unitViaturaCount}</strong>
-                                  </span>
-                                  {unitIsCat && (
-                                    <span>
-                                      Aeronaves: <strong className="text-sky-400">{unitAeronaveCount}</strong>
-                                    </span>
-                                  )}
-                                </div>
-                                {canManageViaturas && (
-                                  <div className="flex items-center justify-between text-[10px] pt-1">
-                                    <span className={isSelectedUnit ? 'text-cyan-300 font-bold' : 'text-slate-500'}>
-                                      {isSelectedUnit
-                                        ? unitIsCat
-                                          ? '✓ Unidade selecionada — Viaturas e Aeronaves abaixo'
-                                          : '✓ Unidade selecionada — Viaturas abaixo'
-                                        : unitIsCat
-                                        ? 'Clique para gerenciar viaturas e aeronaves'
-                                        : 'Clique para gerenciar viaturas'}
-                                    </span>
+                      {!isPolicial && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {deptStructure === 'REGIONAL' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'REGIONAL'
+                                  })
+                                }
+                                className="bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Regional</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'UNIDADE'
+                                  })
+                                }
+                                disabled={
+                                  subdivisions.filter((s) => s.tipoUnidade === 'REGIONAL').length === 0
+                                }
+                                title={
+                                  subdivisions.filter((s) => s.tipoUnidade === 'REGIONAL').length === 0
+                                    ? 'Cadastre ao menos uma Regional antes de adicionar unidades'
+                                    : 'Adicionar unidade vinculada a uma Regional'
+                                }
+                                className="bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Unidade</span>
+                              </button>
+                            </>
+                          )}
+
+                          {deptStructure === 'DIVISAO' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'DIVISAO'
+                                  })
+                                }
+                                className="bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Divisão</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'UNIDADE'
+                                  })
+                                }
+                                disabled={
+                                  subdivisions.filter((s) => s.tipoUnidade === 'DIVISAO').length === 0
+                                }
+                                title={
+                                  subdivisions.filter((s) => s.tipoUnidade === 'DIVISAO').length === 0
+                                    ? 'Cadastre ao menos uma Divisão antes de adicionar unidades'
+                                    : 'Adicionar unidade vinculada a uma Divisão'
+                                }
+                                className="bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Unidade</span>
+                              </button>
+                            </>
+                          )}
+
+                          {deptStructure === 'COORDENACAO' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenUnitModal({
+                                  presetDeptId: dept.id,
+                                  presetType: 'COORDENACAO'
+                                })
+                              }
+                              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Nova Coordenadoria</span>
+                            </button>
+                          )}
+
+                          {deptStructure === 'PADRAO' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenUnitModal({
+                                  presetDeptId: dept.id,
+                                  presetType: 'UNIDADE'
+                                })
+                              }
+                              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Nova Unidade</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* STRUCTURE VIEW 1: REGIONAL or DIVISAO (Nested tree) */}
+                    {(deptStructure === 'REGIONAL' || deptStructure === 'DIVISAO') && (() => {
+                      const subList = subdivisions.filter((s) => s.tipoUnidade === deptStructure);
+                      const subLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
+                      const subLabelPlural = deptStructure === 'REGIONAL' ? 'Regionais' : 'Divisões';
+                      const subIdSet = new Set(subList.map((s) => s.id));
+                      const orphanUnits = regularUnits.filter(
+                        (u) => (!u.parentUnitId || !subIdSet.has(u.parentUnitId)) && matchesTerm(u)
+                      );
+
+                      return (
+                        <div className="space-y-4">
+                          {subList.length === 0 ? (
+                            <p className="text-xs text-slate-500 italic py-2">
+                              Nenhuma {subLabel.toLowerCase()} cadastrada neste departamento. Clique em &ldquo;Nova {subLabel}&rdquo; para iniciar a estrutura.
+                            </p>
+                          ) : (
+                            subList.map((sub) => {
+                              const childUnits = regularUnits.filter(
+                                (u) => u.parentUnitId === sub.id && matchesTerm(u)
+                              );
+                              if (term && !matchesTerm(sub) && childUnits.length === 0) return null;
+
+                              const subUserCount = allUsersCache.filter((u) => u.unitId === sub.id).length;
+                              const subWeaponCount = allWeaponsCache.filter((w) => w.unitId === sub.id).length;
+                              const subViaturaCount = allViaturasCache.filter((v) => v.unitId === sub.id).length;
+                              const subHasAircraft = canOrgNodeHaveAircraft(sub, dept);
+                              const subAeronaveCount = subHasAircraft
+                                ? allAeronavesCache.filter((a) => a.unitId === sub.id).length
+                                : 0;
+                              const subLogo = getSystemLogo(sub, dept);
+                              const isSelectedSub = selectedUnitIdForViaturas === sub.id;
+
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className={`rounded-2xl border overflow-hidden transition ${
+                                    isSelectedSub
+                                      ? 'border-cyan-400 bg-slate-900/80 ring-1 ring-cyan-400/30'
+                                      : 'border-slate-800 bg-slate-900/60'
+                                  }`}
+                                >
+                                  {/* Regional / Divisão Header */}
+                                  <div
+                                    onClick={() => {
+                                      if (!canManageViaturas) return;
+                                      setSelectedUnitIdForViaturas((prev) =>
+                                        prev === sub.id ? null : sub.id
+                                      );
+                                    }}
+                                    className={`px-4 py-3.5 bg-slate-800/50 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 ${
+                                      canManageViaturas ? 'cursor-pointer hover:bg-slate-800/80' : ''
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <img
+                                        src={subLogo}
+                                        alt={`Logo ${sub.name}`}
+                                        className="w-10 h-10 object-contain rounded-xl bg-slate-950 p-1 border border-indigo-500/30 shrink-0"
+                                        onError={(e) => {
+                                          if (e.currentTarget.src !== window.location.origin + DEFAULT_SYSTEM_LOGO) {
+                                            e.currentTarget.src = DEFAULT_SYSTEM_LOGO;
+                                          }
+                                        }}
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="flex items-center flex-wrap gap-1.5">
+                                          <span className="text-[10px] font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded">
+                                            {subLabel}
+                                          </span>
+                                          {sub.sigla && (
+                                            <span className="text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
+                                              {sub.sigla}
+                                            </span>
+                                          )}
+                                          <h3 className="text-sm font-bold text-slate-100">
+                                            {sub.name}
+                                          </h3>
+                                          {subHasAircraft && (
+                                            <span className="text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                              <Plane className="w-3 h-3" />
+                                              <span>Possui Aeronaves</span>
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 mt-1">
+                                          <span>
+                                            Unidades: <strong className="text-slate-200">{childUnits.length}</strong>
+                                          </span>
+                                          <span>
+                                            Policiais: <strong className="text-slate-200">{subUserCount}</strong>
+                                          </span>
+                                          <span>
+                                            Armas: <strong className="text-amber-400">{subWeaponCount}</strong>
+                                          </span>
+                                          <span>
+                                            Viaturas: <strong className="text-cyan-400">{subViaturaCount}</strong>
+                                          </span>
+                                          {subHasAircraft && (
+                                            <span>
+                                              Aeronaves: <strong className="text-sky-400">{subAeronaveCount}</strong>
+                                            </span>
+                                          )}
+                                          {canManageViaturas && (
+                                            <span className={isSelectedSub ? 'text-cyan-300 font-bold' : 'text-slate-500'}>
+                                              {isSelectedSub
+                                                ? subHasAircraft
+                                                  ? '✓ Viaturas e Aeronaves abaixo'
+                                                  : '✓ Viaturas abaixo'
+                                                : subHasAircraft
+                                                  ? '• Clique para gerenciar viaturas/aeronaves'
+                                                  : '• Clique para gerenciar viaturas'}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {!isPolicial && (
+                                      <div
+                                        className="flex items-center gap-1.5 shrink-0"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleOpenUnitModal({
+                                              presetDeptId: dept.id,
+                                              presetType: 'UNIDADE',
+                                              presetParentId: sub.id
+                                            })
+                                          }
+                                          className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                          <span>Unidade</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenUnitModal({ unit: sub })}
+                                          className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
+                                          title={`Editar ${subLabel}`}
+                                        >
+                                          <Edit2 className="w-3.5 h-3.5" />
+                                        </button>
+                                        {isGeral && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteUnit(sub)}
+                                            className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
+                                            title={`Excluir ${subLabel}`}
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
-                                )}
+
+                                  {/* Child Units inside this Regional / Divisão */}
+                                  <div className="p-4">
+                                    {childUnits.length === 0 ? (
+                                      <p className="text-xs text-slate-500 italic">
+                                        Nenhuma unidade cadastrada nesta {subLabel.toLowerCase()}.
+                                      </p>
+                                    ) : (
+                                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                        {childUnits.map((unit) => renderOrgNodeCard(unit, dept, sub))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+
+                          {orphanUnits.length > 0 && (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+                              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                                <GitBranch className="w-4 h-4" />
+                                <span>
+                                  Unidades ainda sem vínculo a uma {subLabel} (edite para vincular a uma das {subLabelPlural.toLowerCase()}):
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                {orphanUnits.map((unit) => renderOrgNodeCard(unit, dept, null))}
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* STRUCTURE VIEW 2: COORDENACAO (e.g., COE -> COC, CORE, CAP, CAT) */}
+                    {deptStructure === 'COORDENACAO' && (() => {
+                      const coordList = subdivisions.filter(
+                        (s) => s.tipoUnidade === 'COORDENACAO' && matchesTerm(s)
+                      );
+                      const extraUnits = regularUnits.filter(matchesTerm);
+
+                      return (
+                        <div className="space-y-4">
+                          {coordList.length === 0 && extraUnits.length === 0 ? (
+                            <p className="text-xs text-slate-500 italic py-2">
+                              Nenhuma coordenadoria vinculada a este departamento. Clique em &ldquo;Nova Coordenadoria&rdquo; para cadastrar.
+                            </p>
+                          ) : (
+                            <>
+                              {coordList.length > 0 && (
+                                <div className="space-y-2.5">
+                                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                    Coordenadorias vinculadas ({coordList.length})
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {coordList.map((coord) => renderOrgNodeCard(coord, dept, null))}
+                                  </div>
+                                </div>
+                              )}
+                              {extraUnits.length > 0 && (
+                                <div className="space-y-2.5">
+                                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                    Outras Unidades ({extraUnits.length})
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {extraUnits.map((unit) => renderOrgNodeCard(unit, dept, null))}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* STRUCTURE VIEW 3: PADRAO (Academia de Polícia & legacy) */}
+                    {deptStructure === 'PADRAO' && (() => {
+                      const deptUnits = regularUnits.filter(matchesTerm);
+                      return deptUnits.length === 0 ? (
+                        <p className="text-xs text-slate-500 italic py-2">
+                          Nenhuma unidade vinculada a este departamento.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          {deptUnits.map((unit) => renderOrgNodeCard(unit, dept, null))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
-
               </div>
             );
           })
         )}
       </div>
 
-      {/* Gestão de Viaturas (e Aeronaves exclusivamente para CAT) — Visível APENAS quando uma unidade é selecionada */}
-      {canManageViaturas && (() => {
-        const selectedUnitForViaturas = visibleUnits.find(u => u.id === selectedUnitIdForViaturas) || null;
-        if (!selectedUnitForViaturas) return null;
+      {/* Gestão de Viaturas e Aeronaves (somente quando um nó é selecionado) */}
+      {canManageViaturas &&
+        (() => {
+          const selectedNode =
+            visibleUnits.find((u) => u.id === selectedUnitIdForViaturas) || null;
+          if (!selectedNode) return null;
 
-        const unitViaturas = storage
-          .getViaturas()
-          .filter(v => v.unitId === selectedUnitForViaturas.id);
-        const isSelectedUnitCat = isCatUnitName(selectedUnitForViaturas.name);
-        const unitAeronaves = isSelectedUnitCat
-          ? storage.getAeronaves().filter(a => a.unitId === selectedUnitForViaturas.id)
-          : [];
+          const selectedNodeDept = deptById.get(selectedNode.departmentId) || null;
+          const unitViaturas = allViaturasCache.filter((v) => v.unitId === selectedNode.id);
+          const allowAircraft = canOrgNodeHaveAircraft(selectedNode, selectedNodeDept);
+          const unitAeronaves = allowAircraft
+            ? allAeronavesCache.filter((a) => a.unitId === selectedNode.id)
+            : [];
+          const nodeTypeLabel = getUnitOrgTypeLabel(selectedNode.tipoUnidade);
 
-        return (
-          <div className="space-y-4">
-            <div className="bg-slate-900 border border-cyan-500/40 rounded-2xl overflow-hidden shadow-md">
-              <div className="bg-slate-800/80 px-6 py-4 border-b border-slate-700/60 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 rounded-xl">
-                    <Car className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-100">
-                      Viaturas — {selectedUnitForViaturas.name} ({unitViaturas.length})
-                    </h2>
-                    <p className="text-[11px] text-slate-400">
-                      Acrescente ou edite as viaturas vinculadas à unidade selecionada para uso nos relatórios de operações.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center space-x-2">
-                  <button
-                    type="button"
-                    onClick={() => handleOpenViaturaModal(undefined, selectedUnitForViaturas.id)}
-                    className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl flex items-center space-x-1.5 transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Adicionar Viatura</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedUnitIdForViaturas(null)}
-                    className="text-slate-400 hover:text-slate-200 bg-slate-950/60 p-2 rounded-xl border border-slate-800 transition"
-                    title="Fechar painel da unidade"
-                  >
-                    <CloseIcon className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-5 bg-slate-950/40">
-                {unitViaturas.length === 0 ? (
-                  <p className="text-xs text-slate-500 italic text-center py-4">
-                    Nenhuma viatura cadastrada nesta unidade. Clique em &ldquo;Adicionar Viatura&rdquo; para cadastrar.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {unitViaturas.map(v => (
-                      <div
-                        key={v.id}
-                        className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-start justify-between gap-2 hover:border-slate-700 transition"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-                              {v.placa}
-                            </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
-                              Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)} ocup.
-                            </span>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 font-semibold truncate max-w-[160px]">
-                              {selectedUnitForViaturas.name}
-                            </span>
-                          </div>
-                          <p className="text-xs font-semibold text-slate-200 truncate" title={v.descricao}>
-                            {v.descricao}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center space-x-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenViaturaModal(v)}
-                            className="p-1.5 text-slate-400 hover:text-cyan-400 hover:bg-slate-800 rounded-lg transition"
-                            title="Editar Viatura"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          {canDeleteViaturas && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteViatura(v)}
-                              className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
-                              title="Excluir Viatura"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Gestão de Aeronaves — Disponível EXCLUSIVAMENTE ao selecionar a unidade CAT */}
-            {isSelectedUnitCat && (
-              <div className="bg-slate-900 border border-sky-500/40 rounded-2xl overflow-hidden shadow-md">
+          return (
+            <div className="space-y-4">
+              <div className="bg-slate-900 border border-cyan-500/40 rounded-2xl overflow-hidden shadow-md">
                 <div className="bg-slate-800/80 px-6 py-4 border-b border-slate-700/60 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center space-x-3">
-                    <div className="p-2.5 bg-sky-500/10 border border-sky-500/30 text-sky-400 rounded-xl">
-                      <Plane className="w-5 h-5" />
+                    <div className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 rounded-xl">
+                      <Car className="w-5 h-5" />
                     </div>
                     <div>
                       <h2 className="text-base font-bold text-slate-100">
-                        Aeronaves — {selectedUnitForViaturas.name} ({unitAeronaves.length})
+                        Viaturas — {selectedNode.name} ({nodeTypeLabel}) ({unitViaturas.length})
                       </h2>
                       <p className="text-[11px] text-slate-400">
-                        Cadastro exclusivo da unidade CAT (Aviões e Helicópteros) para vinculação de tripulantes e relatórios operacionais.
+                        Acrescente ou edite as viaturas policiais vinculadas para uso nos relatórios de operações.
                       </p>
                     </div>
                   </div>
@@ -795,56 +1477,64 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   <div className="flex items-center space-x-2">
                     <button
                       type="button"
-                      onClick={() => handleOpenAeronaveModal(undefined, selectedUnitForViaturas.id)}
-                      className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl flex items-center space-x-1.5 transition"
+                      onClick={() => handleOpenViaturaModal(undefined, selectedNode.id)}
+                      className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl flex items-center space-x-1.5 transition"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Adicionar Aeronave</span>
+                      <span>Adicionar Viatura</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedUnitIdForViaturas(null)}
+                      className="text-slate-400 hover:text-slate-200 bg-slate-950/60 p-2 rounded-xl border border-slate-800 transition"
+                      title="Fechar painel de frota"
+                    >
+                      <CloseIcon className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
 
                 <div className="p-5 bg-slate-950/40">
-                  {unitAeronaves.length === 0 ? (
+                  {unitViaturas.length === 0 ? (
                     <p className="text-xs text-slate-500 italic text-center py-4">
-                      Nenhuma aeronave cadastrada na unidade CAT. Clique em &ldquo;Adicionar Aeronave&rdquo; para cadastrar.
+                      Nenhuma viatura cadastrada. Clique em &ldquo;Adicionar Viatura&rdquo; para cadastrar.
                     </p>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {unitAeronaves.map(a => (
+                      {unitViaturas.map((v) => (
                         <div
-                          key={a.id}
+                          key={v.id}
                           className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-start justify-between gap-2 hover:border-slate-700 transition"
                         >
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300">
-                                {a.prefixo}
+                              <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                {v.placa}
                               </span>
                               <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
-                                {a.tipo}
+                                Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)} ocup.
                               </span>
                             </div>
-                            <p className="text-xs font-semibold text-slate-200 truncate" title={a.descricao}>
-                              {a.descricao}
+                            <p className="text-xs font-semibold text-slate-200 truncate" title={v.descricao}>
+                              {v.descricao}
                             </p>
                           </div>
 
                           <div className="flex items-center space-x-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleOpenAeronaveModal(a)}
-                              className="p-1.5 text-slate-400 hover:text-sky-400 hover:bg-slate-800 rounded-lg transition"
-                              title="Editar Aeronave"
+                              onClick={() => handleOpenViaturaModal(v)}
+                              className="p-1.5 text-slate-400 hover:text-cyan-400 hover:bg-slate-800 rounded-lg transition"
+                              title="Editar Viatura"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             {canDeleteViaturas && (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteAeronave(a)}
+                                onClick={() => handleDeleteViatura(v)}
                                 className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
-                                title="Excluir Aeronave"
+                                title="Excluir Viatura"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -856,45 +1546,221 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   )}
                 </div>
               </div>
-            )}
-          </div>
-        );
-      })()}
 
-      {/* Modal Department */}
+              {/* Gestão de Aeronaves — Somente quando autorizado pelo departamento / subdivisão */}
+              {allowAircraft && (
+                <div className="bg-slate-900 border border-sky-500/40 rounded-2xl overflow-hidden shadow-md">
+                  <div className="bg-slate-800/80 px-6 py-4 border-b border-slate-700/60 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center space-x-3">
+                      <div className="p-2.5 bg-sky-500/10 border border-sky-500/30 text-sky-400 rounded-xl">
+                        <Plane className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-bold text-slate-100">
+                          Aeronaves — {selectedNode.name} ({unitAeronaves.length})
+                        </h2>
+                        <p className="text-[11px] text-slate-400">
+                          Cadastro de aeronaves (Aviões e Helicópteros) para vinculação de tripulantes e relatórios operacionais.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAeronaveModal(undefined, selectedNode.id)}
+                        className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl flex items-center space-x-1.5 transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Aeronave</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-5 bg-slate-950/40">
+                    {unitAeronaves.length === 0 ? (
+                      <p className="text-xs text-slate-500 italic text-center py-4">
+                        Nenhuma aeronave cadastrada. Clique em &ldquo;Adicionar Aeronave&rdquo; para cadastrar.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {unitAeronaves.map((a) => (
+                          <div
+                            key={a.id}
+                            className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex items-start justify-between gap-2 hover:border-slate-700 transition"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300">
+                                  {a.prefixo}
+                                </span>
+                                <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                                  {a.tipo}
+                                </span>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-200 truncate" title={a.descricao}>
+                                {a.descricao}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center space-x-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAeronaveModal(a)}
+                                className="p-1.5 text-slate-400 hover:text-sky-400 hover:bg-slate-800 rounded-lg transition"
+                                title="Editar Aeronave"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDeleteViaturas && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAeronave(a)}
+                                  className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
+                                  title="Excluir Aeronave"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* Modal Departamento */}
       {showDeptModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
             <h3 className="text-lg font-bold text-slate-100 mb-4">
               {editingDept ? 'Editar Departamento' : 'Novo Departamento'}
             </h3>
             <form onSubmit={handleSaveDept} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Nome do Departamento
+                  Nome do Departamento *
                 </label>
                 <input
                   type="text"
                   value={deptName}
                   onChange={(e) => setDeptName(e.target.value)}
-                  placeholder="Ex: DEPARTAMENTO DE OPERAÇÕES ESTRATÉGICAS (COE)"
+                  placeholder="Ex: 9º DEPARTAMENTO DE POLÍCIA CIVIL DE UBERLÂNDIA"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
                   required
                 />
               </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Código / Sigla
+                  Código / Sigla *
                 </label>
                 <input
                   type="text"
                   value={deptCode}
                   onChange={(e) => setDeptCode(e.target.value)}
-                  placeholder="Ex: DOE-COE"
+                  placeholder="Ex: 9º DEPPC / COE"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono"
                   required
                 />
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    Cidade do Departamento {!deptFormIsAcadepol && '*'}
+                  </label>
+                  <input
+                    type="text"
+                    value={deptCidade}
+                    onChange={(e) => setDeptCidade(e.target.value)}
+                    placeholder="Ex: Belo Horizonte"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                    required={!deptFormIsAcadepol}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    Estado (UF) {!deptFormIsAcadepol && '*'}
+                  </label>
+                  <select
+                    value={deptEstado}
+                    onChange={(e) => setDeptEstado(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100"
+                    required={!deptFormIsAcadepol}
+                  >
+                    {BRAZILIAN_STATES.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {deptFormIsAcadepol ? (
+                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-200">
+                  A <strong>ACADEMIA DE POLÍCIA</strong> permanece com a estrutura padrão (Departamento → Unidades diretas), preservando todas as regras acadêmicas e de ensino.
+                </div>
+              ) : (
+                <>
+                  {/* Característica: Regional, Divisão, Coordenação */}
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                      Característica do Departamento *
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'REGIONAL', label: 'Regional', desc: 'Regionais → Unidades' },
+                          { id: 'DIVISAO', label: 'Divisão', desc: 'Divisões → Unidades' },
+                          { id: 'COORDENACAO', label: 'Coordenação', desc: 'Coordenadorias' }
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDeptTipoEstrutura(opt.id)}
+                          className={`p-2.5 rounded-xl border text-left transition ${
+                            deptTipoEstrutura === opt.id
+                              ? 'bg-amber-500/15 border-amber-400 text-amber-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{opt.label}</div>
+                          <div className="text-[10px] opacity-80 mt-0.5">{opt.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Possui unidade contendo aeronaves */}
+                  <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                        <Plane className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Possui unidade contendo aeronaves?</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Se marcado como Sim, permitirá habilitar e cadastrar aeronaves nas estruturas vinculadas; caso contrário, apenas viaturas policiais.
+                      </p>
+                    </div>
+                    <select
+                      value={deptPossuiAeronaves ? 'sim' : 'nao'}
+                      onChange={(e) => setDeptPossuiAeronaves(e.target.value === 'sim')}
+                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
+                    >
+                      <option value="nao">Não</option>
+                      <option value="sim">Sim</option>
+                    </select>
+                  </div>
+                </>
+              )}
 
               {/* Logo do Departamento */}
               <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
@@ -908,7 +1774,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 <div className="flex items-center space-x-3 pt-1">
                   <div className="relative shrink-0">
                     <img
-                      src={deptLogoUrl && deptLogoUrl.trim() ? deptLogoUrl.trim() : DEFAULT_SYSTEM_LOGO}
+                      src={
+                        deptLogoUrl && deptLogoUrl.trim()
+                          ? deptLogoUrl.trim()
+                          : DEFAULT_SYSTEM_LOGO
+                      }
                       alt="Prévia Logo"
                       className="w-14 h-14 object-contain rounded-xl bg-slate-900 p-1 border border-amber-500/40 shadow-inner"
                     />
@@ -961,22 +1831,49 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         </div>
       )}
 
-      {/* Modal Unit */}
+      {/* Modal Regional / Divisão / Coordenação / Unidade */}
       {showUnitModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
             <h3 className="text-lg font-bold text-slate-100 mb-4">
-              {editingUnit ? 'Editar Unidade' : 'Nova Unidade'}
+              {editingUnit
+                ? `Editar ${getUnitOrgTypeLabel(unitModalType)}`
+                : `Nova ${getUnitOrgTypeLabel(unitModalType)}`}
             </h3>
             <form onSubmit={handleSaveUnit} className="space-y-4">
+              {/* Departamento */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Departamento Pertencente
+                  Departamento Pertencente *
                 </label>
                 <select
                   value={selectedDeptId}
-                  onChange={(e) => setSelectedDeptId(e.target.value)}
-                  disabled={!isGeral} // Admin & Armeiro can only create in their department
+                  onChange={(e) => {
+                    const nextDeptId = e.target.value;
+                    setSelectedDeptId(nextDeptId);
+                    const nextDept = deptById.get(nextDeptId);
+                    const nextStruct = getEffectiveDeptStructure(nextDept);
+                    if (!editingUnit) {
+                      if (nextStruct === 'COORDENACAO') {
+                        setUnitModalType('COORDENACAO');
+                        setSelectedParentUnitId('');
+                      } else if (nextStruct === 'REGIONAL' || nextStruct === 'DIVISAO') {
+                        if (unitModalType !== nextStruct && unitModalType !== 'UNIDADE') {
+                          setUnitModalType(nextStruct);
+                        }
+                        const firstParent = units.find(
+                          (u) => u.departmentId === nextDeptId && u.tipoUnidade === nextStruct
+                        );
+                        setSelectedParentUnitId(firstParent?.id || '');
+                      } else {
+                        setUnitModalType('UNIDADE');
+                        setSelectedParentUnitId('');
+                      }
+                    } else {
+                      setSelectedParentUnitId('');
+                    }
+                  }}
+                  disabled={!isGeral}
                   className={`w-full border rounded-xl px-3.5 py-2 text-sm ${
                     !isGeral
                       ? 'bg-slate-950/60 border-slate-800 text-slate-400 cursor-not-allowed'
@@ -986,50 +1883,270 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 >
                   {visibleDepts.map((d) => (
                     <option key={d.id} value={d.id}>
-                      {d.name}
+                      {d.name} ({d.code})
                     </option>
                   ))}
                 </select>
               </div>
 
+              {/* Tipo de cadastro (quando criando em dept REGIONAL ou DIVISAO) */}
+              {!editingUnit &&
+                (modalSelectedDeptStructure === 'REGIONAL' ||
+                  modalSelectedDeptStructure === 'DIVISAO') && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                      O que deseja cadastrar?
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnitModalType(modalSelectedDeptStructure);
+                          setSelectedParentUnitId('');
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs font-bold transition ${
+                          unitModalType === modalSelectedDeptStructure
+                            ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                        }`}
+                      >
+                        {modalSelectedDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnitModalType('UNIDADE');
+                          const firstP = modalAvailableParents[0]?.id || '';
+                          setSelectedParentUnitId(firstP);
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs font-bold transition ${
+                          unitModalType === 'UNIDADE'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                        }`}
+                      >
+                        Unidade (vinculada à {modalSelectedDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {/* Regional ou Divisão pai (quando Unidade em dept REGIONAL / DIVISAO) */}
+              {unitModalType === 'UNIDADE' &&
+                (modalSelectedDeptStructure === 'REGIONAL' ||
+                  modalSelectedDeptStructure === 'DIVISAO') && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      {modalSelectedDeptStructure === 'REGIONAL'
+                        ? 'Regional Pertencente *'
+                        : 'Divisão Pertencente *'}
+                    </label>
+                    {modalAvailableParents.length === 0 ? (
+                      <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
+                        Nenhuma {modalSelectedDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'} cadastrada neste departamento. Cadastre primeiro uma{' '}
+                        {modalSelectedDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'}.
+                      </p>
+                    ) : (
+                      <select
+                        value={selectedParentUnitId}
+                        onChange={(e) => setSelectedParentUnitId(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                        required
+                      >
+                        <option value="">
+                          Selecione a {modalSelectedDeptStructure === 'REGIONAL' ? 'Regional' : 'Divisão'}...
+                        </option>
+                        {modalAvailableParents.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.sigla ? `${p.name} (${p.sigla})` : p.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+
+              {/* Nome completo */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Nome da Unidade
+                  Nome Completo da {getUnitOrgTypeLabel(unitModalType)} *
                 </label>
                 <input
                   type="text"
                   value={unitName}
                   onChange={(e) => setUnitName(e.target.value)}
-                  placeholder="Ex: INSPETORIA COE"
+                  placeholder={
+                    unitModalType === 'REGIONAL'
+                      ? 'Ex: 1ª Delegacia Regional de Polícia Civil'
+                      : unitModalType === 'DIVISAO'
+                        ? 'Ex: Divisão Especializada de Investigação'
+                        : unitModalType === 'COORDENACAO'
+                          ? 'Ex: Coordenadoria Aerotática'
+                          : 'Ex: 1ª Delegacia de Polícia Civil'
+                  }
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
                   required
                 />
               </div>
 
-              {/* Logo da Unidade */}
+              {/* Sigla (para Regional, Divisão, Coordenação e Unidades fora da Academia) */}
+              {(unitModalType !== 'UNIDADE' || !modalSelectedDeptIsAcadepol) && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    Sigla{' '}
+                    {unitModalType !== 'UNIDADE' ||
+                    modalSelectedDeptStructure === 'REGIONAL' ||
+                    modalSelectedDeptStructure === 'DIVISAO'
+                      ? '*'
+                      : '(Opcional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={unitSigla}
+                    onChange={(e) => setUnitSigla(e.target.value)}
+                    placeholder={
+                      unitModalType === 'REGIONAL'
+                        ? 'Ex: 1ª DRPC'
+                        : unitModalType === 'DIVISAO'
+                          ? 'Ex: DEIC (pode ser a mesma sigla do departamento)'
+                          : unitModalType === 'COORDENACAO'
+                            ? 'Ex: CAT, CORE, COC, CAP'
+                            : 'Ex: 1ª DP'
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono"
+                    required={
+                      unitModalType !== 'UNIDADE' ||
+                      modalSelectedDeptStructure === 'REGIONAL' ||
+                      modalSelectedDeptStructure === 'DIVISAO'
+                    }
+                  />
+                </div>
+              )}
+
+              {/* Cidade e Estado (para Unidades fora da Academia) */}
+              {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Cidade da Unidade{' '}
+                      {(modalSelectedDeptStructure === 'REGIONAL' ||
+                        modalSelectedDeptStructure === 'DIVISAO') &&
+                        '*'}
+                    </label>
+                    <input
+                      type="text"
+                      value={unitCidade}
+                      onChange={(e) => setUnitCidade(e.target.value)}
+                      placeholder="Ex: Uberlândia"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                      required={
+                        modalSelectedDeptStructure === 'REGIONAL' ||
+                        modalSelectedDeptStructure === 'DIVISAO'
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Estado (UF){' '}
+                      {(modalSelectedDeptStructure === 'REGIONAL' ||
+                        modalSelectedDeptStructure === 'DIVISAO') &&
+                        '*'}
+                    </label>
+                    <select
+                      value={unitEstado}
+                      onChange={(e) => setUnitEstado(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100"
+                      required={
+                        modalSelectedDeptStructure === 'REGIONAL' ||
+                        modalSelectedDeptStructure === 'DIVISAO'
+                      }
+                    >
+                      {BRAZILIAN_STATES.map((uf) => (
+                        <option key={uf} value={uf}>
+                          {uf}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Pergunta sobre Aeronaves (Regional / Divisão / Coordenação quando dept possui aeronaves) */}
+              {(unitModalType === 'REGIONAL' ||
+                unitModalType === 'DIVISAO' ||
+                unitModalType === 'COORDENACAO') &&
+                modalSelectedDept?.possuiAeronaves && (
+                  <div className="p-3 bg-sky-500/10 border border-sky-500/30 rounded-xl flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
+                        <Plane className="w-3.5 h-3.5 text-sky-400" />
+                        <span>
+                          Esta {getUnitOrgTypeLabel(unitModalType)} possui aeronaves?
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        Se Sim, permitirá cadastrar aeronaves e viaturas. Caso contrário, somente viaturas policiais.
+                      </p>
+                    </div>
+                    <select
+                      value={unitPossuiAeronaves ? 'sim' : 'nao'}
+                      onChange={(e) => setUnitPossuiAeronaves(e.target.value === 'sim')}
+                      className="bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-sky-200 shrink-0"
+                    >
+                      <option value="nao">Não</option>
+                      <option value="sim">Sim</option>
+                    </select>
+                  </div>
+                )}
+
+              {/* Informação sobre aeronaves para Unidade */}
+              {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (
+                <div
+                  className={`p-3 rounded-xl border text-[11px] flex items-center gap-2 ${
+                    modalSelectedDept?.possuiAeronaves
+                      ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  {modalSelectedDept?.possuiAeronaves ? (
+                    <>
+                      <Plane className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span>
+                        Este departamento possui aeronaves: a unidade permitirá cadastro de <strong>viaturas e aeronaves</strong>.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Car className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span>
+                        Departamento sem aeronaves: esta unidade permitirá cadastro <strong>somente de viaturas policiais</strong>.
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Logo */}
               {(() => {
-                const currentDept = departments.find(d => d.id === selectedDeptId);
-                const inheritedLogo = currentDept?.logoUrl && currentDept.logoUrl.trim()
-                  ? currentDept.logoUrl.trim()
-                  : DEFAULT_SYSTEM_LOGO;
-                const activeUnitPreview = unitLogoUrl && unitLogoUrl.trim()
-                  ? unitLogoUrl.trim()
-                  : inheritedLogo;
+                const parentObj = selectedParentUnitId ? unitById.get(selectedParentUnitId) : null;
+                const inheritedLogo = getSystemLogo(null, modalSelectedDept, parentObj);
+                const activePreview =
+                  unitLogoUrl && unitLogoUrl.trim() ? unitLogoUrl.trim() : inheritedLogo;
 
                 return (
                   <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
                     <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                      Logo da Unidade (Opcional)
+                      Logo da {getUnitOrgTypeLabel(unitModalType)} (Opcional)
                     </label>
                     <p className="text-[11px] text-slate-400">
-                      Se não tiver logo própria, herdará a logo do <strong>{currentDept?.name || 'Departamento'}</strong>, ou a <strong>Logo Padrão</strong>.
+                      Se não enviar imagem, herdará a logo superior ou a <strong>Logo Padrão</strong>.
                     </p>
 
                     <div className="flex items-center space-x-3 pt-1">
                       <div className="relative shrink-0">
                         <img
-                          src={activeUnitPreview}
-                          alt="Prévia Logo da Unidade"
+                          src={activePreview}
+                          alt="Prévia Logo"
                           className="w-14 h-14 object-contain rounded-xl bg-slate-900 p-1 border border-amber-500/40 shadow-inner"
                         />
                       </div>
@@ -1054,11 +2171,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                             onClick={() => setUnitLogoUrl('')}
                             className="block text-[11px] text-red-400 hover:text-red-300 underline"
                           >
-                            Remover Logo (Herdar do Departamento)
+                            Remover Logo (Usar Logo Herdada / Padrão)
                           </button>
                         ) : (
                           <span className="block text-[10px] text-slate-400 italic">
-                            {currentDept?.logoUrl ? 'Atualmente herdando logo do departamento' : 'Atualmente usando logo padrão'}
+                            Utilizando logo herdada / padrão
                           </span>
                         )}
                       </div>
@@ -1110,7 +2227,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             <form onSubmit={handleSaveViatura} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Unidade Pertencente *
+                  Lotação Pertencente *
                 </label>
                 <select
                   value={viaturaUnitId}
@@ -1118,22 +2235,20 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
                   required
                 >
-                  <option value="">Selecione a unidade...</option>
+                  <option value="">Selecione...</option>
                   {visibleUnits
                     .slice()
                     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
-                    .map(u => {
-                      const d = departments.find(dep => dep.id === u.departmentId);
+                    .map((u) => {
+                      const d = deptById.get(u.departmentId);
                       return (
                         <option key={u.id} value={u.id}>
-                          {u.name}{d ? ` (${d.code || d.name})` : ''}
+                          {u.name} [{getUnitOrgTypeLabel(u.tipoUnidade)}]
+                          {d ? ` — ${d.code || d.name}` : ''}
                         </option>
                       );
                     })}
                 </select>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  A viatura ficará disponível para seleção nos relatórios de operações da unidade informada.
-                </p>
               </div>
 
               <div>
@@ -1177,14 +2292,13 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   value={viaturaOcupacaoMaxima}
                   onChange={(e) => {
                     const val = parseInt(e.target.value, 10);
-                    setViaturaOcupacaoMaxima(Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1);
+                    setViaturaOcupacaoMaxima(
+                      Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1
+                    );
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
                   required
                 />
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Padrão do sistema: 5 ocupantes. Define o limite de operadores que podem ser alocados nesta viatura no relatório de operações.
-                </p>
               </div>
 
               <div className="pt-2 flex justify-end space-x-3">
@@ -1200,7 +2314,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   disabled={savingViatura}
                   className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-5 py-2 rounded-xl disabled:opacity-50"
                 >
-                  {savingViatura ? 'Salvando...' : editingViatura ? 'Salvar Alterações' : 'Cadastrar Viatura'}
+                  {savingViatura
+                    ? 'Salvando...'
+                    : editingViatura
+                      ? 'Salvar Alterações'
+                      : 'Cadastrar Viatura'}
                 </button>
               </div>
             </form>
@@ -1208,7 +2326,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         </div>
       )}
 
-      {/* Modal Aeronave (Exclusivo Unidade CAT) */}
+      {/* Modal Aeronave */}
       {showAeronaveModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
@@ -1231,10 +2349,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             <form onSubmit={handleSaveAeronave} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Unidade Pertencente
+                  Lotação Pertencente
                 </label>
                 <div className="w-full bg-slate-950/70 border border-sky-500/30 rounded-xl px-3.5 py-2 text-sm text-sky-300 font-bold">
-                  {units.find(u => u.id === aeronaveUnitId)?.name || 'CAT'}
+                  {units.find((u) => u.id === aeronaveUnitId)?.name || 'Lotação selecionada'}
                 </div>
               </div>
 
@@ -1269,7 +2387,9 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         )
                       }
                       maxLength={24}
-                      placeholder={aeronaveTipo === 'HELICÓPTERO' ? 'Ex.: PP-EIM / PR-PCG' : 'Ex.: PT-PCG'}
+                      placeholder={
+                        aeronaveTipo === 'HELICÓPTERO' ? 'Ex.: PP-EIM / PR-PCG' : 'Ex.: PT-PCG'
+                      }
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono uppercase focus:outline-none focus:border-sky-500"
                       required
                     />
@@ -1309,7 +2429,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   disabled={savingAeronave || !aeronaveTipo}
                   className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs px-5 py-2 rounded-xl disabled:opacity-50"
                 >
-                  {savingAeronave ? 'Salvando...' : editingAeronave ? 'Salvar Alterações' : 'Cadastrar Aeronave'}
+                  {savingAeronave
+                    ? 'Salvando...'
+                    : editingAeronave
+                      ? 'Salvar Alterações'
+                      : 'Cadastrar Aeronave'}
                 </button>
               </div>
             </form>
@@ -1325,7 +2449,6 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         onConfirm={confirmExecutionDelete}
         onCancel={() => setDeleteTarget(null)}
       />
-
     </div>
   );
 };
