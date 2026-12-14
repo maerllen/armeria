@@ -1701,7 +1701,43 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       return res.json({ success: true, message: 'Senha resetada para o MASP com sucesso.' });
     }
 
-    const cleanMasp = updates.masp ? updates.masp.replace(/\D/g, '') : userMasp;
+    const currentCleanMasp = String(userMasp || '').replace(/\D/g, '').trim();
+    const hasIncomingMasp = updates.masp !== undefined && updates.masp !== null && String(updates.masp).trim() !== '';
+    const requestedCleanMasp = hasIncomingMasp
+      ? String(updates.masp).replace(/\D/g, '').trim()
+      : currentCleanMasp;
+    const isMaspChangeRequested = hasIncomingMasp && requestedCleanMasp !== currentCleanMasp;
+
+    let cleanMasp = userMasp;
+    if (isMaspChangeRequested) {
+      if (!requestedCleanMasp || requestedCleanMasp.length > 15) {
+        return res.status(400).json({ error: 'Informe um MASP válido contendo apenas números.' });
+      }
+      const actorCheck = await verifyAcadepolActor(pool, actor);
+      if (!actorCheck.dbActor || !actorCheck.isGeral) {
+        return res.status(403).json({
+          error: 'Apenas usuários com perfil Geral podem alterar o MASP de outros usuários.'
+        });
+      }
+      if (String(actorCheck.dbActor.id) === String(id)) {
+        return res.status(403).json({
+          error: 'Não é permitido alterar o próprio MASP. Apenas o MASP de outros usuários pode ser editado.'
+        });
+      }
+      const [duplicateMaspRows]: any = await pool.query(
+        `SELECT ID_USUARIOS, NOME_USUARIOS FROM USUARIOS
+         WHERE ID_USUARIOS <> ?
+           AND (MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ?)
+         LIMIT 1`,
+        [id, requestedCleanMasp, requestedCleanMasp]
+      );
+      if (duplicateMaspRows && duplicateMaspRows.length > 0) {
+        return res.status(409).json({
+          error: `Já existe outro usuário cadastrado (${duplicateMaspRows[0].NOME_USUARIOS}) com o MASP ${requestedCleanMasp}.`
+        });
+      }
+      cleanMasp = requestedCleanMasp;
+    }
 
     const updatedRoles = updates.roles !== undefined ? parseUserRoles(updates.roles, updates.role || rows[0].role) : undefined;
     const rolesJson = updatedRoles ? JSON.stringify(updatedRoles) : null;
@@ -1969,7 +2005,10 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       } catch {}
     }
 
-    await insertAuditLog('Usuários', 'Editar', `Atualizados dados do policial: ${updates.name || rows[0].name} (MASP: ${cleanMasp})`, actor, req.ip);
+    const maspAuditDetail = isMaspChangeRequested
+      ? `MASP alterado de ${userMasp} para ${cleanMasp}`
+      : `MASP: ${cleanMasp}`;
+    await insertAuditLog('Usuários', 'Editar', `Atualizados dados do policial: ${updates.name || rows[0].name} (${maspAuditDetail})`, actor, req.ip);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });

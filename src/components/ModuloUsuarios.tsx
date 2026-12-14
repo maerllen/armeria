@@ -808,13 +808,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setShowUserModal(true);
   };
 
+  const canEditOtherUserMasp = isGeral && Boolean(editingUser) && editingUser?.id !== currentUser.id;
+
   // MASP blur check
   const handleMaspBlur = () => {
-    if (editingUser) return;
     const clean = cleanMasp(maspRaw);
     if (!clean) return;
 
-    const existing = users.find(u => u.masp === clean);
+    if (editingUser) {
+      if (!canEditOtherUserMasp) return;
+      if (clean === cleanMasp(editingUser.masp)) return;
+      const duplicate = users.find(u => cleanMasp(u.masp) === clean && u.id !== editingUser.id);
+      if (duplicate) {
+        setErrorMsg(`Já existe outro policial cadastrado (${duplicate.name}) com o MASP ${formatMasp(clean)}.`);
+      }
+      return;
+    }
+
+    const existing = users.find(u => cleanMasp(u.masp) === clean);
     if (existing) {
       if (canManageTeachers) {
         setExistingMaspUser(existing);
@@ -853,6 +864,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (!cleanMaspInput) {
       setErrorMsg('Informe o MASP contendo apenas números.');
       return;
+    }
+    if (editingUser && canEditOtherUserMasp && cleanMaspInput !== cleanMasp(editingUser.masp)) {
+      const duplicate = users.find(u => cleanMasp(u.masp) === cleanMaspInput && u.id !== editingUser.id);
+      if (duplicate) {
+        setErrorMsg(`Já existe outro policial cadastrado (${duplicate.name}) com o MASP ${formatMasp(cleanMaspInput)}.`);
+        return;
+      }
     }
 
     if (selectedRoles.length === 0) {
@@ -940,7 +958,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
-          masp: cleanMaspInput,
+          masp: canEditOtherUserMasp ? cleanMaspInput : editingUser.masp,
           name: name.trim(),
           phone: cleanPhone(phone),
           cargo,
@@ -3119,7 +3137,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         {editingUser.name}
                       </div>
                       <div className="text-xs text-slate-400 font-mono mt-0.5">
-                        MASP: {formatMasp(editingUser.masp)} • {editingUser.cargo}
+                        MASP: {formatMasp(canEditOtherUserMasp ? (maspRaw || editingUser.masp) : editingUser.masp)} • {editingUser.cargo}
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1.5">
                         {safeEditPhoto
@@ -3145,9 +3163,9 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     onBlur={handleMaspBlur}
                     placeholder="MASP com dígito"
                     maxLength={11}
-                    disabled={!!editingUser}
+                    disabled={!!editingUser && !canEditOtherUserMasp}
                     className={`w-full border rounded-xl px-3.5 py-2 text-sm font-mono ${
-                      editingUser
+                      editingUser && !canEditOtherUserMasp
                         ? 'bg-slate-950/60 border-slate-800 text-slate-400 cursor-not-allowed'
                         : 'bg-slate-950 border-slate-700 text-slate-100'
                     }`}
@@ -3155,7 +3173,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   />
                   <p className="text-[10px] text-slate-500 mt-0.5">
                     {editingUser
-                      ? 'O número de MASP é inalterável por qualquer perfil.'
+                      ? canEditOtherUserMasp
+                        ? 'Perfil Geral: você pode alterar o MASP deste usuário. Duplicidade será verificada.'
+                        : isGeral && editingUser.id === currentUser.id
+                          ? 'O próprio MASP não pode ser alterado. Apenas o MASP de outros usuários pode ser editado.'
+                          : 'O número de MASP só pode ser alterado por usuários com perfil Geral.'
                       : 'Armazenado apenas números. Ao sair da caixa, verifica duplicidade.'}
                   </p>
                 </div>
