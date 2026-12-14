@@ -24,6 +24,7 @@ import {
   normCftpTurmaKey,
   normPersonName
 } from '../utils/cftpScheduleFormat';
+import { getUserLinkedSubjects } from '../utils/cftpLessonPlanResolver';
 import {
   Award,
   Check,
@@ -147,52 +148,13 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
 
   const todayIso = useMemo(() => getLocalTodayIso(), []);
 
-  // Identificar se o usuário logado está vinculado à Academia de Polícia Civil e quais matérias ele possui vínculo
+  // Identificar as matérias às quais o usuário logado está vinculado (aparecer apenas professores da matéria vinculada)
   const restrictedSubjects = useMemo<TeacherSubject[] | null>(() => {
     if (!currentUser) return null;
-    const effectiveRole = currentUser.activeRole || currentUser.role;
-    if (effectiveRole === 'Geral') return null;
-
-    const userUnit = units.find((u) => u.id === currentUser.unitId);
-    const userDept =
-      departments.find((d) => d.id === currentUser.departmentId) ||
-      departments.find((d) => d.id === userUnit?.departmentId);
-
-    const uidLower = String(currentUser.unitId || '').trim().toLowerCase();
-    const unameNorm = String(userUnit?.name || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toUpperCase();
-
-    const isAcadepolUser =
-      isAcadepolDepartmentObj(userDept, currentUser.departmentId || userUnit?.departmentId) ||
-      uidLower.startsWith('unit-acad') ||
-      uidLower.includes('acadepol') ||
-      uidLower.includes('meaf') ||
-      unameNorm.includes('ACADEMIA') ||
-      unameNorm.includes('ACADEPOL') ||
-      /\bMEAF\b/.test(unameNorm);
-
-    if (!isAcadepolUser) return null;
-
-    const found = new Set<TeacherSubject>();
-    const unitSubj = resolveUnitSubject(userUnit, currentUser.unitId);
-    if (unitSubj) found.add(unitSubj);
-
-    if (
-      currentUser.coordinatorSubject === 'MEAF' ||
-      currentUser.coordinatorSubject === 'TAP' ||
-      currentUser.coordinatorSubject === 'DP'
-    ) {
-      found.add(currentUser.coordinatorSubject);
-    }
-
-    for (const s of getUserTeacherSubjects(currentUser)) {
-      found.add(s);
-    }
-
-    return found.size > 0 ? Array.from(found) : null;
-  }, [currentUser, departments, units]);
+    const linked = getUserLinkedSubjects(currentUser, units);
+    if (linked.length > 0) return linked;
+    return null;
+  }, [currentUser, units]);
 
   const unitNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -613,7 +575,7 @@ export const CftpPortariaSelector: React.FC<CftpPortariaSelectorProps> = ({
             className="w-4 h-4 accent-amber-500 rounded"
           />
           <span className="text-xs font-bold text-amber-300 whitespace-nowrap">
-            {enabled ? 'Portaria Ativa' : 'Criar Professores da portaria'}
+            {enabled ? 'Portaria Ativa' : 'Cadastrar portaria'}
           </span>
         </label>
       </div>

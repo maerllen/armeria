@@ -679,7 +679,8 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
           course,
           lessonPlans,
           item.sigla,
-          String(item.r.disciplina || '')
+          String(item.r.disciplina || ''),
+          item.turmaLabel || item.r.turma
         );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
         const examMeta = resolveExamMeta(planLesson, plan?.lessonsData);

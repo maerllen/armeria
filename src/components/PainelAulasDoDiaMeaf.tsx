@@ -641,7 +641,8 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
           course,
           lessonPlans,
           item.sigla,
-          String(item.r.disciplina || '')
+          String(item.r.disciplina || ''),
+          item.turmaLabel || item.r.turma
         );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
         const planInfo = extractLessonPlanDetails(planLesson);

@@ -2366,7 +2366,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
             <ArrowLeftRight className="w-6 h-6 text-amber-400" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold text-white tracking-tight">Permutas Aulas</h1>
+            <h1 className="text-xl font-extrabold text-white tracking-tight">Permutas CFTP</h1>
             <p className="text-xs text-slate-400 mt-0.5">
               {isManager
                 ? 'Gestão de Ciência de Permutas, suas solicitações e Histórico completo de Cursos de Formação (CFTP) e Cursos Itinerantes.'

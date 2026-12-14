@@ -788,7 +788,8 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
           course,
           lessonPlans,
           item.sigla,
-          String(item.r.disciplina || '')
+          String(item.r.disciplina || ''),
+          item.turmaLabel || item.r.turma
         );
         const planLesson = plan?.lessonsData?.find((l) => Number(l.lessonNumber) === aulaNum);
         const examMeta = resolveLessonExamMeta(planLesson, plan?.lessonsData);

@@ -79,6 +79,17 @@ import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { AcademyReceiptModal } from './ModalReciboAcademia';
 import { formatTurmaCode } from './ModuloCalendario';
 import { PlanoAulaCftpPanel } from './PlanoAulaCftpPanel';
+import {
+  CftpCareerSigla,
+  buildLessonPlansByCareerMap,
+  extractCareerSiglaFromTurma,
+  extractPlanCareerSiglas,
+  getCourseLinkedLessonPlanIds,
+  getCourseLinkedLessonPlans,
+  getUserLinkedSubjects,
+  scheduleRowMatchesSubject,
+  siglaToCftpCareerName
+} from '../utils/cftpLessonPlanResolver';
 
 export const parseTurmaCalendarCode = (rawCode: string) => {
   const formatted = formatTurmaCode(rawCode);
@@ -170,7 +181,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   const [cftpEndDate, setCftpEndDate] = useState('');
   const [cftpModuleRoman, setCftpModuleRoman] = useState<string>('I');
   const [cftpSelectedCareers, setCftpSelectedCareers] = useState<string[]>([]);
-  const [cftpLessonPlanId, setCftpLessonPlanId] = useState<string>('');
+  const [cftpLessonPlanIds, setCftpLessonPlanIds] = useState<string[]>([]);
+  const [cftpLessonPlansByCareer, setCftpLessonPlansByCareer] = useState<Record<string, string>>({});
   const [cftpScheduleRows, setCftpScheduleRows] = useState<CftpModuleScheduleRow[]>([]);
   const [cftpScheduleFileName, setCftpScheduleFileName] = useState('');
   const [cftpPortariaEnabled, setCftpPortariaEnabled] = useState(false);
@@ -178,12 +190,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
   const [cftpPortariaProfessores, setCftpPortariaProfessores] = useState<CftpPortariaProfessor[]>([]);
   const [cftpSaving, setCftpSaving] = useState(false);
 
+  const allUnitsForSubjectScope = storage.getAllUnits().length > 0 ? storage.getAllUnits() : units;
+  const userLinkedSubjects = getUserLinkedSubjects(currentUser, allUnitsForSubjectScope);
+
   // Grupos CFTP: Próximos e Passados começam ocultos por padrão
   const [showProximosCftp, setShowProximosCftp] = useState(false);
   const [showPassadosCftp, setShowPassadosCftp] = useState(false);
   const [expandedCftpScheduleIds, setExpandedCftpScheduleIds] = useState<Record<string, boolean>>({});
   const [cftpScheduleFiltersMap, setCftpScheduleFiltersMap] = useState<
-    Record<string, { sigla: string; turma: string; sala: string }>
+    Record<string, { data: string; horario: string; turma: string; sala: string }>
   >({});
   const [expandedCftpTeamsIds, setExpandedCftpTeamsIds] = useState<Record<string, boolean>>({});
   const [expandedCftpTurmasIds, setExpandedCftpTurmasIds] = useState<Record<string, boolean>>({});
@@ -890,6 +905,20 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         setCftpStartDate(range.firstIso);
         setCftpEndDate(range.lastIso);
       }
+
+      // Detectar automaticamente carreiras pelas siglas das turmas importadas (ex.: DL01 -> Delegado de Polícia, PC01 -> Perito)
+      const detectedSiglas = Array.from(
+        new Set(
+          parsedRows
+            .map((r) => extractCareerSiglaFromTurma(r.turma))
+            .filter((s): s is CftpCareerSigla => Boolean(s))
+        )
+      );
+      if (detectedSiglas.length > 0) {
+        const autoCareers = detectedSiglas.map((s) => siglaToCftpCareerName(s));
+        setCftpSelectedCareers((prev) => Array.from(new Set([...prev, ...autoCareers])));
+      }
+
       setErrorMsg('');
       setSuccessMsg(
         range
@@ -909,13 +938,59 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     );
   };
 
+  const syncCftpPlansSelection = (
+    nextPlanIds: string[],
+    currentMap: Record<string, string> = cftpLessonPlansByCareer
+  ) => {
+    setCftpLessonPlanIds(nextPlanIds);
+    const chosenPlans = nextPlanIds
+      .map((id) => formacaoLessonPlans.find((p) => p.id === id))
+      .filter((p): p is LessonPlan => Boolean(p));
+
+    const autoMap = buildLessonPlansByCareerMap(chosenPlans);
+    const nextMap: Record<string, string> = {};
+    for (const [sig, pid] of Object.entries(autoMap)) {
+      if (pid) nextMap[sig] = pid;
+    }
+    for (const [sig, pid] of Object.entries(currentMap)) {
+      if (pid && nextPlanIds.includes(pid)) {
+        nextMap[sig] = pid;
+      }
+    }
+    setCftpLessonPlansByCareer(nextMap);
+
+    // Selecionar automaticamente as carreiras previstas nos planos de aula escolhidos + turmas importadas
+    const autoCareerSet = new Set<string>();
+    for (const plan of chosenPlans) {
+      for (const sig of extractPlanCareerSiglas(plan)) {
+        autoCareerSet.add(siglaToCftpCareerName(sig));
+      }
+    }
+    for (const row of cftpScheduleRows) {
+      const sig = extractCareerSiglaFromTurma(row.turma);
+      if (sig) autoCareerSet.add(siglaToCftpCareerName(sig));
+    }
+    if (autoCareerSet.size > 0) {
+      setCftpSelectedCareers(Array.from(autoCareerSet));
+    }
+  };
+
+  const toggleCftpLessonPlan = (planId: string) => {
+    const exists = cftpLessonPlanIds.includes(planId);
+    const nextIds = exists
+      ? cftpLessonPlanIds.filter((id) => id !== planId)
+      : [...cftpLessonPlanIds, planId];
+    syncCftpPlansSelection(nextIds);
+  };
+
   const resetCftpForm = () => {
     setCftpEditingId(null);
     setCftpStartDate('');
     setCftpEndDate('');
     setCftpModuleRoman('I');
     setCftpSelectedCareers([]);
-    setCftpLessonPlanId('');
+    setCftpLessonPlanIds([]);
+    setCftpLessonPlansByCareer({});
     setCftpScheduleRows([]);
     setCftpScheduleFileName('');
     setCftpPortariaEnabled(false);
@@ -933,7 +1008,20 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       ? crs.careers
       : (crs.career ? String(crs.career).split(',').map(s => s.trim()).filter(Boolean) : []);
     setCftpSelectedCareers(existingCareers);
-    setCftpLessonPlanId(crs.lessonPlanId || '');
+    const linkedIds = getCourseLinkedLessonPlanIds(crs);
+    setCftpLessonPlanIds(linkedIds);
+    const linkedObjs = getCourseLinkedLessonPlans(crs, formacaoLessonPlans);
+    const autoMap = buildLessonPlansByCareerMap(linkedObjs);
+    const mergedMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(autoMap)) {
+      if (v) mergedMap[k] = v;
+    }
+    if (crs.lessonPlansByCareer) {
+      for (const [k, v] of Object.entries(crs.lessonPlansByCareer)) {
+        if (v && linkedIds.includes(v)) mergedMap[k] = v;
+      }
+    }
+    setCftpLessonPlansByCareer(mergedMap);
     setCftpScheduleRows(Array.isArray(crs.moduleSchedule) ? crs.moduleSchedule : []);
     setCftpScheduleFileName(crs.scheduleFileName || '');
     const existingPortProfs = Array.isArray(crs.portariaProfessores) ? crs.portariaProfessores : [];
@@ -961,14 +1049,44 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       setErrorMsg('A Data final deve ser igual ou posterior à Data de início.');
       return;
     }
-    if (cftpSelectedCareers.length === 0) {
+    if (cftpLessonPlanIds.length === 0) {
+      setErrorMsg('Selecione pelo menos um Plano de Aula para este CFTP.');
+      return;
+    }
+
+    const selectedCftpPlans = cftpLessonPlanIds
+      .map((id) => formacaoLessonPlans.find((p) => p.id === id))
+      .filter((p): p is LessonPlan => Boolean(p));
+
+    const autoCareerMap = buildLessonPlansByCareerMap(selectedCftpPlans);
+    const finalPlansByCareer: Record<string, string> = {};
+    for (const [k, v] of Object.entries(autoCareerMap)) {
+      if (v) finalPlansByCareer[k] = v;
+    }
+    for (const [k, v] of Object.entries(cftpLessonPlansByCareer)) {
+      const planIdVal = typeof v === 'string' ? v : String(v || '');
+      if (planIdVal && cftpLessonPlanIds.includes(planIdVal)) {
+        finalPlansByCareer[k] = planIdVal;
+      }
+    }
+
+    const finalCareersSet = new Set<string>(cftpSelectedCareers);
+    for (const p of selectedCftpPlans) {
+      for (const sig of extractPlanCareerSiglas(p)) {
+        finalCareersSet.add(siglaToCftpCareerName(sig));
+      }
+    }
+    for (const r of cftpScheduleRows) {
+      const sig = extractCareerSiglaFromTurma(r.turma);
+      if (sig) finalCareersSet.add(siglaToCftpCareerName(sig));
+    }
+    const finalCareers = Array.from(finalCareersSet);
+
+    if (finalCareers.length === 0) {
       setErrorMsg('Selecione pelo menos uma carreira para o CFTP.');
       return;
     }
-    if (!cftpLessonPlanId) {
-      setErrorMsg('Selecione qual Plano de Aula este CFTP irá utilizar.');
-      return;
-    }
+
     const cleanPortariaNome = cftpPortariaEnabled ? cftpPortariaNome.trim() : '';
     if (cleanPortariaNome.length > 15) {
       setErrorMsg('O nome da portaria deve conter no máximo 15 caracteres.');
@@ -979,7 +1097,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       return;
     }
 
-    const selectedCftpPlan = formacaoLessonPlans.find(p => p.id === cftpLessonPlanId);
+    const combinedPlanName = selectedCftpPlans.map((p) => p.name).filter(Boolean).join(' + ');
 
     setCftpSaving(true);
     try {
@@ -991,8 +1109,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         name: `CFTP - ${moduleLabel}`,
         type: 'Formação',
         code: `CFTP-${cftpModuleRoman}-${yearPart}`,
-        career: cftpSelectedCareers.join(', '),
-        careers: cftpSelectedCareers,
+        career: finalCareers.join(', '),
+        careers: finalCareers,
         module: moduleLabel,
         moduleNumber: moduleIdx >= 0 ? moduleIdx + 1 : 1,
         startDate: resolvedStartDate,
@@ -1001,8 +1119,10 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         departmentName: 'ACADEPOL',
         moduleSchedule: cftpScheduleRows,
         scheduleFileName: cftpScheduleFileName || undefined,
-        lessonPlanId: cftpLessonPlanId,
-        lessonPlanName: selectedCftpPlan?.name || undefined,
+        lessonPlanId: cftpLessonPlanIds[0],
+        lessonPlanIds: cftpLessonPlanIds,
+        lessonPlansByCareer: finalPlansByCareer,
+        lessonPlanName: combinedPlanName || undefined,
         portariaNome: cftpPortariaEnabled ? (cleanPortariaNome || null) : null,
         portariaProfessores: cftpPortariaEnabled ? cftpPortariaProfessores : []
       });
@@ -3863,12 +3983,12 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
           <div>
             <h1 className="text-xl font-bold text-slate-100">
               {courseTypeFilterProp === 'Ensino Continuado'
-                ? 'Módulo de Ensino Continuado'
-                : (courseTypeFilterProp === 'Formação' ? 'Curso de Formação' : 'Academia de Polícia Civil • Gestão de Cursos e Aulas')}
+                ? 'CCT'
+                : (courseTypeFilterProp === 'Formação' ? 'CFTP' : 'Academia de Polícia Civil • Gestão de Cursos e Aulas')}
             </h1>
             <p className="text-xs text-slate-400">
               {courseTypeFilterProp === 'Ensino Continuado'
-                ? 'Administre todos os Cursos de Ensino Continuado, especializações e aperfeiçoamento da Polícia Civil.'
+                ? 'Administre todos os cursos do CCT (Ensino Continuado), especializações e aperfeiçoamento da Polícia Civil.'
                 : (courseTypeFilterProp === 'Formação'
                   ? 'Cadastro e acompanhamento dos módulos CFTP e horários importados'
                   : 'Controle de turmas, caixas de armamento para instruções, saídas e mapas de aula com balanço de munições')}
@@ -4497,8 +4617,22 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                   const isTeamsOpen = Boolean(expandedCftpTeamsIds[crs.id]);
                   const isTurmasOpen = Boolean(expandedCftpTurmasIds[crs.id]);
                   const isPortariaOpen = Boolean(expandedCftpPortariaIds[crs.id]);
-                  const coursePortariaProfs = Array.isArray(crs.portariaProfessores) ? crs.portariaProfessores : [];
-                  const hasPortaria = Boolean(crs.portariaNome || coursePortariaProfs.length > 0);
+                  const rawPortariaProfs = Array.isArray(crs.portariaProfessores) ? crs.portariaProfessores : [];
+                  const allSystemUsersById = new Map(storage.getUsers().map((u) => [u.id, u]));
+                  const coursePortariaProfs =
+                    userLinkedSubjects.length > 0
+                      ? rawPortariaProfs.filter((p) => {
+                          const pSubj = String(p.teacherSubject || '').trim().toUpperCase();
+                          if (pSubj && userLinkedSubjects.includes(pSubj as any)) return true;
+                          const uObj = allSystemUsersById.get(p.userId);
+                          if (uObj) {
+                            const uSubjs = getUserTeacherSubjects(uObj);
+                            if (uSubjs.some((s) => userLinkedSubjects.includes(s))) return true;
+                          }
+                          return false;
+                        })
+                      : rawPortariaProfs;
+                  const hasPortaria = Boolean(crs.portariaNome || rawPortariaProfs.length > 0);
                   const courseTeamsList = equipesProfessoresCftp.filter(eq => eq.cursoId === crs.id);
                   const courseTeamsCount = courseTeamsList.length;
                   const courseDedupTurmas = getDeduplicatedCourseTurmas(crs);
@@ -4535,31 +4669,52 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 {crs.portariaNome || 'Portaria CFTP'}
                               </span>
                               <span className="text-slate-300 text-[11px] font-mono tabular-nums">
-                                ({coursePortariaProfs.length} professor{coursePortariaProfs.length === 1 ? '' : 'es'})
+                                ({coursePortariaProfs.length} professor{coursePortariaProfs.length === 1 ? '' : 'es'}
+                                {userLinkedSubjects.length > 0 ? ` · ${userLinkedSubjects.join('/')}` : ''})
                               </span>
                             </div>
                           )}
 
                           {(() => {
-                            const linkedPlan = crs.lessonPlanId
-                              ? lessonPlans.find(p => p.id === crs.lessonPlanId)
-                              : undefined;
-                            const resolvedPlanName = linkedPlan?.name || crs.lessonPlanName || '';
-                            const resolvedPlanSubj = linkedPlan?.subject
-                              ? String(linkedPlan.subject).toUpperCase().trim()
-                              : '';
-                            const resolvedPlanLessons = linkedPlan
-                              ? (linkedPlan.lessonCount || (Array.isArray(linkedPlan.lessonsData) ? linkedPlan.lessonsData.length : 0))
-                              : 0;
+                            const linkedPlans = getCourseLinkedLessonPlans(crs, lessonPlans);
+                            const careerMap = crs.lessonPlansByCareer || buildLessonPlansByCareerMap(linkedPlans);
+                            const resolvedPlanName =
+                              linkedPlans.length > 0
+                                ? linkedPlans.map((p) => p.name).join(' + ')
+                                : crs.lessonPlanName || '';
                             return (
                               <div className="text-xs flex flex-wrap items-center gap-1.5">
-                                <span className="text-slate-400 font-semibold">Plano de Aula:</span>
-                                {resolvedPlanName ? (
-                                  <span className="text-sky-300 font-semibold">
-                                    {resolvedPlanSubj ? `[${resolvedPlanSubj}] ` : ''}
-                                    {resolvedPlanName}
-                                    {resolvedPlanLessons > 0 ? ` (${resolvedPlanLessons} aula${resolvedPlanLessons === 1 ? '' : 's'})` : ''}
-                                  </span>
+                                <span className="text-slate-400 font-semibold">
+                                  {linkedPlans.length > 1 ? 'Planos de Aula:' : 'Plano de Aula:'}
+                                </span>
+                                {linkedPlans.length > 0 ? (
+                                  linkedPlans.map((lp) => {
+                                    const lpSubj = lp.subject ? String(lp.subject).toUpperCase().trim() : '';
+                                    const lpCount = lp.lessonCount || (Array.isArray(lp.lessonsData) ? lp.lessonsData.length : 0);
+                                    const lpSiglas = Object.entries(careerMap)
+                                      .filter(([, pid]) => pid === lp.id)
+                                      .map(([sig]) => sig);
+                                    const fallbackSiglas = lpSiglas.length > 0 ? lpSiglas : extractPlanCareerSiglas(lp);
+                                    return (
+                                      <span
+                                        key={lp.id}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-sky-300 font-semibold text-[11px]"
+                                      >
+                                        {fallbackSiglas.length > 0 && (
+                                          <span className="px-1 py-0.2 rounded bg-sky-500/20 text-sky-200 font-mono font-bold text-[10px]">
+                                            {fallbackSiglas.join('/')}
+                                          </span>
+                                        )}
+                                        <span>
+                                          {lpSubj ? `[${lpSubj}] ` : ''}
+                                          {lp.name}
+                                          {lpCount > 0 ? ` (${lpCount} aula${lpCount === 1 ? '' : 's'})` : ''}
+                                        </span>
+                                      </span>
+                                    );
+                                  })
+                                ) : resolvedPlanName ? (
+                                  <span className="text-sky-300 font-semibold">{resolvedPlanName}</span>
                                 ) : (
                                   <span className="text-amber-400 italic">
                                     Não vinculado — clique em editar para selecionar um plano de aula
@@ -4718,57 +4873,101 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                         </div>
                       </div>
 
-                      {isPortariaOpen && hasPortaria && (
-                        <div className="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-3.5 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                            <span className="text-xs font-bold text-emerald-300">
-                              Professores da Portaria: {crs.portariaNome || 'Sem nome'} ({coursePortariaProfs.length})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleEditCftpCourse(crs)}
-                              className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline"
-                            >
-                              Alterar professores da portaria
-                            </button>
-                          </div>
-                          {coursePortariaProfs.length === 0 ? (
-                            <p className="text-xs text-slate-400 italic">Nenhum professor vinculado à portaria.</p>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {coursePortariaProfs
-                                .slice()
-                                .sort((a, b) => Number(normalizeTeacherLevel(a.teacherLevel)) - Number(normalizeTeacherLevel(b.teacherLevel)) || a.nome.localeCompare(b.nome, 'pt-BR'))
-                                .map((p) => (
-                                  <span
-                                    key={p.userId}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
-                                  >
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[10px] font-bold">
-                                      {normalizeTeacherLevel(p.teacherLevel)}
-                                    </span>
-                                    <span className="font-semibold">{p.nome}</span>
-                                    {p.teacherSubject && (
-                                      <span className="text-[10px] font-mono text-slate-400">({p.teacherSubject})</span>
-                                    )}
+                      {isPortariaOpen && hasPortaria && (() => {
+                        const levelsOrder: Array<'01' | '02' | '03' | '04'> = ['01', '02', '03', '04'];
+                        const groupedPortaria = levelsOrder
+                          .map((lvl) => ({
+                            lvl,
+                            members: coursePortariaProfs
+                              .filter((p) => normalizeTeacherLevel(p.teacherLevel) === lvl)
+                              .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+                          }))
+                          .filter((g) => g.members.length > 0);
+
+                        return (
+                          <div className="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-emerald-300">
+                                  Professores da Portaria: {crs.portariaNome || 'Sem nome'} ({coursePortariaProfs.length})
+                                </span>
+                                {userLinkedSubjects.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-bold">
+                                    Matéria: {userLinkedSubjects.join(' / ')}
                                   </span>
-                                ))}
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleEditCftpCourse(crs)}
+                                className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline"
+                              >
+                                Alterar professores da portaria
+                              </button>
                             </div>
-                          )}
-                        </div>
-                      )}
+                            {groupedPortaria.length === 0 ? (
+                              <p className="text-xs text-slate-400 italic">
+                                {userLinkedSubjects.length > 0
+                                  ? `Nenhum professor da matéria ${userLinkedSubjects.join(' / ')} vinculado à portaria.`
+                                  : 'Nenhum professor vinculado à portaria.'}
+                              </p>
+                            ) : (
+                              <div className="space-y-3">
+                                {groupedPortaria.map(({ lvl, members }) => (
+                                  <div
+                                    key={lvl}
+                                    className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-2"
+                                  >
+                                    <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+                                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 font-mono">
+                                          {lvl}
+                                        </span>
+                                        <span>Professor {lvl}</span>
+                                      </span>
+                                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                        {members.length} docente{members.length === 1 ? '' : 's'}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {members.map((p) => (
+                                        <span
+                                          key={p.userId}
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                                        >
+                                          <span className="font-semibold">{p.nome}</span>
+                                          {p.masp && (
+                                            <span className="text-[10px] font-mono text-slate-400">
+                                              MASP {formatMasp(p.masp)}
+                                            </span>
+                                          )}
+                                          {p.teacherSubject && (
+                                            <span className="text-[10px] font-mono text-sky-300">
+                                              ({p.teacherSubject})
+                                            </span>
+                                          )}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {isTeamsOpen && renderTeamsFilteredBySubject(crs, courseTeamsList, `view-${crs.id}`, canManageFormacaoTeams)}
 
                       {isTurmasOpen && renderVisualizarTurmasPanel(crs, isActiveGroup || isUpcomingGroup)}
 
                       {isScheduleOpen && scheduleRows.length > 0 && (() => {
-                        const schedFilters = cftpScheduleFiltersMap[crs.id] || { sigla: '', turma: '', sala: '' };
-                        const updateSchedFilter = (field: 'sigla' | 'turma' | 'sala', value: string) => {
+                        const schedFilters = cftpScheduleFiltersMap[crs.id] || { data: '', horario: '', turma: '', sala: '' };
+                        const updateSchedFilter = (field: 'data' | 'horario' | 'turma' | 'sala', value: string) => {
                           setCftpScheduleFiltersMap(prev => ({
                             ...prev,
                             [crs.id]: {
-                              ...(prev[crs.id] || { sigla: '', turma: '', sala: '' }),
+                              ...(prev[crs.id] || { data: '', horario: '', turma: '', sala: '' }),
                               [field]: value
                             }
                           }));
@@ -4776,26 +4975,43 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                         const clearSchedFilters = () => {
                           setCftpScheduleFiltersMap(prev => ({
                             ...prev,
-                            [crs.id]: { sigla: '', turma: '', sala: '' }
+                            [crs.id]: { data: '', horario: '', turma: '', sala: '' }
                           }));
                         };
 
-                        const siglaOptions = Array.from(
-                          new Set(scheduleRows.map(r => String(r.sigla || '').trim()).filter(Boolean))
+                        // De início, exibir todas as aulas do CFTP cuja Disciplina/Sigla corresponda à matéria vinculada ao usuário
+                        const subjectScopedRows =
+                          userLinkedSubjects.length > 0
+                            ? scheduleRows.filter((row) =>
+                                userLinkedSubjects.some((subj) => scheduleRowMatchesSubject(row, subj))
+                              )
+                            : scheduleRows;
+
+                        const dataOptions = Array.from(
+                          new Set(subjectScopedRows.map(r => String(r.data || '').trim()).filter(Boolean))
+                        ).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+
+                        const horarioOptions = Array.from(
+                          new Set(subjectScopedRows.map(r => String(r.horario || '').trim()).filter(Boolean))
                         ).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
 
                         const turmaOptions = Array.from(
-                          new Set(scheduleRows.map(r => String(r.turma || '').trim()).filter(Boolean))
+                          new Set(subjectScopedRows.map(r => String(r.turma || '').trim()).filter(Boolean))
                         ).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
 
                         const salaOptions = Array.from(
-                          new Set(scheduleRows.map(r => String(r.sala || '').trim()).filter(Boolean))
+                          new Set(subjectScopedRows.map(r => String(r.sala || '').trim()).filter(Boolean))
                         ).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
 
-                        const hasActiveSchedFilter = Boolean(schedFilters.sigla || schedFilters.turma || schedFilters.sala);
+                        const hasActiveSchedFilter = Boolean(
+                          schedFilters.data || schedFilters.horario || schedFilters.turma || schedFilters.sala
+                        );
 
-                        const filteredScheduleRows = scheduleRows.filter(row => {
-                          if (schedFilters.sigla && String(row.sigla || '').trim().toLowerCase() !== schedFilters.sigla.toLowerCase()) {
+                        const filteredScheduleRows = subjectScopedRows.filter(row => {
+                          if (schedFilters.data && String(row.data || '').trim().toLowerCase() !== schedFilters.data.toLowerCase()) {
+                            return false;
+                          }
+                          if (schedFilters.horario && String(row.horario || '').trim().toLowerCase() !== schedFilters.horario.toLowerCase()) {
                             return false;
                           }
                           if (schedFilters.turma && String(row.turma || '').trim().toLowerCase() !== schedFilters.turma.toLowerCase()) {
@@ -4872,80 +5088,34 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
 
                         return (
                           <div className="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
-                            <div className="p-3 bg-slate-900/70 border-b border-slate-800 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1">
-                                <div>
-                                  <label className="block text-[10px] uppercase tracking-wider font-bold text-slate-400 mb-1">
-                                    Filtrar por Sigla
-                                  </label>
-                                  <select
-                                    value={schedFilters.sigla}
-                                    onChange={(e) => updateSchedFilter('sigla', e.target.value)}
-                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                                  >
-                                    <option value="">Todas as siglas ({siglaOptions.length})</option>
-                                    {siglaOptions.map(opt => (
-                                      <option key={opt} value={opt}>{opt}</option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <div>
-                                  <label className="block text-[10px] uppercase tracking-wider font-bold text-slate-400 mb-1">
-                                    Filtrar por Turma
-                                  </label>
-                                  <select
-                                    value={schedFilters.turma}
-                                    onChange={(e) => updateSchedFilter('turma', e.target.value)}
-                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                                  >
-                                    <option value="">Todas as turmas ({turmaOptions.length})</option>
-                                    {turmaOptions.map(opt => (
-                                      <option key={opt} value={opt}>{opt}</option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <div>
-                                  <label className="block text-[10px] uppercase tracking-wider font-bold text-slate-400 mb-1">
-                                    Filtrar por Sala
-                                  </label>
-                                  <select
-                                    value={schedFilters.sala}
-                                    onChange={(e) => updateSchedFilter('sala', e.target.value)}
-                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
-                                  >
-                                    <option value="">Todas as salas ({salaOptions.length})</option>
-                                    {salaOptions.map(opt => (
-                                      <option key={opt} value={opt}>{opt}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center justify-between lg:justify-end gap-2 shrink-0">
-                                <span className="text-[11px] font-mono tabular-nums text-slate-400 flex items-center gap-1">
-                                  <Filter className="w-3.5 h-3.5 text-amber-400" />
-                                  <span>
-                                    <strong className="text-slate-200">{filteredScheduleRows.length}</strong> / {scheduleRows.length}
+                            <div className="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                                <Filter className="w-3.5 h-3.5 text-amber-400" />
+                                <span className="font-semibold text-white">Horário do CFTP</span>
+                                {userLinkedSubjects.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-bold">
+                                    Disciplina vinculada: {userLinkedSubjects.join(' / ')}
                                   </span>
-                                </span>
-                                {hasActiveSchedFilter && (
-                                  <button
-                                    type="button"
-                                    onClick={clearSchedFilters}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-semibold text-amber-300 flex items-center gap-1 transition whitespace-nowrap"
-                                  >
-                                    <X className="w-3 h-3" />
-                                    <span>Limpar</span>
-                                  </button>
                                 )}
+                                <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                                  <strong className="text-slate-200">{filteredScheduleRows.length}</strong> / {subjectScopedRows.length} aula(s)
+                                </span>
                               </div>
+                              {hasActiveSchedFilter && (
+                                <button
+                                  type="button"
+                                  onClick={clearSchedFilters}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-semibold text-amber-300 flex items-center gap-1 transition whitespace-nowrap"
+                                >
+                                  <X className="w-3 h-3" />
+                                  <span>Limpar filtros</span>
+                                </button>
+                              )}
                             </div>
 
-                            <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                            <div className="overflow-x-auto max-h-80 overflow-y-auto">
                               <table className="w-full text-left text-xs text-slate-200">
-                                <thead className="bg-slate-900 text-slate-300 uppercase text-[10px] tracking-wider border-b border-slate-800 sticky top-0">
+                                <thead className="bg-slate-900 text-slate-300 uppercase text-[10px] tracking-wider border-b border-slate-800 sticky top-0 z-10">
                                   <tr>
                                     <th className="py-2 px-3">Data</th>
                                     <th className="py-2 px-3">Horário</th>
@@ -4955,12 +5125,73 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                     <th className="py-2 px-3">Sala</th>
                                     <th className="py-2 px-3">Professores</th>
                                   </tr>
+                                  <tr className="bg-slate-950/95 border-t border-slate-800 normal-case">
+                                    <th className="py-1.5 px-2 font-normal">
+                                      <select
+                                        value={schedFilters.data}
+                                        onChange={(e) => updateSchedFilter('data', e.target.value)}
+                                        className="w-full min-w-[105px] bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                                        title="Filtrar por Data"
+                                      >
+                                        <option value="">Todas ({dataOptions.length})</option>
+                                        {dataOptions.map(opt => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    </th>
+                                    <th className="py-1.5 px-2 font-normal">
+                                      <select
+                                        value={schedFilters.horario}
+                                        onChange={(e) => updateSchedFilter('horario', e.target.value)}
+                                        className="w-full min-w-[115px] bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                                        title="Filtrar por Horário"
+                                      >
+                                        <option value="">Todos ({horarioOptions.length})</option>
+                                        {horarioOptions.map(opt => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    </th>
+                                    <th className="py-1.5 px-2 font-normal">
+                                      <select
+                                        value={schedFilters.turma}
+                                        onChange={(e) => updateSchedFilter('turma', e.target.value)}
+                                        className="w-full min-w-[95px] bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                                        title="Filtrar por Turma"
+                                      >
+                                        <option value="">Todas ({turmaOptions.length})</option>
+                                        {turmaOptions.map(opt => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    </th>
+                                    <th className="py-1.5 px-2 font-normal text-[10px] text-slate-500">—</th>
+                                    <th className="py-1.5 px-2 font-normal text-[10px] text-slate-500">
+                                      {userLinkedSubjects.length > 0 ? userLinkedSubjects.join(' / ') : 'Todas'}
+                                    </th>
+                                    <th className="py-1.5 px-2 font-normal">
+                                      <select
+                                        value={schedFilters.sala}
+                                        onChange={(e) => updateSchedFilter('sala', e.target.value)}
+                                        className="w-full min-w-[95px] bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:border-amber-500 focus:outline-none"
+                                        title="Filtrar por Sala"
+                                      >
+                                        <option value="">Todas ({salaOptions.length})</option>
+                                        {salaOptions.map(opt => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    </th>
+                                    <th className="py-1.5 px-2 font-normal text-[10px] text-slate-500">—</th>
+                                  </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                   {filteredScheduleRows.length === 0 ? (
                                     <tr>
                                       <td colSpan={7} className="py-6 px-3 text-center text-xs text-slate-400 italic">
-                                        Nenhum horário encontrado para os filtros selecionados.
+                                        {subjectScopedRows.length === 0 && userLinkedSubjects.length > 0
+                                          ? `Nenhuma aula da disciplina ${userLinkedSubjects.join(' / ')} encontrada neste CFTP.`
+                                          : 'Nenhum horário encontrado para os filtros selecionados.'}
                                       </td>
                                     </tr>
                                   ) : (
@@ -5781,15 +6012,15 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                     </div>
                   </div>
 
-                  {/* Plano de Aula vinculado ao CFTP */}
+                  {/* Planos de Aula vinculados ao CFTP (múltiplos por sigla da turma/carreira) */}
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <label className="block text-sm font-bold text-white">
-                          Plano de Aula <span className="text-red-400">*</span>
+                          Planos de Aula por Carreira / Sigla da Turma <span className="text-red-400">*</span>
                         </label>
                         <p className="text-[11px] text-slate-400">
-                          Selecione qual plano de aula do Curso de Formação este CFTP irá utilizar.
+                          Selecione um ou mais planos de aula do CFTP (ex.: um plano para Delegado de Polícia &ldquo;DL&rdquo; e outro para Perito Criminal &ldquo;PC&rdquo;). As carreiras correspondentes serão marcadas automaticamente e o sistema separará aulas, grades, conteúdo e logística por sigla da turma.
                         </p>
                       </div>
                       <button
@@ -5818,51 +6049,148 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                       </div>
                     ) : (
                       <>
-                        <select
-                          value={cftpLessonPlanId}
-                          onChange={(e) => setCftpLessonPlanId(e.target.value)}
-                          className="w-full bg-slate-900 border border-sky-500/50 rounded-lg px-3.5 py-2.5 text-slate-100 font-semibold focus:border-sky-400 focus:outline-none"
-                          required
-                        >
-                          <option value="">-- Selecione o Plano de Aula para este CFTP --</option>
-                          {formacaoLessonPlans.map((plan) => (
-                            <option key={plan.id} value={plan.id}>
-                              {formatLessonPlanSelectLabel(plan)}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                          {formacaoLessonPlans.map((plan) => {
+                            const checked = cftpLessonPlanIds.includes(plan.id);
+                            const lessonsArr = Array.isArray(plan.lessonsData) ? plan.lessonsData : [];
+                            const estandeCount = lessonsArr.filter(
+                              (l) => String(l.environment || '').toUpperCase() === 'ESTANDE'
+                            ).length;
+                            const salaCount = Math.max(0, (plan.lessonCount || lessonsArr.length) - estandeCount);
+                            const planSiglas = extractPlanCareerSiglas(plan);
+                            const careersLabel =
+                              Array.isArray(plan.careers) && plan.careers.length > 0
+                                ? plan.careers.join(', ')
+                                : plan.career || '';
+                            const planYear = plan.year
+                              ? String(plan.year)
+                              : String(plan.effectiveDate || '').match(/\d{4}/)?.[0] || '';
+                            return (
+                              <label
+                                key={plan.id}
+                                className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition ${
+                                  checked
+                                    ? 'bg-sky-500/15 border-sky-400/70 text-white'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleCftpLessonPlan(plan.id)}
+                                  className="w-4 h-4 mt-0.5 accent-sky-400 rounded shrink-0"
+                                />
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-bold text-white leading-tight">
+                                      {plan.name}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] font-mono text-sky-300">
+                                      {String(plan.subject || 'MEAF').toUpperCase()}
+                                    </span>
+                                    {planSiglas.map((sig) => (
+                                      <span
+                                        key={sig}
+                                        className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300"
+                                      >
+                                        {sig}
+                                      </span>
+                                    ))}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                                    {careersLabel && <span>Carreira: {careersLabel}</span>}
+                                    {planYear && <span>Ano: {planYear}</span>}
+                                    <span className="font-mono text-emerald-300">
+                                      {plan.lessonCount || lessonsArr.length} aula(s)
+                                      {lessonsArr.length > 0 ? ` (${salaCount} Sala · ${estandeCount} Estande)` : ''}
+                                    </span>
+                                  </div>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
 
-                        {(() => {
-                          const chosenPlan = formacaoLessonPlans.find(p => p.id === cftpLessonPlanId);
-                          if (!chosenPlan) return null;
-                          const lessonsArr = Array.isArray(chosenPlan.lessonsData) ? chosenPlan.lessonsData : [];
-                          const estandeCount = lessonsArr.filter(l => String(l.environment || '').toUpperCase() === 'ESTANDE').length;
-                          const salaCount = Math.max(0, (chosenPlan.lessonCount || lessonsArr.length) - estandeCount);
-                          const careersLabel = Array.isArray(chosenPlan.careers) && chosenPlan.careers.length > 0
-                            ? chosenPlan.careers.join(', ')
-                            : (chosenPlan.career || '');
-                          const planYear = chosenPlan.year
-                            ? String(chosenPlan.year)
-                            : (String(chosenPlan.effectiveDate || '').match(/\d{4}/)?.[0] || '');
+                        {cftpLessonPlanIds.length > 0 && (() => {
+                          const chosenPlans = cftpLessonPlanIds
+                            .map((id) => formacaoLessonPlans.find((p) => p.id === id))
+                            .filter((p): p is LessonPlan => Boolean(p));
+                          const detectedScheduleSiglas = Array.from(
+                            new Set(
+                              cftpScheduleRows
+                                .map((r) => extractCareerSiglaFromTurma(r.turma))
+                                .filter((s): s is CftpCareerSigla => Boolean(s))
+                            )
+                          );
+                          const allActiveSiglas = Array.from(
+                            new Set<CftpCareerSigla>([
+                              ...detectedScheduleSiglas,
+                              ...(Object.keys(cftpLessonPlansByCareer) as CftpCareerSigla[]),
+                              ...chosenPlans.flatMap((p) => extractPlanCareerSiglas(p))
+                            ])
+                          );
                           return (
-                            <div className="rounded-lg border border-sky-500/30 bg-sky-950/20 px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300">
-                              <span>
-                                Matéria: <strong className="text-sky-300">{String(chosenPlan.subject || 'MEAF').toUpperCase()}</strong>
-                              </span>
-                              {careersLabel && (
-                                <span>
-                                  Carreira(s): <strong className="text-white">{careersLabel}</strong>
+                            <div className="rounded-lg border border-sky-500/30 bg-sky-950/20 p-3 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-bold text-sky-300 uppercase tracking-wider">
+                                  Vinculação automática por Sigla da Turma ({chosenPlans.length} plano{chosenPlans.length === 1 ? '' : 's'} selecionado{chosenPlans.length === 1 ? '' : 's'})
                                 </span>
+                                <span className="text-slate-400">
+                                  Aulas, grade, estande e logística separados por carreira
+                                </span>
+                              </div>
+                              {allActiveSiglas.length > 0 ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  {allActiveSiglas.map((sig) => {
+                                    const currentPlanId =
+                                      cftpLessonPlansByCareer[sig] ||
+                                      chosenPlans.find((p) => extractPlanCareerSiglas(p).includes(sig))?.id ||
+                                      chosenPlans[0]?.id ||
+                                      '';
+                                    return (
+                                      <div
+                                        key={sig}
+                                        className="flex items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs"
+                                      >
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono font-bold text-[10px]">
+                                            {sig}
+                                          </span>
+                                          <span className="text-slate-300 text-[11px] font-semibold">
+                                            {siglaToCftpCareerName(sig)}
+                                          </span>
+                                        </div>
+                                        {chosenPlans.length > 1 ? (
+                                          <select
+                                            value={currentPlanId}
+                                            onChange={(e) =>
+                                              setCftpLessonPlansByCareer((prev) => ({
+                                                ...prev,
+                                                [sig]: e.target.value
+                                              }))
+                                            }
+                                            className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-sky-300 font-semibold max-w-[200px] focus:border-sky-400 focus:outline-none"
+                                          >
+                                            {chosenPlans.map((p) => (
+                                              <option key={p.id} value={p.id}>
+                                                {p.name}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : (
+                                          <span className="text-[11px] text-sky-300 font-semibold truncate">
+                                            {chosenPlans[0]?.name}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-slate-300">
+                                  Plano selecionado: <strong className="text-sky-300">{chosenPlans.map((p) => p.name).join(' + ')}</strong>
+                                </p>
                               )}
-                              <span>
-                                Ano Vigente: <strong className="text-white font-mono">
-                                  {planYear}
-                                </strong>
-                              </span>
-                              <span>
-                                Total: <strong className="text-emerald-300 font-mono">{chosenPlan.lessonCount || lessonsArr.length} aula(s)</strong>
-                                {lessonsArr.length > 0 && ` (${salaCount} Sala · ${estandeCount} Estande)`}
-                              </span>
                             </div>
                           );
                         })()}

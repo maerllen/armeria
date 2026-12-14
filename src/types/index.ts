@@ -1045,6 +1045,8 @@ export interface CftpAdequacaoDetalhesResponse {
   cursoCodigo?: string;
   lessonPlanId?: string;
   lessonPlanName?: string;
+  lessonPlanIds?: string[];
+  lessonPlansByCareer?: Record<string, string>;
   canManageMeafAdmin: boolean;
   prioridadeTurmas: string[];
   turmasDisponiveis: string[];
@@ -1080,6 +1082,8 @@ export interface AcademyCourse {
   scheduleFileName?: string;
   lessonPlanId?: string;
   lessonPlanName?: string;
+  lessonPlanIds?: string[];
+  lessonPlansByCareer?: Record<string, string>;
   adequacaoResumo?: CftpAdequacaoResumo | null;
   portariaNome?: string | null;
   portariaProfessores?: CftpPortariaProfessor[];

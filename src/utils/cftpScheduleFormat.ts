@@ -1,4 +1,8 @@
 import { AcademyCourse, GestaoCursosRemessa, LessonPlan } from '../types';
+import {
+  getCourseLinkedLessonPlans,
+  resolveLessonPlanForCftpTurma
+} from './cftpLessonPlanResolver';
 
 export interface CftpSlotDefinition {
   id: 'slot1' | 'slot2' | 'slot3' | 'slot4' | 'slot5';
@@ -171,18 +175,26 @@ export function resolveLessonPlanForCourseSubject(
   course: AcademyCourse | undefined | null,
   lessonPlans: LessonPlan[],
   lessonSigla?: string | null,
-  lessonDisciplina?: string | null
+  lessonDisciplina?: string | null,
+  turmaOrCareer?: string | null
 ): LessonPlan | undefined {
   if (!course || !Array.isArray(lessonPlans) || lessonPlans.length === 0) return undefined;
   const targetSubject = normalizeSubjectCode(lessonSigla, lessonDisciplina);
   if (!targetSubject) return undefined;
 
-  // 1) Plano diretamente vinculado ao curso — SOMENTE se pertencer à mesma matéria
-  if (course.lessonPlanId) {
-    const linked = lessonPlans.find((p) => p.id === course.lessonPlanId);
-    if (linked && doesLessonPlanMatchSubject(linked, lessonSigla, lessonDisciplina)) {
-      return linked;
-    }
+  // 1) Planos diretamente vinculados ao curso (suporta múltiplos planos separados por sigla da turma/carreira)
+  const linkedPlans = getCourseLinkedLessonPlans(course, lessonPlans);
+  const matchingSubjectLinked = linkedPlans.filter((p) =>
+    doesLessonPlanMatchSubject(p, lessonSigla, lessonDisciplina)
+  );
+  if (matchingSubjectLinked.length > 0) {
+    const resolvedByTurma = resolveLessonPlanForCftpTurma(
+      course,
+      turmaOrCareer || course.career,
+      matchingSubjectLinked
+    );
+    if (resolvedByTurma) return resolvedByTurma;
+    return matchingSubjectLinked[0];
   }
 
   // 2) Buscar plano exclusivo da mesma matéria (Formação) compatível com carreira/ano do curso

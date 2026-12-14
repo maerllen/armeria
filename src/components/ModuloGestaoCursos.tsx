@@ -29,6 +29,7 @@ import {
   normalizeDateToIso,
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
+import { resolveLessonPlanForCftpTurma } from '../utils/cftpLessonPlanResolver';
 import {
   PrevisaoGastosCursoPanel,
   evaluateStockTrafficLight,
@@ -474,9 +475,13 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   }, [activeCourseTurmas, selectedTurmaCodigo]);
 
   const activeLessonPlan = useMemo(() => {
-    if (!activeFormacaoCourse?.lessonPlanId) return null;
-    return lessonPlans.find((p) => p.id === activeFormacaoCourse.lessonPlanId) || null;
-  }, [activeFormacaoCourse, lessonPlans]);
+    if (!activeFormacaoCourse) return null;
+    return resolveLessonPlanForCftpTurma(
+      activeFormacaoCourse,
+      activeTurma?.turmaCodigo,
+      lessonPlans
+    );
+  }, [activeFormacaoCourse, activeTurma?.turmaCodigo, lessonPlans]);
 
   // =========================================================================
   // MODAL CRIAR / EDITAR CAIXA (ARMAS OU MATERIAIS)
@@ -729,9 +734,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     setRemProfessorUserId('');
     setRemSelectedCaixaIds([]);
     setRemAmmoSelections([]);
-    const coursePlan = course.lessonPlanId
-      ? lessonPlans.find((p) => p.id === course.lessonPlanId)
-      : undefined;
+    const coursePlan = resolveLessonPlanForCftpTurma(course, turmaCodigo, lessonPlans) || undefined;
     const schedMatch = lookupCourseLessonSchedule(
       academyCourses,
       course.id,
@@ -909,8 +912,8 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
     }
 
     const chosenCourse = academyCourses.find((c) => c.id === remCourseId);
-    const chosenPlan = chosenCourse?.lessonPlanId
-      ? lessonPlans.find((p) => p.id === chosenCourse.lessonPlanId)
+    const chosenPlan = chosenCourse
+      ? resolveLessonPlanForCftpTurma(chosenCourse, remTurmaCodigo, lessonPlans)
       : null;
 
     const chosenSlot =
@@ -2988,14 +2991,14 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
-            Gestão de Cursos
+            Gestão CFTP
           </h1>
           <p className="text-xs text-slate-400">
             Grade de turmas, montagem de caixas de aula, movimentação com dupla assinatura e previsão de gastos de munições e armamento.
           </p>
         </div>
 
-        {/* Top-Level Two Tabs: Curso de Formação | Curso Continuado */}
+        {/* Top-Level Two Tabs: CFTP | CCT */}
         <div className="flex items-center gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800 self-start lg:self-auto shrink-0">
           <button
             type="button"
@@ -3007,7 +3010,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             }`}
           >
             <GraduationCap className="w-4 h-4" />
-            <span>Curso de Formação</span>
+            <span>CFTP</span>
           </button>
           <button
             type="button"
@@ -3019,7 +3022,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             }`}
           >
             <Award className="w-4 h-4" />
-            <span>Curso Continuado</span>
+            <span>CCT</span>
           </button>
           <button
             type="button"

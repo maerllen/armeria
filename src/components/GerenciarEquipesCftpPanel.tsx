@@ -39,6 +39,7 @@ import {
   getProfessorSiglaDisplay,
   isDateInInteriorPeriods
 } from '../utils/cftpEquipeScheduler';
+import { getUserLinkedSubjects } from '../utils/cftpLessonPlanResolver';
 import {
   AlertTriangle,
   Calendar,
@@ -177,23 +178,17 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   onSuccessMessage,
   onErrorMessage
 }) => {
-  const getDefaultSubject = (): TeacherSubject => {
-    if (
-      currentUser.coordinatorSubject === 'MEAF' ||
-      currentUser.coordinatorSubject === 'TAP' ||
-      currentUser.coordinatorSubject === 'DP'
-    ) {
-      return currentUser.coordinatorSubject;
-    }
-    if (
-      currentUser.teacherSubject === 'MEAF' ||
-      currentUser.teacherSubject === 'TAP' ||
-      currentUser.teacherSubject === 'DP'
-    ) {
-      return currentUser.teacherSubject;
-    }
-    return 'MEAF';
-  };
+  const allUnitsInitial = storage.getAllUnits().length > 0 ? storage.getAllUnits() : units;
+  const userLinkedSubjects = useMemo<TeacherSubject[]>(
+    () => getUserLinkedSubjects(currentUser, allUnitsInitial),
+    [currentUser, units]
+  );
+  const allowedSubjects = useMemo<TeacherSubject[]>(
+    () => (userLinkedSubjects.length > 0 ? userLinkedSubjects : (['MEAF', 'TAP', 'DP'] as TeacherSubject[])),
+    [userLinkedSubjects]
+  );
+
+  const getDefaultSubject = (): TeacherSubject => allowedSubjects[0] || 'MEAF';
 
   // --- Form state (Criar / Editar Equipe: um ou vários Professores 01 em datas diferentes + Turmas) ---
   interface Prof01FormSlot {
@@ -206,6 +201,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [materia, setMateria] = useState<TeacherSubject>(getDefaultSubject);
+  useEffect(() => {
+    if (!allowedSubjects.includes(materia)) {
+      setMateria(allowedSubjects[0] || 'MEAF');
+    }
+  }, [allowedSubjects, materia]);
   const [apelido, setApelido] = useState<string>('Alfa');
   const [qtdProfessores, setQtdProfessores] = useState<3 | 4>(3);
   const [prof01Slots, setProf01Slots] = useState<Prof01FormSlot[]>([
@@ -246,7 +246,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   // --- Professores do Interior panel state per CFTP ---
   const [openInteriorPanelCftpId, setOpenInteriorPanelCftpId] = useState<string | null>(null);
   const [selectedInteriorProfKey, setSelectedInteriorProfKey] = useState<string | null>(null); // `${cursoId}|${profId}`
-  const [interiorSubjectDraft, setInteriorSubjectDraft] = useState<TeacherSubject>('MEAF');
+  const [interiorSubjectDraft, setInteriorSubjectDraft] = useState<TeacherSubject>(() => allowedSubjects[0] || 'MEAF');
   const [interiorPeriodsDraft, setInteriorPeriodsDraft] = useState<PeriodoDisponibilidadeInterior[]>([]);
   const [interiorSearchTerm, setInteriorSearchTerm] = useState<string>('');
   const [savingInteriorProf, setSavingInteriorProf] = useState<boolean>(false);
@@ -819,6 +819,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   const cftpGroups = useMemo(() => {
     const byCourse = new Map<string, EquipeProfessoresCursoFormacao[]>();
     for (const eq of equipesProfessoresCftp) {
+      const eqMat = String(eq.materia || '').toUpperCase().trim() as TeacherSubject;
+      if (allowedSubjects.length > 0 && !allowedSubjects.includes(eqMat)) continue;
       const list = byCourse.get(eq.cursoId) || [];
       list.push(eq);
       byCourse.set(eq.cursoId, list);
@@ -848,7 +850,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       const bd = (b.course?.startDate || '').slice(0, 10);
       return bd.localeCompare(ad) || a.label.localeCompare(b.label, 'pt-BR');
     });
-  }, [equipesProfessoresCftp, formacaoCourses, formatCftpCourseLabel]);
+  }, [equipesProfessoresCftp, formacaoCourses, formatCftpCourseLabel, allowedSubjects]);
 
   // Get/set draft for manual selection of Prof 02, 03, 04
   const getTeamDraft = (team: EquipeProfessoresCursoFormacao) => {
@@ -1505,9 +1507,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                 className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-white font-bold focus:border-amber-400 focus:outline-none"
                 required
               >
-                <option value="MEAF">MEAF</option>
-                <option value="TAP">TAP</option>
-                <option value="DP">DP</option>
+                {allowedSubjects.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -2012,10 +2016,16 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         ) : (
           cftpGroups.map((group) => {
             const isExpanded = expandedCftpId === group.cursoId;
-            const subjFilter = groupSubjectFilter[group.cursoId] || 'ALL';
+            const rawSubjFilter = groupSubjectFilter[group.cursoId];
+            const subjFilter: 'ALL' | TeacherSubject =
+              allowedSubjects.length === 1
+                ? allowedSubjects[0]
+                : rawSubjFilter && (rawSubjFilter === 'ALL' || allowedSubjects.includes(rawSubjFilter))
+                ? rawSubjFilter
+                : 'ALL';
             const visibleTeams =
               subjFilter === 'ALL'
-                ? group.teams
+                ? group.teams.filter((t) => allowedSubjects.includes(t.materia))
                 : group.teams.filter((t) => t.materia === subjFilter);
 
             const allTurmasInGroup: string[] = Array.from(
@@ -2121,22 +2131,28 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] font-semibold text-slate-400 mr-1">Matéria:</span>
-                        {(['ALL', 'MEAF', 'TAP', 'DP'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() =>
-                              setGroupSubjectFilter((prev) => ({ ...prev, [group.cursoId]: m }))
-                            }
-                            className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
-                              subjFilter === m
-                                ? 'bg-amber-500 text-slate-950'
-                                : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {m === 'ALL' ? 'Todas' : m}
-                          </button>
-                        ))}
+                        {allowedSubjects.length === 1 ? (
+                          <span className="px-3 py-1 rounded-lg text-[11px] font-bold bg-amber-500 text-slate-950">
+                            {allowedSubjects[0]}
+                          </span>
+                        ) : (
+                          (['ALL', ...allowedSubjects] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() =>
+                                setGroupSubjectFilter((prev) => ({ ...prev, [group.cursoId]: m }))
+                              }
+                              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                                subjFilter === m
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-slate-900 border border-slate-800 text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {m === 'ALL' ? 'Todas' : m}
+                            </button>
+                          ))
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -2144,8 +2160,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                           const interiorListCount = teachersPool.filter((u) => {
                             if (!u.isTeacher || u.professorLotacao !== 'Interior') return false;
                             if (subjFilter === 'ALL') {
-                              return (['MEAF', 'TAP', 'DP'] as TeacherSubject[]).some((m) =>
-                                isProfessorEffectivelyActiveForSubject(u, m, 'cftp')
+                              return allowedSubjects.some((m) =>
+                                isProfessorEffectivelyActiveForSubject(u, m, 'cftp') &&
+                                (getUserTeacherSubjects(u).includes(m) ||
+                                  (u.teacherSubject || '').toUpperCase().trim() === m)
                               );
                             }
                             return (
@@ -2158,6 +2176,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             (d) =>
                               d.cursoId === group.cursoId &&
                               d.periodos.length > 0 &&
+                              allowedSubjects.includes(d.materia) &&
                               (subjFilter === 'ALL' || d.materia === subjFilter)
                           ).length;
                           const isInteriorOpen = openInteriorPanelCftpId === group.cursoId;
@@ -2209,7 +2228,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                           const subjs = getUserTeacherSubjects(u);
                           const matchesSubj =
                             subjFilter === 'ALL'
-                              ? (['MEAF', 'TAP', 'DP'] as TeacherSubject[]).some((m) =>
+                              ? allowedSubjects.some((m) =>
                                   isProfessorEffectivelyActiveForSubject(u, m, 'cftp') &&
                                   (subjs.includes(m) || (u.teacherSubject || '').toUpperCase().trim() === m)
                                 )
@@ -2261,7 +2280,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 const profKey = `${group.cursoId}|${prof.id}`;
                                 const isProfSelected = selectedInteriorProfKey === profKey;
                                 const profSubjs = getUserTeacherSubjects(prof).filter((m) =>
-                                  ['MEAF', 'TAP', 'DP'].includes(m)
+                                  allowedSubjects.includes(m)
                                 ) as TeacherSubject[];
                                 const savedDispsForProf = disponibilidadesInterior.filter(
                                   (d) => d.cursoId === group.cursoId && d.professorId === prof.id && d.periodos.length > 0
@@ -2350,7 +2369,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                               }}
                                               className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-amber-300 focus:border-emerald-400 focus:outline-none"
                                             >
-                                              {(profSubjs.length > 0 ? profSubjs : (['MEAF', 'TAP', 'DP'] as TeacherSubject[])).map((s) => (
+                                              {(profSubjs.length > 0 ? profSubjs : allowedSubjects).map((s) => (
                                                 <option key={s} value={s}>
                                                   {s}
                                                 </option>

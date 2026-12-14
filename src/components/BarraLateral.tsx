@@ -160,41 +160,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'cursos',
-      label: 'Curso de Formação',
+      label: 'CFTP',
       icon: GraduationCap,
       visible: allowedModules.includes('cursos')
     },
     {
       id: 'gestao-cursos',
-      label: 'Gestão de Cursos',
+      label: 'Gestão CFTP',
       icon: ClipboardList,
       visible: allowedModules.includes('gestao-cursos')
     },
     {
-      id: 'ensino-continuado',
-      label: 'Ensino Continuado',
-      icon: Award,
-      visible: allowedModules.includes('ensino-continuado')
-    },
-    {
       id: 'gerencia-cursos',
-      label: 'Gerência de Cursos',
+      label: 'Gerência CFTP',
       icon: BookOpen,
       visible: allowedModules.includes('gerencia-cursos')
     },
     {
-      id: 'calendario',
-      label: 'Calendário Curso de Formação',
-      icon: Calendar,
-      visible: allowedModules.includes('calendario')
-    },
-    {
       id: 'permutas-aulas',
-      label: 'Permutas Aulas',
+      label: 'Permutas CFTP',
       icon: ArrowLeftRight,
       visible: allowedModules.includes('permutas-aulas'),
       badge: pendingPermutasCount > 0 ? pendingPermutasCount : undefined,
       hasNotification: pendingPermutasCount > 0
+    },
+    {
+      id: 'calendario',
+      label: 'Calendário CFTP',
+      icon: Calendar,
+      visible: allowedModules.includes('calendario')
+    },
+    {
+      id: 'qr-code',
+      label: 'QR Code Aulas',
+      icon: QrCode,
+      visible: allowedModules.includes('qr-code')
+    },
+    {
+      id: 'ensino-continuado',
+      label: 'CCT',
+      icon: Award,
+      visible: allowedModules.includes('ensino-continuado')
     },
     {
       id: 'certificados',
@@ -219,12 +225,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'WhatsApp',
       icon: MessageCircle,
       visible: allowedModules.includes('whatsapp')
-    },
-    {
-      id: 'qr-code',
-      label: 'QR Code',
-      icon: QrCode,
-      visible: allowedModules.includes('qr-code')
     },
     {
       id: 'manual',

@@ -1669,7 +1669,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       normalizeSubjectCode(ci.sigla, ci.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
     );
     const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
-    const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
+    const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina, ci.turmaLabel);
     const lessonNum = Number(ci.aulaNumero || 1);
     return getLessonBackgroundStyle(plan, lessonNum, rawRow, ci.disciplina || ci.sigla, (rawRow as any)?.observacao);
   };
@@ -3107,7 +3107,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 MÓDULO ACADÊMICO ACADEPOL
               </span>
               <h2 className="text-xl font-extrabold text-slate-100">
-                Calendário Curso de Formação
+                Calendário CFTP
               </h2>
             </div>
           </div>
@@ -3804,7 +3804,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                                                   normalizeSubjectCode(ci.sigla, ci.disciplina) === normalizeSubjectCode(ci.sigla, ci.disciplina)
                                                 );
                                                 const lessonPlans = storage.getLessonPlans ? storage.getLessonPlans() : [];
-                                                const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina);
+                                                const plan = resolveLessonPlanForCourseSubject(selectedCftpCourseObj, lessonPlans, ci.sigla, ci.disciplina, ci.turmaLabel);
                                                 const lessonNum = Number(ci.aulaNumero || 1);
                                                 const weaponText = printOrientation === 'landscape' ? getLessonWeaponModelText(plan, lessonNum, rawRow) : '';
                                                 const adeqMeta = ADEQUACAO_STATUS_META[ci.statusAdequacao || 'MANTIDA'];

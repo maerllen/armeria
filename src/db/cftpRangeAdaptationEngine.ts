@@ -56,6 +56,7 @@ export interface RangeAdaptationEngineInput {
   courseId: string;
   scheduleRows: CftpModuleScheduleRow[];
   lessonsData: LessonPlanItem[];
+  lessonsDataByTurmaKey?: Map<string, LessonPlanItem[]>;
   turmaPriorityOrder?: string[];
   preservedManualOverrides?: Map<string, { aulaEfetivaNum: number; aprovadoAdmin: number; motivo?: string | null }>;
   externalOccupiedSlots?: ExternalRangeSlot[];
@@ -68,11 +69,14 @@ export interface RangeAdaptationEngineResult {
   resolvedPriorityOrder: string[];
 }
 
+export type WeaponBlockGroup = 'REVOLVER' | 'CALIBRE12' | 'PISTOLA' | 'OUTRO';
+
 interface ParsedLessonMeta {
   lessonNumber: number;
   activity: string;
   modality: CftpAdequacaoModalidade;
   weapon: string;
+  weaponGroup: WeaponBlockGroup;
 }
 
 interface InternalTurmaSlot {
@@ -218,13 +222,33 @@ export function buildSlotOverrideKey(turmaRaw: string, dataRaw: string, horarioR
   return `${tKey}|${iso}|${win.slotKey}`;
 }
 
+export function detectLessonWeaponGroup(textRaw: string): WeaponBlockGroup {
+  const norm = String(textRaw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (/\bREVOLVER\b|\bREV\.?\b|\.38\b|\b38\s*SPL\b|\bCAL\.?\s*38\b|\bCALIBRE\s*38\b/.test(norm)) {
+    return 'REVOLVER';
+  }
+  if (
+    /\bCALIBRE\s*12\b|\bCAL\.?\s*12\b|\bESPINGARDA\b|\bESCOPETA\b|\b12\s*GA\b|\bGAUGE\s*12\b|\bPUMP\b/.test(norm)
+  ) {
+    return 'CALIBRE12';
+  }
+  if (/\bPISTOLA\b|\bPST\b|\bGLOCK\b|\b9\s*MM\b|\b9X19\b|\.40\b|\bPT\s*\d/.test(norm)) {
+    return 'PISTOLA';
+  }
+  return 'OUTRO';
+}
+
 export function classifyLessonPlanItem(item: LessonPlanItem | undefined, fallbackNum: number): ParsedLessonMeta {
   if (!item) {
     return {
       lessonNumber: fallbackNum,
       activity: `Aula ${String(fallbackNum).padStart(2, '0')}`,
       modality: 'MANEJO',
-      weapon: ''
+      weapon: '',
+      weaponGroup: 'OUTRO'
     };
   }
 
@@ -282,11 +306,14 @@ export function classifyLessonPlanItem(item: LessonPlanItem | undefined, fallbac
     modality = 'TIRO';
   }
 
+  const weaponGroup = detectLessonWeaponGroup(`${rawName} ${rawTitle} ${weapon} ${rawDesc}`);
+
   return {
     lessonNumber,
     activity: activity.slice(0, 240),
     modality,
-    weapon: weapon.slice(0, 240)
+    weapon: weapon.slice(0, 240),
+    weaponGroup
   };
 }
 
@@ -306,7 +333,8 @@ function getLessonMeta(lookup: Map<number, ParsedLessonMeta>, lessonNum: number)
       lessonNumber: lessonNum,
       activity: `Aula ${String(lessonNum).padStart(2, '0')}`,
       modality: 'MANEJO',
-      weapon: ''
+      weapon: '',
+      weaponGroup: 'OUTRO'
     }
   );
 }
@@ -321,12 +349,24 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     courseId,
     scheduleRows,
     lessonsData,
+    lessonsDataByTurmaKey,
     turmaPriorityOrder = [],
     preservedManualOverrides = new Map(),
     externalOccupiedSlots = []
   } = input;
 
-  const lessonLookup = buildLessonLookup(lessonsData);
+  const defaultLessonLookup = buildLessonLookup(lessonsData);
+  const turmaLessonLookupMap = new Map<string, Map<number, ParsedLessonMeta>>();
+  if (lessonsDataByTurmaKey) {
+    for (const [tKey, items] of lessonsDataByTurmaKey.entries()) {
+      turmaLessonLookupMap.set(normalizeTurmaKey(tKey), buildLessonLookup(items));
+    }
+  }
+  const getTurmaLessonMeta = (turmaKey: string, lessonNum: number): ParsedLessonMeta => {
+    const specific = turmaLessonLookupMap.get(turmaKey);
+    return getLessonMeta(specific || defaultLessonLookup, lessonNum);
+  };
+
   const adaptedRows: CftpModuleScheduleRow[] = scheduleRows.map(r => ({
     ...r,
     data: String(r.data || '').trim(),
@@ -453,217 +493,425 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
 
   const sortedDates = getAllUniqueDatesSorted();
 
-  // ETAPAS 2, 4, 5 e 6 – Identificação de conflitos de TIRO, substituição por MANEJO e compensação na próxima aula da mesma turma
-  const maxPasses = Math.max(20, allSlotsFlat.length * 4);
-  for (let pass = 0; pass < maxPasses; pass++) {
-    let changedInPass = false;
-
+  // Helper para contar conflitos simultâneos de TIRO REAL em toda a grade (internos + externos)
+  const countTotalRangeConflicts = (): number => {
+    let total = 0;
     for (const isoDate of sortedDates) {
-      const dayTiroSlots = allSlotsFlat
-        .filter(item => {
-          if (item.slot.isoDate !== isoDate) return false;
-          const meta = getLessonMeta(lessonLookup, item.slot.effectiveLessonNum);
-          return meta.modality === 'TIRO';
-        })
-        .sort(
-          (a, b) =>
+      const dayTiros = allSlotsFlat.filter(
+        item =>
+          item.slot.isoDate === isoDate &&
+          getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum).modality === 'TIRO'
+      );
+      const dayExt = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
+      for (let i = 0; i < dayTiros.length; i++) {
+        for (let j = i + 1; j < dayTiros.length; j++) {
+          if (
+            timeWindowsOverlap(
+              dayTiros[i].slot.startMin,
+              dayTiros[i].slot.endMin,
+              dayTiros[j].slot.startMin,
+              dayTiros[j].slot.endMin
+            )
+          ) {
+            total++;
+          }
+        }
+        for (const ext of dayExt) {
+          if (timeWindowsOverlap(dayTiros[i].slot.startMin, dayTiros[i].slot.endMin, ext.startMin, ext.endMin)) {
+            total++;
+          }
+        }
+      }
+    }
+    return total;
+  };
+
+  // Executa as passagens padrão (Etapas 2, 4 e 5: antecipação de MANEJO + compensação de TIRO)
+  const runStandardManejoPasses = (maxPassesLimit: number) => {
+    for (let pass = 0; pass < maxPassesLimit; pass++) {
+      let changedInPass = false;
+
+      for (const isoDate of sortedDates) {
+        const dayTiroSlots = allSlotsFlat
+          .filter(item => {
+            if (item.slot.isoDate !== isoDate) return false;
+            const meta = getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum);
+            return meta.modality === 'TIRO';
+          })
+          .sort(
+            (a, b) =>
+              a.slot.startMin - b.slot.startMin ||
+              (priorityRank.get(a.turmaKey) ?? 9999) - (priorityRank.get(b.turmaKey) ?? 9999)
+          );
+
+        if (dayTiroSlots.length === 0) continue;
+
+        const dayExternalSlots = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
+        const keptTiroSlots: Array<{ turmaKey: string; indexInTurma: number; slot: InternalTurmaSlot }> = [];
+
+        const orderedCandidates = [...dayTiroSlots].sort((a, b) => {
+          if (a.slot.lockedManual !== b.slot.lockedManual) {
+            return a.slot.lockedManual ? -1 : 1;
+          }
+          return (
             a.slot.startMin - b.slot.startMin ||
             (priorityRank.get(a.turmaKey) ?? 9999) - (priorityRank.get(b.turmaKey) ?? 9999)
-        );
-
-      if (dayTiroSlots.length === 0) continue;
-
-      const dayExternalSlots = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
-
-      // Processar conflitos em ordem cronológica no dia
-      const keptTiroSlots: Array<{ turmaKey: string; indexInTurma: number; slot: InternalTurmaSlot }> = [];
-
-      // Primeiro garantir prioridade a slots travados manualmente pelo administrador
-      const orderedCandidates = [...dayTiroSlots].sort((a, b) => {
-        if (a.slot.lockedManual !== b.slot.lockedManual) {
-          return a.slot.lockedManual ? -1 : 1;
-        }
-        return (
-          a.slot.startMin - b.slot.startMin ||
-          (priorityRank.get(a.turmaKey) ?? 9999) - (priorityRank.get(b.turmaKey) ?? 9999)
-        );
-      });
-
-      for (const candidate of orderedCandidates) {
-        const conflictWithExternal = dayExternalSlots.find(ext =>
-          timeWindowsOverlap(candidate.slot.startMin, candidate.slot.endMin, ext.startMin, ext.endMin)
-        );
-        const conflictWithKept = keptTiroSlots.find(kept =>
-          timeWindowsOverlap(candidate.slot.startMin, candidate.slot.endMin, kept.slot.startMin, kept.slot.endMin)
-        );
-
-        if (!conflictWithExternal && !conflictWithKept) {
-          keptTiroSlots.push(candidate);
-          continue;
-        }
-
-        // Conflito identificado no estande de tiro!
-        const conflictEventKey = `${isoDate}|${candidate.slot.startMin}-${candidate.slot.endMin}|${candidate.turmaKey}|L${candidate.slot.effectiveLessonNum}`;
-        detectedConflictKeys.add(conflictEventKey);
-
-        const turmaSlots = slotsByTurma.get(candidate.turmaKey)!;
-        const k = candidate.indexInTurma;
-        const displacedTiroNum = candidate.slot.effectiveLessonNum;
-        const displacedTiroMeta = getLessonMeta(lessonLookup, displacedTiroNum);
-
-        // Não sobrescrever automaticamente slot travado pelo admin; sinalizar para análise
-        if (candidate.slot.lockedManual) {
-          const uKey = `${candidate.turmaKey}|${isoDate}|${candidate.slot.slotKey}`;
-          if (!unresolvedKeys.has(uKey)) {
-            unresolvedKeys.add(uKey);
-            const motivo = conflictWithExternal
-              ? `Conflito no estande com outro CFTP (${conflictWithExternal.courseName || conflictWithExternal.courseId} - Turma ${conflictWithExternal.turma}) em horário travado manualmente.`
-              : `Conflito no estande com Turma ${conflictWithKept!.slot.turmaRaw} em horário com alteração manual preservada.`;
-            unresolvedList.push({
-              turma: candidate.slot.turmaRaw,
-              data: candidate.slot.brDate,
-              horario: candidate.slot.horarioRaw,
-              aulaNum: displacedTiroNum,
-              atividade: displacedTiroMeta.activity,
-              motivo
-            });
-            historyEntries.push({
-              turma: candidate.slot.turmaRaw,
-              tipoOperacao: 'ALERTA_CONFLITO',
-              statusRegistro: 'PENDENTE_ANALISE',
-              aulaOriginalNum: candidate.slot.originalLessonNum,
-              atividadeOriginal: displacedTiroMeta.activity,
-              modalidadeOriginal: 'TIRO',
-              armamentoOriginal: displacedTiroMeta.weapon || null,
-              dataOriginal: candidate.slot.brDate,
-              horarioOriginal: candidate.slot.horarioRaw,
-              novaAulaNum: displacedTiroNum,
-              novaAtividade: displacedTiroMeta.activity,
-              novaModalidade: 'TIRO',
-              novoArmamento: displacedTiroMeta.weapon || null,
-              dataAjustada: candidate.slot.brDate,
-              horarioAjustado: candidate.slot.horarioRaw,
-              motivo,
-              aulaCompensadaInfo: null,
-              dataCompensacao: null,
-              horarioCompensacao: null,
-              situacaoTexto: 'Sinalizado para análise administrativa (alteração manual preservada).'
-            });
-          }
-          keptTiroSlots.push(candidate);
-          continue;
-        }
-
-        // ETAPA 4 – Localizar a próxima aula de MANEJO disponível na própria grade curricular da turma afetada (j > k)
-        let manejoIdx = -1;
-        for (let j = k + 1; j < turmaSlots.length; j++) {
-          if (turmaSlots[j].lockedManual) continue;
-          const metaJ = getLessonMeta(lessonLookup, turmaSlots[j].effectiveLessonNum);
-          if (metaJ.modality === 'MANEJO') {
-            manejoIdx = j;
-            break;
-          }
-        }
-
-        if (manejoIdx === -1) {
-          // Sem aula de manejo futura compatível: NÃO corrompe a grade — sinaliza para análise administrativa
-          const uKey = `${candidate.turmaKey}|${isoDate}|${candidate.slot.slotKey}`;
-          if (!unresolvedKeys.has(uKey)) {
-            unresolvedKeys.add(uKey);
-            const motivo = conflictWithExternal
-              ? `Conflito de utilização do estande de tiro com outro CFTP (${conflictWithExternal.courseName || conflictWithExternal.courseId}) sem aula de manejo futura disponível na turma ${candidate.slot.turmaRaw} para substituição.`
-              : `Conflito de utilização do estande de tiro com a turma ${conflictWithKept!.slot.turmaRaw} sem aula de manejo futura disponível na turma ${candidate.slot.turmaRaw} para substituição.`;
-            unresolvedList.push({
-              turma: candidate.slot.turmaRaw,
-              data: candidate.slot.brDate,
-              horario: candidate.slot.horarioRaw,
-              aulaNum: displacedTiroNum,
-              atividade: displacedTiroMeta.activity,
-              motivo
-            });
-            historyEntries.push({
-              turma: candidate.slot.turmaRaw,
-              tipoOperacao: 'ALERTA_CONFLITO',
-              statusRegistro: 'PENDENTE_ANALISE',
-              aulaOriginalNum: candidate.slot.originalLessonNum,
-              atividadeOriginal: displacedTiroMeta.activity,
-              modalidadeOriginal: 'TIRO',
-              armamentoOriginal: displacedTiroMeta.weapon || null,
-              dataOriginal: candidate.slot.brDate,
-              horarioOriginal: candidate.slot.horarioRaw,
-              novaAulaNum: displacedTiroNum,
-              novaAtividade: displacedTiroMeta.activity,
-              novaModalidade: 'TIRO',
-              novoArmamento: displacedTiroMeta.weapon || null,
-              dataAjustada: candidate.slot.brDate,
-              horarioAjustado: candidate.slot.horarioRaw,
-              motivo,
-              aulaCompensadaInfo: 'Nenhuma aula de manejo futura disponível na turma para compensação automática.',
-              dataCompensacao: null,
-              horarioCompensacao: null,
-              situacaoTexto: 'Pendente de análise administrativa.'
-            });
-          }
-          keptTiroSlots.push(candidate);
-          continue;
-        }
-
-        // ETAPA 4 e 5 – Substituir o tiro conflitante pela próxima aula de MANEJO (manejoIdx -> k)
-        // e priorizar a aula de TIRO deslocada na próxima data/horário de aula MEAF da mesma turma (k -> k+1),
-        // deslocando as demais aulas intermediárias em cadeia sem excluir nem duplicar nenhuma aula.
-        const manejoLessonNum = turmaSlots[manejoIdx].effectiveLessonNum;
-        const manejoMeta = getLessonMeta(lessonLookup, manejoLessonNum);
-
-        // Construir índices desbloqueados entre k e manejoIdx para garantir que slots travados manualmente não sejam movidos
-        const unlockedChain: number[] = [];
-        for (let idxPos = k; idxPos <= manejoIdx; idxPos++) {
-          if (!turmaSlots[idxPos].lockedManual) unlockedChain.push(idxPos);
-        }
-
-        // Rotação para a direita nos índices desbloqueados:
-        // ultimo (manejoIdx) vai para o primeiro (k); k vai para o próximo desbloqueado (normalmente k+1)
-        const nextCompSlotIdx = unlockedChain[1];
-        for (let c = unlockedChain.length - 1; c >= 1; c--) {
-          turmaSlots[unlockedChain[c]].effectiveLessonNum = turmaSlots[unlockedChain[c - 1]].effectiveLessonNum;
-        }
-        turmaSlots[unlockedChain[0]].effectiveLessonNum = manejoLessonNum;
-
-        const compSlot = turmaSlots[nextCompSlotIdx];
-        const motivoConflito = conflictWithExternal
-          ? `Conflito de utilização do estande de tiro com ${conflictWithExternal.courseName || 'outro CFTP'} (Turma ${conflictWithExternal.turma}).`
-          : `Conflito de utilização do estande de tiro (prioridade mantida para Turma ${conflictWithKept!.slot.turmaRaw}).`;
-
-        historyEntries.push({
-          turma: candidate.slot.turmaRaw,
-          tipoOperacao: 'AUTOMATICA',
-          statusRegistro: 'APLICADA',
-          aulaOriginalNum: displacedTiroNum,
-          atividadeOriginal: displacedTiroMeta.activity,
-          modalidadeOriginal: 'TIRO',
-          armamentoOriginal: displacedTiroMeta.weapon || null,
-          dataOriginal: candidate.slot.brDate,
-          horarioOriginal: candidate.slot.horarioRaw,
-          novaAulaNum: manejoLessonNum,
-          novaAtividade: manejoMeta.activity,
-          novaModalidade: 'MANEJO',
-          novoArmamento: manejoMeta.weapon || null,
-          dataAjustada: candidate.slot.brDate,
-          horarioAjustado: candidate.slot.horarioRaw,
-          motivo: motivoConflito,
-          aulaCompensadaInfo: `Aula ${String(displacedTiroNum).padStart(2, '0')} (${displacedTiroMeta.activity}) reprogramada para ${compSlot.brDate} (${compSlot.horarioRaw}) no lugar da Aula ${String(manejoLessonNum).padStart(2, '0')} (${manejoMeta.activity}) antecipada.`,
-          dataCompensacao: compSlot.brDate,
-          horarioCompensacao: compSlot.horarioRaw,
-          situacaoTexto: 'Adequação automática realizada.'
+          );
         });
 
-        changedInPass = true;
-        break; // Reinicia a verificação do dia/cronologia para reavaliar cascatas com segurança
+        for (const candidate of orderedCandidates) {
+          const conflictWithExternal = dayExternalSlots.find(ext =>
+            timeWindowsOverlap(candidate.slot.startMin, candidate.slot.endMin, ext.startMin, ext.endMin)
+          );
+          const conflictWithKept = keptTiroSlots.find(kept =>
+            timeWindowsOverlap(candidate.slot.startMin, candidate.slot.endMin, kept.slot.startMin, kept.slot.endMin)
+          );
+
+          if (!conflictWithExternal && !conflictWithKept) {
+            keptTiroSlots.push(candidate);
+            continue;
+          }
+
+          const conflictEventKey = `${isoDate}|${candidate.slot.startMin}-${candidate.slot.endMin}|${candidate.turmaKey}|L${candidate.slot.effectiveLessonNum}`;
+          detectedConflictKeys.add(conflictEventKey);
+
+          const turmaSlots = slotsByTurma.get(candidate.turmaKey)!;
+          const k = candidate.indexInTurma;
+          const displacedTiroNum = candidate.slot.effectiveLessonNum;
+          const displacedTiroMeta = getTurmaLessonMeta(candidate.turmaKey, displacedTiroNum);
+
+          if (candidate.slot.lockedManual) {
+            keptTiroSlots.push(candidate);
+            continue;
+          }
+
+          // ETAPA 4 – Localizar a próxima aula de MANEJO disponível na própria grade curricular da turma afetada (j > k)
+          let manejoIdx = -1;
+          for (let j = k + 1; j < turmaSlots.length; j++) {
+            if (turmaSlots[j].lockedManual) continue;
+            const metaJ = getTurmaLessonMeta(candidate.turmaKey, turmaSlots[j].effectiveLessonNum);
+            if (metaJ.modality === 'MANEJO') {
+              manejoIdx = j;
+              break;
+            }
+          }
+
+          if (manejoIdx === -1) {
+            keptTiroSlots.push(candidate);
+            continue;
+          }
+
+          const manejoLessonNum = turmaSlots[manejoIdx].effectiveLessonNum;
+          const manejoMeta = getTurmaLessonMeta(candidate.turmaKey, manejoLessonNum);
+
+          const unlockedChain: number[] = [];
+          for (let idxPos = k; idxPos <= manejoIdx; idxPos++) {
+            if (!turmaSlots[idxPos].lockedManual) unlockedChain.push(idxPos);
+          }
+
+          const nextCompSlotIdx = unlockedChain[1];
+          for (let c = unlockedChain.length - 1; c >= 1; c--) {
+            turmaSlots[unlockedChain[c]].effectiveLessonNum = turmaSlots[unlockedChain[c - 1]].effectiveLessonNum;
+          }
+          turmaSlots[unlockedChain[0]].effectiveLessonNum = manejoLessonNum;
+
+          const compSlot = turmaSlots[nextCompSlotIdx];
+          const motivoConflito = conflictWithExternal
+            ? `Conflito de utilização do estande de tiro com ${conflictWithExternal.courseName || 'outro CFTP'} (Turma ${conflictWithExternal.turma}).`
+            : `Conflito de utilização do estande de tiro (prioridade mantida para Turma ${conflictWithKept!.slot.turmaRaw}).`;
+
+          historyEntries.push({
+            turma: candidate.slot.turmaRaw,
+            tipoOperacao: 'AUTOMATICA',
+            statusRegistro: 'APLICADA',
+            aulaOriginalNum: displacedTiroNum,
+            atividadeOriginal: displacedTiroMeta.activity,
+            modalidadeOriginal: 'TIRO',
+            armamentoOriginal: displacedTiroMeta.weapon || null,
+            dataOriginal: candidate.slot.brDate,
+            horarioOriginal: candidate.slot.horarioRaw,
+            novaAulaNum: manejoLessonNum,
+            novaAtividade: manejoMeta.activity,
+            novaModalidade: 'MANEJO',
+            novoArmamento: manejoMeta.weapon || null,
+            dataAjustada: candidate.slot.brDate,
+            horarioAjustado: candidate.slot.horarioRaw,
+            motivo: motivoConflito,
+            aulaCompensadaInfo: `Aula ${String(displacedTiroNum).padStart(2, '0')} (${displacedTiroMeta.activity}) reprogramada para ${compSlot.brDate} (${compSlot.horarioRaw}) no lugar da Aula ${String(manejoLessonNum).padStart(2, '0')} (${manejoMeta.activity}) antecipada.`,
+            dataCompensacao: compSlot.brDate,
+            horarioCompensacao: compSlot.horarioRaw,
+            situacaoTexto: 'Adequação automática realizada.'
+          });
+
+          changedInPass = true;
+          break;
+        }
+
+        if (changedInPass) break;
       }
 
-      if (changedInPass) break;
+      if (!changedInPass) break;
+    }
+  };
+
+  // ETAPAS 2, 4 e 5 – Adequação padrão (sem deslocar blocos de armamento)
+  const maxPasses = Math.max(20, allSlotsFlat.length * 4);
+  runStandardManejoPasses(maxPasses);
+
+  // ETAPA 5B – ÚLTIMO RECURSO: Movimentação em BLOCOS INTACTOS (Revólver e Calibre 12)
+  // Se ainda restarem conflitos de tiro real (duas turmas no mesmo dia e horário com TIRO),
+  // permite passar blocos completos de Revólver (Manejo 1, Manejo 2 e Tiro Real) ou Calibre 12
+  // para frente/outra posição entre aulas de Pistola, SEM separar o bloco nem perder/duplicar aulas.
+  const blockMovedMotivoByRowIndex = new Map<number, string>();
+  const findContiguousWeaponBlocks = (
+    turmaKey: string,
+    slots: InternalTurmaSlot[]
+  ): Array<{ group: 'REVOLVER' | 'CALIBRE12'; startIdx: number; endIdx: number }> => {
+    const blocks: Array<{ group: 'REVOLVER' | 'CALIBRE12'; startIdx: number; endIdx: number }> = [];
+    let i = 0;
+    while (i < slots.length) {
+      const meta = getTurmaLessonMeta(turmaKey, slots[i].effectiveLessonNum);
+      if (meta.weaponGroup === 'REVOLVER' || meta.weaponGroup === 'CALIBRE12') {
+        const grp = meta.weaponGroup;
+        const start = i;
+        let hasTiro = meta.modality === 'TIRO';
+        let hasLocked = slots[i].lockedManual;
+        while (i + 1 < slots.length) {
+          const nextMeta = getTurmaLessonMeta(turmaKey, slots[i + 1].effectiveLessonNum);
+          if (nextMeta.weaponGroup !== grp) break;
+          i++;
+          if (nextMeta.modality === 'TIRO') hasTiro = true;
+          if (slots[i].lockedManual) hasLocked = true;
+        }
+        const end = i;
+        if (hasTiro && !hasLocked) {
+          blocks.push({ group: grp, startIdx: start, endIdx: end });
+        }
+      }
+      i++;
+    }
+    return blocks;
+  };
+
+  const maxBlockPasses = 30;
+  for (let bPass = 0; bPass < maxBlockPasses; bPass++) {
+    const currentConflicts = countTotalRangeConflicts();
+    if (currentConflicts === 0) break;
+
+    // Identificar quais turmas possuem slots em conflito de TIRO neste momento
+    const conflictedTurmaKeys = new Set<string>();
+    for (const isoDate of sortedDates) {
+      const dayTiros = allSlotsFlat.filter(
+        item =>
+          item.slot.isoDate === isoDate &&
+          getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum).modality === 'TIRO'
+      );
+      const dayExt = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
+      for (let i = 0; i < dayTiros.length; i++) {
+        for (let j = i + 1; j < dayTiros.length; j++) {
+          if (
+            timeWindowsOverlap(
+              dayTiros[i].slot.startMin,
+              dayTiros[i].slot.endMin,
+              dayTiros[j].slot.startMin,
+              dayTiros[j].slot.endMin
+            )
+          ) {
+            conflictedTurmaKeys.add(dayTiros[i].turmaKey);
+            conflictedTurmaKeys.add(dayTiros[j].turmaKey);
+          }
+        }
+        for (const ext of dayExt) {
+          if (timeWindowsOverlap(dayTiros[i].slot.startMin, dayTiros[i].slot.endMin, ext.startMin, ext.endMin)) {
+            conflictedTurmaKeys.add(dayTiros[i].turmaKey);
+          }
+        }
+      }
     }
 
-    if (!changedInPass) break;
+    // Ordenar turmas candidatas: primeiro menor prioridade (turmas que devem ceder), mas permite avaliar todas as envolvidas
+    const candidateTurmas = Array.from(conflictedTurmaKeys).sort(
+      (a, b) => (priorityRank.get(b) ?? 0) - (priorityRank.get(a) ?? 0)
+    );
+
+    let bestMove: {
+      turmaKey: string;
+      group: 'REVOLVER' | 'CALIBRE12';
+      startIdx: number;
+      endIdx: number;
+      targetStart: number;
+      newLessonsOrder: number[];
+      newConflicts: number;
+      placedBetweenPistola: boolean;
+      movedForward: boolean;
+      distance: number;
+      turmaRank: number;
+    } | null = null;
+
+    for (const tKey of candidateTurmas) {
+      const slots = slotsByTurma.get(tKey);
+      if (!slots || slots.length < 2) continue;
+
+      const blocks = findContiguousWeaponBlocks(tKey, slots);
+      if (blocks.length === 0) continue;
+
+      const snapshot = slots.map(s => s.effectiveLessonNum);
+
+      for (const blk of blocks) {
+        const blockLen = blk.endIdx - blk.startIdx + 1;
+        const blockLessons = snapshot.slice(blk.startIdx, blk.endIdx + 1);
+        const remainingLessons = [
+          ...snapshot.slice(0, blk.startIdx),
+          ...snapshot.slice(blk.endIdx + 1)
+        ];
+
+        for (let targetStart = 0; targetStart <= remainingLessons.length; targetStart++) {
+          if (targetStart === blk.startIdx) continue;
+
+          // Não mover sobre slots travados manualmente pelo administrador
+          const affectedMin = Math.min(blk.startIdx, targetStart);
+          const affectedMax = Math.max(blk.endIdx, targetStart + blockLen - 1);
+          let touchesLock = false;
+          for (let p = affectedMin; p <= affectedMax; p++) {
+            if (slots[p]?.lockedManual) {
+              touchesLock = true;
+              break;
+            }
+          }
+          if (touchesLock) continue;
+
+          // Não separar outro bloco de Revólver ou Calibre 12 ao inserir este bloco
+          if (targetStart > 0 && targetStart < remainingLessons.length) {
+            const leftGrp = getTurmaLessonMeta(tKey, remainingLessons[targetStart - 1]).weaponGroup;
+            const rightGrp = getTurmaLessonMeta(tKey, remainingLessons[targetStart]).weaponGroup;
+            if (leftGrp === rightGrp && (leftGrp === 'REVOLVER' || leftGrp === 'CALIBRE12')) {
+              continue;
+            }
+          }
+
+          const candidateOrder = [
+            ...remainingLessons.slice(0, targetStart),
+            ...blockLessons,
+            ...remainingLessons.slice(targetStart)
+          ];
+
+          // Aplica temporariamente para medir conflitos reais
+          for (let p = 0; p < slots.length; p++) {
+            slots[p].effectiveLessonNum = candidateOrder[p];
+          }
+          const newConflicts = countTotalRangeConflicts();
+
+          // Restaura snapshot
+          for (let p = 0; p < slots.length; p++) {
+            slots[p].effectiveLessonNum = snapshot[p];
+          }
+
+          if (newConflicts >= currentConflicts) continue;
+
+          const leftIsPistola =
+            targetStart > 0 && getTurmaLessonMeta(tKey, remainingLessons[targetStart - 1]).weaponGroup === 'PISTOLA';
+          const rightIsPistola =
+            targetStart < remainingLessons.length &&
+            getTurmaLessonMeta(tKey, remainingLessons[targetStart]).weaponGroup === 'PISTOLA';
+          const placedBetweenPistola = leftIsPistola || rightIsPistola;
+          const movedForward = targetStart > blk.startIdx;
+          const distance = Math.abs(targetStart - blk.startIdx);
+          const tRank = priorityRank.get(tKey) ?? 0;
+
+          const isBetter =
+            !bestMove ||
+            newConflicts < bestMove.newConflicts ||
+            (newConflicts === bestMove.newConflicts && tRank > bestMove.turmaRank) ||
+            (newConflicts === bestMove.newConflicts &&
+              tRank === bestMove.turmaRank &&
+              placedBetweenPistola !== bestMove.placedBetweenPistola &&
+              placedBetweenPistola) ||
+            (newConflicts === bestMove.newConflicts &&
+              tRank === bestMove.turmaRank &&
+              placedBetweenPistola === bestMove.placedBetweenPistola &&
+              movedForward !== bestMove.movedForward &&
+              movedForward) ||
+            (newConflicts === bestMove.newConflicts &&
+              tRank === bestMove.turmaRank &&
+              placedBetweenPistola === bestMove.placedBetweenPistola &&
+              movedForward === bestMove.movedForward &&
+              distance < bestMove.distance);
+
+          if (isBetter) {
+            bestMove = {
+              turmaKey: tKey,
+              group: blk.group,
+              startIdx: blk.startIdx,
+              endIdx: blk.endIdx,
+              targetStart,
+              newLessonsOrder: candidateOrder,
+              newConflicts,
+              placedBetweenPistola,
+              movedForward,
+              distance,
+              turmaRank: tRank
+            };
+          }
+        }
+      }
+    }
+
+    if (!bestMove) break;
+
+    const targetSlots = slotsByTurma.get(bestMove.turmaKey)!;
+    const blockLen = bestMove.endIdx - bestMove.startIdx + 1;
+    const blockNums = targetSlots
+      .slice(bestMove.startIdx, bestMove.endIdx + 1)
+      .map(s => s.effectiveLessonNum);
+    const firstOrigSlot = targetSlots[bestMove.startIdx];
+    const lastOrigSlot = targetSlots[bestMove.endIdx];
+    const firstDestSlot = targetSlots[bestMove.targetStart];
+    const lastDestSlot = targetSlots[bestMove.targetStart + blockLen - 1];
+    const groupLabel = bestMove.group === 'REVOLVER' ? 'Revólver' : 'Calibre 12';
+    const blockRangeLabel =
+      blockNums.length > 1
+        ? `Aulas ${String(blockNums[0]).padStart(2, '0')} a ${String(blockNums[blockNums.length - 1]).padStart(2, '0')}`
+        : `Aula ${String(blockNums[0]).padStart(2, '0')}`;
+
+    for (let p = 0; p < targetSlots.length; p++) {
+      targetSlots[p].effectiveLessonNum = bestMove.newLessonsOrder[p];
+    }
+
+    const blockReason = `Adequação em último caso: bloco completo de ${groupLabel} (${blockRangeLabel}) reposicionado intacto ${
+      bestMove.placedBetweenPistola ? 'entre aulas de Pistola ' : ''
+    }(${firstDestSlot.brDate} a ${lastDestSlot.brDate}) para evitar duas aulas de tiro real no mesmo horário.`;
+
+    for (let p = bestMove.targetStart; p < bestMove.targetStart + blockLen; p++) {
+      blockMovedMotivoByRowIndex.set(targetSlots[p].rowIndex, blockReason);
+    }
+
+    const firstMeta = getTurmaLessonMeta(bestMove.turmaKey, blockNums[0]);
+    const destOrigMeta = getTurmaLessonMeta(bestMove.turmaKey, targetSlots[bestMove.startIdx].effectiveLessonNum);
+    historyEntries.push({
+      turma: firstOrigSlot.turmaRaw,
+      tipoOperacao: 'AUTOMATICA',
+      statusRegistro: 'APLICADA',
+      aulaOriginalNum: blockNums[0],
+      atividadeOriginal: `Bloco ${groupLabel} (${blockRangeLabel})`,
+      modalidadeOriginal: 'TIRO',
+      armamentoOriginal: firstMeta.weapon || groupLabel,
+      dataOriginal: firstOrigSlot.brDate,
+      horarioOriginal: firstOrigSlot.horarioRaw,
+      novaAulaNum: targetSlots[bestMove.startIdx].effectiveLessonNum,
+      novaAtividade: destOrigMeta.activity,
+      novaModalidade: destOrigMeta.modality,
+      novoArmamento: destOrigMeta.weapon || null,
+      dataAjustada: firstOrigSlot.brDate,
+      horarioAjustado: firstOrigSlot.horarioRaw,
+      motivo: blockReason,
+      aulaCompensadaInfo: `Bloco intacto de ${groupLabel} (${blockRangeLabel}, ${firstOrigSlot.brDate}–${lastOrigSlot.brDate}) movido sem separação para ${firstDestSlot.brDate} (${firstDestSlot.horarioRaw}) até ${lastDestSlot.brDate} (${lastDestSlot.horarioRaw}).`,
+      dataCompensacao: firstDestSlot.brDate,
+      horarioCompensacao: firstDestSlot.horarioRaw,
+      situacaoTexto: `Bloco intacto de ${groupLabel} reposicionado automaticamente (último recurso).`
+    });
+
+    // Reavalia passagens padrão após movimentar o bloco, caso libere resoluções adicionais
+    runStandardManejoPasses(Math.max(10, allSlotsFlat.length * 2));
   }
 
   // ETAPA 6 – VALIDAÇÃO COMPLETA DA PROGRAMAÇÃO (integridade, ausência de duplicidade/perda, conflitos finais)
@@ -680,17 +928,23 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     }
   }
 
-  // Verificar conflitos finais no estande de tiro após todas as passagens
+  // Verificar conflitos finais no estande de tiro após todas as passagens (padrão + blocos intactos)
   const finalConflictRowIndices = new Set<number>();
   const finalUnresolvedMap = new Map<string, CftpAdequacaoConflitoPendente>();
-  for (const u of unresolvedList) {
-    finalUnresolvedMap.set(`${normalizeTurmaKey(u.turma)}|${u.data}|${u.horario}`, u);
-  }
 
   for (const isoDate of sortedDates) {
-    const dayTiros = allSlotsFlat.filter(
-      item => item.slot.isoDate === isoDate && getLessonMeta(lessonLookup, item.slot.effectiveLessonNum).modality === 'TIRO'
-    );
+    const dayTiros = allSlotsFlat
+      .filter(
+        item =>
+          item.slot.isoDate === isoDate &&
+          getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum).modality === 'TIRO'
+      )
+      .sort(
+        (a, b) =>
+          (a.slot.lockedManual === b.slot.lockedManual ? 0 : a.slot.lockedManual ? -1 : 1) ||
+          a.slot.startMin - b.slot.startMin ||
+          (priorityRank.get(a.turmaKey) ?? 9999) - (priorityRank.get(b.turmaKey) ?? 9999)
+      );
     const dayExt = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
 
     for (let i = 0; i < dayTiros.length; i++) {
@@ -701,15 +955,44 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
           finalConflictRowIndices.add(b.slot.rowIndex);
           const key = `${b.turmaKey}|${b.slot.brDate}|${b.slot.horarioRaw}`;
           if (!finalUnresolvedMap.has(key)) {
-            const meta = getLessonMeta(lessonLookup, b.slot.effectiveLessonNum);
+            const meta = getTurmaLessonMeta(b.turmaKey, b.slot.effectiveLessonNum);
+            const motivo = b.slot.lockedManual
+              ? `Conflito no estande com Turma ${a.slot.turmaRaw} em horário com alteração manual preservada.`
+              : `Conflito residual no estande de tiro com Turma ${a.slot.turmaRaw} em ${b.slot.brDate} (${b.slot.horarioRaw}).`;
             finalUnresolvedMap.set(key, {
               turma: b.slot.turmaRaw,
               data: b.slot.brDate,
               horario: b.slot.horarioRaw,
               aulaNum: b.slot.effectiveLessonNum,
               atividade: meta.activity,
-              motivo: `Conflito residual no estande de tiro com Turma ${a.slot.turmaRaw} em ${b.slot.brDate} (${b.slot.horarioRaw}).`
+              motivo
             });
+            if (!unresolvedKeys.has(key)) {
+              unresolvedKeys.add(key);
+              unresolvedList.push(finalUnresolvedMap.get(key)!);
+              historyEntries.push({
+                turma: b.slot.turmaRaw,
+                tipoOperacao: 'ALERTA_CONFLITO',
+                statusRegistro: 'PENDENTE_ANALISE',
+                aulaOriginalNum: b.slot.originalLessonNum,
+                atividadeOriginal: meta.activity,
+                modalidadeOriginal: 'TIRO',
+                armamentoOriginal: meta.weapon || null,
+                dataOriginal: b.slot.brDate,
+                horarioOriginal: b.slot.horarioRaw,
+                novaAulaNum: b.slot.effectiveLessonNum,
+                novaAtividade: meta.activity,
+                novaModalidade: 'TIRO',
+                novoArmamento: meta.weapon || null,
+                dataAjustada: b.slot.brDate,
+                horarioAjustado: b.slot.horarioRaw,
+                motivo,
+                aulaCompensadaInfo: 'Sem opção automática (manejo futuro ou movimentação de bloco) sem gerar novo conflito.',
+                dataCompensacao: null,
+                horarioCompensacao: null,
+                situacaoTexto: 'Pendente de análise administrativa.'
+              });
+            }
           }
         }
       }
@@ -718,15 +1001,42 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
           finalConflictRowIndices.add(a.slot.rowIndex);
           const key = `${a.turmaKey}|${a.slot.brDate}|${a.slot.horarioRaw}`;
           if (!finalUnresolvedMap.has(key)) {
-            const meta = getLessonMeta(lessonLookup, a.slot.effectiveLessonNum);
+            const meta = getTurmaLessonMeta(a.turmaKey, a.slot.effectiveLessonNum);
+            const motivo = `Conflito residual no estande de tiro com outro CFTP (${ext.courseName || ext.courseId} - Turma ${ext.turma}).`;
             finalUnresolvedMap.set(key, {
               turma: a.slot.turmaRaw,
               data: a.slot.brDate,
               horario: a.slot.horarioRaw,
               aulaNum: a.slot.effectiveLessonNum,
               atividade: meta.activity,
-              motivo: `Conflito residual no estande de tiro com outro CFTP (${ext.courseName || ext.courseId} - Turma ${ext.turma}).`
+              motivo
             });
+            if (!unresolvedKeys.has(key)) {
+              unresolvedKeys.add(key);
+              unresolvedList.push(finalUnresolvedMap.get(key)!);
+              historyEntries.push({
+                turma: a.slot.turmaRaw,
+                tipoOperacao: 'ALERTA_CONFLITO',
+                statusRegistro: 'PENDENTE_ANALISE',
+                aulaOriginalNum: a.slot.originalLessonNum,
+                atividadeOriginal: meta.activity,
+                modalidadeOriginal: 'TIRO',
+                armamentoOriginal: meta.weapon || null,
+                dataOriginal: a.slot.brDate,
+                horarioOriginal: a.slot.horarioRaw,
+                novaAulaNum: a.slot.effectiveLessonNum,
+                novaAtividade: meta.activity,
+                novaModalidade: 'TIRO',
+                novoArmamento: meta.weapon || null,
+                dataAjustada: a.slot.brDate,
+                horarioAjustado: a.slot.horarioRaw,
+                motivo,
+                aulaCompensadaInfo: 'Conflito externo pendente de análise administrativa.',
+                dataCompensacao: null,
+                horarioCompensacao: null,
+                situacaoTexto: 'Pendente de análise administrativa.'
+              });
+            }
           }
         }
       }
@@ -748,8 +1058,8 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
 
     for (const slot of list) {
       qtdAulasMeaf++;
-      const origMeta = getLessonMeta(lessonLookup, slot.originalLessonNum);
-      const effMeta = getLessonMeta(lessonLookup, slot.effectiveLessonNum);
+      const origMeta = getTurmaLessonMeta(tKey, slot.originalLessonNum);
+      const effMeta = getTurmaLessonMeta(tKey, slot.effectiveLessonNum);
       if (effMeta.modality === 'TIRO') qtdAulasTiro++;
 
       let status: CftpAdequacaoStatus = 'MANTIDA';
@@ -776,14 +1086,14 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
       const compAulaNum =
         slot.effectiveLessonNum !== slot.originalLessonNum ? slot.originalLessonNum : null;
 
-      let motivoLinha: string | null = slot.manualMotivo || null;
+      let motivoLinha: string | null = slot.manualMotivo || blockMovedMotivoByRowIndex.get(slot.rowIndex) || null;
       if (!motivoLinha) {
         if (status === 'ANTECIPADA') {
-          motivoLinha = `Aula de manejo antecipada para substituir ${origMeta.activity} (conflito no estande de tiro). Compensação em ${compData || 'próxima aula'}.`;
+          motivoLinha = `Aula antecipada para substituir ${origMeta.activity} (conflito no estande de tiro). Compensação em ${compData || 'próxima aula'}.`;
         } else if (status === 'REPROGRAMADA') {
           motivoLinha = `Compensação da aula de tiro (${effMeta.activity}) deslocada por conflito no estande.`;
         } else if (status === 'ADIADA') {
-          motivoLinha = `Aula de manejo reposicionada na sequência após compensação de aula de tiro.`;
+          motivoLinha = `Aula reposicionada na sequência após adequação do estande de tiro.`;
         } else if (status === 'CONFLITO_PENDENTE') {
           motivoLinha = `Conflito no estande de tiro pendente de análise administrativa.`;
         }
@@ -880,12 +1190,22 @@ export function evaluateExistingScheduleIntegrity(
   courseId: string,
   scheduleRows: CftpModuleScheduleRow[],
   lessonsData: LessonPlanItem[],
-  externalOccupiedSlots: ExternalRangeSlot[] = []
+  externalOccupiedSlots: ExternalRangeSlot[] = [],
+  lessonsDataByTurmaKey?: Map<string, LessonPlanItem[]>
 ): {
   updatedRows: CftpModuleScheduleRow[];
   summary: CftpAdequacaoResumo;
 } {
-  const lessonLookup = buildLessonLookup(lessonsData);
+  const defaultLessonLookup = buildLessonLookup(lessonsData);
+  const turmaLookupMap = new Map<string, Map<number, ParsedLessonMeta>>();
+  if (lessonsDataByTurmaKey) {
+    for (const [tKey, items] of lessonsDataByTurmaKey.entries()) {
+      turmaLookupMap.set(normalizeTurmaKey(tKey), buildLessonLookup(items));
+    }
+  }
+  const getTurmaMeta = (turmaKey: string, lessonNum: number): ParsedLessonMeta =>
+    getLessonMeta(turmaLookupMap.get(turmaKey) || defaultLessonLookup, lessonNum);
+
   const updatedRows = scheduleRows.map(r => ({ ...r }));
   const slotsByTurma = new Map<string, InternalTurmaSlot[]>();
 
@@ -937,14 +1257,14 @@ export function evaluateExistingScheduleIntegrity(
 
   for (const isoDate of dates) {
     const dayTiros = allSlotsFlat.filter(
-      s => s.isoDate === isoDate && getLessonMeta(lessonLookup, s.effectiveLessonNum).modality === 'TIRO'
+      s => s.isoDate === isoDate && getTurmaMeta(s.turmaKey, s.effectiveLessonNum).modality === 'TIRO'
     );
     const dayExt = externalOccupiedSlots.filter(e => e.isoDate === isoDate);
     for (let i = 0; i < dayTiros.length; i++) {
       for (let j = i + 1; j < dayTiros.length; j++) {
         if (timeWindowsOverlap(dayTiros[i].startMin, dayTiros[i].endMin, dayTiros[j].startMin, dayTiros[j].endMin)) {
           conflictRowSet.add(dayTiros[j].rowIndex);
-          const meta = getLessonMeta(lessonLookup, dayTiros[j].effectiveLessonNum);
+          const meta = getTurmaMeta(dayTiros[j].turmaKey, dayTiros[j].effectiveLessonNum);
           conflitosNaoResolvidos.push({
             turma: dayTiros[j].turmaRaw,
             data: dayTiros[j].brDate,
@@ -958,7 +1278,7 @@ export function evaluateExistingScheduleIntegrity(
       for (const ext of dayExt) {
         if (timeWindowsOverlap(dayTiros[i].startMin, dayTiros[i].endMin, ext.startMin, ext.endMin)) {
           conflictRowSet.add(dayTiros[i].rowIndex);
-          const meta = getLessonMeta(lessonLookup, dayTiros[i].effectiveLessonNum);
+          const meta = getTurmaMeta(dayTiros[i].turmaKey, dayTiros[i].effectiveLessonNum);
           conflitosNaoResolvidos.push({
             turma: dayTiros[i].turmaRaw,
             data: dayTiros[i].brDate,
@@ -978,13 +1298,13 @@ export function evaluateExistingScheduleIntegrity(
   const turmasModificadas = new Set<string>();
   const movimentos: CftpAdequacaoMovimentoResumo[] = [];
 
-  for (const [, list] of slotsByTurma.entries()) {
+  for (const [tKey, list] of slotsByTurma.entries()) {
     const locMap = new Map<number, InternalTurmaSlot>();
     list.forEach(s => locMap.set(s.effectiveLessonNum, s));
     for (const s of list) {
       qtdAulasMeaf++;
-      const origMeta = getLessonMeta(lessonLookup, s.originalLessonNum);
-      const effMeta = getLessonMeta(lessonLookup, s.effectiveLessonNum);
+      const origMeta = getTurmaMeta(tKey, s.originalLessonNum);
+      const effMeta = getTurmaMeta(tKey, s.effectiveLessonNum);
       if (effMeta.modality === 'TIRO') qtdAulasTiro++;
 
       let status: CftpAdequacaoStatus = 'MANTIDA';

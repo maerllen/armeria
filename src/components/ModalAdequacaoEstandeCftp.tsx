@@ -91,6 +91,14 @@ export const ADEQUACAO_STATUS_META: Record<
   }
 };
 
+const ADJUSTED_GRADE_STATUSES: CftpAdequacaoStatus[] = [
+  'ANTECIPADA',
+  'ADIADA',
+  'REPROGRAMADA',
+  'ALTERADA_MANUALMENTE',
+  'CONFLITO_PENDENTE'
+];
+
 function normTurmaKeyLocal(raw?: string | null): string {
   return String(raw || '')
     .normalize('NFD')
@@ -187,15 +195,35 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
     return m;
   }, [details]);
 
+  const adjustedStatusByRowKey = useMemo(() => {
+    const map = new Map<string, CftpAdequacaoStatus>();
+    (details?.programacaoAjustada || []).forEach((r, idx) => {
+      const st = (r.statusAdequacao || 'MANTIDA') as CftpAdequacaoStatus;
+      if (r.id) map.set(`id:${r.id}`, st);
+      map.set(`pos:${normTurmaKeyLocal(r.turma)}|${r.data}|${r.horario}|${idx}`, st);
+      map.set(`slot:${normTurmaKeyLocal(r.turma)}|${r.data}|${r.horario}`, st);
+    });
+    return map;
+  }, [details]);
+
   const filteredGradeRows = useMemo(() => {
     const source =
       gradeMode === 'original' ? details?.programacaoOriginal || [] : details?.programacaoAjustada || [];
-    return source.filter(r => {
+    return source.filter((r, idx) => {
+      const effectiveStatus: CftpAdequacaoStatus =
+        gradeMode === 'original'
+          ? (r.id ? adjustedStatusByRowKey.get(`id:${r.id}`) : undefined) ||
+            adjustedStatusByRowKey.get(`pos:${normTurmaKeyLocal(r.turma)}|${r.data}|${r.horario}|${idx}`) ||
+            adjustedStatusByRowKey.get(`slot:${normTurmaKeyLocal(r.turma)}|${r.data}|${r.horario}`) ||
+            'MANTIDA'
+          : ((r.statusAdequacao || 'MANTIDA') as CftpAdequacaoStatus);
+
+      if (!ADJUSTED_GRADE_STATUSES.includes(effectiveStatus)) return false;
       if (filterTurma !== 'TODAS' && normTurmaKeyLocal(r.turma) !== normTurmaKeyLocal(filterTurma)) return false;
-      if (filterStatus !== 'TODOS' && (r.statusAdequacao || 'MANTIDA') !== filterStatus) return false;
+      if (filterStatus !== 'TODOS' && effectiveStatus !== filterStatus) return false;
       return true;
     });
-  }, [details, gradeMode, filterTurma, filterStatus]);
+  }, [details, gradeMode, filterTurma, filterStatus, adjustedStatusByRowKey]);
 
   const filteredHistory = useMemo(() => {
     return (details?.historico || []).filter(h => {
@@ -635,10 +663,10 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
               {/* TAB 2: GRADE AJUSTADA X ORIGINAL */}
               {activeTab === 'grade' && (
                 <div className="space-y-4">
-                  {/* Legenda visual das situações (Seção 7) */}
+                  {/* Legenda visual das situações (apenas aulas alteradas/adequadas/conflitos) */}
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="font-bold text-slate-400 uppercase text-[10px] mr-1">Legenda:</span>
-                    {(Object.keys(ADEQUACAO_STATUS_META) as CftpAdequacaoStatus[]).map(st => {
+                    {ADJUSTED_GRADE_STATUSES.map(st => {
                       const meta = ADEQUACAO_STATUS_META[st];
                       return (
                         <span
@@ -703,8 +731,8 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                         onChange={e => setFilterStatus(e.target.value)}
                         className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-100"
                       >
-                        <option value="TODOS">Todas as Situações</option>
-                        {(Object.keys(ADEQUACAO_STATUS_META) as CftpAdequacaoStatus[]).map(st => (
+                        <option value="TODOS">Todas as Situações Alteradas</option>
+                        {ADJUSTED_GRADE_STATUSES.map(st => (
                           <option key={st} value={st}>
                             {ADEQUACAO_STATUS_META[st].label}
                           </option>
@@ -731,12 +759,18 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                           {filteredGradeRows.length === 0 ? (
                             <tr>
                               <td colSpan={6} className="p-6 text-center text-slate-400">
-                                Nenhuma aula MEAF encontrada para os filtros selecionados.
+                                Nenhuma aula antecipada, adiada, reprogramada, alterada manualmente ou em conflito encontrada para os filtros selecionados.
                               </td>
                             </tr>
                           ) : (
                             filteredGradeRows.map((row, idx) => {
-                              const st: CftpAdequacaoStatus = (row.statusAdequacao || 'MANTIDA') as CftpAdequacaoStatus;
+                              const resolvedSt: CftpAdequacaoStatus =
+                                gradeMode === 'original'
+                                  ? (row.id ? adjustedStatusByRowKey.get(`id:${row.id}`) : undefined) ||
+                                    adjustedStatusByRowKey.get(`slot:${normTurmaKeyLocal(row.turma)}|${row.data}|${row.horario}`) ||
+                                    'MANTIDA'
+                                  : ((row.statusAdequacao || 'MANTIDA') as CftpAdequacaoStatus);
+                              const st: CftpAdequacaoStatus = resolvedSt;
                               const meta = ADEQUACAO_STATUS_META[st] || ADEQUACAO_STATUS_META.MANTIDA;
                               const isModified = st !== 'MANTIDA';
                               return (

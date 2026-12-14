@@ -154,7 +154,7 @@ export const ModuloQrCodeAulas: React.FC<ModuloQrCodeAulasProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold text-slate-100 tracking-tight">
-            QR Code de Acesso às Aulas
+            QR Code Aulas
           </h1>
           <p className="text-sm text-slate-400">
             Disponibilize nas salas e estandes para que o professor acesse sua aula atual e a próxima diretamente pelo celular.

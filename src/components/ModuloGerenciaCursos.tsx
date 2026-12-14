@@ -502,7 +502,7 @@ export const CourseManagementModule: React.FC<CourseManagementModuleProps> = ({
               <span>Painel Administrativo</span>
             </div>
             <h1 className="text-xl font-black text-slate-100 tracking-tight">
-              Gerência de Cursos
+              Gerência CFTP
             </h1>
             <p className="text-xs text-slate-400 mt-1 max-w-2xl">
               Administre Cursos de Habilitação em Armas, Caixas de Armas para Aulas Táticas e Planos de Ensino da Academia de Polícia.

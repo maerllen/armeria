@@ -30,6 +30,10 @@ import {
   resolveCftpSlotFromRaw
 } from '../utils/cftpScheduleFormat';
 import {
+  getCourseLinkedLessonPlans,
+  resolveLessonPlanForCftpTurma
+} from '../utils/cftpLessonPlanResolver';
+import {
   Printer,
   BarChart3,
   AlertTriangle,
@@ -207,7 +211,7 @@ function classifyFormationCourse(course: AcademyCourse, todayIso: string): 'EM_A
 function extractYearFromCourse(course: AcademyCourse, plans: LessonPlan[]): string {
   if (course.startDate && /^\d{4}/.test(course.startDate)) return course.startDate.slice(0, 4);
   if (course.endDate && /^\d{4}/.test(course.endDate)) return course.endDate.slice(0, 4);
-  const linkedPlan = plans.find((p) => p.id === course.lessonPlanId);
+  const linkedPlan = getCourseLinkedLessonPlans(course, plans)[0];
   if (linkedPlan?.year) return String(linkedPlan.year);
   if (course.createdAt && /^\d{4}/.test(course.createdAt)) return course.createdAt.slice(0, 4);
   return String(new Date().getFullYear());
@@ -614,203 +618,217 @@ function buildForecastForCourses(params: {
   const turmaLessonSeparationRows: TurmaLessonSeparationRow[] = [];
 
   for (const course of targetCourses) {
-    const plan = lessonPlans.find((p) => p.id === course.lessonPlanId);
-    if (!plan) continue;
     const courseTurmas = targetTurmas.filter((t) => t.cursoId === course.id);
     if (courseTurmas.length === 0) continue;
 
-    // Indexar datas reais de cada aula por turma na grade (moduleSchedule) para a matéria do plano
-    const lessonDateByTurmaAndNum = new Map<string, { iso: string; br: string }>();
-    if (Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0) {
-      const groupedByTurma = new Map<
-        string,
-        Array<{ iso: string; slotOrder: number }>
-      >();
-      for (const sRow of course.moduleSchedule) {
-        if (!doesLessonPlanMatchSubject(plan, sRow.sigla, sRow.disciplina)) continue;
-        const iso = normalizeDateToIso(sRow.data);
-        const tNorm = normCftpTurmaKey(sRow.turma);
-        if (!iso || !tNorm) continue;
-        const slotOrder = resolveCftpSlotFromRaw(sRow.horario)?.order || 1;
-        const arr = groupedByTurma.get(tNorm) || [];
-        arr.push({ iso, slotOrder });
-        groupedByTurma.set(tNorm, arr);
-      }
-      groupedByTurma.forEach((entries, tNorm) => {
-        entries.sort((a, b) => a.iso.localeCompare(b.iso) || a.slotOrder - b.slotOrder);
-        entries.forEach((entry, idx) => {
-          lessonDateByTurmaAndNum.set(`${tNorm}|${idx + 1}`, {
-            iso: entry.iso,
-            br: formatIsoToBrDate(entry.iso)
+    // Agrupar turmas por Plano de Aula correspondente à carreira/sigla da turma
+    const turmasByPlanMap = new Map<string, { plan: LessonPlan; turmas: typeof courseTurmas }>();
+    for (const t of courseTurmas) {
+      const resolvedPlan = resolveLessonPlanForCftpTurma(course, t.turmaCodigo, lessonPlans);
+      if (!resolvedPlan) continue;
+      const bucket = turmasByPlanMap.get(resolvedPlan.id) || { plan: resolvedPlan, turmas: [] };
+      bucket.turmas.push(t);
+      turmasByPlanMap.set(resolvedPlan.id, bucket);
+    }
+    const planGroups = Array.from(turmasByPlanMap.values());
+    if (planGroups.length === 0) continue;
+
+    for (const { plan, turmas: planTurmas } of planGroups) {
+      // Indexar datas reais de cada aula por turma na grade (moduleSchedule) para a matéria do plano
+      const lessonDateByTurmaAndNum = new Map<string, { iso: string; br: string }>();
+      if (Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0) {
+        const groupedByTurma = new Map<
+          string,
+          Array<{ iso: string; slotOrder: number }>
+        >();
+        for (const sRow of course.moduleSchedule) {
+          if (!doesLessonPlanMatchSubject(plan, sRow.sigla, sRow.disciplina)) continue;
+          const iso = normalizeDateToIso(sRow.data);
+          const tNorm = normCftpTurmaKey(sRow.turma);
+          if (!iso || !tNorm) continue;
+          const slotOrder = resolveCftpSlotFromRaw(sRow.horario)?.order || 1;
+          const arr = groupedByTurma.get(tNorm) || [];
+          arr.push({ iso, slotOrder });
+          groupedByTurma.set(tNorm, arr);
+        }
+        groupedByTurma.forEach((entries, tNorm) => {
+          entries.sort((a, b) => a.iso.localeCompare(b.iso) || a.slotOrder - b.slotOrder);
+          entries.forEach((entry, idx) => {
+            lessonDateByTurmaAndNum.set(`${tNorm}|${idx + 1}`, {
+              iso: entry.iso,
+              br: formatIsoToBrDate(entry.iso)
+            });
           });
         });
-      });
-    }
-
-    const maxStudentsCourseTurma = Math.max(...courseTurmas.map((t) => t.qtdAlunos), 0);
-
-    for (const lesson of plan.lessonsData || []) {
-      const isLiveFire = isLiveFireLesson(lesson);
-      const isWeaponLesson = isWeaponPracticeLesson(lesson);
-
-      if (selectedLessonNumber !== 'ALL' && String(lesson.lessonNumber) !== selectedLessonNumber) {
-        continue;
       }
 
-      // Armas previstas (1 arma por aluno — sem considerar STATUS de disponibilidade/perecibilidade)
-      if (isWeaponLesson) {
-        const specs =
-          Array.isArray(lesson.weapons) && lesson.weapons.length > 0
-            ? lesson.weapons
-            : lesson.weaponModel || lesson.weaponType
-              ? [
-                  {
-                    weaponType: lesson.weaponType || 'Arma',
-                    weaponModel: lesson.weaponModel || lesson.weaponUsed || '',
-                    caliberName: lesson.caliberName || 'N/I',
-                    label: `${lesson.weaponType || 'Arma'} - ${lesson.weaponModel || ''} - ${lesson.caliberName || ''}`
-                  }
-                ]
-              : [];
+      const maxStudentsPlanTurma = Math.max(...planTurmas.map((t) => t.qtdAlunos), 0);
+      const multiPlanSuffix =
+        planGroups.length > 1 && plan.career ? ` (${plan.career})` : '';
 
-        for (const sp of specs) {
-          const specKey = `${normStr(sp.weaponType)}|${normStr(sp.weaponModel)}|${normStr(sp.caliberName)}`;
-          const stockSpec = meafWeaponsSummary.bySpec.get(specKey);
-          const fallbackCalStock = meafWeaponsSummary.byCaliber.get(normStr(sp.caliberName));
-          const totalRegistered = stockSpec ? stockSpec.total : fallbackCalStock?.total || 0;
-          const curr = weaponSpecDemand.get(specKey) || {
-            label: sp.label || `${sp.weaponType} - ${sp.weaponModel} - ${sp.caliberName}`,
-            caliber: sp.caliberName || 'N/I',
-            maxStudentsInSingleTurma: 0,
-            totalTurmasUsing: courseTurmas.length,
-            totalMeafRegistered: totalRegistered
-          };
-          curr.maxStudentsInSingleTurma = Math.max(
-            curr.maxStudentsInSingleTurma,
-            maxStudentsCourseTurma
-          );
-          curr.totalTurmasUsing = Math.max(curr.totalTurmasUsing, courseTurmas.length);
-          weaponSpecDemand.set(specKey, curr);
+      for (const lesson of plan.lessonsData || []) {
+        const isLiveFire = isLiveFireLesson(lesson);
+        const isWeaponLesson = isWeaponPracticeLesson(lesson);
+
+        if (selectedLessonNumber !== 'ALL' && String(lesson.lessonNumber) !== selectedLessonNumber) {
+          continue;
         }
-      }
 
-      if (!isLiveFire) continue;
+        // Armas previstas (1 arma por aluno — sem considerar STATUS de disponibilidade/perecibilidade)
+        if (isWeaponLesson) {
+          const specs =
+            Array.isArray(lesson.weapons) && lesson.weapons.length > 0
+              ? lesson.weapons
+              : lesson.weaponModel || lesson.weaponType
+                ? [
+                    {
+                      weaponType: lesson.weaponType || 'Arma',
+                      weaponModel: lesson.weaponModel || lesson.weaponUsed || '',
+                      caliberName: lesson.caliberName || 'N/I',
+                      label: `${lesson.weaponType || 'Arma'} - ${lesson.weaponModel || ''} - ${lesson.caliberName || ''}`
+                    }
+                  ]
+                : [];
 
-      const lessonCalibers = getLessonCalibers(lesson);
-      const divisor = Math.max(1, lessonCalibers.length);
+          for (const sp of specs) {
+            const specKey = `${normStr(sp.weaponType)}|${normStr(sp.weaponModel)}|${normStr(sp.caliberName)}`;
+            const stockSpec = meafWeaponsSummary.bySpec.get(specKey);
+            const fallbackCalStock = meafWeaponsSummary.byCaliber.get(normStr(sp.caliberName));
+            const totalRegistered = stockSpec ? stockSpec.total : fallbackCalStock?.total || 0;
+            const curr = weaponSpecDemand.get(specKey) || {
+              label: sp.label || `${sp.weaponType} - ${sp.weaponModel} - ${sp.caliberName}`,
+              caliber: sp.caliberName || 'N/I',
+              maxStudentsInSingleTurma: 0,
+              totalTurmasUsing: planTurmas.length,
+              totalMeafRegistered: totalRegistered
+            };
+            curr.maxStudentsInSingleTurma = Math.max(
+              curr.maxStudentsInSingleTurma,
+              maxStudentsPlanTurma
+            );
+            curr.totalTurmasUsing = Math.max(curr.totalTurmasUsing, planTurmas.length);
+            weaponSpecDemand.set(specKey, curr);
+          }
+        }
 
-      let lessonTotalShots = 0;
-      let lessonTotalStudents = 0;
-      let perStudentVal = 0;
-      let instVal = 0;
+        if (!isLiveFire) continue;
 
-      for (const t of courseTurmas) {
-        const calc = computeLessonAmmoNeed(lesson, t.qtdAlunos);
-        perStudentVal = calc.shotsPerStudent;
-        instVal = calc.instructorShots;
-        lessonTotalShots += calc.totalShots;
-        lessonTotalStudents += t.qtdAlunos;
+        const lessonCalibers = getLessonCalibers(lesson);
+        const divisor = Math.max(1, lessonCalibers.length);
 
-        const tKey = `${course.id}|${normStr(t.turmaCodigo)}`;
-        const tt = turmaMap.get(tKey) || {
-          key: tKey,
-          cursoId: course.id,
-          cursoNome: course.name,
-          turmaCodigo: t.turmaCodigo,
-          qtdAlunos: t.qtdAlunos,
-          liveFireLessonsCount: 0,
-          studentShots: 0,
-          instructorShots: 0,
-          totalShots: 0,
-          caliberTotals: new Map<string, { caliberName: string; shots: number }>()
-        };
-        tt.liveFireLessonsCount += 1;
-        tt.studentShots += t.qtdAlunos * calc.shotsPerStudent;
-        tt.instructorShots += calc.instructorShots;
-        tt.totalShots += calc.totalShots;
+        let lessonTotalShots = 0;
+        let lessonTotalStudents = 0;
+        let perStudentVal = 0;
+        let instVal = 0;
 
-        const schedDate = lessonDateByTurmaAndNum.get(
-          `${normCftpTurmaKey(t.turmaCodigo)}|${lesson.lessonNumber}`
-        );
+        for (const t of planTurmas) {
+          const calc = computeLessonAmmoNeed(lesson, t.qtdAlunos);
+          perStudentVal = calc.shotsPerStudent;
+          instVal = calc.instructorShots;
+          lessonTotalShots += calc.totalShots;
+          lessonTotalStudents += t.qtdAlunos;
 
-        for (const cal of lessonCalibers) {
-          const ck = normStr(cal);
-          const calShareShots = Math.ceil(calc.totalShots / divisor);
-          const calStudentShots = Math.ceil((t.qtdAlunos * calc.shotsPerStudent) / divisor);
-          const calInstShots = Math.ceil(calc.instructorShots / divisor);
-          const calEntry = tt.caliberTotals.get(ck) || { caliberName: cal, shots: 0 };
-          calEntry.shots += calShareShots;
-          tt.caliberTotals.set(ck, calEntry);
-
-          const { primaryDesc, weaponDetail } = buildShotWeaponDescription(lesson, cal);
-          const sep = computeAmmoSeparationWithBoxes(calShareShots, cal, primaryDesc);
-          const dateBr = schedDate?.br || 'A definir';
-          const boxWord = sep.boxesCount === 1 ? 'caixa de munições' : 'caixas de munições';
-          const formattedLine = `${t.turmaCodigo} – AULA ${lesson.lessonNumber} – ${primaryDesc} – ${sep.roundedAmmo.toLocaleString('pt-BR')} munições ${cal} – ${sep.boxesCount} ${boxWord} – ${dateBr}`;
-
-          turmaLessonSeparationRows.push({
-            key: `${course.id}|${normStr(t.turmaCodigo)}|${lesson.lessonNumber}|${ck}`,
-            courseId: course.id,
-            courseName: course.name,
+          const tKey = `${course.id}|${normStr(t.turmaCodigo)}`;
+          const tt = turmaMap.get(tKey) || {
+            key: tKey,
+            cursoId: course.id,
+            cursoNome: course.name,
             turmaCodigo: t.turmaCodigo,
             qtdAlunos: t.qtdAlunos,
-            lessonNumber: lesson.lessonNumber,
-            weaponShotDesc: primaryDesc,
-            weaponDetail,
-            caliberName: cal,
-            studentShots: calStudentShots,
-            instructorShots: calInstShots,
-            baseShots: sep.baseShots,
-            withSafetyMargin: sep.withSafetyMargin,
-            roundedAmmo: sep.roundedAmmo,
-            boxSize: sep.boxSize,
-            boxesCount: sep.boxesCount,
-            is12Ga: sep.is12Ga,
-            lessonDateIso: schedDate?.iso || '',
-            lessonDateBr: dateBr,
-            formattedLine
-          });
+            liveFireLessonsCount: 0,
+            studentShots: 0,
+            instructorShots: 0,
+            totalShots: 0,
+            caliberTotals: new Map<string, { caliberName: string; shots: number }>()
+          };
+          tt.liveFireLessonsCount += 1;
+          tt.studentShots += t.qtdAlunos * calc.shotsPerStudent;
+          tt.instructorShots += calc.instructorShots;
+          tt.totalShots += calc.totalShots;
+
+          const schedDate = lessonDateByTurmaAndNum.get(
+            `${normCftpTurmaKey(t.turmaCodigo)}|${lesson.lessonNumber}`
+          );
+
+          for (const cal of lessonCalibers) {
+            const ck = normStr(cal);
+            const calShareShots = Math.ceil(calc.totalShots / divisor);
+            const calStudentShots = Math.ceil((t.qtdAlunos * calc.shotsPerStudent) / divisor);
+            const calInstShots = Math.ceil(calc.instructorShots / divisor);
+            const calEntry = tt.caliberTotals.get(ck) || { caliberName: cal, shots: 0 };
+            calEntry.shots += calShareShots;
+            tt.caliberTotals.set(ck, calEntry);
+
+            const { primaryDesc, weaponDetail } = buildShotWeaponDescription(lesson, cal);
+            const sep = computeAmmoSeparationWithBoxes(calShareShots, cal, primaryDesc);
+            const dateBr = schedDate?.br || 'A definir';
+            const boxWord = sep.boxesCount === 1 ? 'caixa de munições' : 'caixas de munições';
+            const formattedLine = `${t.turmaCodigo} – AULA ${lesson.lessonNumber} – ${primaryDesc} – ${sep.roundedAmmo.toLocaleString('pt-BR')} munições ${cal} – ${sep.boxesCount} ${boxWord} – ${dateBr}`;
+
+            turmaLessonSeparationRows.push({
+              key: `${course.id}|${normStr(t.turmaCodigo)}|${lesson.lessonNumber}|${ck}`,
+              courseId: course.id,
+              courseName: course.name,
+              turmaCodigo: t.turmaCodigo,
+              qtdAlunos: t.qtdAlunos,
+              lessonNumber: lesson.lessonNumber,
+              weaponShotDesc: primaryDesc,
+              weaponDetail,
+              caliberName: cal,
+              studentShots: calStudentShots,
+              instructorShots: calInstShots,
+              baseShots: sep.baseShots,
+              withSafetyMargin: sep.withSafetyMargin,
+              roundedAmmo: sep.roundedAmmo,
+              boxSize: sep.boxSize,
+              boxesCount: sep.boxesCount,
+              is12Ga: sep.is12Ga,
+              lessonDateIso: schedDate?.iso || '',
+              lessonDateBr: dateBr,
+              formattedLine
+            });
+          }
+          turmaMap.set(tKey, tt);
         }
-        turmaMap.set(tKey, tt);
-      }
 
-      for (const cal of lessonCalibers) {
-        const calKey = normStr(cal);
-        const curr = caliberDemand.get(calKey) || {
-          caliberName: cal,
-          totalShots: 0,
-          studentShots: 0,
-          instructorShots: 0,
-          lessonsCount: 0,
-          maxSimultaneousWeapons: 0
-        };
-        const shareTotal = Math.ceil(lessonTotalShots / divisor);
-        const shareStudents = Math.ceil((lessonTotalStudents * perStudentVal) / divisor);
-        const shareInst = Math.ceil((courseTurmas.length * instVal) / divisor);
-        curr.totalShots += shareTotal;
-        curr.studentShots += shareStudents;
-        curr.instructorShots += shareInst;
-        curr.lessonsCount += 1;
-        curr.maxSimultaneousWeapons = Math.max(
-          curr.maxSimultaneousWeapons,
-          maxStudentsCourseTurma
-        );
-        caliberDemand.set(calKey, curr);
-      }
+        for (const cal of lessonCalibers) {
+          const calKey = normStr(cal);
+          const curr = caliberDemand.get(calKey) || {
+            caliberName: cal,
+            totalShots: 0,
+            studentShots: 0,
+            instructorShots: 0,
+            lessonsCount: 0,
+            maxSimultaneousWeapons: 0
+          };
+          const shareTotal = Math.ceil(lessonTotalShots / divisor);
+          const shareStudents = Math.ceil((lessonTotalStudents * perStudentVal) / divisor);
+          const shareInst = Math.ceil((planTurmas.length * instVal) / divisor);
+          curr.totalShots += shareTotal;
+          curr.studentShots += shareStudents;
+          curr.instructorShots += shareInst;
+          curr.lessonsCount += 1;
+          curr.maxSimultaneousWeapons = Math.max(
+            curr.maxSimultaneousWeapons,
+            maxStudentsPlanTurma
+          );
+          caliberDemand.set(calKey, curr);
+        }
 
-      lessonRows.push({
-        courseId: course.id,
-        courseName: course.name,
-        lessonNumber: lesson.lessonNumber,
-        lessonTitle: lesson.title || lesson.name || `Aula ${lesson.lessonNumber}`,
-        calibers: lessonCalibers,
-        turmasCount: courseTurmas.length,
-        totalStudents: lessonTotalStudents,
-        shotsPerStudent: perStudentVal,
-        instructorShotsPerTurma: instVal,
-        totalShots: lessonTotalShots,
-        maxWeaponsNeeded: maxStudentsCourseTurma
-      });
+        lessonRows.push({
+          courseId: course.id,
+          courseName: `${course.name}${multiPlanSuffix}`,
+          lessonNumber: lesson.lessonNumber,
+          lessonTitle: lesson.title || lesson.name || `Aula ${lesson.lessonNumber}`,
+          calibers: lessonCalibers,
+          turmasCount: planTurmas.length,
+          totalStudents: lessonTotalStudents,
+          shotsPerStudent: perStudentVal,
+          instructorShotsPerTurma: instVal,
+          totalShots: lessonTotalShots,
+          maxWeaponsNeeded: maxStudentsPlanTurma
+        });
+      }
     }
   }
 
@@ -1551,8 +1569,8 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
         continue;
       }
 
-      const plan = lessonPlans.find((p) => p.id === c.lessonPlanId);
-      if (!plan) continue;
+      const linkedPlans = getCourseLinkedLessonPlans(c, lessonPlans);
+      if (linkedPlans.length === 0) continue;
       const cTurmas = resolveTurmasForCourses([c], turmasCftp, alunosTurmaCftp, courseClasses, designacoes);
       if (cTurmas.length === 0) continue;
 
@@ -1562,13 +1580,25 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
 
       if (Array.isArray(c.moduleSchedule) && c.moduleSchedule.length > 0 && targetStartIso) {
         const orderedRows = c.moduleSchedule
-          .map((r) => ({
-            iso: normalizeDateToIso(r.data),
-            turmaKey: normStr(r.turma),
-            sigla: normStr(r.sigla),
-            disciplina: String(r.disciplina || '')
-          }))
-          .filter((x) => x.iso && x.turmaKey && doesLessonPlanMatchSubject(plan, x.sigla, x.disciplina))
+          .map((r) => {
+            const turmaRaw = String(r.turma || '');
+            const rowPlan = resolveLessonPlanForCftpTurma(c, turmaRaw, lessonPlans);
+            return {
+              iso: normalizeDateToIso(r.data),
+              turmaRaw,
+              turmaKey: normStr(turmaRaw),
+              sigla: normStr(r.sigla),
+              disciplina: String(r.disciplina || ''),
+              rowPlan
+            };
+          })
+          .filter(
+            (x) =>
+              x.iso &&
+              x.turmaKey &&
+              x.rowPlan &&
+              doesLessonPlanMatchSubject(x.rowPlan, x.sigla, x.disciplina)
+          )
           .sort((a, b) => a.iso.localeCompare(b.iso));
 
         const seqCounter = new Map<string, number>();
@@ -1581,7 +1611,9 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
           seqCounter.set(seqKey, lessonNum);
 
           if (row.iso < todayIso || row.iso >= targetStartIso) continue;
-          const planLesson = (plan.lessonsData || []).find((l) => Number(l.lessonNumber) === lessonNum);
+          const planLesson = (row.rowPlan?.lessonsData || []).find(
+            (l) => Number(l.lessonNumber) === lessonNum
+          );
           if (!planLesson || !isLiveFireLesson(planLesson)) continue;
 
           const qtdAlunos = turmaStudentsByKey.get(row.turmaKey) || 0;
@@ -1720,13 +1752,14 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
   const liveFireLessonsAvailable = useMemo(() => {
     const map = new Map<number, string>();
     for (const course of activeTargetCourses) {
-      const plan = lessonPlans.find((p) => p.id === course.lessonPlanId);
-      if (!plan) continue;
-      (plan.lessonsData || []).forEach((l) => {
-        if (isLiveFireLesson(l) && !map.has(l.lessonNumber)) {
-          map.set(l.lessonNumber, l.title || l.name || `Aula ${l.lessonNumber}`);
-        }
-      });
+      const plans = getCourseLinkedLessonPlans(course, lessonPlans);
+      for (const plan of plans) {
+        (plan.lessonsData || []).forEach((l) => {
+          if (isLiveFireLesson(l) && !map.has(l.lessonNumber)) {
+            map.set(l.lessonNumber, l.title || l.name || `Aula ${l.lessonNumber}`);
+          }
+        });
+      }
     }
     return Array.from(map.entries())
       .map(([lessonNumber, title]) => ({ lessonNumber, title }))

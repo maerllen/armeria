@@ -4,6 +4,7 @@ import type {
   CftpAdequacaoHistoricoItem,
   CftpAdequacaoResumo,
   CftpModuleScheduleRow,
+  LessonPlan,
   LessonPlanItem
 } from '../types';
 import {
@@ -18,6 +19,11 @@ import {
   parseHorarioWindowServer,
   runCftpRangeAdaptationEngine
 } from './cftpRangeAdaptationEngine';
+import {
+  buildLessonPlansByCareerMap,
+  getCourseLinkedLessonPlanIds,
+  resolveLessonPlanForCftpTurma
+} from '../utils/cftpLessonPlanResolver';
 
 let cftpAdequacaoSchemaEnsured = false;
 
@@ -197,30 +203,219 @@ export async function resolveMeafAdminActor(
   };
 }
 
-async function loadLessonPlanItems(conn: any, lessonPlanId: string | null | undefined): Promise<{
-  id: string | null;
-  name: string | null;
-  items: LessonPlanItem[];
-}> {
-  const cleanId = String(lessonPlanId || '').trim();
-  if (!cleanId) return { id: null, name: null, items: [] };
-  const [rows]: any = await conn.query(
-    `SELECT ID_PLANOS_AULA as id, NOME_PLANOS_AULA as name, DADOS_AULAS_PLANOS_AULA as lessonsData
-     FROM PLANOS_AULA WHERE ID_PLANOS_AULA = ? LIMIT 1`,
-    [cleanId]
-  );
-  const row = rows?.[0];
-  if (!row) return { id: null, name: null, items: [] };
-  let items: LessonPlanItem[] = [];
-  if (typeof row.lessonsData === 'string') {
+interface CoursePlanMetaRow {
+  id: string;
+  name: string;
+  module?: string | null;
+  code?: string | null;
+  lessonPlanId?: string | null;
+  lessonPlanName?: string | null;
+  planosAulaJson?: any;
+}
+
+function parsePlanosAulaJsonMeta(raw: any): {
+  lessonPlanIds: string[];
+  lessonPlansByCareer: Record<string, string>;
+} {
+  if (!raw) return { lessonPlanIds: [], lessonPlansByCareer: {} };
+  let parsed: any = raw;
+  if (typeof raw === 'string') {
     try {
-      const parsed = JSON.parse(row.lessonsData);
-      if (Array.isArray(parsed)) items = parsed;
-    } catch (_) {}
-  } else if (Array.isArray(row.lessonsData)) {
-    items = row.lessonsData;
+      parsed = JSON.parse(raw);
+    } catch {
+      return { lessonPlanIds: [], lessonPlansByCareer: {} };
+    }
   }
-  return { id: String(row.id), name: String(row.name || ''), items };
+  if (Array.isArray(parsed)) {
+    return {
+      lessonPlanIds: Array.from(
+        new Set<string>(parsed.map((x: any) => String(x || '').trim()).filter(Boolean))
+      ),
+      lessonPlansByCareer: {}
+    };
+  }
+  if (parsed && typeof parsed === 'object') {
+    const ids: string[] = Array.isArray(parsed.lessonPlanIds)
+      ? Array.from(
+          new Set<string>(parsed.lessonPlanIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+        )
+      : [];
+    const byCareer: Record<string, string> = {};
+    if (parsed.lessonPlansByCareer && typeof parsed.lessonPlansByCareer === 'object') {
+      for (const [k, v] of Object.entries(parsed.lessonPlansByCareer)) {
+        const key = String(k || '').trim().toUpperCase();
+        const val = String(v || '').trim();
+        if (key && val) byCareer[key] = val;
+      }
+    }
+    return { lessonPlanIds: ids, lessonPlansByCareer: byCareer };
+  }
+  return { lessonPlanIds: [], lessonPlansByCareer: {} };
+}
+
+async function loadCoursePlanMeta(conn: any, courseId: string): Promise<CoursePlanMetaRow | null> {
+  try {
+    const [rows]: any = await conn.query(
+      `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
+              CODIGO_CURSOS_ACADEMIA as code, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName, PLANOS_AULA_JSON as planosAulaJson
+       FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
+      [courseId]
+    );
+    return rows?.[0] || null;
+  } catch {
+    const [rows]: any = await conn.query(
+      `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
+              CODIGO_CURSOS_ACADEMIA as code, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName
+       FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
+      [courseId]
+    );
+    return rows?.[0] || null;
+  }
+}
+
+async function loadCourseLessonPlansBundle(
+  conn: any,
+  courseMeta: {
+    lessonPlanId?: string | null;
+    lessonPlanIds?: string[];
+    lessonPlansByCareer?: Record<string, string>;
+    planosAulaJson?: any;
+  },
+  scheduleRows: CftpModuleScheduleRow[]
+): Promise<{
+  primaryItems: LessonPlanItem[];
+  lessonsDataByTurmaKey: Map<string, LessonPlanItem[]>;
+  lessonPlanIds: string[];
+  lessonPlansByCareer: Record<string, string>;
+  combinedPlanName: string | null;
+}> {
+  const fromJson = parsePlanosAulaJsonMeta(courseMeta.planosAulaJson);
+  const mergedIds = getCourseLinkedLessonPlanIds({
+    lessonPlanId: courseMeta.lessonPlanId || undefined,
+    lessonPlanIds:
+      courseMeta.lessonPlanIds && courseMeta.lessonPlanIds.length > 0
+        ? courseMeta.lessonPlanIds
+        : fromJson.lessonPlanIds,
+    lessonPlansByCareer:
+      courseMeta.lessonPlansByCareer && Object.keys(courseMeta.lessonPlansByCareer).length > 0
+        ? courseMeta.lessonPlansByCareer
+        : fromJson.lessonPlansByCareer
+  });
+
+  if (mergedIds.length === 0) {
+    return {
+      primaryItems: [],
+      lessonsDataByTurmaKey: new Map(),
+      lessonPlanIds: [],
+      lessonPlansByCareer: {},
+      combinedPlanName: null
+    };
+  }
+
+  const placeholders = mergedIds.map(() => '?').join(', ');
+  let rows: any[] = [];
+  try {
+    const [resRows]: any = await conn.query(
+      `SELECT ID_PLANOS_AULA as id, NOME_PLANOS_AULA as name, CARREIRA_PLANOS_AULA as career,
+              CARREIRAS_PLANOS_AULA as careersJson, DADOS_AULAS_PLANOS_AULA as lessonsData
+       FROM PLANOS_AULA
+       WHERE ID_PLANOS_AULA IN (${placeholders})`,
+      mergedIds
+    );
+    rows = resRows || [];
+  } catch {
+    const [resRows]: any = await conn.query(
+      `SELECT ID_PLANOS_AULA as id, NOME_PLANOS_AULA as name, CARREIRA_PLANOS_AULA as career,
+              DADOS_AULAS_PLANOS_AULA as lessonsData
+       FROM PLANOS_AULA
+       WHERE ID_PLANOS_AULA IN (${placeholders})`,
+      mergedIds
+    );
+    rows = resRows || [];
+  }
+
+  const planById = new Map<string, LessonPlan>();
+  for (const r of rows) {
+    let items: LessonPlanItem[] = [];
+    if (typeof r.lessonsData === 'string') {
+      try {
+        const parsed = JSON.parse(r.lessonsData);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch (_) {}
+    } else if (Array.isArray(r.lessonsData)) {
+      items = r.lessonsData;
+    }
+
+    let careersArr: string[] = [];
+    if (typeof r.careersJson === 'string') {
+      try {
+        const parsed = JSON.parse(r.careersJson);
+        if (Array.isArray(parsed)) careersArr = parsed.map(String);
+      } catch (_) {}
+    } else if (Array.isArray(r.careersJson)) {
+      careersArr = r.careersJson.map(String);
+    }
+    if (careersArr.length === 0 && r.career) {
+      careersArr = String(r.career)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    planById.set(String(r.id), {
+      id: String(r.id),
+      name: String(r.name || ''),
+      year: new Date().getFullYear(),
+      type: 'curso de formação',
+      career: r.career ? String(r.career) : undefined,
+      careers: careersArr,
+      lessonCount: items.length,
+      lessonsData: items,
+      createdAt: ''
+    });
+  }
+
+  const orderedPlans = mergedIds.map((id) => planById.get(id)).filter((p): p is LessonPlan => Boolean(p));
+  const autoCareerMap = buildLessonPlansByCareerMap(orderedPlans);
+  const explicitMap =
+    courseMeta.lessonPlansByCareer && Object.keys(courseMeta.lessonPlansByCareer).length > 0
+      ? courseMeta.lessonPlansByCareer
+      : fromJson.lessonPlansByCareer;
+  const resolvedByCareer: Record<string, string> = {};
+  for (const [k, v] of Object.entries(autoCareerMap)) {
+    if (v) resolvedByCareer[k] = v;
+  }
+  for (const [k, v] of Object.entries(explicitMap)) {
+    if (v && planById.has(v)) resolvedByCareer[k] = v;
+  }
+
+  const courseRef = {
+    lessonPlanId: courseMeta.lessonPlanId || orderedPlans[0]?.id,
+    lessonPlanIds: orderedPlans.map((p) => p.id),
+    lessonPlansByCareer: resolvedByCareer
+  };
+
+  const lessonsDataByTurmaKey = new Map<string, LessonPlanItem[]>();
+  for (const row of scheduleRows) {
+    const tKey = normalizeTurmaKey(row.turma);
+    if (!tKey || lessonsDataByTurmaKey.has(tKey)) continue;
+    const matched = resolveLessonPlanForCftpTurma(courseRef, row.turma, orderedPlans);
+    if (matched) {
+      lessonsDataByTurmaKey.set(tKey, matched.lessonsData || []);
+    }
+  }
+
+  const primaryPlan =
+    (courseMeta.lessonPlanId ? planById.get(String(courseMeta.lessonPlanId)) : undefined) || orderedPlans[0];
+  return {
+    primaryItems: primaryPlan?.lessonsData || [],
+    lessonsDataByTurmaKey,
+    lessonPlanIds: orderedPlans.map((p) => p.id),
+    lessonPlansByCareer: resolvedByCareer,
+    combinedPlanName: orderedPlans.map((p) => p.name).filter(Boolean).join(' + ') || null
+  };
 }
 
 async function loadExternalOccupiedRangeSlots(conn: any, excludeCourseId: string): Promise<ExternalRangeSlot[]> {
@@ -472,6 +667,8 @@ export async function runTransactionalCftpRangeAdaptation(
     courseId: string;
     scheduleRows: CftpModuleScheduleRow[];
     lessonPlanId: string | null | undefined;
+    lessonPlanIds?: string[];
+    lessonPlansByCareer?: Record<string, string>;
     turmaPriorityOrder?: string[];
     preserveManualOverrides?: boolean;
     actor?: { id?: string | null; name?: string | null };
@@ -487,7 +684,17 @@ export async function runTransactionalCftpRangeAdaptation(
   try {
     await conn.beginTransaction();
 
-    const plan = await loadLessonPlanItems(conn, opts.lessonPlanId);
+    const courseMeta = await loadCoursePlanMeta(conn, opts.courseId);
+    const planBundle = await loadCourseLessonPlansBundle(
+      conn,
+      {
+        lessonPlanId: opts.lessonPlanId ?? courseMeta?.lessonPlanId,
+        lessonPlanIds: opts.lessonPlanIds,
+        lessonPlansByCareer: opts.lessonPlansByCareer,
+        planosAulaJson: courseMeta?.planosAulaJson
+      },
+      opts.scheduleRows
+    );
     const externalSlots = await loadExternalOccupiedRangeSlots(conn, opts.courseId);
 
     // Carregar configuração prévia de prioridades (se não informada explicitamente)
@@ -529,7 +736,8 @@ export async function runTransactionalCftpRangeAdaptation(
     const engineResult = runCftpRangeAdaptationEngine({
       courseId: opts.courseId,
       scheduleRows: opts.scheduleRows,
-      lessonsData: plan.items,
+      lessonsData: planBundle.primaryItems,
+      lessonsDataByTurmaKey: planBundle.lessonsDataByTurmaKey,
       turmaPriorityOrder: priorityOrder,
       preservedManualOverrides,
       externalOccupiedSlots: externalSlots
@@ -617,19 +825,13 @@ export function registerCftpAdequacaoRoutes(
       const pool = getPool();
       await ensureCftpAdequacaoSchema(pool);
 
-      const [courseRows]: any = await pool.query(
-        `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
-                CODIGO_CURSOS_ACADEMIA as code, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
-                PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName
-         FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
-        [courseId]
-      );
-      const course = courseRows?.[0];
+      const course = await loadCoursePlanMeta(pool, courseId);
       if (!course) return res.status(404).json({ error: 'Curso CFTP não encontrado.' });
 
       const adminCheck = actorId ? await resolveMeafAdminActor(pool, actorId) : { allowed: false, statusCode: 403 };
       const rows = await loadCourseScheduleRows(pool, courseId);
       const meafRows = rows.filter(isMeafScheduleRow);
+      const planBundle = await loadCourseLessonPlansBundle(pool, course, rows);
 
       // Reconstruir programação original para auditoria
       const programacaoOriginal: CftpModuleScheduleRow[] = meafRows.map(r => ({
@@ -676,9 +878,14 @@ export function registerCftpAdequacaoRoutes(
 
       // Caso o CFTP seja legado (criado antes desta funcionalidade) e ainda sem resumo, computa resumo em leitura
       if (!resumo && meafRows.length > 0) {
-        const plan = await loadLessonPlanItems(pool, course.lessonPlanId);
         const externalSlots = await loadExternalOccupiedRangeSlots(pool, courseId);
-        const evalRes = evaluateExistingScheduleIntegrity(courseId, rows, plan.items, externalSlots);
+        const evalRes = evaluateExistingScheduleIntegrity(
+          courseId,
+          rows,
+          planBundle.primaryItems,
+          externalSlots,
+          planBundle.lessonsDataByTurmaKey
+        );
         resumo = evalRes.summary;
       }
 
@@ -709,7 +916,9 @@ export function registerCftpAdequacaoRoutes(
         cursoModulo: course.module || undefined,
         cursoCodigo: course.code || undefined,
         lessonPlanId: course.lessonPlanId || undefined,
-        lessonPlanName: course.lessonPlanName || undefined,
+        lessonPlanName: planBundle.combinedPlanName || course.lessonPlanName || undefined,
+        lessonPlanIds: planBundle.lessonPlanIds,
+        lessonPlansByCareer: planBundle.lessonPlansByCareer,
         canManageMeafAdmin: adminCheck.allowed,
         prioridadeTurmas,
         turmasDisponiveis,
@@ -953,12 +1162,7 @@ export function registerCftpAdequacaoRoutes(
       try {
         await conn.beginTransaction();
 
-        const [courseRows]: any = await conn.query(
-          `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId
-           FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
-          [courseId]
-        );
-        const course = courseRows?.[0];
+        const course = await loadCoursePlanMeta(conn, courseId);
         if (!course) {
           await conn.rollback();
           return res.status(404).json({ error: 'Curso CFTP não encontrado.' });
@@ -1011,9 +1215,15 @@ export function registerCftpAdequacaoRoutes(
           motivoAdequacao: `Reposicionamento por alteração manual (${auth.user!.name}): ${cleanJust}`
         };
 
-        const plan = await loadLessonPlanItems(conn, course.lessonPlanId);
+        const planBundle = await loadCourseLessonPlansBundle(conn, course, allRows);
         const externalSlots = await loadExternalOccupiedRangeSlots(conn, courseId);
-        const evaluated = evaluateExistingScheduleIntegrity(courseId, allRows, plan.items, externalSlots);
+        const evaluated = evaluateExistingScheduleIntegrity(
+          courseId,
+          allRows,
+          planBundle.primaryItems,
+          externalSlots,
+          planBundle.lessonsDataByTurmaKey
+        );
 
         if (!evaluated.summary.integridadeValidada) {
           await conn.rollback();
@@ -1124,12 +1334,7 @@ export function registerCftpAdequacaoRoutes(
       try {
         await conn.beginTransaction();
 
-        const [courseRows]: any = await conn.query(
-          `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId
-           FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
-          [courseId]
-        );
-        const course = courseRows?.[0];
+        const course = await loadCoursePlanMeta(conn, courseId);
         if (!course) {
           await conn.rollback();
           return res.status(404).json({ error: 'Curso CFTP não encontrado.' });
@@ -1287,9 +1492,15 @@ export function registerCftpAdequacaoRoutes(
           return res.status(400).json({ error: 'Informe uma aula, uma turma ou a reversão total do curso.' });
         }
 
-        const plan = await loadLessonPlanItems(conn, course.lessonPlanId);
+        const planBundle = await loadCourseLessonPlansBundle(conn, course, allRows);
         const externalSlots = await loadExternalOccupiedRangeSlots(conn, courseId);
-        const evaluated = evaluateExistingScheduleIntegrity(courseId, allRows, plan.items, externalSlots);
+        const evaluated = evaluateExistingScheduleIntegrity(
+          courseId,
+          allRows,
+          planBundle.primaryItems,
+          externalSlots,
+          planBundle.lessonsDataByTurmaKey
+        );
         await persistAdaptedScheduleRowsTx(conn, courseId, evaluated.updatedRows);
         if (historyDraft) {
           await appendHistoryRecordsTx(conn, courseId, [historyDraft]);
@@ -1355,12 +1566,7 @@ export function registerCftpAdequacaoRoutes(
       try {
         await conn.beginTransaction();
 
-        const [courseRows]: any = await conn.query(
-          `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId
-           FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
-          [courseId]
-        );
-        const course = courseRows?.[0];
+        const course = await loadCoursePlanMeta(conn, courseId);
         if (!course) {
           await conn.rollback();
           return res.status(404).json({ error: 'Curso CFTP não encontrado.' });
@@ -1468,9 +1674,15 @@ export function registerCftpAdequacaoRoutes(
           };
         }
 
-        const plan = await loadLessonPlanItems(conn, course.lessonPlanId);
+        const planBundle = await loadCourseLessonPlansBundle(conn, course, allRows);
         const externalSlots = await loadExternalOccupiedRangeSlots(conn, courseId);
-        const evaluated = evaluateExistingScheduleIntegrity(courseId, allRows, plan.items, externalSlots);
+        const evaluated = evaluateExistingScheduleIntegrity(
+          courseId,
+          allRows,
+          planBundle.primaryItems,
+          externalSlots,
+          planBundle.lessonsDataByTurmaKey
+        );
         await persistAdaptedScheduleRowsTx(conn, courseId, evaluated.updatedRows);
         await appendHistoryRecordsTx(conn, courseId, [historyDraft]);
 
