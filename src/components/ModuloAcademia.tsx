@@ -22,6 +22,7 @@ import {
   CftpAdequacaoResumo,
   CftpModuleScheduleRow,
   CftpPortariaProfessor,
+  CctCalendarioAula,
   EquipeProfessoresCursoFormacao,
   TurmaCftp,
   AlunoTurmaCftp,
@@ -41,6 +42,17 @@ import { TopLayerAlert, showTopAlert } from './TopLayerAlert';
 import { ModalAdequacaoEstandeCftp } from './ModalAdequacaoEstandeCftp';
 import { CftpPortariaSelector } from './CftpPortariaSelector';
 import { GerenciarEquipesCftpPanel } from './GerenciarEquipesCftpPanel';
+import { GlobalProfessorConflictsBanner } from './GlobalProfessorConflictsBanner';
+import {
+  GlobalConflictSubstituteOption,
+  GlobalProfessorScheduleConflict,
+  applyConflictSuggestionToTeam,
+  canonicalTurmaKey,
+  detectGlobalProfessorScheduleConflicts,
+  getEffectiveTeamTurmas,
+  normalizeHorarioSlot,
+  normalizeScheduleDateIso
+} from '../utils/cftpEquipeScheduler';
 import {
   GraduationCap,
   Plus,
@@ -72,7 +84,8 @@ import {
   Lock,
   Filter,
   Crosshair,
-  Shuffle
+  Shuffle,
+  AlertOctagon
 } from 'lucide-react';
 import { printDocumentInPage, buildStandardDocumentTitle, escapeHtmlText } from '../utils/printHelper';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
@@ -1164,6 +1177,222 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
     if (mod && code) return `${mod} - ${code}`;
     if (mod) return `${mod} - ${crs.name}`;
     return code ? `${crs.name} - ${code}` : crs.name;
+  };
+
+  // --- DETECÇÃO GLOBAL INCISIVA DE CONFLITOS DE DOCENTES ENTRE TURMAS, MATÉRIAS, CFTPs E CCT ---
+  const [cctCalendarioAulasForConflicts, setCctCalendarioAulasForConflicts] = useState<CctCalendarioAula[]>([]);
+  const [applyingCftpConflictId, setApplyingCftpConflictId] = useState<string | null>(null);
+  const [applyingAllCftpConflicts, setApplyingAllCftpConflicts] = useState<boolean>(false);
+
+  React.useEffect(() => {
+    if (courseTypeFilterProp !== 'Formação') return;
+    let active = true;
+    storage
+      .getCctCalendarioAulas()
+      .then((list) => {
+        if (active && Array.isArray(list)) setCctCalendarioAulasForConflicts(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [courseTypeFilterProp]);
+
+  const allCftpFormacaoCoursesForConflicts = React.useMemo(
+    () => academyCourses.filter((c) => c.type === 'Formação'),
+    [academyCourses]
+  );
+
+  const cftpGlobalConflicts = React.useMemo<GlobalProfessorScheduleConflict[]>(() => {
+    if (courseTypeFilterProp !== 'Formação' || equipesProfessoresCftp.length === 0) return [];
+    const teachersPoolAll = storage.getUsers().length > 0 ? storage.getUsers() : users;
+    const detected = detectGlobalProfessorScheduleConflicts({
+      courses: allCftpFormacaoCoursesForConflicts,
+      allSystemTeams: equipesProfessoresCftp,
+      designacoes: designacoesEquipeCftp,
+      teachersPool: teachersPoolAll,
+      horasAulaRecords: storage.getGestaoCursosHorasAula(),
+      aulasSessoes: storage.getGestaoCursosAulasSessoes(),
+      interiorAvailabilities: storage.getDisponibilidadesProfInteriorCftp(),
+      cctCalendarioAulas: cctCalendarioAulasForConflicts,
+      formatCourseLabel: formatCftpCourseLabel
+    });
+    if (userLinkedSubjects.length === 0) return detected;
+    const allowedSet = new Set<string>(userLinkedSubjects);
+    return detected.filter(
+      (c) =>
+        allowedSet.has(c.aulaA.materia.toUpperCase()) ||
+        allowedSet.has(c.aulaB.materia.toUpperCase())
+    );
+  }, [
+    courseTypeFilterProp,
+    allCftpFormacaoCoursesForConflicts,
+    equipesProfessoresCftp,
+    designacoesEquipeCftp,
+    users,
+    cctCalendarioAulasForConflicts,
+    userLinkedSubjects
+  ]);
+
+  const cftpConflictsByCourseId = React.useMemo(() => {
+    const map = new Map<string, GlobalProfessorScheduleConflict[]>();
+    for (const c of cftpGlobalConflicts) {
+      const ids = new Set<string>();
+      if (c.aulaA.sourceType === 'CFTP') ids.add(c.aulaA.cursoId);
+      if (c.aulaB.sourceType === 'CFTP') ids.add(c.aulaB.cursoId);
+      for (const cid of ids) {
+        const list = map.get(cid);
+        if (list) list.push(c);
+        else map.set(cid, [c]);
+      }
+    }
+    return map;
+  }, [cftpGlobalConflicts]);
+
+  const handleApplyCftpConflictSuggestion = async (
+    conflict: GlobalProfessorScheduleConflict,
+    overrideSub?: GlobalConflictSubstituteOption
+  ) => {
+    const sub = overrideSub || conflict.suggestion.substituto;
+    const target = conflict.suggestion.turmaAlterada;
+    if (!sub || !target.equipeId) return;
+    const targetTeam = equipesProfessoresCftp.find((eq) => eq.id === target.equipeId);
+    if (!targetTeam) {
+      setErrorMsg('Equipe da turma a ser alterada não localizada.');
+      return;
+    }
+    const targetCourse = allCftpFormacaoCoursesForConflicts.find((c) => c.id === targetTeam.cursoId) || null;
+    const teachersPoolAll = storage.getUsers().length > 0 ? storage.getUsers() : users;
+    const updatedTeam = applyConflictSuggestionToTeam({
+      team: targetTeam,
+      course: targetCourse,
+      conflict,
+      teachersPool: teachersPoolAll,
+      designacoes: designacoesEquipeCftp,
+      overrideSubstitute: sub
+    });
+    if (!updatedTeam) {
+      setErrorMsg('Não foi possível localizar a aula na escala para aplicar a substituição.');
+      return;
+    }
+    setErrorMsg('');
+    setSuccessMsg('');
+    setApplyingCftpConflictId(conflict.id);
+    try {
+      const res = await storage.saveEquipeProfessoresCftp({
+        id: updatedTeam.id,
+        cursoId: updatedTeam.cursoId,
+        materia: updatedTeam.materia,
+        cftp: updatedTeam.cftp,
+        apelidoEquipe: updatedTeam.apelidoEquipe,
+        equipe01: updatedTeam.equipe01,
+        equipe01Id: updatedTeam.equipe01Id,
+        equipe02: updatedTeam.equipe02,
+        equipe02Id: updatedTeam.equipe02Id,
+        equipe03: updatedTeam.equipe03,
+        equipe03Id: updatedTeam.equipe03Id,
+        equipe04: updatedTeam.equipe04,
+        equipe04Id: updatedTeam.equipe04Id,
+        data1: updatedTeam.data1,
+        data2: updatedTeam.data2,
+        turmas: updatedTeam.turmas || getEffectiveTeamTurmas(updatedTeam, designacoesEquipeCftp),
+        qtdProfessores: updatedTeam.qtdProfessores || 3,
+        periodosProf01: updatedTeam.periodosProf01,
+        aulaConjunta: Boolean(updatedTeam.aulaConjunta),
+        aulaConjuntaSlots: updatedTeam.aulaConjuntaSlots,
+        aulaConjuntaMarcadoPorId: updatedTeam.aulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: updatedTeam.aulaConjuntaMarcadoPorNome,
+        escalaAulas: updatedTeam.escalaAulas || []
+      });
+      if (!res.success) {
+        throw new Error(res.error || 'Erro ao aplicar substituição.');
+      }
+      setSuccessMsg(
+        `Conflito resolvido! Na Turma ${target.turma} (${target.cursoNome} • ${target.materia} • Posto P${target.posto}), ${conflict.professorNome} [${conflict.professorSigla}] foi substituído por ${sub.professorNome} [${sub.professorSigla}].`
+      );
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao aplicar substituição sugerida.');
+    } finally {
+      setApplyingCftpConflictId(null);
+    }
+  };
+
+  const handleApplyAllCftpConflictSuggestions = async (conflictsToApply: GlobalProfessorScheduleConflict[]) => {
+    const applicable = conflictsToApply.filter((c) => c.suggestion.canAutoApply && c.suggestion.substituto);
+    if (applicable.length === 0) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setApplyingAllCftpConflicts(true);
+    try {
+      const teachersPoolAll = storage.getUsers().length > 0 ? storage.getUsers() : users;
+      const workingById = new Map<string, EquipeProfessoresCursoFormacao>();
+      equipesProfessoresCftp.forEach((eq) => workingById.set(eq.id, eq));
+      const touchedIds = new Set<string>();
+      let count = 0;
+
+      for (const conflict of applicable) {
+        const tid = conflict.suggestion.turmaAlterada.equipeId;
+        if (!tid) continue;
+        const curTeam = workingById.get(tid);
+        if (!curTeam) continue;
+        const targetCourse = allCftpFormacaoCoursesForConflicts.find((c) => c.id === curTeam.cursoId) || null;
+        const nextTeam = applyConflictSuggestionToTeam({
+          team: curTeam,
+          course: targetCourse,
+          conflict,
+          teachersPool: teachersPoolAll,
+          designacoes: designacoesEquipeCftp
+        });
+        if (nextTeam) {
+          workingById.set(tid, nextTeam);
+          touchedIds.add(tid);
+          count += 1;
+        }
+      }
+
+      for (const tid of touchedIds) {
+        const upd = workingById.get(tid);
+        if (!upd) continue;
+        const res = await storage.saveEquipeProfessoresCftp({
+          id: upd.id,
+          cursoId: upd.cursoId,
+          materia: upd.materia,
+          cftp: upd.cftp,
+          apelidoEquipe: upd.apelidoEquipe,
+          equipe01: upd.equipe01,
+          equipe01Id: upd.equipe01Id,
+          equipe02: upd.equipe02,
+          equipe02Id: upd.equipe02Id,
+          equipe03: upd.equipe03,
+          equipe03Id: upd.equipe03Id,
+          equipe04: upd.equipe04,
+          equipe04Id: upd.equipe04Id,
+          data1: upd.data1,
+          data2: upd.data2,
+          turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
+          qtdProfessores: upd.qtdProfessores || 3,
+          periodosProf01: upd.periodosProf01,
+          aulaConjunta: Boolean(upd.aulaConjunta),
+          aulaConjuntaSlots: upd.aulaConjuntaSlots,
+          aulaConjuntaMarcadoPorId: upd.aulaConjuntaMarcadoPorId,
+          aulaConjuntaMarcadoPorNome: upd.aulaConjuntaMarcadoPorNome,
+          escalaAulas: upd.escalaAulas || []
+        });
+        if (!res.success) {
+          throw new Error(res.error || `Erro ao atualizar equipe ${upd.apelidoEquipe}.`);
+        }
+      }
+
+      setSuccessMsg(
+        `${count} substituição(ões) aplicada(s) automaticamente em ${touchedIds.size} equipe(s) para eliminar conflitos de horário de docentes!`
+      );
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao aplicar todas as substituições.');
+    } finally {
+      setApplyingAllCftpConflicts(false);
+    }
   };
 
   const getFirstAvailableTeamName = (
@@ -4655,6 +4884,14 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                             <span className="text-xs text-slate-300 font-mono tabular-nums">
                               {formatBrDate(sDate)} a {formatBrDate(eDate)}
                             </span>
+                            {(cftpConflictsByCourseId.get(crs.id)?.length || 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 border border-rose-400 text-white text-[10px] font-black uppercase animate-pulse">
+                                <AlertOctagon className="w-3 h-3" />
+                                <span>
+                                  {cftpConflictsByCourseId.get(crs.id)!.length} conflito(s) de docente
+                                </span>
+                              </span>
+                            )}
                           </div>
 
                           <div className="text-xs text-slate-300">
@@ -5086,8 +5323,37 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           return [];
                         };
 
+                        const courseScheduleConflicts = cftpConflictsByCourseId.get(crs.id) || [];
+                        const courseScheduleConflictMap = new Map<string, GlobalProfessorScheduleConflict[]>();
+                        for (const c of courseScheduleConflicts) {
+                          const addIfMatch = (side: GlobalProfessorScheduleConflict['aulaA']) => {
+                            if (side.sourceType !== 'CFTP' || side.cursoId !== crs.id) return;
+                            const key = `${side.data}|${side.slotKey}|${canonicalTurmaKey(side.turma)}`;
+                            const list = courseScheduleConflictMap.get(key);
+                            if (list) list.push(c);
+                            else courseScheduleConflictMap.set(key, [c]);
+                          };
+                          addIfMatch(c.aulaA);
+                          addIfMatch(c.aulaB);
+                        }
+
                         return (
-                          <div className="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden" onClick={(e) => e.stopPropagation()}>
+                          <div className="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden space-y-2" onClick={(e) => e.stopPropagation()}>
+                            {courseScheduleConflicts.length > 0 && (
+                              <div className="p-2.5 pb-0">
+                                <GlobalProfessorConflictsBanner
+                                  conflicts={courseScheduleConflicts}
+                                  title={`Conflitos de Docente no Horário — ${formatCftpCourseLabel(crs)}`}
+                                  subtitle="Docente(s) escalado(s) simultaneamente no mesmo dia e horário em turmas diferentes (incluindo coincidências com outros CFTPs, outras matérias ou CCT)."
+                                  compact
+                                  defaultExpanded={false}
+                                  applyingConflictId={applyingCftpConflictId}
+                                  applyingAll={applyingAllCftpConflicts}
+                                  onApplySuggestion={canManageFormacaoTeams ? handleApplyCftpConflictSuggestion : undefined}
+                                  onApplyAllSuggestions={canManageFormacaoTeams ? handleApplyAllCftpConflictSuggestions : undefined}
+                                />
+                              </div>
+                            )}
                             <div className="px-3 py-2 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
                                 <Filter className="w-3.5 h-3.5 text-amber-400" />
@@ -5197,40 +5463,88 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                   ) : (
                                     filteredScheduleRows.map((row, rIdx) => {
                                       const rowProfs = resolveProfessoresForScheduleRow(row);
+                                      const rIso = normalizeScheduleDateIso(row.data);
+                                      const rSlot = normalizeHorarioSlot(row.horario).slotKey;
+                                      const rKey = `${rIso}|${rSlot}|${canonicalTurmaKey(row.turma)}`;
+                                      const rConflicts = courseScheduleConflictMap.get(rKey) || [];
+                                      const hasRConflict = rConflicts.length > 0;
+                                      const conflictedNamesLower = new Set(
+                                        rConflicts.map((rc) => rc.professorNome.toLowerCase())
+                                      );
+
                                       return (
-                                        <tr key={rIdx} className="hover:bg-slate-900/60">
+                                        <tr
+                                          key={rIdx}
+                                          className={
+                                            hasRConflict
+                                              ? 'bg-rose-950/40 hover:bg-rose-950/55 border-l-4 border-l-rose-500'
+                                              : 'hover:bg-slate-900/60'
+                                          }
+                                        >
                                           <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.data || '—'}</td>
                                           <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.horario || '—'}</td>
                                           <td className="py-1.5 px-3 font-semibold whitespace-nowrap">{row.turma || '—'}</td>
                                           <td className="py-1.5 px-3 font-mono text-amber-300 whitespace-nowrap">{row.sigla || '—'}</td>
                                           <td className="py-1.5 px-3">{row.disciplina || '—'}</td>
                                           <td className="py-1.5 px-3 whitespace-nowrap">{row.sala || '—'}</td>
-                                          <td className="py-1.5 px-3">
+                                          <td className="py-1.5 px-3 space-y-1">
                                             {rowProfs.length === 0 ? (
                                               <span className="text-[11px] text-slate-500">—</span>
                                             ) : (
                                               <div className="flex flex-wrap gap-1">
-                                                {rowProfs.map((p, pIdx) => (
-                                                  <span
-                                                    key={`${p.posto}-${p.nome}-${pIdx}`}
-                                                    title={`${p.posto}: ${p.nome}${p.lotacao ? ` (${p.lotacao})` : ''}`}
-                                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
-                                                      p.lotacao === 'Interior'
-                                                        ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
-                                                        : p.posto === '01'
+                                                {rowProfs.map((p, pIdx) => {
+                                                  const isConfProf = conflictedNamesLower.has(
+                                                    (p.nome || '').toLowerCase()
+                                                  );
+                                                  return (
+                                                    <span
+                                                      key={`${p.posto}-${p.nome}-${pIdx}`}
+                                                      title={`${p.posto}: ${p.nome}${p.lotacao ? ` (${p.lotacao})` : ''}${isConfProf ? ' — CONFLITO DE HORÁRIO GLOBAL!' : ''}`}
+                                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium whitespace-nowrap ${
+                                                        isConfProf
+                                                          ? 'bg-rose-600 border-rose-300 text-white font-black'
+                                                          : p.lotacao === 'Interior'
+                                                          ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
+                                                          : p.posto === '01'
                                                           ? 'bg-amber-950/50 border-amber-700/60 text-amber-200'
                                                           : 'bg-slate-900 border-slate-700 text-slate-200'
-                                                    }`}
-                                                  >
-                                                    <span className="font-mono font-bold text-[9px] opacity-80">P{p.posto}</span>
-                                                    <span>{p.sigla || p.nome.split(' ')[0]}</span>
-                                                    {p.lotacao === 'Interior' && (
-                                                      <span className="text-[9px] font-bold uppercase text-emerald-300">INT</span>
-                                                    )}
-                                                  </span>
-                                                ))}
+                                                      }`}
+                                                    >
+                                                      <span className="font-mono font-bold text-[9px] opacity-80">P{p.posto}</span>
+                                                      <span>{p.sigla || p.nome.split(' ')[0]}</span>
+                                                      {p.lotacao === 'Interior' && !isConfProf && (
+                                                        <span className="text-[9px] font-bold uppercase text-emerald-300">INT</span>
+                                                      )}
+                                                      {isConfProf && (
+                                                        <span className="text-[9px] font-black uppercase">CONFLITO</span>
+                                                      )}
+                                                    </span>
+                                                  );
+                                                })}
                                               </div>
                                             )}
+                                            {hasRConflict &&
+                                              rConflicts.map((rc) => {
+                                                const otherSide =
+                                                  rc.aulaA.cursoId === crs.id &&
+                                                  canonicalTurmaKey(rc.aulaA.turma) === canonicalTurmaKey(row.turma)
+                                                    ? rc.aulaB
+                                                    : rc.aulaA;
+                                                const sub = rc.suggestion.substituto;
+                                                return (
+                                                  <div
+                                                    key={rc.id}
+                                                    className="text-[10px] text-rose-200 bg-rose-950/80 border border-rose-500/60 rounded px-2 py-1"
+                                                  >
+                                                    <strong className="text-rose-300">Conflito [{rc.professorSigla}]:</strong>{' '}
+                                                    também em <strong>{otherSide.cursoNome}</strong> ({otherSide.materia} • Turma {otherSide.turma}).{' '}
+                                                    <span className="text-emerald-300">
+                                                      <strong>Sugestão:</strong> alterar Turma {rc.suggestion.turmaAlterada.turma} (P{rc.suggestion.turmaAlterada.posto})
+                                                      {sub ? ` → ${sub.professorNome} [${sub.professorSigla}]` : ' (ajuste manual)'}.
+                                                    </span>
+                                                  </div>
+                                                );
+                                              })}
                                           </td>
                                         </tr>
                                       );
@@ -6346,6 +6660,17 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
           // ABA CFTP (Listagem separada em Ativos, Próximos [oculto], Passados [oculto])
           return (
             <div className="space-y-4">
+              {/* ALERTA GLOBAL INCISIVO DE CONFLITOS DE DOCENTES ENTRE CFTPs, MATÉRIAS, TURMAS E CCT */}
+              {cftpGlobalConflicts.length > 0 && (
+                <GlobalProfessorConflictsBanner
+                  conflicts={cftpGlobalConflicts}
+                  applyingConflictId={applyingCftpConflictId}
+                  applyingAll={applyingAllCftpConflicts}
+                  onApplySuggestion={canManageFormacaoTeams ? handleApplyCftpConflictSuggestion : undefined}
+                  onApplyAllSuggestions={canManageFormacaoTeams ? handleApplyAllCftpConflictSuggestions : undefined}
+                />
+              )}
+
               {/* GRUPO 1: ATIVOS */}
               <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 flex items-center justify-between bg-slate-900">

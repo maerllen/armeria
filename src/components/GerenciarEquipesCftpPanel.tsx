@@ -28,14 +28,18 @@ import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import {
   CFTP_ANNUAL_HOUR_LIMIT,
   CFTP_MONTHLY_HOUR_LIMIT,
+  GlobalConflictSubstituteOption,
+  GlobalProfessorScheduleConflict,
   HonorariosExcessAlert,
   Prof01SlotConflictWarning,
   ProfessorEscalaResumo,
   addDaysToIsoDate,
   aplicarProfessoresInteriorNaEscala,
+  applyConflictSuggestionToTeam,
   buildManualTeamSchedule,
   canonicalTurmaKey,
   completarEquipesCftp,
+  detectGlobalProfessorScheduleConflicts,
   detectProf01UnavailableSlotConflicts,
   detectTeamHonorariosExcessWarnings,
   detectTurmaScheduleConflicts,
@@ -45,10 +49,14 @@ import {
   getEffectiveTeamTurmas,
   getProfessorSiglaDisplay,
   isDateInInteriorPeriods,
-  isProfessorUnavailableAtCftpSlot
+  isProfessorUnavailableAtCftpSlot,
+  normalizeHorarioSlot,
+  normalizeScheduleDateIso
 } from '../utils/cftpEquipeScheduler';
+import { GlobalProfessorConflictsBanner } from './GlobalProfessorConflictsBanner';
 import { getUserLinkedSubjects } from '../utils/cftpLessonPlanResolver';
 import {
+  AlertOctagon,
   AlertTriangle,
   Calendar,
   CalendarPlus,
@@ -247,6 +255,16 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   const [pendingSlotWarningConfirm, setPendingSlotWarningConfirm] = useState<
     Prof01SlotConflictWarning[] | null
   >(null);
+  const [pendingGlobalConflictConfirm, setPendingGlobalConflictConfirm] = useState<
+    GlobalProfessorScheduleConflict[] | null
+  >(null);
+  const [pendingManualConflictConfirm, setPendingManualConflictConfirm] = useState<{
+    team: EquipeProfessoresCursoFormacao;
+    course: AcademyCourse | null;
+    conflicts: GlobalProfessorScheduleConflict[];
+  } | null>(null);
+  const [applyingConflictId, setApplyingConflictId] = useState<string | null>(null);
+  const [applyingAllConflicts, setApplyingAllConflicts] = useState<boolean>(false);
 
   // --- CFTP Groups state ---
   const [expandedCftpId, setExpandedCftpId] = useState<string | null>(selectedCourseId || null);
@@ -666,6 +684,340 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     formAulaConjunta
   ]);
 
+  // --- DETECÇÃO GLOBAL INCISIVA DE CONFLITOS DE DOCENTES (MESMO CFTP, OUTRA MATÉRIA, OUTROS CFTPs E CCT) ---
+  const allSavedGlobalConflicts = useMemo<GlobalProfessorScheduleConflict[]>(() => {
+    if (equipesProfessoresCftp.length === 0) return [];
+    return detectGlobalProfessorScheduleConflicts({
+      courses: formacaoCourses,
+      allSystemTeams: equipesProfessoresCftp,
+      designacoes: designacoesEquipeCftp,
+      teachersPool,
+      horasAulaRecords,
+      aulasSessoes,
+      interiorAvailabilities: disponibilidadesInterior,
+      cctCalendarioAulas,
+      preferredCursoId: selectedCourseId,
+      formatCourseLabel: formatCftpCourseLabel
+    });
+  }, [
+    formacaoCourses,
+    equipesProfessoresCftp,
+    designacoesEquipeCftp,
+    teachersPool,
+    horasAulaRecords,
+    aulasSessoes,
+    disponibilidadesInterior,
+    cctCalendarioAulas,
+    selectedCourseId,
+    formatCftpCourseLabel
+  ]);
+
+  // Exibe todos os conflitos globais em que pelo menos uma das aulas pertence a uma matéria vinculada ao usuário
+  const visibleSavedGlobalConflicts = useMemo<GlobalProfessorScheduleConflict[]>(() => {
+    if (allowedSubjects.length === 0) return allSavedGlobalConflicts;
+    const allowedSet = new Set<string>(allowedSubjects);
+    return allSavedGlobalConflicts.filter(
+      (c) => allowedSet.has(c.aulaA.materia.toUpperCase()) || allowedSet.has(c.aulaB.materia.toUpperCase())
+    );
+  }, [allSavedGlobalConflicts, allowedSubjects]);
+
+  const conflictsByCourseId = useMemo(() => {
+    const map = new Map<string, GlobalProfessorScheduleConflict[]>();
+    for (const c of visibleSavedGlobalConflicts) {
+      const ids = new Set<string>();
+      if (c.aulaA.sourceType === 'CFTP') ids.add(c.aulaA.cursoId);
+      if (c.aulaB.sourceType === 'CFTP') ids.add(c.aulaB.cursoId);
+      for (const cid of ids) {
+        const list = map.get(cid);
+        if (list) list.push(c);
+        else map.set(cid, [c]);
+      }
+    }
+    return map;
+  }, [visibleSavedGlobalConflicts]);
+
+  const conflictIndexByTeamLesson = useMemo(() => {
+    const map = new Map<string, GlobalProfessorScheduleConflict[]>();
+    const addSide = (side: GlobalProfessorScheduleConflict['aulaA'], conflict: GlobalProfessorScheduleConflict) => {
+      if (side.sourceType !== 'CFTP' || !side.equipeId) return;
+      const k = `${side.equipeId}|${side.data}|${side.slotKey}|${canonicalTurmaKey(side.turma)}`;
+      const list = map.get(k);
+      if (list) list.push(conflict);
+      else map.set(k, [conflict]);
+    };
+    for (const c of visibleSavedGlobalConflicts) {
+      addSide(c.aulaA, c);
+      addSide(c.aulaB, c);
+    }
+    return map;
+  }, [visibleSavedGlobalConflicts]);
+
+  // Verificação EM TEMPO REAL de conflitos globais ao selecionar Professor 01 + Turmas no formulário (antes de salvar!)
+  const formPreviewGlobalConflicts = useMemo<GlobalProfessorScheduleConflict[]>(() => {
+    if (!selectedCourse || selectedTurmas.length === 0) return [];
+    const filledSlots = prof01Slots.filter((s) => s.prof01Id && s.prof01Nome.trim());
+    if (filledSlots.length === 0) return [];
+
+    const existingTeam = editingTeamId
+      ? equipesProfessoresCftp.find((eq) => eq.id === editingTeamId)
+      : undefined;
+
+    const draftId = editingTeamId || '__draft_new_cftp_team__';
+    const sortedPeriodosProf01: PeriodoProf01EquipeCftp[] = filledSlots
+      .map((s) => {
+        const u = userById.get(s.prof01Id);
+        return {
+          prof01Id: s.prof01Id,
+          prof01Nome: u?.name || s.prof01Nome,
+          prof01Sigla: getProfessorSiglaDisplay(u, s.prof01Nome),
+          dataInicio: s.dataInicio || data1,
+          dataFim: s.dataFim || data2
+        };
+      })
+      .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio) || a.dataFim.localeCompare(b.dataFim));
+
+    const firstP01 = sortedPeriodosProf01[0];
+    const draftTeam: EquipeProfessoresCursoFormacao = {
+      id: draftId,
+      cursoId: selectedCourse.id,
+      materia,
+      cftp: formatCftpCourseLabel(selectedCourse),
+      apelidoEquipe: apelido || 'Nova Equipe',
+      equipe01: firstP01?.prof01Nome,
+      equipe01Id: firstP01?.prof01Id,
+      equipe02: existingTeam?.equipe02,
+      equipe02Id: existingTeam?.equipe02Id,
+      equipe03: existingTeam?.equipe03,
+      equipe03Id: existingTeam?.equipe03Id,
+      equipe04: qtdProfessores >= 4 ? existingTeam?.equipe04 : undefined,
+      equipe04Id: qtdProfessores >= 4 ? existingTeam?.equipe04Id : undefined,
+      data1: data1 || firstP01?.dataInicio || '',
+      data2: data2 || firstP01?.dataFim || '',
+      turmas: selectedTurmas,
+      qtdProfessores,
+      periodosProf01: sortedPeriodosProf01,
+      aulaConjunta: formAulaConjunta,
+      createdAt: existingTeam?.createdAt || new Date().toISOString()
+    };
+
+    let draftSchedule = buildManualTeamSchedule(
+      draftTeam,
+      selectedCourse,
+      teachersPool,
+      designacoesEquipeCftp
+    );
+    if (existingTeam && Array.isArray(existingTeam.escalaAulas) && existingTeam.escalaAulas.length > 0) {
+      const prevMap = new Map<string, EscalaAulaEquipeCftp>();
+      existingTeam.escalaAulas.forEach((a) => prevMap.set(a.key, a));
+      draftSchedule = draftSchedule.map((newAula) => {
+        const old = prevMap.get(newAula.key);
+        if (!old) return newAula;
+        return {
+          ...newAula,
+          prof02Id: old.prof02Id || newAula.prof02Id,
+          prof02Nome: old.prof02Nome || newAula.prof02Nome,
+          prof02Sigla: old.prof02Sigla || newAula.prof02Sigla,
+          prof03Id: old.prof03Id || newAula.prof03Id,
+          prof03Nome: old.prof03Nome || newAula.prof03Nome,
+          prof03Sigla: old.prof03Sigla || newAula.prof03Sigla,
+          prof04Id: qtdProfessores >= 4 ? (old.prof04Id || newAula.prof04Id) : undefined,
+          prof04Nome: qtdProfessores >= 4 ? (old.prof04Nome || newAula.prof04Nome) : undefined,
+          prof04Sigla: qtdProfessores >= 4 ? (old.prof04Sigla || newAula.prof04Sigla) : undefined
+        };
+      });
+    }
+    draftTeam.escalaAulas = draftSchedule;
+
+    const allWithDraft = detectGlobalProfessorScheduleConflicts({
+      courses: formacaoCourses,
+      allSystemTeams: equipesProfessoresCftp,
+      designacoes: designacoesEquipeCftp,
+      teachersPool,
+      horasAulaRecords,
+      aulasSessoes,
+      interiorAvailabilities: disponibilidadesInterior,
+      cctCalendarioAulas,
+      draftTeamsOverride: [draftTeam],
+      preferredCursoId: selectedCourse.id,
+      formatCourseLabel: formatCftpCourseLabel
+    });
+
+    return allWithDraft.filter(
+      (c) => c.aulaA.equipeId === draftId || c.aulaB.equipeId === draftId
+    );
+  }, [
+    selectedCourse,
+    selectedTurmas,
+    prof01Slots,
+    editingTeamId,
+    equipesProfessoresCftp,
+    userById,
+    data1,
+    data2,
+    materia,
+    apelido,
+    qtdProfessores,
+    formAulaConjunta,
+    teachersPool,
+    designacoesEquipeCftp,
+    formacaoCourses,
+    horasAulaRecords,
+    aulasSessoes,
+    disponibilidadesInterior,
+    cctCalendarioAulas,
+    formatCftpCourseLabel
+  ]);
+
+  const handleApplyConflictSuggestion = async (
+    conflict: GlobalProfessorScheduleConflict,
+    overrideSub?: GlobalConflictSubstituteOption
+  ) => {
+    const sub = overrideSub || conflict.suggestion.substituto;
+    const target = conflict.suggestion.turmaAlterada;
+    if (!sub || !target.equipeId) return;
+
+    const targetTeam = equipesProfessoresCftp.find((eq) => eq.id === target.equipeId);
+    if (!targetTeam) {
+      onErrorMessage('Equipe da turma a ser alterada não foi encontrada para aplicar a substituição.');
+      return;
+    }
+    const targetCourse = formacaoCourses.find((c) => c.id === targetTeam.cursoId) || null;
+    const updatedTeam = applyConflictSuggestionToTeam({
+      team: targetTeam,
+      course: targetCourse,
+      conflict,
+      teachersPool,
+      designacoes: designacoesEquipeCftp,
+      overrideSubstitute: sub
+    });
+
+    if (!updatedTeam) {
+      onErrorMessage('Não foi possível localizar a aula exata na escala da equipe para aplicar a substituição.');
+      return;
+    }
+
+    onErrorMessage('');
+    onSuccessMessage('');
+    setApplyingConflictId(conflict.id);
+    try {
+      const res = await storage.saveEquipeProfessoresCftp({
+        id: updatedTeam.id,
+        cursoId: updatedTeam.cursoId,
+        materia: updatedTeam.materia,
+        cftp: updatedTeam.cftp,
+        apelidoEquipe: updatedTeam.apelidoEquipe,
+        equipe01: updatedTeam.equipe01,
+        equipe01Id: updatedTeam.equipe01Id,
+        equipe02: updatedTeam.equipe02,
+        equipe02Id: updatedTeam.equipe02Id,
+        equipe03: updatedTeam.equipe03,
+        equipe03Id: updatedTeam.equipe03Id,
+        equipe04: updatedTeam.equipe04,
+        equipe04Id: updatedTeam.equipe04Id,
+        data1: updatedTeam.data1,
+        data2: updatedTeam.data2,
+        turmas: updatedTeam.turmas || getEffectiveTeamTurmas(updatedTeam, designacoesEquipeCftp),
+        qtdProfessores: updatedTeam.qtdProfessores || 3,
+        periodosProf01: updatedTeam.periodosProf01,
+        aulaConjunta: Boolean(updatedTeam.aulaConjunta),
+        aulaConjuntaSlots: updatedTeam.aulaConjuntaSlots,
+        aulaConjuntaMarcadoPorId: updatedTeam.aulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: updatedTeam.aulaConjuntaMarcadoPorNome,
+        escalaAulas: updatedTeam.escalaAulas || []
+      });
+      if (!res.success) {
+        throw new Error(res.error || 'Erro ao aplicar substituição sugerida.');
+      }
+      onSuccessMessage(
+        `Conflito resolvido! Na Turma ${target.turma} (${target.cursoNome} • ${target.materia} • Posto P${target.posto}, ${formatBrDate(target.data)} ${target.horario}), ${conflict.professorNome} [${conflict.professorSigla}] foi substituído por ${sub.professorNome} [${sub.professorSigla}].`
+      );
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err?.message || 'Erro ao aplicar substituição sugerida.');
+    } finally {
+      setApplyingConflictId(null);
+    }
+  };
+
+  const handleApplyAllConflictSuggestions = async (conflictsToApply: GlobalProfessorScheduleConflict[]) => {
+    const applicable = conflictsToApply.filter((c) => c.suggestion.canAutoApply && c.suggestion.substituto);
+    if (applicable.length === 0) return;
+
+    onErrorMessage('');
+    onSuccessMessage('');
+    setApplyingAllConflicts(true);
+
+    try {
+      const workingById = new Map<string, EquipeProfessoresCursoFormacao>();
+      equipesProfessoresCftp.forEach((eq) => workingById.set(eq.id, eq));
+
+      const touchedTeamIds = new Set<string>();
+      let appliedCount = 0;
+
+      for (const conflict of applicable) {
+        const targetTeamId = conflict.suggestion.turmaAlterada.equipeId;
+        if (!targetTeamId) continue;
+        const currentTeam = workingById.get(targetTeamId);
+        if (!currentTeam) continue;
+        const targetCourse = formacaoCourses.find((c) => c.id === currentTeam.cursoId) || null;
+        const nextTeam = applyConflictSuggestionToTeam({
+          team: currentTeam,
+          course: targetCourse,
+          conflict,
+          teachersPool,
+          designacoes: designacoesEquipeCftp
+        });
+        if (nextTeam) {
+          workingById.set(targetTeamId, nextTeam);
+          touchedTeamIds.add(targetTeamId);
+          appliedCount += 1;
+        }
+      }
+
+      for (const tid of touchedTeamIds) {
+        const upd = workingById.get(tid);
+        if (!upd) continue;
+        const res = await storage.saveEquipeProfessoresCftp({
+          id: upd.id,
+          cursoId: upd.cursoId,
+          materia: upd.materia,
+          cftp: upd.cftp,
+          apelidoEquipe: upd.apelidoEquipe,
+          equipe01: upd.equipe01,
+          equipe01Id: upd.equipe01Id,
+          equipe02: upd.equipe02,
+          equipe02Id: upd.equipe02Id,
+          equipe03: upd.equipe03,
+          equipe03Id: upd.equipe03Id,
+          equipe04: upd.equipe04,
+          equipe04Id: upd.equipe04Id,
+          data1: upd.data1,
+          data2: upd.data2,
+          turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
+          qtdProfessores: upd.qtdProfessores || 3,
+          periodosProf01: upd.periodosProf01,
+          aulaConjunta: Boolean(upd.aulaConjunta),
+          aulaConjuntaSlots: upd.aulaConjuntaSlots,
+          aulaConjuntaMarcadoPorId: upd.aulaConjuntaMarcadoPorId,
+          aulaConjuntaMarcadoPorNome: upd.aulaConjuntaMarcadoPorNome,
+          escalaAulas: upd.escalaAulas || []
+        });
+        if (!res.success) {
+          throw new Error(res.error || `Erro ao salvar equipe ${upd.apelidoEquipe}.`);
+        }
+      }
+
+      onSuccessMessage(
+        `${appliedCount} substituição(ões) aplicada(s) automaticamente em ${touchedTeamIds.size} equipe(s) para eliminar conflitos globais de docentes!`
+      );
+      onRefresh();
+    } catch (err: any) {
+      onErrorMessage(err?.message || 'Erro ao aplicar todas as substituições sugeridas.');
+    } finally {
+      setApplyingAllConflicts(false);
+    }
+  };
+
   // Compute Prof 01 date coverage & overlaps (same coverage logic as team assignment)
   const prof01CoverageStatus = useMemo(() => {
     const validSlots = prof01Slots.filter((s) => s.prof01Nome.trim() && s.dataInicio && s.dataFim);
@@ -904,6 +1256,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
       setPending240Confirm(null);
       setPendingSlotWarningConfirm(null);
+      setPendingGlobalConflictConfirm(null);
       setExpandedCftpId(selectedCourse.id);
       const prof01Summary =
         sortedPeriodosProf01.length > 1
@@ -990,6 +1343,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           return;
         }
       }
+    }
+
+    if (formPreviewGlobalConflicts.length > 0) {
+      setPendingGlobalConflictConfirm(formPreviewGlobalConflicts);
+      return;
     }
 
     if (prof01SlotWarnings.length > 0) {
@@ -1100,7 +1458,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
   const handleSaveManualTeamMembers = async (
     team: EquipeProfessoresCursoFormacao,
-    course: AcademyCourse | null
+    course: AcademyCourse | null,
+    bypassConflictConfirm = false
   ) => {
     onErrorMessage('');
     onSuccessMessage('');
@@ -1141,6 +1500,32 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       designacoesEquipeCftp
     );
 
+    if (!bypassConflictConfirm && schedule.length > 0) {
+      const draftWithSchedule: EquipeProfessoresCursoFormacao = {
+        ...updatedTeamObj,
+        escalaAulas: schedule
+      };
+      const manualConflicts = detectGlobalProfessorScheduleConflicts({
+        courses: formacaoCourses,
+        allSystemTeams: equipesProfessoresCftp,
+        designacoes: designacoesEquipeCftp,
+        teachersPool,
+        horasAulaRecords,
+        aulasSessoes,
+        interiorAvailabilities: disponibilidadesInterior,
+        cctCalendarioAulas,
+        draftTeamsOverride: [draftWithSchedule],
+        preferredCursoId: team.cursoId,
+        formatCourseLabel: formatCftpCourseLabel
+      }).filter((c) => c.aulaA.equipeId === team.id || c.aulaB.equipeId === team.id);
+
+      if (manualConflicts.length > 0) {
+        setPendingManualConflictConfirm({ team, course, conflicts: manualConflicts });
+        return;
+      }
+    }
+
+    setPendingManualConflictConfirm(null);
     setSavingTeamId(team.id);
     try {
       const res = await storage.saveEquipeProfessoresCftp({
@@ -1725,6 +2110,17 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
   return (
     <div className="space-y-6">
+      {/* ALERTA GLOBAL INCISIVO: CONFLITOS DE MESMO PROFESSOR NO MESMO DIA/HORÁRIO (MESMO CFTP, OUTRO CFTP, OUTRA MATÉRIA OU CCT) */}
+      {visibleSavedGlobalConflicts.length > 0 && (
+        <GlobalProfessorConflictsBanner
+          conflicts={visibleSavedGlobalConflicts}
+          applyingConflictId={applyingConflictId}
+          applyingAll={applyingAllConflicts}
+          onApplySuggestion={handleApplyConflictSuggestion}
+          onApplyAllSuggestions={handleApplyAllConflictSuggestions}
+        />
+      )}
+
       {/* 1) FORMULÁRIO: CRIAR / EDITAR EQUIPE (UM OU VÁRIOS PROFESSORES 01 EM DATAS DIFERENTES + TURMAS DO HORÁRIO CFTP) */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
@@ -2416,6 +2812,18 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                 </div>
               </div>
             )}
+
+            {/* ALERTA INCISIVO EM TEMPO REAL NO FORMULÁRIO: CONFLITOS DO PROFESSOR 01 COM OUTRAS TURMAS, OUTRAS MATÉRIAS, OUTROS CFTPs OU CCT */}
+            {formPreviewGlobalConflicts.length > 0 && (
+              <GlobalProfessorConflictsBanner
+                conflicts={formPreviewGlobalConflicts}
+                title="CONFLITO DE HORÁRIO DETECTADO PARA ESTA EQUIPE (ANTES DE SALVAR)"
+                subtitle="O(s) Professor(es) 01 selecionado(s) já possui(em) aula no mesmo dia e horário em outra turma, outra matéria, outro CFTP ou CCT. Confira os dados exatos das aulas, qual turma será alterada e o docente sugerido para substituição."
+                compact
+                defaultExpanded
+              />
+            )}
+
             {prof01SlotWarnings.length > 0 && (
               <div className="bg-amber-950/60 border border-amber-500/50 rounded-xl p-3.5 text-[11px] text-amber-100 space-y-2">
                 <div className="font-bold flex items-center gap-1.5 text-amber-300">
@@ -2677,6 +3085,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                     {totalMudancasInGroup > 0 && (
                       <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold">
                         {totalMudancasInGroup} mudança(s)
+                      </span>
+                    )}
+                    {(conflictsByCourseId.get(group.cursoId)?.length || 0) > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-rose-600 border border-rose-400 text-white font-black flex items-center gap-1 shadow-sm animate-pulse">
+                        <AlertOctagon className="w-3.5 h-3.5" />
+                        <span>
+                          {conflictsByCourseId.get(group.cursoId)!.length} conflito(s) de docente
+                        </span>
                       </span>
                     )}
                   </div>
@@ -3077,6 +3493,20 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                       );
                     })()}
 
+                    {(conflictsByCourseId.get(group.cursoId)?.length || 0) > 0 && (
+                      <GlobalProfessorConflictsBanner
+                        conflicts={conflictsByCourseId.get(group.cursoId)!}
+                        title={`Conflitos de Horário de Docentes neste CFTP (${group.label})`}
+                        subtitle="Foram detectados docentes escalados simultaneamente no mesmo dia e horário em turmas diferentes (incluindo coincidências com outros CFTPs, outras matérias ou CCT)."
+                        compact
+                        defaultExpanded
+                        applyingConflictId={applyingConflictId}
+                        applyingAll={applyingAllConflicts}
+                        onApplySuggestion={handleApplyConflictSuggestion}
+                        onApplyAllSuggestions={handleApplyAllConflictSuggestions}
+                      />
+                    )}
+
                     {groupWarnings.length > 0 && (
                       <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 space-y-1 text-xs text-amber-200">
                         {groupWarnings.map((w, idx) => (
@@ -3219,6 +3649,47 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   (!a.willingAnnual && a.exceededYears.length > 0)
                               )
                             : [];
+
+                        // Verifica conflito global em tempo real caso o gestor esteja alterando Prof 02/03/04 manualmente
+                        const manualDraftGlobalConflicts = (() => {
+                          if (!isDirty || !group.course || teamManualLessons.length === 0) return [];
+                          const p02U = draft.prof02Id ? userById.get(draft.prof02Id) : undefined;
+                          const p03U = draft.prof03Id ? userById.get(draft.prof03Id) : undefined;
+                          const p04U =
+                            draft.qtdProfessores === 4 && draft.prof04Id
+                              ? userById.get(draft.prof04Id)
+                              : undefined;
+                          const tempTeam: EquipeProfessoresCursoFormacao = {
+                            ...team,
+                            turmas: teamTurmas,
+                            qtdProfessores: draft.qtdProfessores,
+                            equipe02Id: p02U?.id,
+                            equipe02: p02U?.name,
+                            equipe03Id: p03U?.id,
+                            equipe03: p03U?.name,
+                            equipe04Id: draft.qtdProfessores === 4 ? p04U?.id : undefined,
+                            equipe04: draft.qtdProfessores === 4 ? p04U?.name : undefined
+                          };
+                          tempTeam.escalaAulas = buildManualTeamSchedule(
+                            tempTeam,
+                            group.course,
+                            teachersPool,
+                            designacoesEquipeCftp
+                          );
+                          return detectGlobalProfessorScheduleConflicts({
+                            courses: formacaoCourses,
+                            allSystemTeams: equipesProfessoresCftp,
+                            designacoes: designacoesEquipeCftp,
+                            teachersPool,
+                            horasAulaRecords,
+                            aulasSessoes,
+                            interiorAvailabilities: disponibilidadesInterior,
+                            cctCalendarioAulas,
+                            draftTeamsOverride: [tempTeam],
+                            preferredCursoId: team.cursoId,
+                            formatCourseLabel: formatCftpCourseLabel
+                          }).filter((c) => c.aulaA.equipeId === team.id || c.aulaB.equipeId === team.id);
+                        })();
 
                         return (
                           <div
@@ -3407,6 +3878,59 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                     . A inclusão manual continua permitida caso confirme ao salvar.
                                   </div>
                                 ))}
+                              </div>
+                            )}
+
+                            {manualDraftGlobalConflicts.length > 0 && (
+                              <div className="bg-rose-950/75 border-2 border-rose-500 rounded-xl p-3 text-[11px] text-rose-100 space-y-2">
+                                <div className="font-black text-white flex items-center gap-1.5">
+                                  <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0 animate-pulse" />
+                                  <span>
+                                    CONFLITO GLOBAL DETECTADO ({manualDraftGlobalConflicts.length} aula(s)) — Alteração manual colide com outra turma/CFTP/matéria!
+                                  </span>
+                                </div>
+                                <div className="space-y-1.5">
+                                  {manualDraftGlobalConflicts.slice(0, 4).map((mc) => {
+                                    const otherSide = mc.aulaA.equipeId === team.id ? mc.aulaB : mc.aulaA;
+                                    const thisSide = mc.aulaA.equipeId === team.id ? mc.aulaA : mc.aulaB;
+                                    const sub = mc.suggestion.substituto;
+                                    return (
+                                      <div
+                                        key={mc.id}
+                                        className="bg-slate-950/85 border border-rose-500/40 rounded-lg p-2 space-y-1 text-[10px]"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-1">
+                                          <span className="font-bold text-white">
+                                            {mc.professorNome} [{mc.professorSigla}] • {formatBrDate(mc.data)} {mc.horario}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black uppercase text-[9px]">
+                                            {mc.scopeLabel}
+                                          </span>
+                                        </div>
+                                        <div className="text-rose-200">
+                                          Turma <strong>{thisSide.turma}</strong> (P{thisSide.posto}) conflita com{' '}
+                                          <strong>{otherSide.cursoNome}</strong> • {otherSide.materia} •{' '}
+                                          <strong>Turma {otherSide.turma}</strong> (
+                                          {otherSide.posto === 'CCT' ? 'CCT' : `P${otherSide.posto}`}).
+                                        </div>
+                                        <div className="text-emerald-300">
+                                          <strong>Sugestão:</strong> alterar{' '}
+                                          <strong>
+                                            Turma {mc.suggestion.turmaAlterada.turma} ({mc.suggestion.turmaAlterada.cursoNome} • P{mc.suggestion.turmaAlterada.posto})
+                                          </strong>
+                                          {sub
+                                            ? ` → substituir por ${sub.professorNome} [${sub.professorSigla}] (${sub.horasMesDepois}h/mês).`
+                                            : ' → sem substituto automático livre neste horário.'}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                  {manualDraftGlobalConflicts.length > 4 && (
+                                    <div className="text-[10px] font-bold text-rose-300">
+                                      +{manualDraftGlobalConflicts.length - 4} conflito(s) adicional(is) — todos serão detalhados ao salvar.
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                             )}
 
@@ -3670,6 +4194,15 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             <tbody className="divide-y divide-slate-800/70">
                               {filteredScheduleRows.map(({ team, aula }, rowIdx) => {
                                 const hasMud = Array.isArray(aula.mudancas) && aula.mudancas.length > 0;
+                                const rowIso = normalizeScheduleDateIso(aula.data);
+                                const rowSlot = normalizeHorarioSlot(aula.horario).slotKey;
+                                const rowConflicts =
+                                  conflictIndexByTeamLesson.get(
+                                    `${team.id}|${rowIso}|${rowSlot}|${canonicalTurmaKey(aula.turma)}`
+                                  ) || [];
+                                const hasRowConflict = rowConflicts.length > 0;
+                                const conflictedProfIdsInRow = new Set(rowConflicts.map((rc) => rc.professorId));
+
                                 const profEntries = [
                                   { posto: '01', id: aula.prof01Id, nome: aula.prof01Nome, sigla: aula.prof01Sigla },
                                   { posto: '02', id: aula.prof02Id, nome: aula.prof02Nome, sigla: aula.prof02Sigla },
@@ -3680,7 +4213,13 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 return (
                                   <tr
                                     key={`${team.id}-${aula.key}-${rowIdx}`}
-                                    className={hasMud ? 'bg-cyan-950/15 hover:bg-cyan-950/25' : 'hover:bg-slate-900/50'}
+                                    className={
+                                      hasRowConflict
+                                        ? 'bg-rose-950/40 hover:bg-rose-950/55 border-l-4 border-l-rose-500'
+                                        : hasMud
+                                        ? 'bg-cyan-950/15 hover:bg-cyan-950/25'
+                                        : 'hover:bg-slate-900/50'
+                                    }
                                   >
                                     <td className="py-2.5 px-3 font-mono whitespace-nowrap">
                                       <div className="font-bold text-slate-100">{formatBrDate(aula.data)}</div>
@@ -3715,10 +4254,17 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                         <div className="space-y-1">
                                           {profEntries.map((pe) => {
                                             const uObj = pe.id ? userById.get(pe.id) : undefined;
+                                            const isProfConflicted = Boolean(
+                                              pe.id && conflictedProfIdsInRow.has(pe.id)
+                                            );
                                             return (
                                               <div
                                                 key={pe.posto}
-                                                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                                                className={`flex flex-wrap items-center gap-1.5 text-[11px] ${
+                                                  isProfConflicted
+                                                    ? 'bg-rose-900/50 border border-rose-500/70 rounded px-1.5 py-0.5'
+                                                    : ''
+                                                }`}
                                               >
                                                 <span
                                                   className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black ${
@@ -3738,14 +4284,48 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 </span>
                                                 <span className="text-slate-200">{pe.nome}</span>
                                                 {uObj?.professorLotacao && renderLotacaoBadge(uObj.professorLotacao)}
+                                                {isProfConflicted && (
+                                                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
+                                                    CONFLITO
+                                                  </span>
+                                                )}
                                               </div>
                                             );
                                           })}
                                         </div>
                                       )}
                                     </td>
-                                    {/* COLUNA SEPARADA DE MUDANÇAS */}
-                                    <td className="py-2.5 px-3 border-l border-cyan-500/20 bg-cyan-950/10 align-top">
+                                    {/* COLUNA SEPARADA DE MUDANÇAS / CONFLITOS */}
+                                    <td className="py-2.5 px-3 border-l border-cyan-500/20 bg-cyan-950/10 align-top space-y-1.5">
+                                      {hasRowConflict && (
+                                        <div className="space-y-1.5">
+                                          {rowConflicts.map((rc) => {
+                                            const otherSide =
+                                              rc.aulaA.equipeId === team.id &&
+                                              canonicalTurmaKey(rc.aulaA.turma) === canonicalTurmaKey(aula.turma)
+                                                ? rc.aulaB
+                                                : rc.aulaA;
+                                            const sub = rc.suggestion.substituto;
+                                            return (
+                                              <div
+                                                key={rc.id}
+                                                className="bg-rose-950/90 border border-rose-500 rounded-lg px-2.5 py-1.5 space-y-1 text-[10px]"
+                                              >
+                                                <div className="font-black text-rose-200 flex items-center gap-1">
+                                                  <AlertOctagon className="w-3 h-3 text-rose-400 shrink-0" />
+                                                  <span>
+                                                    Conflito [{rc.professorSigla}] com {otherSide.cursoNome} ({otherSide.materia} • Turma {otherSide.turma})
+                                                  </span>
+                                                </div>
+                                                <div className="text-emerald-300">
+                                                  <strong>Sugestão:</strong> alterar Turma {rc.suggestion.turmaAlterada.turma} (P{rc.suggestion.turmaAlterada.posto})
+                                                  {sub ? ` → ${sub.professorNome} [${sub.professorSigla}]` : ' (sem substituto livre)'}
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
                                       {hasMud ? (
                                         <div className="space-y-1.5">
                                           {aula.mudancas!.map((m, mIdx) => (
@@ -3772,9 +4352,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                             </div>
                                           ))}
                                         </div>
-                                      ) : (
+                                      ) : !hasRowConflict ? (
                                         <span className="text-slate-600 text-[11px]">Sem mudança</span>
-                                      )}
+                                      ) : null}
                                     </td>
                                   </tr>
                                 );
@@ -3816,7 +4396,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                 type="button"
                 onClick={() => {
                   setPending240Confirm(null);
-                  if (prof01SlotWarnings.length > 0) {
+                  if (formPreviewGlobalConflicts.length > 0) {
+                    setPendingGlobalConflictConfirm(formPreviewGlobalConflicts);
+                  } else if (prof01SlotWarnings.length > 0) {
                     setPendingSlotWarningConfirm(prof01SlotWarnings);
                   } else {
                     void executeSaveForm();
@@ -3897,6 +4479,81 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Criar/Salvar Mesmo Assim</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Incisivo — Conflito Global de Horário ao Salvar Equipe (Formulário Prof. 01 + Turmas) */}
+      {pendingGlobalConflictConfirm && pendingGlobalConflictConfirm.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border-2 border-rose-500 rounded-2xl w-full max-w-4xl p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <GlobalProfessorConflictsBanner
+              conflicts={pendingGlobalConflictConfirm}
+              title="CONFLITO CRÍTICO DE DOCENTE DETECTADO AO SALVAR EQUIPE"
+              subtitle="Um ou mais professores desta equipe já possuem aula no mesmo dia e horário em outra turma, outra matéria, outro CFTP ou CCT. Revise abaixo os dados precisos das aulas, qual turma será alterada e quem é o professor indicado para substituição."
+              defaultExpanded
+            />
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingGlobalConflictConfirm(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+              >
+                Voltar e Corrigir Equipe
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingGlobalConflictConfirm(null);
+                  if (prof01SlotWarnings.length > 0) {
+                    setPendingSlotWarningConfirm(prof01SlotWarnings);
+                  } else {
+                    void executeSaveForm();
+                  }
+                }}
+                disabled={savingForm}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs flex items-center gap-1.5"
+              >
+                <AlertOctagon className="w-3.5 h-3.5" />
+                <span>Salvar Mesmo Assim (Resolver Depois)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Incisivo — Conflito Global de Horário ao Salvar Professores Manualmente (02/03/04) */}
+      {pendingManualConflictConfirm && pendingManualConflictConfirm.conflicts.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border-2 border-rose-500 rounded-2xl w-full max-w-4xl p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <GlobalProfessorConflictsBanner
+              conflicts={pendingManualConflictConfirm.conflicts}
+              title={`CONFLITO CRÍTICO AO SALVAR PROFESSORES — EQUIPE ${pendingManualConflictConfirm.team.apelidoEquipe}`}
+              subtitle="A seleção manual de docentes gera coincidência de mesmo professor no mesmo dia e horário em turmas diferentes (mesmo CFTP, outra matéria, outro CFTP ou CCT). Confira a sugestão de substituição antes de confirmar."
+              defaultExpanded
+            />
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingManualConflictConfirm(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+              >
+                Voltar e Alterar Docentes
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingManualConflictConfirm;
+                  setPendingManualConflictConfirm(null);
+                  void handleSaveManualTeamMembers(target.team, target.course, true);
+                }}
+                disabled={Boolean(savingTeamId)}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs flex items-center gap-1.5"
+              >
+                <AlertOctagon className="w-3.5 h-3.5" />
+                <span>Salvar Mesmo Assim</span>
               </button>
             </div>
           </div>

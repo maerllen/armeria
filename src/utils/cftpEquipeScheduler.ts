@@ -2718,3 +2718,1002 @@ export const detectTeamHonorariosExcessWarnings = (params: {
   return alerts;
 };
 
+// ============================================================================
+// DETECÇÃO GLOBAL INCISIVA DE CONFLITOS DE DOCENTES (MESMO DIA/HORÁRIO)
+// Cobre: mesmo CFTP (mesma ou outra matéria), CFTPs diferentes e Calendário CCT.
+// Sugere alteração precisa (qual turma alterar + qual professor substitui)
+// respeitando integralmente todas as regras de escala do sistema.
+// ============================================================================
+
+export type GlobalConflictScopeType =
+  | 'MESMO_CFTP_MESMA_MATERIA'
+  | 'MESMO_CFTP_OUTRA_MATERIA'
+  | 'ENTRE_CFTPS'
+  | 'CFTP_E_CCT';
+
+export interface GlobalProfessorConflictLessonSide {
+  sourceType: 'CFTP' | 'CCT';
+  cursoId: string;
+  cursoNome: string;
+  materia: string;
+  equipeId?: string;
+  equipeApelido?: string;
+  aulaKey: string;
+  data: string; // YYYY-MM-DD
+  horario: string;
+  slotKey: string;
+  ordinalLabel?: string;
+  turma: string;
+  sala?: string;
+  disciplina?: string;
+  posto: '01' | '02' | '03' | '04' | 'CCT';
+  horas: number;
+  isPastLesson: boolean;
+  isDraft?: boolean;
+  /** IDs dos demais docentes presentes na mesma aula (para validar restrição "Prefiro não trabalhar com") */
+  otherProfessorIds: string[];
+}
+
+export interface GlobalConflictSubstituteOption {
+  professorId: string;
+  professorNome: string;
+  professorSigla: string;
+  nivel: TeacherLevel;
+  lotacao?: 'RMBH' | 'Interior';
+  horasMesAntes: number;
+  horasMesDepois: number;
+  horasAnoAntes: number;
+  horasAnoDepois: number;
+  naPortaria: boolean;
+  interiorDisponivel: boolean;
+  excedeMensal: boolean;
+  excedeAnual: boolean;
+  horarioIndisponivel: boolean;
+  restricaoPreferencia: boolean;
+  motivoEscolha: string;
+}
+
+export interface GlobalProfessorConflictSuggestion {
+  actionType: 'SUBSTITUIR_DOCENTE' | 'SEM_SUBSTITUTO_DISPONIVEL';
+  targetSide: 'A' | 'B';
+  keepSide: 'A' | 'B';
+  turmaAlterada: GlobalProfessorConflictLessonSide;
+  turmaMantida: GlobalProfessorConflictLessonSide;
+  substituto?: GlobalConflictSubstituteOption;
+  alternativas: GlobalConflictSubstituteOption[];
+  justificativaTecnica: string;
+  canAutoApply: boolean;
+}
+
+export interface GlobalProfessorScheduleConflict {
+  id: string;
+  professorId: string;
+  professorNome: string;
+  professorSigla: string;
+  professorNivel: TeacherLevel;
+  professorLotacao?: 'RMBH' | 'Interior';
+  data: string;
+  horario: string;
+  slotKey: string;
+  scopeType: GlobalConflictScopeType;
+  scopeLabel: string;
+  aulaA: GlobalProfessorConflictLessonSide;
+  aulaB: GlobalProfessorConflictLessonSide;
+  suggestion: GlobalProfessorConflictSuggestion;
+}
+
+interface InternalConflictOccurrence extends GlobalProfessorConflictLessonSide {
+  professorId: string;
+  professorNome: string;
+  professorSigla: string;
+  aulaConjunta: boolean;
+  aulaConjuntaGrupo: string;
+  courseStartDate: string;
+}
+
+const isValidTeacherSubject = (raw?: string): raw is TeacherSubject => {
+  const up = String(raw || '').toUpperCase().trim();
+  return up === 'MEAF' || up === 'TAP' || up === 'DP';
+};
+
+export const detectGlobalProfessorScheduleConflicts = (params: {
+  courses: AcademyCourse[];
+  allSystemTeams: EquipeProfessoresCursoFormacao[];
+  designacoes: DesignacaoEquipeTurmaCftp[];
+  teachersPool: User[];
+  horasAulaRecords: GestaoCursosHoraAula[];
+  aulasSessoes: GestaoCursosAulaSessao[];
+  interiorAvailabilities?: DisponibilidadeProfessorInteriorCftp[];
+  cctCalendarioAulas?: CctCalendarioAula[];
+  /** Equipes virtuais/em rascunho que substituem (pelo mesmo id) ou se somam às salvas para detecção em tempo real */
+  draftTeamsOverride?: EquipeProfessoresCursoFormacao[];
+  /** ID do CFTP atualmente em foco para desempate de qual turma sugerir alterar */
+  preferredCursoId?: string;
+  formatCourseLabel?: (course: AcademyCourse) => string;
+}): GlobalProfessorScheduleConflict[] => {
+  const {
+    courses,
+    allSystemTeams,
+    designacoes,
+    teachersPool,
+    horasAulaRecords,
+    aulasSessoes,
+    interiorAvailabilities = [],
+    cctCalendarioAulas = [],
+    draftTeamsOverride = [],
+    preferredCursoId,
+    formatCourseLabel
+  } = params;
+
+  const todayIso = getLocalTodayIso();
+  const userById = new Map<string, User>();
+  const userByNormName = new Map<string, User>();
+  for (const u of teachersPool) {
+    userById.set(u.id, u);
+    const nn = normalizeNoAccentUpper(u.name);
+    if (nn && !userByNormName.has(nn)) userByNormName.set(nn, u);
+  }
+
+  const courseById = new Map<string, AcademyCourse>();
+  const courseSlotMetaByCourseId = new Map<string, Map<string, CftpCourseTimeSlotOption>>();
+  const coursePortariaIdsByCourseId = new Map<string, Set<string>>();
+
+  for (const c of courses) {
+    courseById.set(c.id, c);
+    const slotMap = new Map<string, CftpCourseTimeSlotOption>();
+    extractCftpCourseTimeSlots(c).forEach((s) => slotMap.set(s.slotKey, s));
+    courseSlotMetaByCourseId.set(c.id, slotMap);
+    coursePortariaIdsByCourseId.set(
+      c.id,
+      new Set((c.portariaProfessores || []).map((p) => String(p.userId)))
+    );
+  }
+
+  const getCourseDisplayName = (cursoId: string, fallbackName?: string): string => {
+    const crs = courseById.get(cursoId);
+    if (crs) {
+      return formatCourseLabel ? formatCourseLabel(crs) : crs.name || fallbackName || 'CFTP';
+    }
+    return fallbackName || 'CFTP';
+  };
+
+  // Merge saved teams with draft overrides
+  const draftIds = new Set(draftTeamsOverride.map((d) => d.id));
+  const mergedTeams: Array<{ team: EquipeProfessoresCursoFormacao; isDraft: boolean }> = [
+    ...allSystemTeams
+      .filter((t) => !draftIds.has(t.id))
+      .map((team) => ({ team, isDraft: false })),
+    ...draftTeamsOverride.map((team) => ({ team, isDraft: true }))
+  ];
+
+  // Global hour & busy tracking (for accurate substitution suggestions)
+  const monthlyHours = new Map<string, Map<string, number>>();
+  const annualHours = new Map<string, Map<string, number>>();
+  const busySlots = new Map<string, Set<string>>();
+  const recordedDedup = new Set<string>();
+
+  const addHours = (pid: string, iso: string, hrs: number) => {
+    if (!pid || !iso || hrs <= 0) return;
+    const mes = iso.slice(0, 7);
+    const ano = iso.slice(0, 4);
+    if (!monthlyHours.has(pid)) monthlyHours.set(pid, new Map());
+    monthlyHours.get(pid)!.set(mes, (monthlyHours.get(pid)!.get(mes) || 0) + hrs);
+    if (!annualHours.has(pid)) annualHours.set(pid, new Map());
+    annualHours.get(pid)!.set(ano, (annualHours.get(pid)!.get(ano) || 0) + hrs);
+  };
+
+  const getMonthHours = (pid: string, mes: string): number =>
+    monthlyHours.get(pid)?.get(mes) || 0;
+
+  const getYearHours = (pid: string, ano: string): number => {
+    const tracked = annualHours.get(pid)?.get(ano) || 0;
+    const u = userById.get(pid);
+    const curYear = String(new Date().getFullYear());
+    if (ano === curYear && u && Number(u.horaAulaTotal || 0) > tracked) {
+      return Number(u.horaAulaTotal || 0);
+    }
+    return tracked;
+  };
+
+  const markBusy = (pid: string, iso: string, slotKey: string) => {
+    if (!pid || !iso || !slotKey) return;
+    if (!busySlots.has(pid)) busySlots.set(pid, new Set());
+    busySlots.get(pid)!.add(`${iso}|${slotKey}`);
+  };
+
+  const isBusy = (pid: string, iso: string, slotKey: string): boolean =>
+    Boolean(busySlots.get(pid)?.has(`${iso}|${slotKey}`));
+
+  // 1) Already-taught hours
+  for (const rec of horasAulaRecords) {
+    if (!rec.professorId) continue;
+    const hrs = Number(rec.horas || 0);
+    if (hrs <= 0) continue;
+    const iso = normalizeScheduleDateIso(rec.dataAula);
+    if (iso) {
+      addHours(rec.professorId, iso, hrs);
+      recordedDedup.add(`${rec.professorId}|${iso}|${canonicalTurmaKey(rec.turma)}`);
+    } else if (rec.anoFolha && rec.mesFolha) {
+      const mStr = `${rec.anoFolha}-${String(rec.mesFolha).padStart(2, '0')}`;
+      addHours(rec.professorId, `${mStr}-01`, hrs);
+    }
+  }
+
+  // 2) Taught/recorded sessions
+  for (const s of aulasSessoes) {
+    const iso = normalizeScheduleDateIso(s.dataAula);
+    if (!iso) continue;
+    const tKey = canonicalTurmaKey(s.turmaCodigo);
+    const { slotKey } = normalizeHorarioSlot(s.horarioInicio || '');
+    const pidSet = new Set<string>();
+    if (s.abertaPorUserId) pidSet.add(s.abertaPorUserId);
+    if (s.professoresConfirmados) {
+      try {
+        const parsed = JSON.parse(s.professoresConfirmados);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((p: any) => {
+            if (typeof p === 'string' && userById.has(p)) pidSet.add(p);
+            else if (p && typeof p === 'object' && (p.userId || p.id)) pidSet.add(String(p.userId || p.id));
+          });
+        }
+      } catch {
+        const lower = String(s.professoresConfirmados).toLowerCase();
+        teachersPool.forEach((u) => {
+          if (u.name && lower.includes(u.name.toLowerCase())) pidSet.add(u.id);
+        });
+      }
+    }
+    for (const pid of pidSet) {
+      if (slotKey && slotKey !== 'slot_0') markBusy(pid, iso, slotKey);
+      const dKey = `${pid}|${iso}|${tKey}`;
+      if (!recordedDedup.has(dKey)) {
+        recordedDedup.add(dKey);
+        if (iso < todayIso) {
+          addHours(pid, iso, CFTP_LESSON_HOURS);
+        }
+      }
+    }
+  }
+
+  // 3) Collect ALL occurrences across ALL CFTP teams (all courses, all subjects) and CCT
+  const occurrences: InternalConflictOccurrence[] = [];
+
+  const resolveProfUser = (rawId?: string, rawNome?: string): { id: string; nome: string; sigla: string } | null => {
+    if (rawId && userById.has(rawId)) {
+      const u = userById.get(rawId)!;
+      return { id: u.id, nome: u.name, sigla: getProfessorSiglaDisplay(u) };
+    }
+    if (rawNome) {
+      const matched = userByNormName.get(normalizeNoAccentUpper(rawNome));
+      if (matched) {
+        return { id: matched.id, nome: matched.name, sigla: getProfessorSiglaDisplay(matched) };
+      }
+    }
+    if (rawId) {
+      return { id: rawId, nome: rawNome || 'Professor', sigla: getProfessorSiglaDisplay(undefined, rawNome) };
+    }
+    if (rawNome && rawNome.trim()) {
+      return {
+        id: `name:${normalizeNoAccentUpper(rawNome)}`,
+        nome: rawNome.trim(),
+        sigla: getProfessorSiglaDisplay(undefined, rawNome)
+      };
+    }
+    return null;
+  };
+
+  for (const { team, isDraft } of mergedTeams) {
+    const teamCourse = courseById.get(team.cursoId) || null;
+    const aulas: EscalaAulaEquipeCftp[] =
+      Array.isArray(team.escalaAulas) && team.escalaAulas.length > 0
+        ? team.escalaAulas
+        : teamCourse
+        ? buildManualTeamSchedule(team, teamCourse, teachersPool, designacoes)
+        : [];
+
+    if (aulas.length === 0) continue;
+
+    const cursoNome = getCourseDisplayName(team.cursoId, team.cftp);
+    const courseStartDate = normalizeScheduleDateIso(teamCourse?.startDate || team.data1 || '');
+    const slotMetaMap = courseSlotMetaByCourseId.get(team.cursoId);
+    const teamMateria = String(team.materia || '').toUpperCase().trim() || 'MEAF';
+
+    for (const aula of aulas) {
+      const iso = normalizeScheduleDateIso(aula.data);
+      if (!iso) continue;
+      const { label: hrLabel, slotKey } = normalizeHorarioSlot(aula.horario);
+      if (!slotKey || slotKey === 'slot_0') continue;
+
+      const slotMeta = slotMetaMap?.get(slotKey);
+      const hrs = Number(aula.horas || CFTP_LESSON_HOURS);
+      const isJoint = Boolean(aula.aulaConjunta || team.aulaConjunta);
+      const jointGrp =
+        aula.aulaConjuntaGrupo || (isJoint ? `conj|${team.id}|${iso}|${slotKey}` : '');
+      const tKey = canonicalTurmaKey(aula.turma);
+
+      const postSpecs: Array<{
+        posto: '01' | '02' | '03' | '04';
+        rawId?: string;
+        rawNome?: string;
+        rawSigla?: string;
+      }> = [
+        { posto: '01', rawId: aula.prof01Id, rawNome: aula.prof01Nome, rawSigla: aula.prof01Sigla },
+        { posto: '02', rawId: aula.prof02Id, rawNome: aula.prof02Nome, rawSigla: aula.prof02Sigla },
+        { posto: '03', rawId: aula.prof03Id, rawNome: aula.prof03Nome, rawSigla: aula.prof03Sigla },
+        { posto: '04', rawId: aula.prof04Id, rawNome: aula.prof04Nome, rawSigla: aula.prof04Sigla }
+      ];
+
+      const resolvedPosts = postSpecs
+        .map((ps) => {
+          const r = resolveProfUser(ps.rawId, ps.rawNome);
+          return r
+            ? {
+                posto: ps.posto,
+                id: r.id,
+                nome: r.nome,
+                sigla: ps.rawSigla || r.sigla
+              }
+            : null;
+        })
+        .filter((x): x is { posto: '01' | '02' | '03' | '04'; id: string; nome: string; sigla: string } => Boolean(x));
+
+      const allIdsInLesson = resolvedPosts.map((rp) => rp.id);
+
+      for (const rp of resolvedPosts) {
+        markBusy(rp.id, iso, slotKey);
+        const dKey = isJoint && jointGrp ? `${rp.id}|${jointGrp}` : `${rp.id}|${iso}|${tKey}|${team.cursoId}|${teamMateria}`;
+        if (!recordedDedup.has(dKey)) {
+          recordedDedup.add(dKey);
+          addHours(rp.id, iso, hrs);
+        }
+
+        occurrences.push({
+          sourceType: 'CFTP',
+          cursoId: team.cursoId,
+          cursoNome,
+          materia: teamMateria,
+          equipeId: team.id,
+          equipeApelido: team.apelidoEquipe,
+          aulaKey: aula.key || `${iso}|${slotKey}|${tKey}`,
+          data: iso,
+          horario: aula.horario || slotMeta?.horarioLabel || hrLabel,
+          slotKey,
+          ordinalLabel: slotMeta?.ordinalLabel,
+          turma: String(aula.turma || '').trim() || 'Sem turma',
+          sala: aula.sala,
+          disciplina: aula.disciplina || teamMateria,
+          posto: rp.posto,
+          horas: hrs,
+          isPastLesson: iso < todayIso,
+          isDraft,
+          otherProfessorIds: allIdsInLesson.filter((id) => id !== rp.id),
+          professorId: rp.id,
+          professorNome: rp.nome,
+          professorSigla: rp.sigla,
+          aulaConjunta: isJoint,
+          aulaConjuntaGrupo: jointGrp,
+          courseStartDate
+        });
+      }
+    }
+  }
+
+  // 4) Collect active CCT calendar lessons
+  for (const cct of cctCalendarioAulas || []) {
+    if (cct.status === 'CANCELADA') continue;
+    const iso = normalizeScheduleDateIso(cct.dataAula);
+    if (!iso) continue;
+    const normHr = normalizeHorarioSlot(cct.horario);
+    const slotKey = cct.slotKey || normHr.slotKey;
+    if (!slotKey || slotKey === 'slot_0') continue;
+    const hrs = Number(cct.horas || CFTP_LESSON_HOURS);
+    const pids = (cct.professorIds || []).filter(Boolean);
+
+    for (const pid of pids) {
+      const r = resolveProfUser(pid, undefined);
+      if (!r) continue;
+      markBusy(r.id, iso, slotKey);
+      const dKey =
+        cct.aulaConjunta && cct.aulaConjuntaGrupo
+          ? `${r.id}|cct|${cct.aulaConjuntaGrupo}`
+          : `${r.id}|cct|${cct.id}|${iso}|${slotKey}`;
+      if (!recordedDedup.has(dKey)) {
+        recordedDedup.add(dKey);
+        addHours(r.id, iso, hrs);
+      }
+
+      occurrences.push({
+        sourceType: 'CCT',
+        cursoId: `cct:${cct.id}`,
+        cursoNome: `CCT — ${cct.cursoNome || 'Capacitação Continuada'}`,
+        materia: String(cct.materia || 'CCT').toUpperCase(),
+        equipeId: undefined,
+        equipeApelido: 'Calendário CCT',
+        aulaKey: `cct|${cct.id}`,
+        data: iso,
+        horario: cct.horario || normHr.label,
+        slotKey,
+        turma: cct.turma || 'CCT',
+        sala: cct.localSala,
+        disciplina: cct.cursoNome || String(cct.materia || 'CCT'),
+        posto: 'CCT',
+        horas: hrs,
+        isPastLesson: iso < todayIso,
+        isDraft: false,
+        otherProfessorIds: pids.filter((id) => id !== r.id),
+        professorId: r.id,
+        professorNome: r.nome,
+        professorSigla: r.sigla,
+        aulaConjunta: Boolean(cct.aulaConjunta),
+        aulaConjuntaGrupo: cct.aulaConjuntaGrupo || '',
+        courseStartDate: iso
+      });
+    }
+  }
+
+  // 5) Group by (professorId, data, slotKey) to detect EVERY double-booking conflict globally
+  const byProfSlot = new Map<string, InternalConflictOccurrence[]>();
+  for (const occ of occurrences) {
+    const k = `${occ.professorId}|${occ.data}|${occ.slotKey}`;
+    const list = byProfSlot.get(k);
+    if (list) list.push(occ);
+    else byProfSlot.set(k, [occ]);
+  }
+
+  // Pre-build mutual avoid maps per subject
+  const avoidMapsBySubject = new Map<TeacherSubject, Map<string, Set<string>>>();
+  (['MEAF', 'TAP', 'DP'] as TeacherSubject[]).forEach((subj) => {
+    avoidMapsBySubject.set(subj, buildMutualAvoidMap(teachersPool, subj));
+  });
+
+  // Track batch projections so multiple conflicts in the same slot don't recommend the exact same substitute twice
+  const projectedBusy = new Set<string>(); // `${profId}|${iso}|${slotKey}`
+  const projectedAddedMonthly = new Map<string, number>(); // `${profId}|${mes}` -> hrs
+  const projectedAddedAnnual = new Map<string, number>(); // `${profId}|${ano}` -> hrs
+
+  const getEffectiveMonthHrs = (pid: string, mes: string) =>
+    getMonthHours(pid, mes) + (projectedAddedMonthly.get(`${pid}|${mes}`) || 0);
+
+  const getEffectiveYearHrs = (pid: string, ano: string) =>
+    getYearHours(pid, ano) + (projectedAddedAnnual.get(`${pid}|${ano}`) || 0);
+
+  // Evaluate best substitutes for replacing `conflictedProfId` on a given CFTP lesson side
+  const evaluateSubstitutesForSide = (
+    side: InternalConflictOccurrence,
+    conflictedProfId: string
+  ): {
+    candidates: Array<{ option: GlobalConflictSubstituteOption; scoreTuple: number[] }>;
+    diagBlockedCount: number;
+    diagCapCount: number;
+    diagBusyCount: number;
+  } => {
+    if (side.sourceType !== 'CFTP' || side.isPastLesson || side.posto === 'CCT') {
+      return { candidates: [], diagBlockedCount: 0, diagCapCount: 0, diagBusyCount: 0 };
+    }
+    if (!isValidTeacherSubject(side.materia)) {
+      return { candidates: [], diagBlockedCount: 0, diagCapCount: 0, diagBusyCount: 0 };
+    }
+
+    const materia: TeacherSubject = side.materia;
+    const posto = side.posto;
+    const mes = side.data.slice(0, 7);
+    const ano = side.data.slice(0, 4);
+    const hrs = side.horas || CFTP_LESSON_HOURS;
+
+    const portariaSet = coursePortariaIdsByCourseId.get(side.cursoId) || new Set<string>();
+    const hasPortaria = portariaSet.size > 0;
+    const avoidMap = avoidMapsBySubject.get(materia) || new Map<string, Set<string>>();
+
+    const interiorAvailableIds = new Set<string>();
+    if (posto !== '01') {
+      for (const av of interiorAvailabilities) {
+        if (
+          av.cursoId === side.cursoId &&
+          av.materia === materia &&
+          isDateInInteriorPeriods(side.data, av.periodos)
+        ) {
+          interiorAvailableIds.add(av.professorId);
+        }
+      }
+    }
+
+    const usedInLesson = new Set<string>([conflictedProfId, ...side.otherProfessorIds]);
+
+    const subjectTeachers = teachersPool.filter((u) => {
+      if (!u.isTeacher) return false;
+      if (usedInLesson.has(u.id)) return false;
+      if (!isProfessorEffectivelyActiveForSubject(u, materia, 'cftp')) return false;
+      const subjs = getUserTeacherSubjects(u);
+      if (!(subjs.includes(materia) || (u.teacherSubject || '').toUpperCase().trim() === materia)) {
+        return false;
+      }
+      if (!canTeacherLevelAssumePost(u.teacherLevel, posto)) return false;
+      return true;
+    });
+
+    // Respect Interior rule: Interior professors only substitute in 02/03/04 when available on that date
+    // (for Prof 01, non-Interior is strongly preferred; Interior only as fallback if no RMBH Prof 01 exists)
+    const eligibleByLotacao = subjectTeachers.filter((u) => {
+      if (u.professorLotacao !== 'Interior') return true;
+      if (posto === '01') return true; // ranked below RMBH unless needed
+      return interiorAvailableIds.has(u.id);
+    });
+
+    let diagBusyCount = 0;
+    let diagCapCount = 0;
+    let diagBlockedCount = 0;
+
+    const validRaw: Array<{
+      u: User;
+      mBefore: number;
+      yBefore: number;
+      slotBlocked: boolean;
+      avoid: boolean;
+      naPortaria: boolean;
+      interiorAvail: boolean;
+      isInteriorFallback01: boolean;
+      over36: boolean;
+      over240: boolean;
+      over220: boolean;
+      isProf01: boolean;
+    }> = [];
+
+    for (const u of eligibleByLotacao) {
+      if (isBusy(u.id, side.data, side.slotKey) || projectedBusy.has(`${u.id}|${side.data}|${side.slotKey}`)) {
+        diagBusyCount += 1;
+        continue;
+      }
+
+      const mBefore = getEffectiveMonthHrs(u.id, mes);
+      const yBefore = getEffectiveYearHrs(u.id, ano);
+      const mAfter = mBefore + hrs;
+      const yAfter = yBefore + hrs;
+
+      const willingMonthly = isProfessorWillingToExceedMonthlyCap(u, materia);
+      const willingAnnual = isProfessorWillingToExceedAnnualCap(u, materia);
+
+      if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !willingMonthly) {
+        diagCapCount += 1;
+        continue;
+      }
+      if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !willingAnnual) {
+        diagCapCount += 1;
+        continue;
+      }
+
+      const slotBlocked = isProfessorUnavailableAtCftpSlot(u, materia, side.cursoId, side.slotKey);
+      if (slotBlocked) diagBlockedCount += 1;
+
+      const avoidSet = avoidMap.get(u.id);
+      const avoid = Boolean(avoidSet && side.otherProfessorIds.some((oid) => avoidSet.has(oid)));
+
+      validRaw.push({
+        u,
+        mBefore,
+        yBefore,
+        slotBlocked,
+        avoid,
+        naPortaria: !hasPortaria || portariaSet.has(u.id),
+        interiorAvail: interiorAvailableIds.has(u.id),
+        isInteriorFallback01: posto === '01' && u.professorLotacao === 'Interior',
+        over36: mAfter > CFTP_MONTHLY_HOUR_LIMIT,
+        over240: yAfter > CFTP_ANNUAL_HOUR_LIMIT,
+        over220: yAfter > CFTP_ANNUAL_HOUR_WARN,
+        isProf01: normalizeTeacherLevel(u.teacherLevel) === '01'
+      });
+    }
+
+    const hasNon01CleanOption =
+      posto !== '01' &&
+      validRaw.some((c) => !c.isProf01 && !c.slotBlocked && !c.avoid && !c.over36 && !c.over240);
+
+    const scored = validRaw.map((c) => {
+      const prof01Penalty = posto !== '01' && c.isProf01 && hasNon01CleanOption ? 1 : 0;
+      const interiorPriority = posto !== '01' && c.interiorAvail ? 0 : 1;
+
+      const scoreTuple = [
+        c.slotBlocked ? 1 : 0,
+        c.avoid ? 1 : 0,
+        c.isInteriorFallback01 ? 1 : 0,
+        c.over36 ? 1 : 0,
+        c.over240 ? 1 : 0,
+        interiorPriority,
+        c.naPortaria ? 0 : 1,
+        prof01Penalty,
+        c.over220 ? 1 : 0,
+        c.mBefore,
+        c.yBefore
+      ];
+
+      const reasons: string[] = [];
+      if (c.interiorAvail) reasons.push('Prof. do Interior disponível na data');
+      if (hasPortaria && c.naPortaria) reasons.push('consta na Portaria do CFTP');
+      reasons.push('livre globalmente no dia/horário');
+      if (!c.slotBlocked) reasons.push('sem indisponibilidade neste horário');
+      else reasons.push('atenção: horário marcado como indisponível (única opção)');
+      if (!c.over36 && !c.over240) {
+        reasons.push(`dentro do teto (${c.mBefore + hrs}h/${CFTP_MONTHLY_HOUR_LIMIT}h mês)`);
+      } else {
+        reasons.push(`autorizado a exceder honorários (${c.mBefore + hrs}h mês)`);
+      }
+      if (!c.avoid) reasons.push('compatível com a equipe');
+
+      const option: GlobalConflictSubstituteOption = {
+        professorId: c.u.id,
+        professorNome: c.u.name,
+        professorSigla: getProfessorSiglaDisplay(c.u),
+        nivel: normalizeTeacherLevel(c.u.teacherLevel),
+        lotacao: c.u.professorLotacao,
+        horasMesAntes: c.mBefore,
+        horasMesDepois: c.mBefore + hrs,
+        horasAnoAntes: c.yBefore,
+        horasAnoDepois: c.yBefore + hrs,
+        naPortaria: c.naPortaria,
+        interiorDisponivel: c.interiorAvail,
+        excedeMensal: c.over36,
+        excedeAnual: c.over240,
+        horarioIndisponivel: c.slotBlocked,
+        restricaoPreferencia: c.avoid,
+        motivoEscolha: reasons.join(' • ')
+      };
+
+      return { option, scoreTuple };
+    });
+
+    scored.sort((a, b) => {
+      for (let i = 0; i < a.scoreTuple.length; i++) {
+        if (a.scoreTuple[i] !== b.scoreTuple[i]) return a.scoreTuple[i] - b.scoreTuple[i];
+      }
+      return a.option.professorNome.localeCompare(b.option.professorNome, 'pt-BR');
+    });
+
+    return { candidates: scored, diagBlockedCount, diagCapCount, diagBusyCount };
+  };
+
+  const compareTuple = (a: number[], b: number[]): number => {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
+  };
+
+  const conflicts: GlobalProfessorScheduleConflict[] = [];
+  const emittedPairs = new Set<string>();
+
+  const sortedSlotEntries = Array.from(byProfSlot.entries()).sort((a, b) => {
+    const aFirst = a[1][0];
+    const bFirst = b[1][0];
+    return (
+      aFirst.data.localeCompare(bFirst.data) ||
+      aFirst.slotKey.localeCompare(bFirst.slotKey) ||
+      aFirst.professorNome.localeCompare(bFirst.professorNome, 'pt-BR')
+    );
+  });
+
+  for (const [, list] of sortedSlotEntries) {
+    if (list.length < 2) continue;
+
+    // Sort occurrences deterministically so the "anchor" (saved, earlier CFTP, Prof 01) comes first
+    const ordered = [...list].sort((a, b) => {
+      if (a.sourceType !== b.sourceType) return a.sourceType === 'CCT' ? -1 : 1;
+      if (a.isPastLesson !== b.isPastLesson) return a.isPastLesson ? -1 : 1;
+      if (Boolean(a.isDraft) !== Boolean(b.isDraft)) return a.isDraft ? 1 : -1;
+      if ((a.posto === '01') !== (b.posto === '01')) return a.posto === '01' ? -1 : 1;
+      return (
+        a.courseStartDate.localeCompare(b.courseStartDate) ||
+        a.cursoNome.localeCompare(b.cursoNome, 'pt-BR') ||
+        a.turma.localeCompare(b.turma, 'pt-BR', { numeric: true })
+      );
+    });
+
+    for (let i = 0; i < ordered.length; i++) {
+      for (let j = i + 1; j < ordered.length; j++) {
+        const occA = ordered[i];
+        const occB = ordered[j];
+
+        // Same exact lesson in same team/course/turma/subject -> not a cross-turma conflict
+        if (
+          occA.sourceType === occB.sourceType &&
+          occA.cursoId === occB.cursoId &&
+          occA.materia === occB.materia &&
+          occA.equipeId === occB.equipeId &&
+          canonicalTurmaKey(occA.turma) === canonicalTurmaKey(occB.turma)
+        ) {
+          continue;
+        }
+
+        // Authorized "Aula conjunta" exception: same joint group on the same date/slot
+        if (
+          occA.aulaConjunta &&
+          occB.aulaConjunta &&
+          occA.aulaConjuntaGrupo &&
+          occA.aulaConjuntaGrupo === occB.aulaConjuntaGrupo
+        ) {
+          continue;
+        }
+
+        const pairSig = [
+          `${occA.sourceType}:${occA.cursoId}:${occA.equipeId || ''}:${occA.materia}:${canonicalTurmaKey(occA.turma)}:${occA.posto}`,
+          `${occB.sourceType}:${occB.cursoId}:${occB.equipeId || ''}:${occB.materia}:${canonicalTurmaKey(occB.turma)}:${occB.posto}`
+        ]
+          .sort()
+          .join('||');
+        const fullKey = `${occA.professorId}|${occA.data}|${occA.slotKey}|${pairSig}`;
+        if (emittedPairs.has(fullKey)) continue;
+        emittedPairs.add(fullKey);
+
+        // Classify conflict scope
+        let scopeType: GlobalConflictScopeType;
+        let scopeLabel: string;
+        if (occA.sourceType === 'CCT' || occB.sourceType === 'CCT') {
+          scopeType = 'CFTP_E_CCT';
+          scopeLabel = 'Conflito entre CFTP e Calendário CCT';
+        } else if (occA.cursoId !== occB.cursoId) {
+          scopeType = 'ENTRE_CFTPS';
+          scopeLabel =
+            occA.materia !== occB.materia
+              ? `Entre CFTPs diferentes (${occA.materia} × ${occB.materia})`
+              : 'Entre CFTPs diferentes';
+        } else if (occA.materia !== occB.materia) {
+          scopeType = 'MESMO_CFTP_OUTRA_MATERIA';
+          scopeLabel = `Mesmo CFTP • Matérias diferentes (${occA.materia} × ${occB.materia})`;
+        } else {
+          scopeType = 'MESMO_CFTP_MESMA_MATERIA';
+          scopeLabel = 'Mesmo CFTP • Turmas diferentes';
+        }
+
+        // Evaluate substitution options for BOTH sides respecting ALL rules
+        const evalA = evaluateSubstitutesForSide(occA, occA.professorId);
+        const evalB = evaluateSubstitutesForSide(occB, occA.professorId);
+
+        const canAlterA = occA.sourceType === 'CFTP' && !occA.isPastLesson;
+        const canAlterB = occB.sourceType === 'CFTP' && !occB.isPastLesson;
+
+        const bestA = evalA.candidates[0] || null;
+        const bestB = evalB.candidates[0] || null;
+
+        // Decide which side (A or B) should be altered vs kept
+        let targetSide: 'A' | 'B' = 'B';
+        let decisionReason = '';
+
+        if (canAlterA && !canAlterB) {
+          targetSide = 'A';
+          decisionReason =
+            occB.sourceType === 'CCT'
+              ? 'Mantida a aula do Calendário CCT e sugerida substituição na turma do CFTP.'
+              : 'Mantida a aula já ocorrida e sugerida substituição na aula futura.';
+        } else if (!canAlterA && canAlterB) {
+          targetSide = 'B';
+          decisionReason =
+            occA.sourceType === 'CCT'
+              ? 'Mantida a aula do Calendário CCT e sugerida substituição na turma do CFTP.'
+              : 'Mantida a aula já ocorrida e sugerida substituição na aula futura.';
+        } else if (bestA && !bestB) {
+          targetSide = 'A';
+          decisionReason = `Apenas na Turma ${occA.turma} (${occA.cursoNome} • ${occA.materia}) há docente substituto elegível disponível dentro das regras.`;
+        } else if (!bestA && bestB) {
+          targetSide = 'B';
+          decisionReason = `Apenas na Turma ${occB.turma} (${occB.cursoNome} • ${occB.materia}) há docente substituto elegível disponível dentro das regras.`;
+        } else if (bestA && bestB) {
+          // Both sides have valid substitutes — pick the best side by system rules:
+          // 1) Prefer altering draft (unsaved) over already-saved schedule
+          // 2) Preserve Prof 01 (alter post 02/03/04 instead of 01)
+          // 3) Prefer the side with cleaner substitute quality (no slotBlocked / no avoid / no cap excess)
+          // 4) Prefer altering the active CFTP (preferredCursoId) when both have equal priority
+          // 5) Default to altering Side B (newer/later team)
+          const qualityA = bestA.scoreTuple.slice(0, 5);
+          const qualityB = bestB.scoreTuple.slice(0, 5);
+          const qCmp = compareTuple(qualityA, qualityB);
+
+          if (Boolean(occA.isDraft) !== Boolean(occB.isDraft)) {
+            targetSide = occA.isDraft ? 'A' : 'B';
+            decisionReason = 'Preservada a escala já salva e sugerida substituição na equipe em edição.';
+          } else if ((occA.posto === '01') !== (occB.posto === '01')) {
+            targetSide = occA.posto === '01' ? 'B' : 'A';
+            const kept = targetSide === 'B' ? occA : occB;
+            const alt = targetSide === 'B' ? occB : occA;
+            decisionReason = `Preservado o docente como Professor 01 (Chefe) na Turma ${kept.turma} (${kept.cursoNome}) e sugerida substituição no Posto ${alt.posto} da Turma ${alt.turma} (${alt.cursoNome}).`;
+          } else if (qCmp !== 0) {
+            targetSide = qCmp < 0 ? 'A' : 'B';
+            const alt = targetSide === 'A' ? occA : occB;
+            decisionReason = `A Turma ${alt.turma} (${alt.cursoNome} • ${alt.materia}) possui substituto com melhor aderência às regras (disponibilidade, preferências e teto de honorários).`;
+          } else if (preferredCursoId && (occA.cursoId === preferredCursoId) !== (occB.cursoId === preferredCursoId)) {
+            targetSide = occA.cursoId === preferredCursoId ? 'A' : 'B';
+            const alt = targetSide === 'A' ? occA : occB;
+            decisionReason = `Sugerida alteração na Turma ${alt.turma} do CFTP atualmente em gerenciamento, preservando a escala consolidada do outro curso.`;
+          } else {
+            targetSide = 'B';
+            decisionReason = `Preservada a Turma ${occA.turma} (${occA.cursoNome}) e sugerida substituição na Turma ${occB.turma} (${occB.cursoNome}).`;
+          }
+        } else {
+          // Neither side has a free eligible substitute
+          targetSide = Boolean(occA.isDraft) && !occB.isDraft ? 'A' : occA.posto === '01' && occB.posto !== '01' ? 'B' : 'B';
+          const altEval = targetSide === 'A' ? evalA : evalB;
+          const diagParts: string[] = [];
+          if (altEval.diagBusyCount > 0) diagParts.push(`${altEval.diagBusyCount} docente(s) já ocupado(s) neste dia/horário`);
+          if (altEval.diagCapCount > 0) diagParts.push(`${altEval.diagCapCount} no teto de honorários (opção NÃO exceder)`);
+          decisionReason = `Nenhum substituto automático elegível livre neste dia/horário${
+            diagParts.length > 0 ? ` (${diagParts.join('; ')})` : ''
+          }. Realize ajuste manual ou, se forem exatamente a mesma aula unificada, marque como "Aula conjunta".`;
+        }
+
+        const keepSide: 'A' | 'B' = targetSide === 'A' ? 'B' : 'A';
+        const turmaAlterada = targetSide === 'A' ? occA : occB;
+        const turmaMantida = keepSide === 'A' ? occA : occB;
+        const chosenEval = targetSide === 'A' ? evalA : evalB;
+        const chosenBest = chosenEval.candidates[0]?.option;
+        const alternativas = chosenEval.candidates.slice(1, 3).map((c) => c.option);
+
+        if (chosenBest) {
+          // Reserve this substitute in batch projections so simultaneous conflicts get distinct substitutes
+          projectedBusy.add(`${chosenBest.professorId}|${turmaAlterada.data}|${turmaAlterada.slotKey}`);
+          const mKey = `${chosenBest.professorId}|${turmaAlterada.data.slice(0, 7)}`;
+          const yKey = `${chosenBest.professorId}|${turmaAlterada.data.slice(0, 4)}`;
+          projectedAddedMonthly.set(mKey, (projectedAddedMonthly.get(mKey) || 0) + (turmaAlterada.horas || CFTP_LESSON_HOURS));
+          projectedAddedAnnual.set(yKey, (projectedAddedAnnual.get(yKey) || 0) + (turmaAlterada.horas || CFTP_LESSON_HOURS));
+        }
+
+        const profUser = userById.get(occA.professorId);
+        const stripInternal = (o: InternalConflictOccurrence): GlobalProfessorConflictLessonSide => ({
+          sourceType: o.sourceType,
+          cursoId: o.cursoId,
+          cursoNome: o.cursoNome,
+          materia: o.materia,
+          equipeId: o.equipeId,
+          equipeApelido: o.equipeApelido,
+          aulaKey: o.aulaKey,
+          data: o.data,
+          horario: o.horario,
+          slotKey: o.slotKey,
+          ordinalLabel: o.ordinalLabel,
+          turma: o.turma,
+          sala: o.sala,
+          disciplina: o.disciplina,
+          posto: o.posto,
+          horas: o.horas,
+          isPastLesson: o.isPastLesson,
+          isDraft: o.isDraft,
+          otherProfessorIds: o.otherProfessorIds
+        });
+
+        const sideAClean = stripInternal(occA);
+        const sideBClean = stripInternal(occB);
+
+        const canAutoApply = Boolean(
+          chosenBest &&
+            turmaAlterada.sourceType === 'CFTP' &&
+            !turmaAlterada.isPastLesson &&
+            !turmaAlterada.isDraft &&
+            turmaAlterada.equipeId
+        );
+
+        conflicts.push({
+          id: fullKey,
+          professorId: occA.professorId,
+          professorNome: profUser?.name || occA.professorNome,
+          professorSigla: occA.professorSigla || getProfessorSiglaDisplay(profUser, occA.professorNome),
+          professorNivel: normalizeTeacherLevel(profUser?.teacherLevel),
+          professorLotacao: profUser?.professorLotacao,
+          data: occA.data,
+          horario: occA.horario || occB.horario,
+          slotKey: occA.slotKey,
+          scopeType,
+          scopeLabel,
+          aulaA: sideAClean,
+          aulaB: sideBClean,
+          suggestion: {
+            actionType: chosenBest ? 'SUBSTITUIR_DOCENTE' : 'SEM_SUBSTITUTO_DISPONIVEL',
+            targetSide,
+            keepSide,
+            turmaAlterada: targetSide === 'A' ? sideAClean : sideBClean,
+            turmaMantida: keepSide === 'A' ? sideAClean : sideBClean,
+            substituto: chosenBest,
+            alternativas,
+            justificativaTecnica: chosenBest
+              ? `${decisionReason} Substituto indicado: ${chosenBest.professorNome} [${chosenBest.professorSigla}] (${chosenBest.motivoEscolha}).`
+              : decisionReason,
+            canAutoApply
+          }
+        });
+      }
+    }
+  }
+
+  return conflicts.sort(
+    (a, b) =>
+      a.data.localeCompare(b.data) ||
+      a.slotKey.localeCompare(b.slotKey) ||
+      a.professorNome.localeCompare(b.professorNome, 'pt-BR')
+  );
+};
+
+/**
+ * Applies a suggested conflict replacement to a CFTP team's `escalaAulas` (and records the change in `mudancas`),
+ * returning the updated team object ready to be saved via `storage.saveEquipeProfessoresCftp`.
+ */
+export const applyConflictSuggestionToTeam = (params: {
+  team: EquipeProfessoresCursoFormacao;
+  course: AcademyCourse | null | undefined;
+  conflict: GlobalProfessorScheduleConflict;
+  teachersPool: User[];
+  designacoes: DesignacaoEquipeTurmaCftp[];
+  overrideSubstitute?: GlobalConflictSubstituteOption;
+}): EquipeProfessoresCursoFormacao | null => {
+  const { team, course, conflict, teachersPool, designacoes, overrideSubstitute } = params;
+  const sub = overrideSubstitute || conflict.suggestion.substituto;
+  const target = conflict.suggestion.turmaAlterada;
+  const kept = conflict.suggestion.turmaMantida;
+  if (!sub || target.sourceType !== 'CFTP' || target.posto === 'CCT') return null;
+  const targetPosto: '01' | '02' | '03' | '04' = target.posto;
+
+  const baseEscala: EscalaAulaEquipeCftp[] =
+    Array.isArray(team.escalaAulas) && team.escalaAulas.length > 0
+      ? team.escalaAulas.map((a) => ({
+          ...a,
+          mudancas: Array.isArray(a.mudancas) ? [...a.mudancas] : []
+        }))
+      : buildManualTeamSchedule(team, course, teachersPool, designacoes);
+
+  const targetTurmaKey = canonicalTurmaKey(target.turma);
+  let modified = false;
+
+  const updatedEscala = baseEscala.map((aula) => {
+    const aIso = normalizeScheduleDateIso(aula.data);
+    const aSlot = normalizeHorarioSlot(aula.horario).slotKey;
+    const aTurmaKey = canonicalTurmaKey(aula.turma);
+    if (aIso !== target.data || aSlot !== target.slotKey || aTurmaKey !== targetTurmaKey) {
+      return aula;
+    }
+
+    const nextAula: EscalaAulaEquipeCftp = {
+      ...aula,
+      mudancas: Array.isArray(aula.mudancas) ? [...aula.mudancas] : []
+    };
+
+    if (targetPosto === '01') {
+      nextAula.prof01Id = sub.professorId;
+      nextAula.prof01Nome = sub.professorNome;
+      nextAula.prof01Sigla = sub.professorSigla;
+    } else if (targetPosto === '02') {
+      nextAula.prof02Id = sub.professorId;
+      nextAula.prof02Nome = sub.professorNome;
+      nextAula.prof02Sigla = sub.professorSigla;
+    } else if (targetPosto === '03') {
+      nextAula.prof03Id = sub.professorId;
+      nextAula.prof03Nome = sub.professorNome;
+      nextAula.prof03Sigla = sub.professorSigla;
+    } else if (targetPosto === '04') {
+      nextAula.prof04Id = sub.professorId;
+      nextAula.prof04Nome = sub.professorNome;
+      nextAula.prof04Sigla = sub.professorSigla;
+    }
+
+    const keptOrigin =
+      kept.sourceType === 'CCT'
+        ? `CCT (${kept.disciplina || kept.turma})`
+        : `${kept.cursoNome} • ${kept.materia} • Turma ${kept.turma}`;
+
+    nextAula.mudancas = (nextAula.mudancas || []).filter((m) => m.posto !== targetPosto);
+    nextAula.mudancas.push({
+      posto: targetPosto,
+      anteriorId: conflict.professorId,
+      anteriorNome: conflict.professorNome,
+      anteriorSigla: conflict.professorSigla,
+      novoId: sub.professorId,
+      novoNome: sub.professorNome,
+      novoSigla: sub.professorSigla,
+      motivo: `Resolução de conflito global de horário (docente mantido em ${keptOrigin})`
+    });
+
+    modified = true;
+    return nextAula;
+  });
+
+  if (!modified) return null;
+
+  const turmas = getEffectiveTeamTurmas(team, designacoes);
+  const qtdProfs = (team.qtdProfessores || 3) >= 4 ? 4 : 3;
+  return buildPrimaryTeamMembersFromEscala(team, updatedEscala, turmas, qtdProfs);
+};
+
+
