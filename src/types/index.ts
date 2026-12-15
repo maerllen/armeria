@@ -1204,6 +1204,20 @@ export interface CftpAdequacaoConflitoPendente {
   motivo: string;
 }
 
+export interface CftpAdequacaoIaResumo {
+  executadaEm: string;
+  modelo: string;
+  conflitosAntes: number;
+  conflitosDepois: number;
+  conflitosEliminados: number;
+  rodadasIA: number;
+  estrategiaResumo: string;
+  diagnosticoConflitosRestantes?: string | null;
+  recomendacoesAdministrativas?: string[];
+  turmasReorganizadasIA: string[];
+  cursosCoordenadosIA?: string[];
+}
+
 export interface CftpAdequacaoResumo {
   cursoId: string;
   qtdTurmas: number;
@@ -1223,6 +1237,7 @@ export interface CftpAdequacaoResumo {
     qtdAdequacoes: number;
     turmasModificadas: string[];
   }>;
+  otimizacaoIA?: CftpAdequacaoIaResumo | null;
   executadoEm: string;
 }
 
@@ -1233,6 +1248,7 @@ export interface CftpAdequacaoHistoricoItem {
   turma: string;
   tipoOperacao:
     | 'AUTOMATICA'
+    | 'OTIMIZACAO_IA'
     | 'MANUAL'
     | 'REVERSAO'
     | 'APROVACAO'

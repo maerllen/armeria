@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   ThumbsDown,
   ThumbsUp,
   X
@@ -150,10 +151,13 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
   const [histFilterTurma, setHistFilterTurma] = useState<string>('TODAS');
   const [histFilterTipo, setHistFilterTipo] = useState<string>('TODOS');
 
-  // Prioridades
+  // Prioridades & Otimização IA
   const [priorityDraft, setPriorityDraft] = useState<string[]>([]);
   const [preserveManual, setPreserveManual] = useState<boolean>(true);
   const [prioJustificativa, setPrioJustificativa] = useState<string>('');
+  const [aiBusy, setAiBusy] = useState<boolean>(false);
+  const [aiIncludeRelated, setAiIncludeRelated] = useState<boolean>(true);
+  const [aiInstructions, setAiInstructions] = useState<string>('');
 
   // Modal interno de ação administrativa (Alterar Manual / Reverter / Rejeitar / Aprovar)
   const [actionModal, setActionModal] = useState<
@@ -288,20 +292,67 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
     onUpdated?.();
   };
 
-  const handleReprocessNow = async () => {
+  const handleReprocessNow = async (usarIA = false) => {
     setBusy(true);
+    if (usarIA) setAiBusy(true);
     const res = await storage.reprocessarCftpAdequacao(courseId, {
       turmaPriorityOrder: priorityDraft.length > 0 ? priorityDraft : undefined,
       preserveManualOverrides: preserveManual,
-      justificativa: prioJustificativa.trim() || undefined
+      justificativa: prioJustificativa.trim() || undefined,
+      usarIA,
+      instrucoesIA: aiInstructions.trim() || undefined
     });
     setBusy(false);
+    setAiBusy(false);
     if (!res.success) {
       showTopAlert(res.error || 'Erro ao reprocessar adequação.', 'error');
       return;
     }
     setPrioJustificativa('');
-    showTopAlert('Adequação automática reprocessada com sucesso!', 'success');
+    showTopAlert(
+      usarIA
+        ? 'Adequação reprocessada com reforço de Inteligência Artificial!'
+        : 'Adequação automática reprocessada com sucesso!',
+      'success'
+    );
+    await loadDetails();
+    onUpdated?.();
+  };
+
+  const handleOptimizeWithAi = async () => {
+    setBusy(true);
+    setAiBusy(true);
+    const res = await storage.otimizarCftpAdequacaoComIA(courseId, {
+      turmaPriorityOrder: priorityDraft.length > 0 ? priorityDraft : undefined,
+      preserveManualOverrides: preserveManual,
+      incluirOutrosCursosFuturos: aiIncludeRelated,
+      instrucoesIA: aiInstructions.trim() || prioJustificativa.trim() || undefined
+    });
+    setBusy(false);
+    setAiBusy(false);
+    if (!res.success) {
+      showTopAlert(res.error || 'Erro ao executar a otimização com Inteligência Artificial.', 'error');
+      return;
+    }
+    const ia = res.otimizacaoIA;
+    if (ia && ia.conflitosDepois === 0 && ia.conflitosAntes > 0) {
+      showTopAlert(
+        `Inteligência Artificial eliminou todos os ${ia.conflitosAntes} conflito(s) no estande de tiro!`,
+        'success'
+      );
+    } else if (ia && ia.conflitosEliminados > 0) {
+      showTopAlert(
+        `Inteligência Artificial reduziu os conflitos de tiro de ${ia.conflitosAntes} para ${ia.conflitosDepois}!`,
+        'success'
+      );
+    } else if (ia && ia.conflitosDepois === 0) {
+      showTopAlert('Grade validada pela Inteligência Artificial sem conflitos no estande de tiro!', 'success');
+    } else {
+      showTopAlert(
+        `Análise por IA concluída (${ia?.conflitosDepois ?? 0} conflito(s) residual(is)). Veja o diagnóstico detalhado no resumo.`,
+        'warning'
+      );
+    }
     await loadDetails();
     onUpdated?.();
   };
@@ -480,6 +531,20 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
             </div>
           ) : (
             <>
+              {aiBusy && (
+                <div className="p-4 rounded-xl bg-violet-950/60 border border-violet-500/50 flex items-center gap-3 animate-pulse">
+                  <Sparkles className="w-5 h-5 text-violet-300 shrink-0 animate-spin" />
+                  <div>
+                    <div className="text-xs sm:text-sm font-extrabold text-violet-200">
+                      Inteligência Artificial otimizando a grade do estande de tiro...
+                    </div>
+                    <div className="text-[11px] text-violet-200/80 mt-0.5">
+                      Analisando trocas coordenadas entre turmas, blocos de Revólver/Calibre 12 e aulas futuras de outros CFTPs, preservando 100% da integridade curricular.
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* TAB 1: RESUMO OPERACIONAL */}
               {activeTab === 'resumo' && (
                 <div className="space-y-5">
@@ -503,42 +568,84 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                         Este CFTP ainda não possui execução registrada do motor de adequação do estande de tiro.
                       </p>
                       {canManage && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={handleReprocessNow}
-                          className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                          <span>Executar Adequação Automática Agora</span>
-                        </button>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleReprocessNow(false)}
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${busy && !aiBusy ? 'animate-spin' : ''}`} />
+                            <span>Executar Adequação Automática Agora</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleReprocessNow(true)}
+                            className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs inline-flex items-center gap-2"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Executar com Inteligência Artificial</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   ) : (
                     <>
                       {/* Banner de Confirmação / Conflitos */}
                       {resumo.semConflitosEstande ? (
-                        <div className="p-4 rounded-xl bg-emerald-950/50 border border-emerald-500/40 flex items-center gap-3">
-                          <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
-                          <div>
-                            <div className="text-sm font-extrabold text-emerald-300">
-                              Confirmado: não existem conflitos de utilização do estande de tiro
-                            </div>
-                            <div className="text-xs text-slate-300 mt-0.5">
-                              Todas as {resumo.qtdAulasMeaf} aula(s) MEAF distribuídas em {resumo.qtdTurmas} turma(s) preservam 100% do plano de ensino original, sem exclusões ou duplicidades.
+                        <div className="p-4 rounded-xl bg-emerald-950/50 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
+                            <div>
+                              <div className="text-sm font-extrabold text-emerald-300">
+                                Confirmado: não existem conflitos de utilização do estande de tiro
+                              </div>
+                              <div className="text-xs text-slate-300 mt-0.5">
+                                Todas as {resumo.qtdAulasMeaf} aula(s) MEAF distribuídas em {resumo.qtdTurmas} turma(s) preservam 100% do plano de ensino original, sem exclusões ou duplicidades.
+                              </div>
                             </div>
                           </div>
+                          {canManage && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={handleOptimizeWithAi}
+                              className="px-3.5 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/35 border border-violet-400/50 text-violet-200 font-bold text-xs inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+                              title="Usar Inteligência Artificial para revisar o acoplamento pedagógico mantendo zero conflitos"
+                            >
+                              <Sparkles className={`w-3.5 h-3.5 ${aiBusy ? 'animate-spin' : ''}`} />
+                              <span>{aiBusy ? 'Otimizando com IA...' : 'Refinar Grade com IA'}</span>
+                            </button>
+                          )}
                         </div>
                       ) : (
-                        <div className="p-4 rounded-xl bg-red-950/50 border border-red-500/50 space-y-2">
-                          <div className="flex items-center gap-2 text-red-300 font-extrabold text-sm">
-                            <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
-                            <span>
-                              Atenção Administrativa: {resumo.conflitosNaoResolvidos.length} conflito(s) no estande pendente(s) de análise
-                            </span>
+                        <div className="p-4 rounded-xl bg-red-950/50 border border-red-500/50 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 text-red-300 font-extrabold text-sm">
+                              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+                              <span>
+                                Atenção Administrativa: {resumo.conflitosNaoResolvidos.length} conflito(s) no estande pendente(s) de análise
+                              </span>
+                            </div>
+                            {canManage && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={handleOptimizeWithAi}
+                                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs inline-flex items-center gap-2 shadow-lg shadow-violet-950/50 disabled:opacity-50 transition"
+                              >
+                                <Sparkles className={`w-4 h-4 ${aiBusy ? 'animate-spin' : ''}`} />
+                                <span>
+                                  {aiBusy
+                                    ? 'IA Resolvendo Conflitos...'
+                                    : 'Otimizar com Inteligência Artificial (Eliminar Conflitos)'}
+                                </span>
+                              </button>
+                            )}
                           </div>
                           <p className="text-xs text-red-200/90">
-                            Não foi encontrada aula de manejo futura compatível (ou há trava administrativa) para os horários abaixo. Nenhuma aula foi excluída ou duplicada.
+                            O motor padrão não encontrou troca simples sem conflito (ou há trava administrativa) para os horários abaixo. Utilize a Inteligência Artificial para buscar combinações coordenadas entre múltiplas turmas, blocos de armamento e outros CFTPs futuros.
                           </p>
                           <div className="space-y-1.5 pt-1">
                             {resumo.conflitosNaoResolvidos.map((c, idx) => (
@@ -553,6 +660,89 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                               </div>
                             ))}
                           </div>
+                        </div>
+                      )}
+
+                      {/* Card de Estratégia e Diagnóstico da Inteligência Artificial */}
+                      {resumo.otimizacaoIA && (
+                        <div className="p-4 rounded-xl bg-violet-950/35 border border-violet-500/40 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Sparkles className="w-4 h-4 text-violet-300 shrink-0" />
+                              <h3 className="text-xs font-extrabold uppercase text-violet-200 tracking-wider">
+                                Análise &amp; Otimização por Inteligência Artificial
+                              </h3>
+                              <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-[10px] font-mono font-bold text-violet-200">
+                                {resumo.otimizacaoIA.rodadasIA} rodada(s)
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] font-mono">
+                              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                                Conflitos: <strong className="text-amber-300">{resumo.otimizacaoIA.conflitosAntes}</strong> →{' '}
+                                <strong
+                                  className={
+                                    resumo.otimizacaoIA.conflitosDepois === 0 ? 'text-emerald-400' : 'text-red-300'
+                                  }
+                                >
+                                  {resumo.otimizacaoIA.conflitosDepois}
+                                </strong>
+                              </span>
+                              <span className="text-slate-400">{formatDateTimePt(resumo.otimizacaoIA.executadaEm)}</span>
+                            </div>
+                          </div>
+
+                          <p className="text-xs text-slate-200 leading-relaxed">
+                            {resumo.otimizacaoIA.estrategiaResumo}
+                          </p>
+
+                          {(resumo.otimizacaoIA.turmasReorganizadasIA.length > 0 ||
+                            (resumo.otimizacaoIA.cursosCoordenadosIA &&
+                              resumo.otimizacaoIA.cursosCoordenadosIA.length > 0)) && (
+                            <div className="flex flex-wrap gap-2 text-[11px]">
+                              {resumo.otimizacaoIA.turmasReorganizadasIA.length > 0 && (
+                                <span className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-violet-500/30 text-violet-200">
+                                  Turmas reorganizadas pela IA:{' '}
+                                  <strong className="font-mono text-white">
+                                    {resumo.otimizacaoIA.turmasReorganizadasIA
+                                      .map(t => formatCftpTurmaDisplay(t, courseId))
+                                      .join(', ')}
+                                  </strong>
+                                </span>
+                              )}
+                              {resumo.otimizacaoIA.cursosCoordenadosIA &&
+                                resumo.otimizacaoIA.cursosCoordenadosIA.length > 0 && (
+                                  <span className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-indigo-500/30 text-indigo-200">
+                                    Outros CFTPs coordenados:{' '}
+                                    <strong className="text-white">
+                                      {resumo.otimizacaoIA.cursosCoordenadosIA.join(', ')}
+                                    </strong>
+                                  </span>
+                                )}
+                            </div>
+                          )}
+
+                          {resumo.otimizacaoIA.diagnosticoConflitosRestantes && (
+                            <div className="p-3 rounded-lg bg-slate-950/80 border border-amber-500/35 text-xs text-amber-200 space-y-1">
+                              <div className="font-extrabold text-[11px] uppercase text-amber-300">
+                                Diagnóstico Técnico dos Conflitos Remanescentes
+                              </div>
+                              <p>{resumo.otimizacaoIA.diagnosticoConflitosRestantes}</p>
+                            </div>
+                          )}
+
+                          {Array.isArray(resumo.otimizacaoIA.recomendacoesAdministrativas) &&
+                            resumo.otimizacaoIA.recomendacoesAdministrativas.length > 0 && (
+                              <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-300 space-y-1">
+                                <div className="font-bold text-[10px] uppercase text-slate-400">
+                                  Recomendações da IA para a Coordenação MEAF
+                                </div>
+                                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                                  {resumo.otimizacaoIA.recomendacoesAdministrativas.map((rec, idx) => (
+                                    <li key={idx}>{rec}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
                         </div>
                       )}
 
@@ -622,12 +812,14 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                                       <span className="font-bold text-white">{rc.cursoNome}</span>
                                       <span
                                         className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                                          rc.situacaoCurso === 'nao_iniciado'
+                                          String(rc.situacaoCurso || '').toUpperCase() === 'NAO_INICIADO'
                                             ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
                                             : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
                                         }`}
                                       >
-                                        {rc.situacaoCurso === 'nao_iniciado' ? 'Não iniciado' : 'Em andamento'}
+                                        {String(rc.situacaoCurso || '').toUpperCase() === 'NAO_INICIADO'
+                                          ? 'Não iniciado'
+                                          : 'Em andamento'}
                                       </span>
                                     </div>
                                     <div className="text-[11px] text-slate-400">
@@ -1009,6 +1201,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                       >
                         <option value="TODOS">Todos os Registros</option>
                         <option value="AUTOMATICA">Adequação Automática</option>
+                        <option value="OTIMIZACAO_IA">Otimização por IA</option>
                         <option value="MANUAL">Alteração Manual</option>
                         <option value="APROVACAO">Aprovação Administrativa</option>
                         <option value="REJEICAO">Rejeição Administrativa</option>
@@ -1036,8 +1229,14 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                               <span className="font-mono font-black text-amber-400">
                                 REGISTRO DE ADEQUAÇÃO Nº {String(item.numeroRegistro).padStart(3, '0')}
                               </span>
-                              <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px] font-bold uppercase">
-                                {item.tipoOperacao}
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  item.tipoOperacao === 'OTIMIZACAO_IA'
+                                    ? 'bg-violet-500/20 text-violet-300 border border-violet-500/40'
+                                    : 'bg-slate-800 text-slate-200'
+                                }`}
+                              >
+                                {item.tipoOperacao === 'OTIMIZACAO_IA' ? 'OTIMIZAÇÃO IA' : item.tipoOperacao}
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -1227,10 +1426,10 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={handleReprocessNow}
+                        onClick={() => handleReprocessNow(false)}
                         className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs inline-flex items-center gap-2 disabled:opacity-50"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={`w-3.5 h-3.5 ${busy && !aiBusy ? 'animate-spin' : ''}`} />
                         <span>Reprocessar Adequação</span>
                       </button>
                       <button
@@ -1246,6 +1445,67 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>Reverter Curso para Grade Original</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Card Dedicado de Otimização com Inteligência Artificial */}
+                  <div className="bg-violet-950/25 border border-violet-500/40 rounded-xl p-4 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 rounded-lg bg-violet-500/20 border border-violet-400/30 text-violet-300 shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-xs font-extrabold uppercase text-violet-200 tracking-wider">
+                          Otimização Avançada com Inteligência Artificial (Zero Conflitos)
+                        </h3>
+                        <p className="text-[11px] text-slate-300 mt-0.5">
+                          A IA analisa simultaneamente todas as turmas, blocos de Revólver/Calibre 12 e aulas futuras de outros CFTPs para resolver impasses combinatórios complexos, validando matematicamente a 1ª aula, aulas passadas, tiros consecutivos e a integridade 100% do plano de ensino.
+                        </p>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={aiIncludeRelated}
+                        onChange={e => setAiIncludeRelated(e.target.checked)}
+                        className="rounded border-slate-600 bg-slate-900 text-violet-500"
+                      />
+                      <span>Permitir que a IA coordene também aulas futuras (não ocorridas) de outros CFTPs em conflito</span>
+                    </label>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        Orientação Opcional para a Inteligência Artificial
+                      </label>
+                      <input
+                        type="text"
+                        value={aiInstructions}
+                        onChange={e => setAiInstructions(e.target.value)}
+                        placeholder="Ex.: Evitar mover aulas da 1ª turma; priorizar blocos de Revólver entre aulas de Pistola"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleOptimizeWithAi}
+                        className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs inline-flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${aiBusy ? 'animate-spin' : ''}`} />
+                        <span>{aiBusy ? 'Otimizando com IA...' : 'Otimizar Grade Atual com IA'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleReprocessNow(true)}
+                        className="px-4 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/40 text-violet-200 font-bold text-xs inline-flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${aiBusy ? 'animate-spin' : ''}`} />
+                        <span>Reprocessar do Zero + Otimizar com IA</span>
                       </button>
                     </div>
                   </div>

@@ -22,6 +22,7 @@ export interface GeneratedHistoryDraft {
   turma: string;
   tipoOperacao:
     | 'AUTOMATICA'
+    | 'OTIMIZACAO_IA'
     | 'MANUAL'
     | 'REVERSAO'
     | 'APROVACAO'

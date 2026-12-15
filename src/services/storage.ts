@@ -3341,7 +3341,13 @@ class StorageService {
 
   public async reprocessarCftpAdequacao(
     courseId: string,
-    payload: { turmaPriorityOrder?: string[]; preserveManualOverrides?: boolean; justificativa?: string } = {}
+    payload: {
+      turmaPriorityOrder?: string[];
+      preserveManualOverrides?: boolean;
+      justificativa?: string;
+      usarIA?: boolean;
+      instrucoesIA?: string;
+    } = {}
   ): Promise<{ success: boolean; summary?: CftpAdequacaoResumo; prioridadeTurmas?: string[]; error?: string }> {
     try {
       const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/reprocessar`, {
@@ -3359,6 +3365,49 @@ class StorageService {
       if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
       await this.refreshFromServer();
       return { success: true, summary: data.summary, prioridadeTurmas: data.prioridadeTurmas };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async otimizarCftpAdequacaoComIA(
+    courseId: string,
+    payload: {
+      turmaPriorityOrder?: string[];
+      preserveManualOverrides?: boolean;
+      incluirOutrosCursosFuturos?: boolean;
+      instrucoesIA?: string;
+    } = {}
+  ): Promise<{
+    success: boolean;
+    summary?: CftpAdequacaoResumo;
+    otimizacaoIA?: CftpAdequacaoResumo['otimizacaoIA'];
+    improved?: boolean;
+    prioridadeTurmas?: string[];
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/cftp-adequacao/${encodeURIComponent(courseId)}/otimizar-ia`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        return { success: false, error: `Resposta inválida do servidor (HTTP ${res.status}).` };
+      }
+      if (!res.ok) return { success: false, error: data.error || `Erro HTTP ${res.status}` };
+      await this.refreshFromServer();
+      return {
+        success: true,
+        summary: data.summary,
+        otimizacaoIA: data.otimizacaoIA,
+        improved: data.improved,
+        prioridadeTurmas: data.prioridadeTurmas
+      };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

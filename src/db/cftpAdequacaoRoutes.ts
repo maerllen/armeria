@@ -24,6 +24,10 @@ import {
   getCourseLinkedLessonPlanIds,
   resolveLessonPlanForCftpTurma
 } from '../utils/cftpLessonPlanResolver';
+import {
+  AiOptimizerCourseInput,
+  optimizeCftpRangeWithAi
+} from '../server/cftpRangeAiOptimizer';
 
 let cftpAdequacaoSchemaEnsured = false;
 
@@ -1202,7 +1206,15 @@ export function registerCftpAdequacaoRoutes(
   apiRouter.post('/cftp-adequacao/:courseId/reprocessar', async (req: Request, res: Response) => {
     try {
       const courseId = String(req.params.courseId || '').trim();
-      const { actor, actorId, turmaPriorityOrder, preserveManualOverrides = true, justificativa } = req.body || {};
+      const {
+        actor,
+        actorId,
+        turmaPriorityOrder,
+        preserveManualOverrides = true,
+        justificativa,
+        usarIA = false,
+        instrucoesIA
+      } = req.body || {};
       const pool = getPool();
       await ensureCftpAdequacaoSchema(pool);
 
@@ -1260,17 +1272,32 @@ export function registerCftpAdequacaoRoutes(
         }
       });
 
+      let finalSummary = result.summary;
+      if (usarIA && finalSummary.conflitosNaoResolvidos.length > 0) {
+        const aiRun = await executeAiRangeOptimizationForCourse(pool, {
+          courseId,
+          preserveManualOverrides: Boolean(preserveManualOverrides),
+          turmaPriorityOrder: result.resolvedPriorityOrder,
+          adminInstructions: String(instrucoesIA || justificativa || '').trim() || undefined,
+          actor: auth.user
+        });
+        finalSummary = aiRun.summary;
+      }
+
       await insertAuditLog(
         'Adequação Estande CFTP',
-        'Reprocessar',
-        `Reprocessada adequação do estande do curso ${course.name}: ${result.summary.qtdAdequacoesRealizadas} adequação(ões), conflitos pendentes: ${result.summary.conflitosNaoResolvidos.length}.`,
+        usarIA ? 'Reprocessar com IA' : 'Reprocessar',
+        `Reprocessada adequação do estande do curso ${course.name}: ${finalSummary.qtdAdequacoesRealizadas} adequação(ões), conflitos pendentes: ${finalSummary.conflitosNaoResolvidos.length}.`,
         auth.user,
         req.ip
       );
 
-      return res.json({ success: true, summary: result.summary, prioridadeTurmas: result.resolvedPriorityOrder });
+      return res.json({ success: true, summary: finalSummary, prioridadeTurmas: result.resolvedPriorityOrder });
     } catch (err: any) {
-      return res.status(500).json({ error: err.message || 'Erro ao reprocessar adequação do estande.' });
+      const status = Number(err?.statusCode || 500);
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: err.message || 'Erro ao reprocessar adequação do estande.'
+      });
     }
   });
 
@@ -1983,6 +2010,335 @@ export function registerCftpAdequacaoRoutes(
       return res.status(500).json({ error: err.message || 'Erro ao registrar decisão administrativa.' });
     }
   });
+
+  // 7. POST /api/cftp-adequacao/:courseId/otimizar-ia — Otimização combinatória por Inteligência Artificial (Gemini)
+  apiRouter.post('/cftp-adequacao/:courseId/otimizar-ia', async (req: Request, res: Response) => {
+    try {
+      const courseId = String(req.params.courseId || '').trim();
+      const {
+        actor,
+        actorId,
+        turmaPriorityOrder,
+        preserveManualOverrides = true,
+        incluirOutrosCursosFuturos = true,
+        instrucoesIA
+      } = req.body || {};
+
+      const pool = getPool();
+      await ensureCftpAdequacaoSchema(pool);
+
+      const auth = await resolveMeafAdminActor(pool, actor?.id || actorId);
+      if (!auth.allowed) {
+        return res.status(auth.statusCode).json({ error: auth.error });
+      }
+
+      const aiRun = await executeAiRangeOptimizationForCourse(pool, {
+        courseId,
+        preserveManualOverrides: Boolean(preserveManualOverrides),
+        includeRelatedFutureCourses: Boolean(incluirOutrosCursosFuturos),
+        turmaPriorityOrder: Array.isArray(turmaPriorityOrder) ? turmaPriorityOrder.map(String) : undefined,
+        adminInstructions: String(instrucoesIA || '').trim() || undefined,
+        actor: auth.user
+      });
+
+      await insertAuditLog(
+        'Adequação Estande CFTP',
+        'Otimização IA',
+        `Otimização com IA executada no curso ${aiRun.courseName}: conflitos ${aiRun.otimizacaoIA.conflitosAntes} → ${aiRun.otimizacaoIA.conflitosDepois} (${aiRun.otimizacaoIA.conflitosEliminados} eliminado(s), ${aiRun.otimizacaoIA.rodadasIA} rodada(s)).`,
+        auth.user,
+        req.ip
+      );
+
+      return res.json({
+        success: true,
+        summary: aiRun.summary,
+        otimizacaoIA: aiRun.otimizacaoIA,
+        improved: aiRun.improved,
+        prioridadeTurmas: aiRun.prioridadeTurmas
+      });
+    } catch (err: any) {
+      const status = Number(err?.statusCode || 500);
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: err.message || 'Erro ao executar a otimização por Inteligência Artificial.'
+      });
+    }
+  });
+}
+
+async function executeAiRangeOptimizationForCourse(
+  pool: any,
+  opts: {
+    courseId: string;
+    preserveManualOverrides: boolean;
+    includeRelatedFutureCourses?: boolean;
+    turmaPriorityOrder?: string[];
+    adminInstructions?: string;
+    actor?: { id?: string | null; name?: string | null };
+  }
+): Promise<{
+  courseName: string;
+  summary: CftpAdequacaoResumo;
+  otimizacaoIA: NonNullable<CftpAdequacaoResumo['otimizacaoIA']>;
+  improved: boolean;
+  prioridadeTurmas: string[];
+}> {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const courseMeta = await loadCoursePlanMeta(pool, opts.courseId);
+  if (!courseMeta) {
+    const err: any = new Error('Curso CFTP não encontrado.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const currentRows = await loadCourseScheduleRows(pool, opts.courseId);
+  const meafRows = currentRows.filter(isMeafScheduleRow);
+  if (meafRows.length === 0) {
+    const err: any = new Error('Este CFTP não possui aulas MEAF na grade horária para otimização.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const planBundle = await loadCourseLessonPlansBundle(pool, courseMeta, currentRows);
+
+  // Carregar prioridades configuradas
+  let priorityOrder = opts.turmaPriorityOrder;
+  let existingCursosRelacionados: CftpAdequacaoResumo['cursosRelacionadosAjustados'] = [];
+  const [cfgRows]: any = await pool.query(
+    `SELECT PRIORIDADE_TURMAS_JSON as prioJson, RESUMO_ULTIMA_EXECUCAO_JSON as resumoJson
+     FROM CFTP_ADEQUACAO_CONFIG WHERE CURSO_ID = ? LIMIT 1`,
+    [opts.courseId]
+  );
+  if (!priorityOrder && cfgRows?.[0]?.prioJson) {
+    try {
+      const parsed = typeof cfgRows[0].prioJson === 'string' ? JSON.parse(cfgRows[0].prioJson) : cfgRows[0].prioJson;
+      if (Array.isArray(parsed)) priorityOrder = parsed.map(String);
+    } catch (_) {}
+  }
+  if (cfgRows?.[0]?.resumoJson) {
+    try {
+      const prevRes =
+        typeof cfgRows[0].resumoJson === 'string' ? JSON.parse(cfgRows[0].resumoJson) : cfgRows[0].resumoJson;
+      if (Array.isArray(prevRes?.cursosRelacionadosAjustados)) {
+        existingCursosRelacionados = prevRes.cursosRelacionadosAjustados;
+      }
+    } catch (_) {}
+  }
+
+  const allExternalSlots = await loadExternalOccupiedRangeSlots(pool, opts.courseId);
+
+  // Identificar cursos CFTP externos que colidem (ou compartilham datas futuras) para coordenação multi-CFTP pela IA
+  const relatedCoursesInput: AiOptimizerCourseInput[] = [];
+  const relatedPlanBundles = new Map<string, Awaited<ReturnType<typeof loadCourseLessonPlansBundle>>>();
+  const relatedPriorities = new Map<string, string[]>();
+  const includedRelatedIds = new Set<string>();
+
+  if (opts.includeRelatedFutureCourses !== false && allExternalSlots.length > 0) {
+    const primaryFutureDates = new Set<string>();
+    for (const r of meafRows) {
+      const iso = normalizeDateToIsoServer(r.data);
+      if (iso && iso >= todayIso) primaryFutureDates.add(iso);
+    }
+
+    const collidingCourseIds = new Set<string>();
+    for (const ext of allExternalSlots) {
+      if (ext.isoDate >= todayIso && primaryFutureDates.has(ext.isoDate)) {
+        collidingCourseIds.add(ext.courseId);
+      }
+    }
+
+    // Limitar a até 3 cursos relacionados simultâneos para manter o contexto da IA focado e ágil
+    for (const otherId of Array.from(collidingCourseIds).slice(0, 3)) {
+      const otherMeta = await loadCoursePlanMeta(pool, otherId);
+      if (!otherMeta) continue;
+      const otherRows = await loadCourseScheduleRows(pool, otherId);
+      if (!otherRows.some(r => isMeafScheduleRow(r) && normalizeDateToIsoServer(r.data) >= todayIso)) continue;
+      const otherBundle = await loadCourseLessonPlansBundle(pool, otherMeta, otherRows);
+      if (otherBundle.primaryItems.length === 0 && otherBundle.lessonsDataByTurmaKey.size === 0) continue;
+
+      let otherPrio: string[] = [];
+      const [oCfg]: any = await pool.query(
+        `SELECT PRIORIDADE_TURMAS_JSON as prioJson FROM CFTP_ADEQUACAO_CONFIG WHERE CURSO_ID = ? LIMIT 1`,
+        [otherId]
+      );
+      if (oCfg?.[0]?.prioJson) {
+        try {
+          const parsed = typeof oCfg[0].prioJson === 'string' ? JSON.parse(oCfg[0].prioJson) : oCfg[0].prioJson;
+          if (Array.isArray(parsed)) otherPrio = parsed.map(String);
+        } catch (_) {}
+      }
+
+      const otherStartIso = normalizeDateToIsoServer(otherMeta.startDate);
+      const situacaoCurso: 'EM_ANDAMENTO' | 'NAO_INICIADO' =
+        otherStartIso && otherStartIso <= todayIso ? 'EM_ANDAMENTO' : 'NAO_INICIADO';
+
+      includedRelatedIds.add(otherId);
+      relatedPlanBundles.set(otherId, otherBundle);
+      relatedPriorities.set(otherId, otherPrio);
+      relatedCoursesInput.push({
+        courseId: otherId,
+        courseName: otherMeta.name || otherId,
+        situacaoCurso,
+        scheduleRows: otherRows,
+        lessonsData: otherBundle.primaryItems,
+        lessonsDataByTurmaKey: otherBundle.lessonsDataByTurmaKey,
+        priorityOrder: otherPrio,
+        preserveManualOverrides: true
+      });
+    }
+  }
+
+  // Slots externos FIXOS: todos os cursos que NÃO estão sendo coordenados diretamente pela IA nesta execução
+  const fixedExternalSlots = allExternalSlots.filter(ext => !includedRelatedIds.has(ext.courseId));
+
+  // Executar chamada Gemini fora da transação SQL (evita manter locks no banco durante inferência)
+  const aiResult = await optimizeCftpRangeWithAi({
+    primaryCourse: {
+      courseId: opts.courseId,
+      courseName: courseMeta.name || opts.courseId,
+      scheduleRows: currentRows,
+      lessonsData: planBundle.primaryItems,
+      lessonsDataByTurmaKey: planBundle.lessonsDataByTurmaKey,
+      priorityOrder,
+      preserveManualOverrides: opts.preserveManualOverrides
+    },
+    relatedCourses: relatedCoursesInput,
+    fixedExternalSlots,
+    todayIso,
+    adminInstructions: opts.adminInstructions,
+    actor: opts.actor
+  });
+
+  // Persistir atomicamente as alterações validadas e o diagnóstico da IA
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const novosCursosRelacionados: NonNullable<CftpAdequacaoResumo['cursosRelacionadosAjustados']> = [
+      ...(existingCursosRelacionados || [])
+    ];
+
+    // 1. Persistir eventuais cursos relacionados coordenados pela IA
+    for (const relOut of aiResult.relatedOutputs) {
+      const relBundle = relatedPlanBundles.get(relOut.courseId);
+      if (!relBundle) continue;
+      const relExtSlots = await loadExternalOccupiedRangeSlots(conn, relOut.courseId);
+      const relEval = evaluateExistingScheduleIntegrity(
+        relOut.courseId,
+        relOut.updatedRows,
+        relBundle.primaryItems,
+        relExtSlots,
+        relBundle.lessonsDataByTurmaKey
+      );
+      await persistAdaptedScheduleRowsTx(conn, relOut.courseId, relEval.updatedRows);
+      await appendHistoryRecordsTx(conn, relOut.courseId, relOut.historyEntries);
+      await upsertAdequacaoConfigTx(
+        conn,
+        relOut.courseId,
+        relatedPriorities.get(relOut.courseId) || [],
+        relEval.summary,
+        opts.actor
+      );
+
+      const existingIdx = novosCursosRelacionados.findIndex(c => c.cursoId === relOut.courseId);
+      const entry = {
+        cursoId: relOut.courseId,
+        cursoNome: relOut.courseName,
+        situacaoCurso: relOut.situacaoCurso || ('NAO_INICIADO' as const),
+        qtdAdequacoes: relOut.changedSlotCount,
+        turmasModificadas: relOut.modifiedTurmas
+      };
+      if (existingIdx >= 0) novosCursosRelacionados[existingIdx] = entry;
+      else novosCursosRelacionados.push(entry);
+    }
+
+    // 2. Reavaliar integridade completa do curso principal contra o estado atualizado do banco
+    const refreshedExternal = await loadExternalOccupiedRangeSlots(conn, opts.courseId);
+    const primaryEval = evaluateExistingScheduleIntegrity(
+      opts.courseId,
+      aiResult.primaryOutput.updatedRows,
+      planBundle.primaryItems,
+      refreshedExternal,
+      planBundle.lessonsDataByTurmaKey
+    );
+
+    if (!primaryEval.summary.integridadeValidada) {
+      await conn.rollback();
+      throw new Error('A proposta da Inteligência Artificial foi descartada por falha de integridade da carga horária.');
+    }
+
+    if (aiResult.improved && aiResult.primaryOutput.changedSlotCount > 0) {
+      await persistAdaptedScheduleRowsTx(conn, opts.courseId, primaryEval.updatedRows);
+    }
+
+    const summaryRecord: CftpAdequacaoResumo = {
+      ...primaryEval.summary,
+      cursosRelacionadosAjustados: novosCursosRelacionados.length > 0 ? novosCursosRelacionados : undefined,
+      otimizacaoIA: {
+        ...aiResult.otimizacaoIA,
+        conflitosDepois: primaryEval.summary.conflitosNaoResolvidos.length,
+        conflitosEliminados: Math.max(
+          0,
+          aiResult.otimizacaoIA.conflitosAntes - primaryEval.summary.conflitosNaoResolvidos.length
+        )
+      }
+    };
+
+    const primaryHistory: GeneratedHistoryDraft[] = [...aiResult.primaryOutput.historyEntries];
+    primaryHistory.push({
+      turma: aiResult.primaryOutput.modifiedTurmas.length > 0 ? aiResult.primaryOutput.modifiedTurmas.join(', ') : 'TODAS',
+      tipoOperacao: 'OTIMIZACAO_IA',
+      statusRegistro: primaryEval.summary.conflitosNaoResolvidos.length === 0 ? 'APLICADA' : 'PENDENTE_ANALISE',
+      aulaOriginalNum: null,
+      atividadeOriginal: null,
+      modalidadeOriginal: null,
+      armamentoOriginal: null,
+      dataOriginal: null,
+      horarioOriginal: null,
+      novaAulaNum: null,
+      novaAtividade: null,
+      novaModalidade: null,
+      novoArmamento: null,
+      dataAjustada: null,
+      horarioAjustado: null,
+      motivo: `Otimização por IA (${aiResult.otimizacaoIA.modelo}, ${aiResult.otimizacaoIA.rodadasIA} rodada(s)): conflitos ${summaryRecord.otimizacaoIA!.conflitosAntes} → ${summaryRecord.otimizacaoIA!.conflitosDepois}. ${aiResult.otimizacaoIA.estrategiaResumo}`.slice(0, 495),
+      aulaCompensadaInfo:
+        aiResult.relatedOutputs.length > 0
+          ? `Cursos relacionados coordenados: ${aiResult.relatedOutputs.map(r => r.courseName).join(', ')}`.slice(0, 495)
+          : aiResult.otimizacaoIA.diagnosticoConflitosRestantes
+          ? aiResult.otimizacaoIA.diagnosticoConflitosRestantes.slice(0, 495)
+          : 'Integridade curricular 100% validada pelo servidor.',
+      dataCompensacao: null,
+      horarioCompensacao: null,
+      situacaoTexto:
+        primaryEval.summary.conflitosNaoResolvidos.length === 0
+          ? 'Conflitos de tiro eliminados com sucesso pela Inteligência Artificial.'
+          : `Análise por IA concluída (${primaryEval.summary.conflitosNaoResolvidos.length} conflito(s) residual(is)).`,
+      escopoAdequacao: aiResult.relatedOutputs.length > 0 ? 'MULTI_CURSO' : 'CURSO_ATUAL',
+      responsavelId: opts.actor?.id || null,
+      responsavelNome: opts.actor?.name || null,
+      justificativaManual: opts.adminInstructions || null
+    });
+
+    await appendHistoryRecordsTx(conn, opts.courseId, primaryHistory);
+    await upsertAdequacaoConfigTx(conn, opts.courseId, priorityOrder || [], summaryRecord, opts.actor);
+
+    await conn.commit();
+
+    return {
+      courseName: courseMeta.name || opts.courseId,
+      summary: summaryRecord,
+      otimizacaoIA: summaryRecord.otimizacaoIA!,
+      improved: aiResult.improved,
+      prioridadeTurmas: priorityOrder || []
+    };
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (_) {}
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 function resultSummaryHint(preserveManual: boolean): string {
