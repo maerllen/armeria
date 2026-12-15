@@ -8696,7 +8696,7 @@ class StorageService {
     diaFechamento: number;
     dataInicio: string;
     dataFim: string;
-  }): Promise<{ success: boolean; error?: string }> {
+  }): Promise<{ success: boolean; config?: GestaoCursosFolhaConfig; error?: string }> {
     try {
       const res = await fetch('/api/gestao-cursos/folha-config', {
         method: 'POST',
@@ -8705,8 +8705,19 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar fechamento da folha.' };
+      if (data.config) {
+        const list = Array.isArray(this.state.gestaoCursosFolhaConfig)
+          ? [...this.state.gestaoCursosFolhaConfig]
+          : [];
+        const idx = list.findIndex(
+          (c) => Number(c.ano) === Number(data.config.ano) && Number(c.mes) === Number(data.config.mes)
+        );
+        if (idx >= 0) list[idx] = data.config;
+        else list.unshift(data.config);
+        this.state.gestaoCursosFolhaConfig = list;
+      }
       await this.refreshDomains(['gestao-cursos']);
-      return { success: true };
+      return { success: true, config: data.config };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao salvar fechamento da folha.' };
     }

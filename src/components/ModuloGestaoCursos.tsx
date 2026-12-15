@@ -174,30 +174,44 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const [folhaYear, setFolhaYear] = useState<number>(new Date().getFullYear());
   const [folhaMonthInspect, setFolhaMonthInspect] = useState<number>(new Date().getMonth() + 1);
   const [folhaDrafts, setFolhaDrafts] = useState<Record<string, { diaFechamento: number; dataInicio: string; dataFim: string }>>({});
+  const [editingFolhaKeys, setEditingFolhaKeys] = useState<Record<string, boolean>>({});
   const [savingFolhaKey, setSavingFolhaKey] = useState<string | null>(null);
   const [folhaProfSearch, setFolhaProfSearch] = useState('');
+
+  const isStrictIsoDate = (v?: string | null): v is string => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
 
   const buildDefaultMonthWindow = (year: number, month: number) => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const prevMonth = month === 1 ? 12 : month - 1;
     const prevYear = month === 1 ? year - 1 : year;
-    const prevCfg = folhaConfigs.find((f) => f.ano === prevYear && f.mes === prevMonth);
-    const existing = folhaConfigs.find((f) => f.ano === year && f.mes === month);
-    const diaFech = existing?.diaFechamento || 25;
+    const prevCfg = folhaConfigs.find((f) => Number(f.ano) === prevYear && Number(f.mes) === prevMonth);
+    const existing = folhaConfigs.find((f) => Number(f.ano) === year && Number(f.mes) === month);
+    const existingInicio = isStrictIsoDate(existing?.dataInicio) ? existing!.dataInicio : '';
+    const existingFim = isStrictIsoDate(existing?.dataFim) ? existing!.dataFim : '';
+    const prevFim = isStrictIsoDate(prevCfg?.dataFim) ? prevCfg!.dataFim : '';
+
     const maxDayCur = new Date(year, month, 0).getDate();
-    const clampedDia = Math.min(Math.max(1, diaFech), maxDayCur);
-    const defaultEnd = existing?.dataFim || `${year}-${pad(month)}-${pad(clampedDia)}`;
-    let defaultStart = existing?.dataInicio || '';
+    const rawDia = existingFim ? Number(existingFim.slice(8, 10)) : (existing?.diaFechamento || 25);
+    const clampedDia = Math.min(Math.max(1, rawDia), maxDayCur);
+    const defaultEnd = existingFim || `${year}-${pad(month)}-${pad(clampedDia)}`;
+    let defaultStart = existingInicio;
     if (!defaultStart) {
-      if (prevCfg?.dataFim) {
-        defaultStart = shiftIsoDate(prevCfg.dataFim, 1);
+      if (prevFim) {
+        defaultStart = shiftIsoDate(prevFim, 1);
       } else {
         const prevMaxDay = new Date(prevYear, prevMonth, 0).getDate();
         const prevEndIso = `${prevYear}-${pad(prevMonth)}-${pad(Math.min(25, prevMaxDay))}`;
         defaultStart = shiftIsoDate(prevEndIso, 1);
       }
     }
-    return { diaFechamento: clampedDia, dataInicio: defaultStart, dataFim: defaultEnd, saved: Boolean(existing) };
+    return {
+      diaFechamento: clampedDia,
+      dataInicio: defaultStart,
+      dataFim: defaultEnd,
+      saved: Boolean(existing && existingInicio && existingFim),
+      criadoEm: existing?.criadoEm,
+      atualizadoEm: existing?.atualizadoEm
+    };
   };
 
   const handleSaveFolhaMonth = async (month: number) => {
@@ -208,31 +222,39 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
       dataInicio: def.dataInicio,
       dataFim: def.dataFim
     };
-    if (!draft.dataInicio || !draft.dataFim) {
-      showTopAlert('Informe a data de início e a data de fim do período da folha.', 'error');
+    const cleanInicio = String(draft.dataInicio || '').trim().slice(0, 10);
+    const cleanFim = String(draft.dataFim || '').trim().slice(0, 10);
+    if (!isStrictIsoDate(cleanInicio) || !isStrictIsoDate(cleanFim)) {
+      showTopAlert('Informe a data de início e a data de fim válidas do período da folha.', 'error');
       return;
     }
-    if (draft.dataInicio > draft.dataFim) {
+    if (cleanInicio > cleanFim) {
       showTopAlert('A data inicial do período não pode ser maior que a data final.', 'error');
       return;
     }
+    const syncedDia = Math.min(31, Math.max(1, Number(cleanFim.slice(8, 10)) || draft.diaFechamento || 25));
     setSavingFolhaKey(key);
     try {
       const res = await storage.saveFolhaConfig({
         ano: folhaYear,
         mes: month,
-        diaFechamento: draft.diaFechamento,
-        dataInicio: draft.dataInicio,
-        dataFim: draft.dataFim
+        diaFechamento: syncedDia,
+        dataInicio: cleanInicio,
+        dataFim: cleanFim
       });
       if (!res.success) {
         showTopAlert(res.error || 'Erro ao salvar fechamento da folha.', 'error');
       } else {
         showTopAlert(
-          `Folha de ${PT_MONTH_NAMES[String(month).padStart(2, '0')]}/${folhaYear} salva (${formatIsoToBrDate(draft.dataInicio)} a ${formatIsoToBrDate(draft.dataFim)}).`,
+          `Folha de ${PT_MONTH_NAMES[String(month).padStart(2, '0')]}/${folhaYear} salva (${formatIsoToBrDate(cleanInicio)} a ${formatIsoToBrDate(cleanFim)}).`,
           'success'
         );
         setFolhaDrafts((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        setEditingFolhaKeys((prev) => {
           const next = { ...prev };
           delete next[key];
           return next;
@@ -3564,95 +3586,184 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   dataFim: def.dataFim
                 };
                 const isSaving = savingFolhaKey === key;
+                const isEditing = !def.saved || Boolean(editingFolhaKeys[key]);
                 const monthLabel = PT_MONTH_NAMES[String(month).padStart(2, '0')];
+                const savedAt = def.atualizadoEm || def.criadoEm;
 
                 return (
                   <div
                     key={key}
                     className={`rounded-xl border p-3.5 space-y-3 ${
-                      def.saved
-                        ? 'bg-slate-950/90 border-emerald-500/30'
+                      def.saved && !isEditing
+                        ? 'bg-slate-950/90 border-emerald-500/35'
+                        : def.saved && isEditing
+                        ? 'bg-slate-950 border-amber-500/50'
                         : 'bg-slate-950/60 border-slate-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-100 uppercase tracking-wider">
                         {monthLabel} / {folhaYear}
                       </span>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                          def.saved
+                          def.saved && !isEditing
                             ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : isEditing && def.saved
+                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
                             : 'bg-slate-800 text-slate-400'
                         }`}
                       >
-                        {def.saved ? 'Configurado' : 'Padrão'}
+                        {def.saved ? (isEditing ? 'Editando' : 'Configurado') : 'Padrão'}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Dia Fech.</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={31}
-                          value={draft.diaFechamento}
-                          onChange={(e) => {
-                            const dia = Math.min(31, Math.max(1, Number(e.target.value || 1)));
-                            const maxD = new Date(folhaYear, month, 0).getDate();
-                            const clamped = Math.min(dia, maxD);
-                            const newFim = `${folhaYear}-${String(month).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
-                            setFolhaDrafts((prev) => ({
-                              ...prev,
-                              [key]: { ...draft, diaFechamento: clamped, dataFim: newFim }
-                            }));
-                          }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-100"
-                        />
-                      </div>
-                      <div className="col-span-2 flex items-end">
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => handleSaveFolhaMonth(month)}
-                          className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
-                        >
-                          {isSaving ? 'Salvando...' : 'Salvar Período'}
-                        </button>
-                      </div>
-                    </div>
+                    {!isEditing ? (
+                      <>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="bg-slate-900/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                            <span className="block text-[9px] text-slate-400 uppercase font-semibold">Dia Fech.</span>
+                            <span className="text-xs font-mono font-bold text-amber-300">
+                              Dia {String(def.diaFechamento).padStart(2, '0')}
+                            </span>
+                          </div>
+                          <div className="col-span-2 flex items-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFolhaDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: {
+                                    diaFechamento: def.diaFechamento,
+                                    dataInicio: def.dataInicio,
+                                    dataFim: def.dataFim
+                                  }
+                                }));
+                                setEditingFolhaKeys((prev) => ({ ...prev, [key]: true }));
+                              }}
+                              className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-amber-500/60 text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Editar Período</span>
+                            </button>
+                          </div>
+                        </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Início Contagem</label>
-                        <input
-                          type="date"
-                          value={draft.dataInicio}
-                          onChange={(e) =>
-                            setFolhaDrafts((prev) => ({
-                              ...prev,
-                              [key]: { ...draft, dataInicio: e.target.value }
-                            }))
-                          }
-                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-400 uppercase mb-1">Fim (Fechamento)</label>
-                        <input
-                          type="date"
-                          value={draft.dataFim}
-                          onChange={(e) =>
-                            setFolhaDrafts((prev) => ({
-                              ...prev,
-                              [key]: { ...draft, dataFim: e.target.value }
-                            }))
-                          }
-                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
-                        />
-                      </div>
-                    </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="bg-slate-900/70 border border-slate-800/90 rounded-lg px-2.5 py-1.5">
+                            <span className="block text-[9px] text-slate-400 uppercase font-semibold">Início Contagem</span>
+                            <span className="text-xs font-mono font-bold text-emerald-300">
+                              {formatIsoToBrDate(def.dataInicio)}
+                            </span>
+                          </div>
+                          <div className="bg-slate-900/70 border border-slate-800/90 rounded-lg px-2.5 py-1.5">
+                            <span className="block text-[9px] text-slate-400 uppercase font-semibold">Fim (Fechamento)</span>
+                            <span className="text-xs font-mono font-bold text-emerald-300">
+                              {formatIsoToBrDate(def.dataFim)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {savedAt && (
+                          <div className="flex items-center gap-1.5 text-[10px] text-slate-400 pt-0.5">
+                            <Clock className="w-3 h-3 text-emerald-400 shrink-0" />
+                            <span>Gravado em {formatTimestamp(savedAt)}</span>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Dia Fech.</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={31}
+                              value={draft.diaFechamento}
+                              onChange={(e) => {
+                                const dia = Math.min(31, Math.max(1, Number(e.target.value || 1)));
+                                const maxD = new Date(folhaYear, month, 0).getDate();
+                                const clamped = Math.min(dia, maxD);
+                                const newFim = `${folhaYear}-${String(month).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+                                setFolhaDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: { ...draft, diaFechamento: clamped, dataFim: newFim }
+                                }));
+                              }}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-100"
+                            />
+                          </div>
+                          <div className="col-span-2 flex items-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleSaveFolhaMonth(month)}
+                              className="flex-1 py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs transition"
+                            >
+                              {isSaving ? 'Salvando...' : 'Salvar Período'}
+                            </button>
+                            {def.saved && (
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => {
+                                  setFolhaDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[key];
+                                    return next;
+                                  });
+                                  setEditingFolhaKeys((prev) => {
+                                    const next = { ...prev };
+                                    delete next[key];
+                                    return next;
+                                  });
+                                }}
+                                className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-bold text-xs transition"
+                                title="Cancelar edição"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Início Contagem</label>
+                            <input
+                              type="date"
+                              value={draft.dataInicio}
+                              onChange={(e) =>
+                                setFolhaDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: { ...draft, dataInicio: e.target.value }
+                                }))
+                              }
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Fim (Fechamento)</label>
+                            <input
+                              type="date"
+                              value={draft.dataFim}
+                              onChange={(e) => {
+                                const newFim = e.target.value;
+                                const syncedDay = /^\d{4}-\d{2}-\d{2}$/.test(newFim)
+                                  ? Number(newFim.slice(8, 10))
+                                  : draft.diaFechamento;
+                                setFolhaDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: { ...draft, dataFim: newFim, diaFechamento: syncedDay }
+                                }));
+                              }}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })}

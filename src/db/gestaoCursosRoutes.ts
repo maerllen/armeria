@@ -10163,10 +10163,27 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     }
   });
 
+  const toIsoDateOnly = (val: any): string => {
+    if (!val) return '';
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      const y = val.getUTCFullYear();
+      const m = String(val.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(val.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    const s = String(val).trim();
+    const iso = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return iso ? iso[1] : '';
+  };
+
   apiRouter.get('/gestao-cursos/horas-aula', async (_req: Request, res: Response) => {
     try {
       const pool = getPool();
-      const [rows]: any = await pool.query('SELECT * FROM GESTAO_CURSOS_HORAS_AULA ORDER BY DATA_AULA_GESTAO_CURSOS_HORAS_AULA DESC');
+      const [rows]: any = await pool.query(
+        `SELECT *, DATE_FORMAT(DATA_AULA_GESTAO_CURSOS_HORAS_AULA, '%Y-%m-%d') as data_aula_iso
+         FROM GESTAO_CURSOS_HORAS_AULA
+         ORDER BY DATA_AULA_GESTAO_CURSOS_HORAS_AULA DESC`
+      );
       const mapped = rows.map((r: any) => ({
         id: r.ID_GESTAO_CURSOS_HORAS_AULA,
         professorId: r.PROFESSOR_ID_GESTAO_CURSOS_HORAS_AULA,
@@ -10176,7 +10193,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         origem: r.ORIGEM_GESTAO_CURSOS_HORAS_AULA,
         descricaoAula: r.DESCRICAO_AULA_GESTAO_CURSOS_HORAS_AULA,
         turma: r.TURMA_GESTAO_CURSOS_HORAS_AULA,
-        dataAula: r.DATA_AULA_GESTAO_CURSOS_HORAS_AULA ? String(r.DATA_AULA_GESTAO_CURSOS_HORAS_AULA).slice(0, 10) : '',
+        dataAula: r.data_aula_iso || toIsoDateOnly(r.DATA_AULA_GESTAO_CURSOS_HORAS_AULA),
         horario: r.HORARIO_GESTAO_CURSOS_HORAS_AULA,
         departamento: r.DEPARTAMENTO_GESTAO_CURSOS_HORAS_AULA,
         cursoId: r.CURSO_ID_GESTAO_CURSOS_HORAS_AULA,
@@ -10196,14 +10213,20 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   apiRouter.get('/gestao-cursos/folha-config', async (_req: Request, res: Response) => {
     try {
       const pool = getPool();
-      const [rows]: any = await pool.query('SELECT * FROM GESTAO_CURSOS_FOLHA_CONFIG ORDER BY ANO_GESTAO_CURSOS_FOLHA_CONFIG DESC, MES_GESTAO_CURSOS_FOLHA_CONFIG DESC');
+      const [rows]: any = await pool.query(
+        `SELECT *,
+           DATE_FORMAT(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_inicio_iso,
+           DATE_FORMAT(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_fim_iso
+         FROM GESTAO_CURSOS_FOLHA_CONFIG
+         ORDER BY ANO_GESTAO_CURSOS_FOLHA_CONFIG DESC, MES_GESTAO_CURSOS_FOLHA_CONFIG DESC`
+      );
       const mapped = rows.map((r: any) => ({
         id: r.ID_GESTAO_CURSOS_FOLHA_CONFIG,
         ano: Number(r.ANO_GESTAO_CURSOS_FOLHA_CONFIG),
         mes: Number(r.MES_GESTAO_CURSOS_FOLHA_CONFIG),
         diaFechamento: Number(r.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || 25),
-        dataInicio: r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG ? String(r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG).slice(0, 10) : '',
-        dataFim: r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG ? String(r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG).slice(0, 10) : '',
+        dataInicio: r.data_inicio_iso || toIsoDateOnly(r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
+        dataFim: r.data_fim_iso || toIsoDateOnly(r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
         criadoEm: r.CRIADO_EM_GESTAO_CURSOS_FOLHA_CONFIG,
         atualizadoEm: r.ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
       }));
@@ -10302,25 +10325,34 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           return res.status(403).json({ error: 'Apenas Administrador da Academia de Polícia ou perfil Geral pode configurar o fechamento da folha.' });
         }
       }
-      const cfgId = id || `folha_${ano}_${mes}`;
       const fAno = Number(ano || new Date().getFullYear());
       const fMes = Number(mes || 1);
-      const fDia = Number(diaFechamento || 25);
-      const fInicio = String(dataInicio || '').trim();
-      const fFim = String(dataFim || '').trim();
+      if (!Number.isInteger(fAno) || fAno < 2000 || fAno > 2100 || !Number.isInteger(fMes) || fMes < 1 || fMes > 12) {
+        return res.status(400).json({ error: 'Ano ou mês de competência inválido.' });
+      }
+      const fInicio = String(dataInicio || '').trim().slice(0, 10);
+      const fFim = String(dataFim || '').trim().slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(fInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(fFim)) {
         return res.status(400).json({ error: 'Informe datas inicial e final válidas (AAAA-MM-DD).' });
       }
+      if (fInicio > fFim) {
+        return res.status(400).json({ error: 'A data inicial do período não pode ser maior que a data final.' });
+      }
+      const fimDay = Number(fFim.slice(8, 10));
+      const fDia = Math.min(31, Math.max(1, fimDay || Number(diaFechamento || 25)));
+      const cfgId = id || `folha_${fAno}_${fMes}`;
 
       await pool.query(
         `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG (
            ID_GESTAO_CURSOS_FOLHA_CONFIG, ANO_GESTAO_CURSOS_FOLHA_CONFIG, MES_GESTAO_CURSOS_FOLHA_CONFIG,
-           DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG
-         ) VALUES (?, ?, ?, ?, ?, ?)
+           DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG,
+           ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
+         ) VALUES (?, ?, ?, ?, ?, ?, NOW())
          ON DUPLICATE KEY UPDATE
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG),
            DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
-           DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG)`,
+           DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
+           ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG = NOW()`,
         [cfgId, fAno, fMes, fDia, fInicio, fFim]
       );
 
@@ -10334,7 +10366,38 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         );
       } catch {}
 
-      return res.json({ success: true, id: cfgId });
+      const [savedRows]: any = await pool.query(
+        `SELECT *,
+           DATE_FORMAT(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_inicio_iso,
+           DATE_FORMAT(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_fim_iso
+         FROM GESTAO_CURSOS_FOLHA_CONFIG
+         WHERE ANO_GESTAO_CURSOS_FOLHA_CONFIG = ? AND MES_GESTAO_CURSOS_FOLHA_CONFIG = ?
+         LIMIT 1`,
+        [fAno, fMes]
+      );
+      const sr = savedRows?.[0];
+      const savedConfig = sr
+        ? {
+            id: sr.ID_GESTAO_CURSOS_FOLHA_CONFIG,
+            ano: Number(sr.ANO_GESTAO_CURSOS_FOLHA_CONFIG),
+            mes: Number(sr.MES_GESTAO_CURSOS_FOLHA_CONFIG),
+            diaFechamento: Number(sr.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || fDia),
+            dataInicio: sr.data_inicio_iso || fInicio,
+            dataFim: sr.data_fim_iso || fFim,
+            criadoEm: sr.CRIADO_EM_GESTAO_CURSOS_FOLHA_CONFIG,
+            atualizadoEm: sr.ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
+          }
+        : {
+            id: cfgId,
+            ano: fAno,
+            mes: fMes,
+            diaFechamento: fDia,
+            dataInicio: fInicio,
+            dataFim: fFim,
+            atualizadoEm: new Date().toISOString()
+          };
+
+      return res.json({ success: true, id: savedConfig.id, config: savedConfig });
     } catch (err: any) {
       console.error('Erro em POST /gestao-cursos/folha-config:', err);
       return res.status(500).json({ error: err.message || 'Erro ao salvar configuração de folha.' });
