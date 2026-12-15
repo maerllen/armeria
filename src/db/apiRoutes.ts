@@ -3135,16 +3135,53 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
       }
     }
 
-    await pool.query(
-      `UPDATE USUARIOS
-       SET PROFESSOR_DISPONIVEL_CFTP = ?,
-           PROFESSOR_DISPONIVEL_ITINERANTE = ?,
-           PROFESSOR_DISPONIVEL_CTA = ?,
-           PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?,
-           PROFESSOR_CONFIG_POR_MATERIA_JSON = ?
-       WHERE ID_USUARIOS = ?`,
-      [nextDispCftp, nextDispItin, nextDispCta, JSON.stringify(nextPref), JSON.stringify(existingConfigMap), id]
-    );
+    const nextExcederMensal =
+      primaryCfg?.dispostoExcederHonorariosMensais !== undefined
+        ? (primaryCfg.dispostoExcederHonorariosMensais ? 1 : 0)
+        : Object.values(existingConfigMap).some((c) => Boolean(c?.dispostoExcederHonorariosMensais))
+        ? 1
+        : 0;
+    const nextExcederAnual =
+      primaryCfg?.dispostoExcederHonorariosAnuais !== undefined
+        ? (primaryCfg.dispostoExcederHonorariosAnuais ? 1 : 0)
+        : Object.values(existingConfigMap).some((c) => Boolean(c?.dispostoExcederHonorariosAnuais))
+        ? 1
+        : 0;
+
+    try {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET PROFESSOR_DISPONIVEL_CFTP = ?,
+             PROFESSOR_DISPONIVEL_ITINERANTE = ?,
+             PROFESSOR_DISPONIVEL_CTA = ?,
+             PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?,
+             PROFESSOR_CONFIG_POR_MATERIA_JSON = ?,
+             PROFESSOR_EXCEDER_HONORARIOS_MENSAIS = ?,
+             PROFESSOR_EXCEDER_HONORARIOS_ANUAIS = ?
+         WHERE ID_USUARIOS = ?`,
+        [
+          nextDispCftp,
+          nextDispItin,
+          nextDispCta,
+          JSON.stringify(nextPref),
+          JSON.stringify(existingConfigMap),
+          nextExcederMensal,
+          nextExcederAnual,
+          id
+        ]
+      );
+    } catch {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET PROFESSOR_DISPONIVEL_CFTP = ?,
+             PROFESSOR_DISPONIVEL_ITINERANTE = ?,
+             PROFESSOR_DISPONIVEL_CTA = ?,
+             PROFESSOR_PREFIRO_NAO_TRABALHAR_JSON = ?,
+             PROFESSOR_CONFIG_POR_MATERIA_JSON = ?
+         WHERE ID_USUARIOS = ?`,
+        [nextDispCftp, nextDispItin, nextDispCta, JSON.stringify(nextPref), JSON.stringify(existingConfigMap), id]
+      );
+    }
 
     return res.json({
       success: true,
@@ -10626,6 +10663,18 @@ async function ensureEquipeProfessoresCftpColumns(pool: any): Promise<void> {
     if (!existing.has('ESCALA_AULAS_JSON')) {
       await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `ESCALA_AULAS_JSON` LONGTEXT DEFAULT NULL');
     }
+    if (!existing.has('AULA_CONJUNTA')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `AULA_CONJUNTA` TINYINT(1) NOT NULL DEFAULT 0');
+    }
+    if (!existing.has('AULA_CONJUNTA_SLOTS_JSON')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `AULA_CONJUNTA_SLOTS_JSON` LONGTEXT DEFAULT NULL');
+    }
+    if (!existing.has('AULA_CONJUNTA_MARCADO_POR_ID')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `AULA_CONJUNTA_MARCADO_POR_ID` VARCHAR(64) DEFAULT NULL');
+    }
+    if (!existing.has('AULA_CONJUNTA_MARCADO_POR_NOME')) {
+      await pool.query('ALTER TABLE `EQUIPE_PROFESSORES_CURSO_FORMACAO` ADD COLUMN `AULA_CONJUNTA_MARCADO_POR_NOME` VARCHAR(255) DEFAULT NULL');
+    }
     equipeProfessoresCftpColsEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar colunas extras de EQUIPE_PROFESSORES_CURSO_FORMACAO:', err);
@@ -10645,9 +10694,173 @@ async function ensureHorarioModuloProfCol(pool: any): Promise<void> {
     if (!existing.has('PROFESSORES_ESCALADOS_JSON')) {
       await pool.query('ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `PROFESSORES_ESCALADOS_JSON` LONGTEXT DEFAULT NULL');
     }
+    if (!existing.has('AULA_CONJUNTA')) {
+      await pool.query('ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA` TINYINT(1) NOT NULL DEFAULT 0');
+    }
+    if (!existing.has('AULA_CONJUNTA_GRUPO')) {
+      await pool.query('ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA_GRUPO` VARCHAR(120) DEFAULT NULL');
+    }
     horarioModuloProfColEnsured = true;
   } catch (err) {
-    console.warn('Aviso ao verificar PROFESSORES_ESCALADOS_JSON em HORARIO_MODULO_CFTP:', err);
+    console.warn('Aviso ao verificar colunas extras em HORARIO_MODULO_CFTP:', err);
+  }
+}
+
+let cctAndGlobalAgendaTablesEnsured = false;
+async function ensureCctCalendarioAndGlobalAgendaTables(pool: any): Promise<void> {
+  if (cctAndGlobalAgendaTablesEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`CCT_CALENDARIO_AULAS\` (
+        \`ID_CCT_AULA\` VARCHAR(64) NOT NULL,
+        \`CURSO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CURSO_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`MATERIA\` VARCHAR(64) DEFAULT NULL,
+        \`DATA_AULA\` VARCHAR(20) NOT NULL,
+        \`HORARIO\` VARCHAR(100) NOT NULL,
+        \`SLOT_KEY\` VARCHAR(32) DEFAULT NULL,
+        \`TURMA\` VARCHAR(100) DEFAULT NULL,
+        \`LOCAL_SALA\` VARCHAR(150) DEFAULT NULL,
+        \`PROFESSORES_JSON\` LONGTEXT DEFAULT NULL,
+        \`AULA_CONJUNTA\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`AULA_CONJUNTA_GRUPO\` VARCHAR(120) DEFAULT NULL,
+        \`MARCADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`MARCADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`HORAS\` DECIMAL(5,2) NOT NULL DEFAULT 2.00,
+        \`STATUS\` VARCHAR(32) NOT NULL DEFAULT 'AGENDADA',
+        \`OBSERVACOES\` TEXT DEFAULT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_CCT_AULA\`),
+        KEY \`idx_cct_cal_data_slot\` (\`DATA_AULA\`, \`SLOT_KEY\`),
+        KEY \`idx_cct_cal_curso\` (\`CURSO_ID\`),
+        KEY \`idx_cct_cal_conjunta\` (\`AULA_CONJUNTA\`, \`AULA_CONJUNTA_GRUPO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`PROFESSOR_ALOCACAO_AGENDA_GLOBAL\` (
+        \`ID_ALOCACAO\` VARCHAR(64) NOT NULL,
+        \`PROFESSOR_ID\` VARCHAR(64) NOT NULL,
+        \`PROFESSOR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`ORIGEM\` VARCHAR(32) NOT NULL DEFAULT 'CFTP',
+        \`REFERENCIA_ID\` VARCHAR(64) NOT NULL,
+        \`CURSO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`MODULO\` VARCHAR(100) DEFAULT NULL,
+        \`MATERIA\` VARCHAR(64) DEFAULT NULL,
+        \`TURMA\` VARCHAR(100) DEFAULT NULL,
+        \`DATA_ISO\` VARCHAR(20) NOT NULL,
+        \`HORARIO\` VARCHAR(100) NOT NULL,
+        \`SLOT_KEY\` VARCHAR(32) NOT NULL,
+        \`POSTO\` VARCHAR(10) DEFAULT NULL,
+        \`HORAS\` DECIMAL(5,2) NOT NULL DEFAULT 2.00,
+        \`AULA_CONJUNTA\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`AULA_CONJUNTA_GRUPO\` VARCHAR(120) DEFAULT NULL,
+        \`MARCADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`MARCADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_ALOCACAO\`),
+        KEY \`idx_prof_agenda_prof_slot\` (\`PROFESSOR_ID\`, \`DATA_ISO\`, \`SLOT_KEY\`),
+        KEY \`idx_prof_agenda_ref\` (\`ORIGEM\`, \`REFERENCIA_ID\`),
+        KEY \`idx_prof_agenda_curso\` (\`CURSO_ID\`),
+        KEY \`idx_prof_agenda_conjunta\` (\`AULA_CONJUNTA\`, \`AULA_CONJUNTA_GRUPO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    cctAndGlobalAgendaTablesEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao garantir tabelas CCT_CALENDARIO_AULAS / PROFESSOR_ALOCACAO_AGENDA_GLOBAL:', err);
+  }
+}
+
+async function syncProfessorAgendaGlobalCftpTeams(
+  executor: any,
+  cursoId: string,
+  teams: Array<{
+    recordId: string;
+    cleanMateria: string;
+    cleanCftp: string;
+    aulaConjunta: boolean;
+    aulaConjuntaMarcadoPorId?: string | null;
+    aulaConjuntaMarcadoPorNome?: string | null;
+    escalaAulas: any[];
+  }>
+): Promise<void> {
+  if (!Array.isArray(teams) || teams.length === 0) return;
+  try {
+    await ensureCctCalendarioAndGlobalAgendaTables(getPool());
+    const refIds = teams.map((t) => t.recordId).filter(Boolean);
+    if (refIds.length > 0) {
+      const ph = refIds.map(() => '?').join(',');
+      await executor.query(
+        `DELETE FROM PROFESSOR_ALOCACAO_AGENDA_GLOBAL WHERE ORIGEM = 'CFTP' AND REFERENCIA_ID IN (${ph})`,
+        refIds
+      );
+    }
+
+    const tuples: string[] = [];
+    const params: any[] = [];
+    let seq = 0;
+    const nowTs = Date.now();
+    for (const t of teams) {
+      for (const a of t.escalaAulas || []) {
+        const dIso = formatIsoDateField(a.data);
+        if (!dIso) continue;
+        const slotKey = normalizeHorarioSlotKeyServer(a.horario || '');
+        const isJoint = Boolean(a.aulaConjunta || t.aulaConjunta);
+        const jointGrp = isJoint ? String(a.aulaConjuntaGrupo || `conj|${t.recordId}|${dIso}|${slotKey}`).slice(0, 120) : null;
+        const hrs = Math.max(1, Math.min(12, Number(a.horas) || 2));
+        const posts = [
+          { posto: '01', id: a.prof01Id, nome: a.prof01Nome },
+          { posto: '02', id: a.prof02Id, nome: a.prof02Nome },
+          { posto: '03', id: a.prof03Id, nome: a.prof03Nome },
+          { posto: '04', id: a.prof04Id, nome: a.prof04Nome }
+        ];
+        for (const p of posts) {
+          if (!p.id) continue;
+          seq += 1;
+          const alocId = `ag-${nowTs}-${seq}-${Math.random().toString(36).slice(2, 6)}`.slice(0, 64);
+          tuples.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+          params.push(
+            alocId,
+            String(p.id).slice(0, 64),
+            p.nome ? String(p.nome).slice(0, 255) : null,
+            'CFTP',
+            t.recordId,
+            cursoId,
+            String(t.cleanCftp || '').slice(0, 100),
+            String(t.cleanMateria || '').slice(0, 64),
+            String(a.turma || '').slice(0, 100),
+            dIso,
+            String(a.horario || '').slice(0, 100),
+            slotKey.slice(0, 32),
+            p.posto,
+            hrs,
+            isJoint ? 1 : 0,
+            jointGrp,
+            isJoint ? (t.aulaConjuntaMarcadoPorId || null) : null,
+            isJoint ? (t.aulaConjuntaMarcadoPorNome || null) : null
+          );
+        }
+      }
+    }
+
+    const CHUNK = 200;
+    for (let i = 0; i < tuples.length; i += CHUNK) {
+      const chunkTuples = tuples.slice(i, i + CHUNK);
+      const chunkParams = params.slice(i * 18, (i + CHUNK) * 18);
+      await executor.query(
+        `INSERT INTO PROFESSOR_ALOCACAO_AGENDA_GLOBAL (
+          ID_ALOCACAO, PROFESSOR_ID, PROFESSOR_NOME, ORIGEM, REFERENCIA_ID,
+          CURSO_ID, MODULO, MATERIA, TURMA, DATA_ISO, HORARIO, SLOT_KEY,
+          POSTO, HORAS, AULA_CONJUNTA, AULA_CONJUNTA_GRUPO,
+          MARCADO_POR_ID, MARCADO_POR_NOME, DATA_ATUALIZACAO
+        ) VALUES ${chunkTuples.join(', ')}`,
+        chunkParams
+      );
+    }
+  } catch (err) {
+    console.warn('Aviso ao sincronizar PROFESSOR_ALOCACAO_AGENDA_GLOBAL:', err);
   }
 }
 
@@ -10761,6 +10974,8 @@ const sanitizeEquipeEscalaAulasServer = (raw: any): any[] => {
       prof04Id: r.prof04Id ? String(r.prof04Id).trim().slice(0, 64) : undefined,
       prof04Nome: r.prof04Nome ? String(r.prof04Nome).trim().slice(0, 150) : undefined,
       prof04Sigla: r.prof04Sigla ? String(r.prof04Sigla).trim().slice(0, 32) : undefined,
+      aulaConjunta: r.aulaConjunta ? true : undefined,
+      aulaConjuntaGrupo: r.aulaConjuntaGrupo ? String(r.aulaConjuntaGrupo).trim().slice(0, 120) : undefined,
       mudancas: Array.isArray(r.mudancas)
         ? r.mudancas
             .filter((m: any) => m && ['01', '02', '03', '04'].includes(String(m.posto)))
@@ -10808,6 +11023,10 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
         QTD_PROFESSORES as qtd_professores,
         PERIODOS_PROF01_JSON as periodos_prof01_json,
         ESCALA_AULAS_JSON as escala_aulas_json,
+        AULA_CONJUNTA as aula_conjunta,
+        AULA_CONJUNTA_SLOTS_JSON as aula_conjunta_slots_json,
+        AULA_CONJUNTA_MARCADO_POR_ID as aula_conjunta_marcado_por_id,
+        AULA_CONJUNTA_MARCADO_POR_NOME as aula_conjunta_marcado_por_nome,
         DATA_1 as data_1,
         DATA_2 as data_2,
         CRIADO_POR_ID as criado_por_id,
@@ -10827,6 +11046,7 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
       let turmas: string[] = [];
       let periodosProf01: any[] = [];
       let escalaAulas: any[] = [];
+      let aulaConjuntaSlots: string[] = [];
       try {
         if (r.turmas_json) {
           const parsed = typeof r.turmas_json === 'string' ? JSON.parse(r.turmas_json) : r.turmas_json;
@@ -10843,6 +11063,15 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
         if (r.escala_aulas_json) {
           const parsed = typeof r.escala_aulas_json === 'string' ? JSON.parse(r.escala_aulas_json) : r.escala_aulas_json;
           if (Array.isArray(parsed)) escalaAulas = parsed;
+        }
+      } catch {}
+      try {
+        if (r.aula_conjunta_slots_json) {
+          const parsed =
+            typeof r.aula_conjunta_slots_json === 'string'
+              ? JSON.parse(r.aula_conjunta_slots_json)
+              : r.aula_conjunta_slots_json;
+          if (Array.isArray(parsed)) aulaConjuntaSlots = parsed.map(String);
         }
       } catch {}
       return {
@@ -10867,6 +11096,10 @@ apiRouter.get('/equipe-professores-cftp', async (req: Request, res: Response) =>
         qtdProfessores: Number(r.qtd_professores) >= 4 ? 4 : 3,
         periodosProf01,
         escalaAulas,
+        aulaConjunta: Boolean(r.aula_conjunta),
+        aulaConjuntaSlots,
+        aulaConjuntaMarcadoPorId: r.aula_conjunta_marcado_por_id || undefined,
+        aulaConjuntaMarcadoPorNome: r.aula_conjunta_marcado_por_nome || undefined,
         data1: formatIsoDateField(r.data_1),
         data2: formatIsoDateField(r.data_2),
         criadoPorId: r.criado_por_id || undefined,
@@ -10910,6 +11143,10 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       qtdProfessores,
       periodosProf01,
       escalaAulas,
+      aulaConjunta,
+      aulaConjuntaSlots,
+      aulaConjuntaMarcadoPorId,
+      aulaConjuntaMarcadoPorNome,
       data1,
       data2,
       actor
@@ -10982,7 +11219,26 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
 
     const cleanTurmas = sanitizeEquipeTurmasServer(turmas);
     const cleanQtdProfs = Number(qtdProfessores) >= 4 ? 4 : 3;
-    const cleanEscalaAulas = sanitizeEquipeEscalaAulasServer(escalaAulas);
+    const cleanAulaConjunta = Boolean(aulaConjunta);
+    const cleanAulaConjuntaSlots = Array.isArray(aulaConjuntaSlots)
+      ? aulaConjuntaSlots.map((s: any) => String(s || '').trim().slice(0, 80)).filter(Boolean).slice(0, 200)
+      : [];
+    const cleanAulaConjuntaMarcadoPorId = cleanAulaConjunta
+      ? String(aulaConjuntaMarcadoPorId || actor?.id || '').trim().slice(0, 64) || null
+      : null;
+    const cleanAulaConjuntaMarcadoPorNome = cleanAulaConjunta
+      ? String(aulaConjuntaMarcadoPorNome || actor?.name || '').trim().slice(0, 255) || null
+      : null;
+    const cleanEscalaAulas = sanitizeEquipeEscalaAulasServer(escalaAulas).map((a: any) => {
+      if (!cleanAulaConjunta) return a;
+      const dIso = formatIsoDateField(a.data);
+      const slotKey = normalizeHorarioSlotKeyServer(a.horario || '');
+      return {
+        ...a,
+        aulaConjunta: true,
+        aulaConjuntaGrupo: a.aulaConjuntaGrupo || (dIso ? `conj|${recordId}|${dIso}|${slotKey}` : undefined)
+      };
+    });
 
     await pool.query(
       `INSERT INTO EQUIPE_PROFESSORES_CURSO_FORMACAO (
@@ -11007,12 +11263,16 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         QTD_PROFESSORES,
         PERIODOS_PROF01_JSON,
         ESCALA_AULAS_JSON,
+        AULA_CONJUNTA,
+        AULA_CONJUNTA_SLOTS_JSON,
+        AULA_CONJUNTA_MARCADO_POR_ID,
+        AULA_CONJUNTA_MARCADO_POR_NOME,
         DATA_1,
         DATA_2,
         CRIADO_POR_ID,
         CRIADO_POR_NOME,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
       ON DUPLICATE KEY UPDATE
         CURSO_ID_EQUIPE_PROFESSORES_CFTP = VALUES(CURSO_ID_EQUIPE_PROFESSORES_CFTP),
         MATERIA = VALUES(MATERIA),
@@ -11034,6 +11294,10 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         QTD_PROFESSORES = VALUES(QTD_PROFESSORES),
         PERIODOS_PROF01_JSON = VALUES(PERIODOS_PROF01_JSON),
         ESCALA_AULAS_JSON = VALUES(ESCALA_AULAS_JSON),
+        AULA_CONJUNTA = VALUES(AULA_CONJUNTA),
+        AULA_CONJUNTA_SLOTS_JSON = VALUES(AULA_CONJUNTA_SLOTS_JSON),
+        AULA_CONJUNTA_MARCADO_POR_ID = VALUES(AULA_CONJUNTA_MARCADO_POR_ID),
+        AULA_CONJUNTA_MARCADO_POR_NOME = VALUES(AULA_CONJUNTA_MARCADO_POR_NOME),
         DATA_1 = VALUES(DATA_1),
         DATA_2 = VALUES(DATA_2)`,
       [
@@ -11058,6 +11322,10 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
         cleanQtdProfs,
         cleanPeriodosProf01.length > 0 ? JSON.stringify(cleanPeriodosProf01) : null,
         cleanEscalaAulas.length > 0 ? JSON.stringify(cleanEscalaAulas) : null,
+        cleanAulaConjunta ? 1 : 0,
+        cleanAulaConjuntaSlots.length > 0 ? JSON.stringify(cleanAulaConjuntaSlots) : null,
+        cleanAulaConjuntaMarcadoPorId,
+        cleanAulaConjuntaMarcadoPorNome,
         cleanData1,
         cleanData2,
         actor?.id || null,
@@ -11065,12 +11333,25 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       ]
     );
 
-    // Sincroniza professores escalados diretamente no horário do CFTP em bloco único (1 bulk UPDATE)
+    // Sincroniza professores escalados e flag de Aula conjunta no horário do CFTP em bloco único
     if (cleanEscalaAulas.length > 0) {
       await bulkSyncHorarioModuloCftpProfessores(pool, cursoId, [
-        { materia: cleanMateria, escalaAulas: cleanEscalaAulas }
+        { recordId, materia: cleanMateria, aulaConjunta: cleanAulaConjunta, escalaAulas: cleanEscalaAulas }
       ]);
     }
+
+    // Sincroniza agenda global unificada do professor (CFTP + CCT)
+    await syncProfessorAgendaGlobalCftpTeams(pool, cursoId, [
+      {
+        recordId,
+        cleanMateria,
+        cleanCftp,
+        aulaConjunta: cleanAulaConjunta,
+        aulaConjuntaMarcadoPorId: cleanAulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: cleanAulaConjuntaMarcadoPorNome,
+        escalaAulas: cleanEscalaAulas
+      }
+    ]);
 
     // Sincroniza DESIGNACAO_EQUIPE_TURMA_CFTP em bloco único (1 DELETE + 1 bulk INSERT)
     if (Array.isArray(turmas)) {
@@ -11092,18 +11373,24 @@ const handleSaveEquipeProfessoresCftp = async (req: Request, res: Response, forc
       );
     }
 
-    await insertAuditLog('Cursos', forcedId || bodyId ? 'Editar' : 'Criar', `Equipe de professores "${cleanApelido}" (${cleanMateria}) salva para ${cleanCftp}${cleanTurmas.length > 0 ? ` • Turmas: ${cleanTurmas.join(', ')}` : ''}`, actor, req.ip);
+    await insertAuditLog(
+      'Cursos',
+      forcedId || bodyId ? 'Editar' : 'Criar',
+      `Equipe de professores "${cleanApelido}" (${cleanMateria})${cleanAulaConjunta ? ' [AULA CONJUNTA]' : ''} salva para ${cleanCftp}${cleanTurmas.length > 0 ? ` • Turmas: ${cleanTurmas.join(', ')}` : ''}`,
+      actor,
+      req.ip
+    );
     return res.json({ success: true, id: recordId });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 };
 
-// Helper de sincronização em bloco único de PROFESSORES_ESCALADOS_JSON em HORARIO_MODULO_CFTP
+// Helper de sincronização em bloco único de PROFESSORES_ESCALADOS_JSON e AULA_CONJUNTA em HORARIO_MODULO_CFTP
 async function bulkSyncHorarioModuloCftpProfessores(
   executor: any,
   cursoId: string,
-  teams: Array<{ materia: string; escalaAulas: any[] }>
+  teams: Array<{ recordId?: string; materia: string; aulaConjunta?: boolean; escalaAulas: any[] }>
 ): Promise<number> {
   const teamsWithAulas = (teams || []).filter((t) => Array.isArray(t.escalaAulas) && t.escalaAulas.length > 0);
   if (teamsWithAulas.length === 0) return 0;
@@ -11129,10 +11416,19 @@ async function bulkSyncHorarioModuloCftpProfessores(
         const hrKey = normalizeHorarioSlotKeyServer(a.horario);
         const tKey = normalizeCftpTurmaKey(a.turma);
         if (!dIso || !tKey) continue;
-        aulaLookupExact.set(`${mat}|${dIso}|${hrKey}|${tKey}`, a);
+        const enrichedAula = {
+          ...a,
+          _teamAulaConjunta: Boolean(a.aulaConjunta || t.aulaConjunta),
+          _teamAulaConjuntaGrupo:
+            a.aulaConjuntaGrupo ||
+            (Boolean(a.aulaConjunta || t.aulaConjunta)
+              ? `conj|${t.recordId || mat}|${dIso}|${hrKey}`
+              : null)
+        };
+        aulaLookupExact.set(`${mat}|${dIso}|${hrKey}|${tKey}`, enrichedAula);
         const dayKey = `${mat}|${dIso}|${tKey}`;
         if (!aulaLookupByDayTurma.has(dayKey)) {
-          aulaLookupByDayTurma.set(dayKey, a);
+          aulaLookupByDayTurma.set(dayKey, enrichedAula);
         }
         for (const pid of [a.prof01Id, a.prof02Id, a.prof03Id, a.prof04Id]) {
           if (pid) profIdSet.add(String(pid));
@@ -11155,7 +11451,7 @@ async function bulkSyncHorarioModuloCftpProfessores(
       } catch {}
     }
 
-    const updates: Array<{ id: string; json: string | null }> = [];
+    const updates: Array<{ id: string; json: string | null; aulaConjunta: number; aulaConjuntaGrupo: string | null }> = [];
     for (const hm of hmRows) {
       const hmSig = String(hm.sigla || '').trim().toUpperCase();
       const hmIso = (() => {
@@ -11187,9 +11483,12 @@ async function bulkSyncHorarioModuloCftpProfessores(
           : null
       ].filter(Boolean);
 
+      const isJoint = Boolean(matchedAula._teamAulaConjunta);
       updates.push({
         id: String(hm.id),
-        json: profList.length > 0 ? JSON.stringify(profList) : null
+        json: profList.length > 0 ? JSON.stringify(profList) : null,
+        aulaConjunta: isJoint ? 1 : 0,
+        aulaConjuntaGrupo: isJoint && matchedAula._teamAulaConjuntaGrupo ? String(matchedAula._teamAulaConjuntaGrupo).slice(0, 120) : null
       });
     }
 
@@ -11197,18 +11496,20 @@ async function bulkSyncHorarioModuloCftpProfessores(
     const CHUNK_SIZE = 200;
     for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
       const chunk = updates.slice(i, i + CHUNK_SIZE);
-      const caseParts = chunk.map(() => 'WHEN ? THEN ?').join(' ');
+      const caseJson = chunk.map(() => 'WHEN ? THEN ?').join(' ');
+      const caseConj = chunk.map(() => 'WHEN ? THEN ?').join(' ');
+      const caseGrp = chunk.map(() => 'WHEN ? THEN ?').join(' ');
       const inPlaceholders = chunk.map(() => '?').join(',');
       const sqlParams: any[] = [];
-      for (const u of chunk) {
-        sqlParams.push(u.id, u.json);
-      }
-      for (const u of chunk) {
-        sqlParams.push(u.id);
-      }
+      for (const u of chunk) sqlParams.push(u.id, u.json);
+      for (const u of chunk) sqlParams.push(u.id, u.aulaConjunta);
+      for (const u of chunk) sqlParams.push(u.id, u.aulaConjuntaGrupo);
+      for (const u of chunk) sqlParams.push(u.id);
       await executor.query(
         `UPDATE HORARIO_MODULO_CFTP
-         SET PROFESSORES_ESCALADOS_JSON = CASE ID_HORARIO_MODULO_CFTP ${caseParts} END
+         SET PROFESSORES_ESCALADOS_JSON = CASE ID_HORARIO_MODULO_CFTP ${caseJson} END,
+             AULA_CONJUNTA = CASE ID_HORARIO_MODULO_CFTP ${caseConj} END,
+             AULA_CONJUNTA_GRUPO = CASE ID_HORARIO_MODULO_CFTP ${caseGrp} END
          WHERE ID_HORARIO_MODULO_CFTP IN (${inPlaceholders})`,
         sqlParams
       );
@@ -11433,6 +11734,10 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
       cleanQtdProfs: number;
       cleanPeriodosProf01: any[];
       cleanEscalaAulas: any[];
+      cleanAulaConjunta: boolean;
+      cleanAulaConjuntaSlots: string[];
+      cleanAulaConjuntaMarcadoPorId: string | null;
+      cleanAulaConjuntaMarcadoPorNome: string | null;
       cleanData1: string;
       cleanData2: string;
     }> = [];
@@ -11460,6 +11765,26 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
         return res.status(400).json({ error: `Datas inválidas na equipe "${cleanApelido}".` });
       }
       const recordId = String(item.id || `eq-cftp-${nowTs}-${idx}`).trim().slice(0, 64);
+      const cleanAulaConjunta = Boolean(item.aulaConjunta);
+      const cleanAulaConjuntaSlots = Array.isArray(item.aulaConjuntaSlots)
+        ? item.aulaConjuntaSlots.map((s: any) => String(s || '').trim().slice(0, 80)).filter(Boolean).slice(0, 200)
+        : [];
+      const cleanAulaConjuntaMarcadoPorId = cleanAulaConjunta
+        ? String(item.aulaConjuntaMarcadoPorId || actor?.id || '').trim().slice(0, 64) || null
+        : null;
+      const cleanAulaConjuntaMarcadoPorNome = cleanAulaConjunta
+        ? String(item.aulaConjuntaMarcadoPorNome || actor?.name || '').trim().slice(0, 255) || null
+        : null;
+      const cleanEscalaAulas = sanitizeEquipeEscalaAulasServer(item.escalaAulas).map((a: any) => {
+        if (!cleanAulaConjunta) return a;
+        const dIso = formatIsoDateField(a.data);
+        const slotKey = normalizeHorarioSlotKeyServer(a.horario || '');
+        return {
+          ...a,
+          aulaConjunta: true,
+          aulaConjuntaGrupo: a.aulaConjuntaGrupo || (dIso ? `conj|${recordId}|${dIso}|${slotKey}` : undefined)
+        };
+      });
       preparedTeams.push({
         recordId,
         cleanMateria,
@@ -11481,7 +11806,11 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
         cleanTurmas: sanitizeEquipeTurmasServer(item.turmas),
         cleanQtdProfs: Number(item.qtdProfessores) >= 4 ? 4 : 3,
         cleanPeriodosProf01,
-        cleanEscalaAulas: sanitizeEquipeEscalaAulasServer(item.escalaAulas),
+        cleanEscalaAulas,
+        cleanAulaConjunta,
+        cleanAulaConjuntaSlots,
+        cleanAulaConjuntaMarcadoPorId,
+        cleanAulaConjuntaMarcadoPorNome,
         cleanData1,
         cleanData2
       });
@@ -11532,7 +11861,7 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
       const valueTuples: string[] = [];
       const bulkParams: any[] = [];
       for (const t of preparedTeams) {
-        valueTuples.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+        valueTuples.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
         bulkParams.push(
           t.recordId,
           cleanCursoId,
@@ -11555,6 +11884,10 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
           t.cleanQtdProfs,
           t.cleanPeriodosProf01.length > 0 ? JSON.stringify(t.cleanPeriodosProf01) : null,
           t.cleanEscalaAulas.length > 0 ? JSON.stringify(t.cleanEscalaAulas) : null,
+          t.cleanAulaConjunta ? 1 : 0,
+          t.cleanAulaConjuntaSlots.length > 0 ? JSON.stringify(t.cleanAulaConjuntaSlots) : null,
+          t.cleanAulaConjuntaMarcadoPorId,
+          t.cleanAulaConjuntaMarcadoPorNome,
           t.cleanData1,
           t.cleanData2,
           actor?.id || null,
@@ -11585,6 +11918,10 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
           QTD_PROFESSORES,
           PERIODOS_PROF01_JSON,
           ESCALA_AULAS_JSON,
+          AULA_CONJUNTA,
+          AULA_CONJUNTA_SLOTS_JSON,
+          AULA_CONJUNTA_MARCADO_POR_ID,
+          AULA_CONJUNTA_MARCADO_POR_NOME,
           DATA_1,
           DATA_2,
           CRIADO_POR_ID,
@@ -11612,17 +11949,41 @@ apiRouter.post('/equipe-professores-cftp/batch', async (req: Request, res: Respo
           QTD_PROFESSORES = VALUES(QTD_PROFESSORES),
           PERIODOS_PROF01_JSON = VALUES(PERIODOS_PROF01_JSON),
           ESCALA_AULAS_JSON = VALUES(ESCALA_AULAS_JSON),
+          AULA_CONJUNTA = VALUES(AULA_CONJUNTA),
+          AULA_CONJUNTA_SLOTS_JSON = VALUES(AULA_CONJUNTA_SLOTS_JSON),
+          AULA_CONJUNTA_MARCADO_POR_ID = VALUES(AULA_CONJUNTA_MARCADO_POR_ID),
+          AULA_CONJUNTA_MARCADO_POR_NOME = VALUES(AULA_CONJUNTA_MARCADO_POR_NOME),
           DATA_1 = VALUES(DATA_1),
           DATA_2 = VALUES(DATA_2)`,
         bulkParams
       );
     }
 
-    // 1 único bulk UPDATE para sincronizar todos os professores escalados no HORARIO_MODULO_CFTP
+    // 1 único bulk UPDATE para sincronizar todos os professores escalados e Aula conjunta no HORARIO_MODULO_CFTP
     const syncedScheduleCount = await bulkSyncHorarioModuloCftpProfessores(
       conn,
       cleanCursoId,
-      preparedTeams.map((t) => ({ materia: t.cleanMateria, escalaAulas: t.cleanEscalaAulas }))
+      preparedTeams.map((t) => ({
+        recordId: t.recordId,
+        materia: t.cleanMateria,
+        aulaConjunta: t.cleanAulaConjunta,
+        escalaAulas: t.cleanEscalaAulas
+      }))
+    );
+
+    // Sincroniza agenda global unificada do professor (CFTP + CCT)
+    await syncProfessorAgendaGlobalCftpTeams(
+      conn,
+      cleanCursoId,
+      preparedTeams.map((t) => ({
+        recordId: t.recordId,
+        cleanMateria: t.cleanMateria,
+        cleanCftp: t.cleanCftp,
+        aulaConjunta: t.cleanAulaConjunta,
+        aulaConjuntaMarcadoPorId: t.cleanAulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: t.cleanAulaConjuntaMarcadoPorNome,
+        escalaAulas: t.cleanEscalaAulas
+      }))
     );
 
     // 1 único DELETE + 1 único bulk INSERT para sincronizar DESIGNACAO_EQUIPE_TURMA_CFTP
@@ -11685,8 +12046,263 @@ apiRouter.delete('/equipe-professores-cftp/:id', async (req: Request, res: Respo
     try {
       await pool.query('DELETE FROM DESIGNACAO_EQUIPE_TURMA_CFTP WHERE EQUIPE_ID = ?', [id]);
     } catch {}
+    try {
+      await pool.query("DELETE FROM PROFESSOR_ALOCACAO_AGENDA_GLOBAL WHERE ORIGEM = 'CFTP' AND REFERENCIA_ID = ?", [id]);
+    } catch {}
     await pool.query('DELETE FROM EQUIPE_PROFESSORES_CURSO_FORMACAO WHERE ID_EQUIPE_PROFESSORES_CFTP = ?', [id]);
     await insertAuditLog('Cursos', 'Excluir', `Excluída equipe de professores CFTP ID ${id}`, actor, req.ip);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// CALENDÁRIO DE CAPACITAÇÃO CONTINUADA (CCT) - AGENDA GLOBAL DE PROFESSORES
+// ============================================================================
+apiRouter.get('/cct-calendario-aulas', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureCctCalendarioAndGlobalAgendaTables(pool);
+    const { dataInicio, dataFim, status } = req.query;
+    const params: any[] = [];
+    let sql = `
+      SELECT
+        ID_CCT_AULA as id,
+        TITULO as titulo,
+        DISCIPLINA as disciplina,
+        TURMA as turma,
+        DATA_AULA as data_aula,
+        HORARIO as horario,
+        HORAS as horas,
+        LOCAL_SALA as local_sala,
+        AULA_CONJUNTA as aula_conjunta,
+        AULA_CONJUNTA_GRUPO as aula_conjunta_grupo,
+        AULA_CONJUNTA_MARCADO_POR_ID as aula_conjunta_marcado_por_id,
+        AULA_CONJUNTA_MARCADO_POR_NOME as aula_conjunta_marcado_por_nome,
+        PROFESSORES_JSON as professores_json,
+        STATUS as status,
+        OBSERVACOES as observacoes,
+        CRIADO_POR_ID as criado_por_id,
+        CRIADO_POR_NOME as criado_por_nome,
+        DATA_CRIACAO as created_at,
+        DATA_ATUALIZACAO as updated_at
+      FROM CCT_CALENDARIO_AULAS
+      WHERE 1=1
+    `;
+    if (dataInicio) {
+      sql += ' AND DATA_AULA >= ?';
+      params.push(formatIsoDateField(dataInicio));
+    }
+    if (dataFim) {
+      sql += ' AND DATA_AULA <= ?';
+      params.push(formatIsoDateField(dataFim));
+    }
+    if (status) {
+      sql += ' AND STATUS = ?';
+      params.push(String(status).trim().toUpperCase());
+    }
+    sql += ' ORDER BY DATA_AULA ASC, HORARIO ASC';
+
+    const [rows]: any = await pool.query(sql, params);
+    const mapped = (rows || []).map((r: any) => {
+      let professores: any[] = [];
+      try {
+        if (r.professores_json) {
+          const parsed = typeof r.professores_json === 'string' ? JSON.parse(r.professores_json) : r.professores_json;
+          if (Array.isArray(parsed)) professores = parsed;
+        }
+      } catch {}
+      return {
+        id: r.id,
+        titulo: r.titulo,
+        disciplina: r.disciplina || undefined,
+        turma: r.turma || undefined,
+        dataAula: formatIsoDateField(r.data_aula),
+        horario: r.horario,
+        horas: Number(r.horas) || 2,
+        localSala: r.local_sala || undefined,
+        aulaConjunta: Boolean(r.aula_conjunta),
+        aulaConjuntaGrupo: r.aula_conjunta_grupo || undefined,
+        aulaConjuntaMarcadoPorId: r.aula_conjunta_marcado_por_id || undefined,
+        aulaConjuntaMarcadoPorNome: r.aula_conjunta_marcado_por_nome || undefined,
+        professores,
+        status: r.status || 'ATIVA',
+        observacoes: r.observacoes || undefined,
+        criadoPorId: r.criado_por_id || undefined,
+        criadoPorNome: r.criado_por_nome || undefined,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+      };
+    });
+    return res.json(mapped);
+  } catch (err: any) {
+    if (err.code === 'ER_NO_SUCH_TABLE') return res.json([]);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/cct-calendario-aulas', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureCctCalendarioAndGlobalAgendaTables(pool);
+    const {
+      id: bodyId,
+      titulo,
+      disciplina,
+      turma,
+      dataAula,
+      horario,
+      horas,
+      localSala,
+      aulaConjunta,
+      aulaConjuntaGrupo,
+      professores,
+      status,
+      observacoes,
+      actor
+    } = req.body || {};
+
+    const allowed = await verifyCanManageFormacaoTeams(pool, actor);
+    if (!allowed) {
+      return res.status(403).json({ error: 'Sem permissão para gerenciar o calendário de CCT.' });
+    }
+
+    const cleanTitulo = String(titulo || '').trim().slice(0, 255);
+    const cleanData = formatIsoDateField(dataAula);
+    const cleanHorario = String(horario || '').trim().slice(0, 100);
+    if (!cleanTitulo || !cleanData || !cleanHorario) {
+      return res.status(400).json({ error: 'Informe título, data e horário da aula de CCT.' });
+    }
+
+    const recordId = String(bodyId || `cct-aula-${Date.now()}-${Math.floor(Math.random() * 1000)}`).slice(0, 64);
+    const cleanHoras = Math.max(1, Math.min(12, Number(horas) || 2));
+    const cleanJoint = Boolean(aulaConjunta);
+    const slotKey = normalizeHorarioSlotKeyServer(cleanHorario);
+    const cleanJointGroup = cleanJoint
+      ? String(aulaConjuntaGrupo || `cct-conj|${recordId}|${cleanData}|${slotKey}`).slice(0, 120)
+      : null;
+    const cleanStatus = ['ATIVA', 'CANCELADA', 'CONCLUIDA'].includes(String(status || '').toUpperCase())
+      ? String(status).toUpperCase()
+      : 'ATIVA';
+    const cleanProfs = Array.isArray(professores)
+      ? professores
+          .filter((p: any) => p && (p.id || p.nome))
+          .slice(0, 12)
+          .map((p: any) => ({
+            id: String(p.id || '').trim().slice(0, 64),
+            nome: String(p.nome || '').trim().slice(0, 255),
+            sigla: p.sigla ? String(p.sigla).trim().slice(0, 32) : undefined,
+            posto: p.posto ? String(p.posto).trim().slice(0, 16) : undefined
+          }))
+      : [];
+
+    await pool.query(
+      `INSERT INTO CCT_CALENDARIO_AULAS (
+        ID_CCT_AULA, TITULO, DISCIPLINA, TURMA, DATA_AULA, HORARIO, HORAS, LOCAL_SALA,
+        AULA_CONJUNTA, AULA_CONJUNTA_GRUPO, AULA_CONJUNTA_MARCADO_POR_ID, AULA_CONJUNTA_MARCADO_POR_NOME,
+        PROFESSORES_JSON, STATUS, OBSERVACOES, CRIADO_POR_ID, CRIADO_POR_NOME, DATA_CRIACAO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+      ON DUPLICATE KEY UPDATE
+        TITULO = VALUES(TITULO),
+        DISCIPLINA = VALUES(DISCIPLINA),
+        TURMA = VALUES(TURMA),
+        DATA_AULA = VALUES(DATA_AULA),
+        HORARIO = VALUES(HORARIO),
+        HORAS = VALUES(HORAS),
+        LOCAL_SALA = VALUES(LOCAL_SALA),
+        AULA_CONJUNTA = VALUES(AULA_CONJUNTA),
+        AULA_CONJUNTA_GRUPO = VALUES(AULA_CONJUNTA_GRUPO),
+        AULA_CONJUNTA_MARCADO_POR_ID = VALUES(AULA_CONJUNTA_MARCADO_POR_ID),
+        AULA_CONJUNTA_MARCADO_POR_NOME = VALUES(AULA_CONJUNTA_MARCADO_POR_NOME),
+        PROFESSORES_JSON = VALUES(PROFESSORES_JSON),
+        STATUS = VALUES(STATUS),
+        OBSERVACOES = VALUES(OBSERVACOES)`,
+      [
+        recordId,
+        cleanTitulo,
+        disciplina ? String(disciplina).trim().slice(0, 100) : null,
+        turma ? String(turma).trim().slice(0, 100) : null,
+        cleanData,
+        cleanHorario,
+        cleanHoras,
+        localSala ? String(localSala).trim().slice(0, 255) : null,
+        cleanJoint ? 1 : 0,
+        cleanJointGroup,
+        cleanJoint ? (actor?.id || null) : null,
+        cleanJoint ? (actor?.name || null) : null,
+        cleanProfs.length > 0 ? JSON.stringify(cleanProfs) : null,
+        cleanStatus,
+        observacoes ? String(observacoes).slice(0, 2000) : null,
+        actor?.id || null,
+        actor?.name || null
+      ]
+    );
+
+    // Sincroniza na agenda global unificada do professor
+    try {
+      await pool.query("DELETE FROM PROFESSOR_ALOCACAO_AGENDA_GLOBAL WHERE ORIGEM = 'CCT' AND REFERENCIA_ID = ?", [recordId]);
+      if (cleanStatus !== 'CANCELADA' && cleanProfs.length > 0) {
+        const tuples: string[] = [];
+        const params: any[] = [];
+        const nowTs = Date.now();
+        cleanProfs.forEach((p, idx) => {
+          if (!p.id) return;
+          tuples.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+          params.push(
+            `ag-cct-${nowTs}-${idx}`.slice(0, 64),
+            p.id,
+            p.nome || null,
+            'CCT',
+            recordId,
+            null,
+            'CCT',
+            disciplina ? String(disciplina).trim().slice(0, 64) : 'CCT',
+            turma ? String(turma).trim().slice(0, 100) : cleanTitulo.slice(0, 100),
+            cleanData,
+            cleanHorario,
+            slotKey.slice(0, 32),
+            p.posto || null,
+            cleanHoras,
+            cleanJoint ? 1 : 0,
+            cleanJointGroup,
+            cleanJoint ? (actor?.id || null) : null,
+            cleanJoint ? (actor?.name || null) : null
+          );
+        });
+        if (tuples.length > 0) {
+          await pool.query(
+            `INSERT INTO PROFESSOR_ALOCACAO_AGENDA_GLOBAL (
+              ID_ALOCACAO, PROFESSOR_ID, PROFESSOR_NOME, ORIGEM, REFERENCIA_ID,
+              CURSO_ID, MODULO, MATERIA, TURMA, DATA_ISO, HORARIO, SLOT_KEY,
+              POSTO, HORAS, AULA_CONJUNTA, AULA_CONJUNTA_GRUPO,
+              MARCADO_POR_ID, MARCADO_POR_NOME, DATA_ATUALIZACAO
+            ) VALUES ${tuples.join(', ')}`,
+            params
+          );
+        }
+      }
+    } catch {}
+
+    return res.json({ success: true, id: recordId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.delete('/cct-calendario-aulas/:id', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    const { id } = req.params;
+    const actor = req.body?.actor;
+    const allowed = await verifyCanManageFormacaoTeams(pool, actor);
+    if (!allowed) {
+      return res.status(403).json({ error: 'Sem permissão para excluir aulas do calendário de CCT.' });
+    }
+    try {
+      await pool.query("DELETE FROM PROFESSOR_ALOCACAO_AGENDA_GLOBAL WHERE ORIGEM = 'CCT' AND REFERENCIA_ID = ?", [id]);
+    } catch {}
+    await pool.query('DELETE FROM CCT_CALENDARIO_AULAS WHERE ID_CCT_AULA = ?', [id]);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });

@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import {
   AcademyCourse,
+  CctCalendarioAula,
   Department,
   DesignacaoEquipeTurmaCftp,
   DisponibilidadeProfessorInteriorCftp,
@@ -221,9 +222,24 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   ]);
   const [openProf01SlotIdx, setOpenProf01SlotIdx] = useState<number | null>(null);
   const [selectedTurmas, setSelectedTurmas] = useState<string[]>([]);
+  const [formAulaConjunta, setFormAulaConjunta] = useState<boolean>(false);
   const [data1, setData1] = useState<string>('');
   const [data2, setData2] = useState<string>('');
   const [savingForm, setSavingForm] = useState<boolean>(false);
+  const [cctCalendarioAulas, setCctCalendarioAulas] = useState<CctCalendarioAula[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    storage
+      .getCctCalendarioAulas()
+      .then((list) => {
+        if (active && Array.isArray(list)) setCctCalendarioAulas(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [pending240Confirm, setPending240Confirm] = useState<{
     profName: string;
     hours: number;
@@ -349,6 +365,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     setProf01Slots([{ prof01Id: '', prof01Nome: '', searchText: '', dataInicio: sDate, dataFim: eDate }]);
     setOpenProf01SlotIdx(null);
     setSelectedTurmas([]);
+    setFormAulaConjunta(false);
     setData1(sDate);
     setData2(eDate);
   };
@@ -572,10 +589,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     courseTimeSlotByKey
   ]);
 
-  // Conflicts between selected turmas for the team being created/edited
+  // Conflicts between selected turmas for the team being created/edited (liberado somente quando marcada como "Aula conjunta")
   const selectedTurmasConflicts = useMemo(
-    () => detectTurmaScheduleConflicts(selectedCourse, selectedTurmas, materia),
-    [selectedCourse, selectedTurmas, materia]
+    () => detectTurmaScheduleConflicts(selectedCourse, selectedTurmas, materia, formAulaConjunta),
+    [selectedCourse, selectedTurmas, materia, formAulaConjunta]
   );
 
   // Selected turmas total lesson stats
@@ -630,7 +647,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       excludeTeamIds: editingTeamId ? [editingTeamId] : [],
       teachersPool,
       horasAulaRecords,
-      aulasSessoes
+      aulasSessoes,
+      cctCalendarioAulas,
+      isAulaConjunta: formAulaConjunta
     });
   }, [
     selectedCourse,
@@ -642,7 +661,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     editingTeamId,
     teachersPool,
     horasAulaRecords,
-    aulasSessoes
+    aulasSessoes,
+    cctCalendarioAulas,
+    formAulaConjunta
   ]);
 
   // Compute Prof 01 date coverage & overlaps (same coverage logic as team assignment)
@@ -807,6 +828,13 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         turmas: selectedTurmas,
         qtdProfessores,
         periodosProf01: sortedPeriodosProf01,
+        aulaConjunta: formAulaConjunta,
+        aulaConjuntaMarcadoPorId: formAulaConjunta
+          ? existingTeam?.aulaConjuntaMarcadoPorId || currentUser.id
+          : undefined,
+        aulaConjuntaMarcadoPorNome: formAulaConjunta
+          ? existingTeam?.aulaConjuntaMarcadoPorNome || currentUser.name
+          : undefined,
         createdAt: existingTeam?.createdAt || new Date().toISOString()
       };
 
@@ -838,6 +866,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             prof04Id: qtdProfessores >= 4 ? (old.prof04Id || newAula.prof04Id) : undefined,
             prof04Nome: qtdProfessores >= 4 ? (old.prof04Nome || newAula.prof04Nome) : undefined,
             prof04Sigla: qtdProfessores >= 4 ? (old.prof04Sigla || newAula.prof04Sigla) : undefined,
+            aulaConjunta: formAulaConjunta ? true : undefined,
+            aulaConjuntaGrupo: formAulaConjunta ? newAula.aulaConjuntaGrupo : undefined,
             mudancas: keptMudancas
           };
         });
@@ -862,6 +892,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         turmas: selectedTurmas,
         qtdProfessores,
         periodosProf01: sortedPeriodosProf01,
+        aulaConjunta: formAulaConjunta,
+        aulaConjuntaMarcadoPorId: teamDraft.aulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: teamDraft.aulaConjuntaMarcadoPorNome,
         escalaAulas: schedule
       });
 
@@ -997,6 +1030,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     }
     setOpenProf01SlotIdx(null);
     setSelectedTurmas(getEffectiveTeamTurmas(team, designacoesEquipeCftp));
+    setFormAulaConjunta(Boolean(team.aulaConjunta));
     setData1((team.data1 || '').slice(0, 10));
     setData2((team.data2 || '').slice(0, 10));
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1128,6 +1162,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         turmas,
         qtdProfessores: draft.qtdProfessores,
         periodosProf01: team.periodosProf01,
+        aulaConjunta: Boolean(team.aulaConjunta),
+        aulaConjuntaSlots: team.aulaConjuntaSlots,
+        aulaConjuntaMarcadoPorId: team.aulaConjuntaMarcadoPorId,
+        aulaConjuntaMarcadoPorNome: team.aulaConjuntaMarcadoPorNome,
         escalaAulas: schedule
       });
       if (!res.success) {
@@ -1159,7 +1197,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
               excludeTeamIds: [team.id],
               teachersPool,
               horasAulaRecords,
-              aulasSessoes
+              aulasSessoes,
+              cctCalendarioAulas,
+              isAulaConjunta: Boolean(team.aulaConjunta)
             }).filter(
               (a) =>
                 (!a.willingMonthly && a.exceededMonths.length > 0) ||
@@ -1230,6 +1270,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         teachersPool,
         horasAulaRecords,
         aulasSessoes,
+        cctCalendarioAulas,
         interiorAvailabilities: disponibilidadesInterior,
         subjectFilter
       });
@@ -1255,6 +1296,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
           qtdProfessores: upd.qtdProfessores || 3,
           periodosProf01: upd.periodosProf01,
+          aulaConjunta: Boolean(upd.aulaConjunta),
+          aulaConjuntaSlots: upd.aulaConjuntaSlots,
+          aulaConjuntaMarcadoPorId: upd.aulaConjuntaMarcadoPorId,
+          aulaConjuntaMarcadoPorNome: upd.aulaConjuntaMarcadoPorNome,
           escalaAulas: upd.escalaAulas || []
         })),
         auditSummary: `Completar equipes (${formatCftpCourseLabel(course)}): ${result.updatedTeams.length} equipe(s), ${result.totalLessonsScheduled} aula(s) escalada(s) em bloco único.`
@@ -1397,6 +1442,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         teachersPool,
         horasAulaRecords,
         aulasSessoes,
+        cctCalendarioAulas,
         interiorAvailabilities: [updatedAvailEntry],
         subjectFilter: interiorSubjectDraft
       });
@@ -1423,6 +1469,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           turmas: upd.turmas || getEffectiveTeamTurmas(upd, designacoesEquipeCftp),
           qtdProfessores: upd.qtdProfessores || 3,
           periodosProf01: upd.periodosProf01,
+          aulaConjunta: Boolean(upd.aulaConjunta),
+          aulaConjuntaSlots: upd.aulaConjuntaSlots,
+          aulaConjuntaMarcadoPorId: upd.aulaConjuntaMarcadoPorId,
+          aulaConjuntaMarcadoPorNome: upd.aulaConjuntaMarcadoPorNome,
           escalaAulas: upd.escalaAulas || []
         })),
         auditSummary: `Professor do Interior ${prof.name} (${interiorSubjectDraft}) escalado em bloco único em ${allocRes.totalAllocations} aula(s) de ${formatCftpCourseLabel(course)}.`
@@ -1472,6 +1522,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       }
     >();
 
+    const seenJointSlots = new Set<string>();
     for (const t of groupTeams) {
       const aulas: EscalaAulaEquipeCftp[] =
         Array.isArray(t.escalaAulas) && t.escalaAulas.length > 0
@@ -1480,6 +1531,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       for (const a of aulas) {
         const mes = (a.data || '').slice(0, 7);
         const hrs = Number(a.horas || 2);
+        const isJoint = Boolean(a.aulaConjunta || t.aulaConjunta);
+        const jointGrp = isJoint
+          ? a.aulaConjuntaGrupo || `conj|${t.id}|${(a.data || '').slice(0, 10)}|${a.horario || ''}`
+          : '';
         const slots: Array<{ id?: string; nome?: string; sigla?: string; posto: string }> = [
           { id: a.prof01Id, nome: a.prof01Nome, sigla: a.prof01Sigla, posto: '01' },
           { id: a.prof02Id, nome: a.prof02Nome, sigla: a.prof02Sigla, posto: '02' },
@@ -1503,11 +1558,16 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             };
             map.set(key, entry);
           }
+          entry.equipes.add(`${t.apelidoEquipe} (${t.materia})${isJoint ? ' • Conjunta' : ''}`);
+          entry.postos.add(s.posto);
+          if (isJoint && jointGrp) {
+            const dedupKey = `${key}|${jointGrp}`;
+            if (seenJointSlots.has(dedupKey)) continue;
+            seenJointSlots.add(dedupKey);
+          }
           entry.totalAulas += 1;
           entry.totalHoras += hrs;
           if (mes) entry.horasPorMes[mes] = (entry.horasPorMes[mes] || 0) + hrs;
-          entry.equipes.add(`${t.apelidoEquipe} (${t.materia})`);
-          entry.postos.add(s.posto);
         }
       }
     }
@@ -2159,6 +2219,44 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
               </div>
             </div>
 
+            {/* Designação exclusiva pelo gestor: Aula conjunta */}
+            <div
+              className={`rounded-xl border p-3 transition flex flex-wrap items-center justify-between gap-3 ${
+                formAulaConjunta
+                  ? 'bg-indigo-950/50 border-indigo-400/60 text-indigo-100'
+                  : 'bg-slate-900/70 border-slate-800 text-slate-300'
+              }`}
+            >
+              <label className="flex items-start gap-2.5 cursor-pointer select-none flex-1 min-w-[240px]">
+                <input
+                  type="checkbox"
+                  checked={formAulaConjunta}
+                  onChange={(e) => setFormAulaConjunta(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-indigo-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-extrabold flex flex-wrap items-center gap-1.5">
+                    <span className={formAulaConjunta ? 'text-indigo-200' : 'text-white'}>
+                      Designar como Aula conjunta
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-indigo-500/20 border border-indigo-400/40 text-indigo-300">
+                      Gestor
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    {formAulaConjunta
+                      ? 'Sinalizada para toda a equipe: esta equipe poderá agrupar quantas turmas forem necessárias na mesma aula, dia e horário, sem conflito de agenda global (CFTP/CCT) e sem duplicar a contagem de horas-aula.'
+                      : 'Regra geral: um professor não pode estar em duas aulas distintas no mesmo horário (mesmo em outros módulos CFTP, matérias ou calendário de CCT), salvo quando marcada pelo gestor como "Aula conjunta".'}
+                  </p>
+                </div>
+              </label>
+              {formAulaConjunta && (
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-500/25 border border-indigo-400/60 text-indigo-200 text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                  Aula Conjunta Ativa
+                </span>
+              )}
+            </div>
+
             {courseTurmasInfo.length === 0 ? (
               <div className="py-4 text-center text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg">
                 Nenhuma turma encontrada no horário ou cadastro de turmas deste CFTP. Importe o horário do CFTP ou cadastre turmas na aba <strong>Gerenciar turmas</strong>.
@@ -2285,14 +2383,23 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             )}
 
             {selectedTurmasConflicts.length > 0 && (
-              <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-[11px] text-amber-200 space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    Atenção: {selectedTurmasConflicts.length} conflito(s) de horário entre as turmas selecionadas para esta mesma equipe:
-                  </span>
+              <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-[11px] text-amber-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>
+                      Atenção: {selectedTurmasConflicts.length} conflito(s) de horário entre as turmas selecionadas para esta mesma equipe:
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFormAulaConjunta(true)}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold transition"
+                  >
+                    Marcar como Aula conjunta
+                  </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {selectedTurmasConflicts.slice(0, 8).map((c, i) => (
                     <span
                       key={i}
@@ -3103,7 +3210,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 excludeTeamIds: [team.id],
                                 teachersPool,
                                 horasAulaRecords,
-                                aulasSessoes
+                                aulasSessoes,
+                                cctCalendarioAulas,
+                                isAulaConjunta: Boolean(team.aulaConjunta)
                               }).filter(
                                 (a) =>
                                   (!a.willingMonthly && a.exceededMonths.length > 0) ||
@@ -3114,7 +3223,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                         return (
                           <div
                             key={team.id}
-                            className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3"
+                            className={`bg-slate-950 border rounded-xl p-4 space-y-3 ${
+                              team.aulaConjunta ? 'border-indigo-500/50' : 'border-slate-800'
+                            }`}
                           >
                             {/* Header da Equipe */}
                             <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
@@ -3126,6 +3237,18 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-bold">
                                     {team.materia}
                                   </span>
+                                  {team.aulaConjunta && (
+                                    <span
+                                      className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/60 text-indigo-200 text-[10px] font-extrabold uppercase tracking-wide"
+                                      title={
+                                        team.aulaConjuntaMarcadoPorNome
+                                          ? `Designada como Aula conjunta por ${team.aulaConjuntaMarcadoPorNome}`
+                                          : 'Designada pelo gestor como Aula conjunta'
+                                      }
+                                    >
+                                      Aula conjunta
+                                    </span>
+                                  )}
                                   <span className="text-[10px] font-mono text-slate-400">
                                     {teamAulasCount} aula(s) ({teamAulasCount * 2}h)
                                   </span>
@@ -3575,7 +3698,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                       )}
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap">
-                                      <div className="font-bold text-white">{team.apelidoEquipe}</div>
+                                      <div className="font-bold text-white flex items-center gap-1.5">
+                                        <span>{team.apelidoEquipe}</span>
+                                        {(aula.aulaConjunta || team.aulaConjunta) && (
+                                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-[9px] font-extrabold uppercase">
+                                            Aula conjunta
+                                          </span>
+                                        )}
+                                      </div>
                                       <div className="text-[10px] font-mono text-amber-400">{team.materia}</div>
                                     </td>
                                     <td className="py-2.5 px-3">

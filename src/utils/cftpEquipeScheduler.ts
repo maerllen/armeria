@@ -1,5 +1,6 @@
 import {
   AcademyCourse,
+  CctCalendarioAula,
   CftpModuleScheduleRow,
   DesignacaoEquipeTurmaCftp,
   DisponibilidadeProfessorInteriorCftp,
@@ -385,12 +386,15 @@ export const extractTurmaLessonsFromCourse = (
 
 /**
  * Checks whether two or more selected turmas share the exact same (date, time slot) for the subject.
+ * When `isAulaConjunta` is enabled by a manager, unlimited turmas are allowed on the same (date, time slot).
  */
 export const detectTurmaScheduleConflicts = (
   course: AcademyCourse | null | undefined,
   turmas: string[],
-  materia: TeacherSubject
+  materia: TeacherSubject,
+  isAulaConjunta = false
 ): TurmaScheduleConflict[] => {
+  if (isAulaConjunta) return [];
   const lessons = extractTurmaLessonsFromCourse(course, turmas, materia);
   const bySlot = new Map<string, { data: string; horario: string; turmas: Set<string> }>();
   for (const l of lessons) {
@@ -578,6 +582,9 @@ export const buildManualTeamSchedule = (
       prevP01 = p01;
     }
 
+    const isJoint = Boolean(team.aulaConjunta);
+    const jointGroupKey = isJoint ? `conj|${team.id}|${l.data}|${l.slotKey}` : undefined;
+
     return {
       key: l.key,
       data: l.data,
@@ -598,6 +605,8 @@ export const buildManualTeamSchedule = (
       prof04Id: p04.id,
       prof04Nome: p04.nome,
       prof04Sigla: p04.sigla,
+      aulaConjunta: isJoint || undefined,
+      aulaConjuntaGrupo: jointGroupKey,
       mudancas
     };
   });
@@ -654,10 +663,14 @@ const computeTeacherSummariesFromSchedules = (
     }
   >();
 
+  const jointCountedSlots = new Set<string>();
   for (const t of teams) {
     for (const a of t.escalaAulas || []) {
       const mes = (a.data || '').slice(0, 7);
       const hrs = Number(a.horas || CFTP_LESSON_HOURS);
+      const isJoint = Boolean(a.aulaConjunta || t.aulaConjunta);
+      const { slotKey } = normalizeHorarioSlot(a.horario);
+      const jointGroup = a.aulaConjuntaGrupo || (isJoint ? `conj|${t.id}|${a.data}|${slotKey}` : '');
       const slots: Array<{ id?: string; nome?: string; sigla?: string; posto: string }> = [
         { id: a.prof01Id, nome: a.prof01Nome, sigla: a.prof01Sigla, posto: '01' },
         { id: a.prof02Id, nome: a.prof02Nome, sigla: a.prof02Sigla, posto: '02' },
@@ -667,6 +680,12 @@ const computeTeacherSummariesFromSchedules = (
       for (const s of slots) {
         const key = s.id || s.nome;
         if (!key) continue;
+        // Em Aula Conjunta, várias turmas no mesmo dia/horário contam apenas 1 aula (2h) para cada docente
+        if (isJoint && jointGroup) {
+          const jDedup = `${key}|${jointGroup}`;
+          if (jointCountedSlots.has(jDedup)) continue;
+          jointCountedSlots.add(jDedup);
+        }
         let entry = summaryMap.get(key);
         if (!entry) {
           entry = {
@@ -684,7 +703,7 @@ const computeTeacherSummariesFromSchedules = (
         entry.totalAulas += 1;
         entry.totalHoras += hrs;
         if (mes) entry.horasPorMes[mes] = (entry.horasPorMes[mes] || 0) + hrs;
-        entry.equipes.add(`${t.apelidoEquipe} (${t.materia})`);
+        entry.equipes.add(`${t.apelidoEquipe} (${t.materia})${isJoint ? ' [Conjunta]' : ''}`);
         entry.postos.add(s.posto);
       }
     }
@@ -773,6 +792,7 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
   horasAulaRecords: GestaoCursosHoraAula[];
   aulasSessoes: GestaoCursosAulaSessao[];
   interiorAvailabilities: DisponibilidadeProfessorInteriorCftp[];
+  cctCalendarioAulas?: CctCalendarioAula[];
   subjectFilter?: TeacherSubject | 'ALL';
 }): AplicarInteriorResult => {
   const {
@@ -784,6 +804,7 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
     horasAulaRecords,
     aulasSessoes,
     interiorAvailabilities,
+    cctCalendarioAulas = [],
     subjectFilter = 'ALL'
   } = params;
 
@@ -942,7 +963,7 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
     }
   }
 
-  // 3) Other CFTP teams
+  // 3) Other CFTP teams (todos os cursos, todos os módulos, todas as matérias)
   for (const otherTeam of allSystemTeams) {
     if (targetTeamIds.has(otherTeam.id)) continue;
     for (const item of otherTeam.escalaAulas || []) {
@@ -951,14 +972,36 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
       const { slotKey } = normalizeHorarioSlot(item.horario);
       const tKey = canonicalTurmaKey(item.turma);
       const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const isJointOther = Boolean(item.aulaConjunta || otherTeam.aulaConjunta);
+      const jointGrpOther = item.aulaConjuntaGrupo || (isJointOther ? `conj|${otherTeam.id}|${iso}|${slotKey}` : '');
       const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
       for (const pid of pids) {
         markBusy(pid, iso, slotKey);
-        const dedupKey = `${pid}|${iso}|${tKey}`;
+        const dedupKey = isJointOther && jointGrpOther ? `${pid}|${jointGrpOther}` : `${pid}|${iso}|${tKey}`;
         if (!recordedLessonDedup.has(dedupKey)) {
           recordedLessonDedup.add(dedupKey);
           adjustHours(pid, iso, hrs);
         }
+      }
+    }
+  }
+
+  // 3B) Calendário de Capacitação Continuada (CCT) — bloqueia conflito de horário e contabiliza horas
+  for (const cct of cctCalendarioAulas || []) {
+    if (cct.status === 'CANCELADA') continue;
+    const iso = normalizeScheduleDateIso(cct.dataAula);
+    if (!iso) continue;
+    const slotKey = cct.slotKey || normalizeHorarioSlot(cct.horario).slotKey;
+    const hrs = Number(cct.horas || CFTP_LESSON_HOURS);
+    for (const pid of cct.professorIds || []) {
+      if (!pid) continue;
+      if (slotKey && slotKey !== 'slot_0') markBusy(pid, iso, slotKey);
+      const dedupKey = cct.aulaConjunta && cct.aulaConjuntaGrupo
+        ? `${pid}|cct|${cct.aulaConjuntaGrupo}`
+        : `${pid}|cct|${cct.id}|${iso}|${slotKey}`;
+      if (!recordedLessonDedup.has(dedupKey)) {
+        recordedLessonDedup.add(dedupKey);
+        adjustHours(pid, iso, hrs);
       }
     }
   }
@@ -971,10 +1014,12 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
       const { slotKey } = normalizeHorarioSlot(item.horario);
       const tKey = canonicalTurmaKey(item.turma);
       const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const isJoint = Boolean(item.aulaConjunta || team.aulaConjunta);
+      const jointGrp = item.aulaConjuntaGrupo || (isJoint ? `conj|${team.id}|${iso}|${slotKey}` : '');
       const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
       for (const pid of pids) {
         markBusy(pid, iso, slotKey);
-        const dedupKey = `${pid}|${iso}|${tKey}`;
+        const dedupKey = isJoint && jointGrp ? `${pid}|${jointGrp}` : `${pid}|${iso}|${tKey}`;
         if (!recordedLessonDedup.has(dedupKey)) {
           recordedLessonDedup.add(dedupKey);
           adjustHours(pid, iso, hrs);
@@ -1186,42 +1231,62 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
           totalReplacements += 1;
         }
 
-        // Assign Interior professor
-        if (chosen.posto === '02') {
-          aula.prof02Id = intProf.id;
-          aula.prof02Nome = intProf.name;
-          aula.prof02Sigla = intSigla;
-        } else if (chosen.posto === '03') {
-          aula.prof03Id = intProf.id;
-          aula.prof03Nome = intProf.name;
-          aula.prof03Sigla = intSigla;
-        } else {
-          aula.prof04Id = intProf.id;
-          aula.prof04Nome = intProf.name;
-          aula.prof04Sigla = intSigla;
-        }
+        // Assign Interior professor (propagando para todas as turmas irmãs caso seja "Aula conjunta")
+        const targetGroup =
+          aula.aulaConjunta || team.aulaConjunta
+            ? aula.aulaConjuntaGrupo || `conj|${team.id}|${isoDate}|${slotKey}`
+            : '';
+        const siblingAulas = targetGroup
+          ? refs
+              .filter(
+                (r) =>
+                  r.team.id === team.id &&
+                  (r.aula.aulaConjuntaGrupo || (r.team.aulaConjunta ? `conj|${r.team.id}|${isoDate}|${slotKey}` : '')) ===
+                    targetGroup
+              )
+              .map((r) => r.aula)
+          : [aula];
 
-        // Record change in `mudancas` column (sigla, date, time, turma)
-        if (!Array.isArray(aula.mudancas)) aula.mudancas = [];
-        // Remove any prior change entry for the exact same post on this lesson so it stays clean
-        aula.mudancas = aula.mudancas.filter((m) => m.posto !== chosen.posto);
         const baseMotivo = chosen.occupantId
           ? `Prof. Interior (substituiu maior carga mensal: ${chosen.occupantMonthHours}h/mês)`
           : 'Prof. Interior disponível no período';
-        aula.mudancas.push({
-          posto: chosen.posto,
-          anteriorId: chosen.occupantId,
-          anteriorNome: chosen.occupantNome,
-          anteriorSigla: chosen.occupantSigla || (chosen.occupantId ? getProfessorSiglaDisplay(userById.get(chosen.occupantId), chosen.occupantNome) : 'Vago'),
-          novoId: intProf.id,
-          novoNome: intProf.name,
-          novoSigla: intSigla,
-          motivo: chosen.hasAvoid
-            ? `${baseMotivo} • preferência ignorada (única aula no horário)`
-            : baseMotivo
-        });
+        const finalMotivo = chosen.hasAvoid
+          ? `${baseMotivo} • preferência ignorada (única aula no horário)`
+          : baseMotivo;
 
-        protectedInteriorSlots.add(`${team.id}|${aula.key}|${chosen.posto}`);
+        for (const targetAula of siblingAulas) {
+          if (chosen.posto === '02') {
+            targetAula.prof02Id = intProf.id;
+            targetAula.prof02Nome = intProf.name;
+            targetAula.prof02Sigla = intSigla;
+          } else if (chosen.posto === '03') {
+            targetAula.prof03Id = intProf.id;
+            targetAula.prof03Nome = intProf.name;
+            targetAula.prof03Sigla = intSigla;
+          } else {
+            targetAula.prof04Id = intProf.id;
+            targetAula.prof04Nome = intProf.name;
+            targetAula.prof04Sigla = intSigla;
+          }
+
+          if (!Array.isArray(targetAula.mudancas)) targetAula.mudancas = [];
+          targetAula.mudancas = targetAula.mudancas.filter((m) => m.posto !== chosen.posto);
+          targetAula.mudancas.push({
+            posto: chosen.posto,
+            anteriorId: chosen.occupantId,
+            anteriorNome: chosen.occupantNome,
+            anteriorSigla:
+              chosen.occupantSigla ||
+              (chosen.occupantId
+                ? getProfessorSiglaDisplay(userById.get(chosen.occupantId), chosen.occupantNome)
+                : 'Vago'),
+            novoId: intProf.id,
+            novoNome: intProf.name,
+            novoSigla: intSigla,
+            motivo: finalMotivo
+          });
+          protectedInteriorSlots.add(`${team.id}|${targetAula.key}|${chosen.posto}`);
+        }
         markBusy(intProf.id, isoDate, slotKey);
         adjustHours(intProf.id, isoDate, lessonHrs);
         interiorAssignedCount.set(intProf.id, (interiorAssignedCount.get(intProf.id) || 0) + 1);
@@ -1276,6 +1341,7 @@ export const completarEquipesCftp = (params: {
   horasAulaRecords: GestaoCursosHoraAula[];
   aulasSessoes: GestaoCursosAulaSessao[];
   interiorAvailabilities?: DisponibilidadeProfessorInteriorCftp[];
+  cctCalendarioAulas?: CctCalendarioAula[];
   subjectFilter?: TeacherSubject | 'ALL';
 }): CompletarEquipesResult => {
   const {
@@ -1287,6 +1353,7 @@ export const completarEquipesCftp = (params: {
     horasAulaRecords,
     aulasSessoes,
     interiorAvailabilities = [],
+    cctCalendarioAulas = [],
     subjectFilter = 'ALL'
   } = params;
 
@@ -1313,7 +1380,10 @@ export const completarEquipesCftp = (params: {
 
   const monthlyHours = new Map<string, Map<string, number>>();
   const annualHours = new Map<string, Map<string, number>>();
-  const busySlots = new Map<string, Set<string>>();
+  // Global agenda de ocupação por professor: Map<profId, Map<isoDate|slotKey, { aulaConjunta, groupKey }>>
+  // Regra estrita: um professor JAMAIS pode estar em 2 aulas distintas no mesmo dia/horário (qualquer CFTP, módulo,
+  // matéria ou calendário CCT), com a ÚNICA exceção de ser a MESMA aula marcada como "Aula conjunta".
+  const busySlots = new Map<string, Map<string, { aulaConjunta: boolean; groupKey: string }>>();
   const recordedLessonDedup = new Set<string>();
 
   const addHours = (profId: string, isoDate: string, hrs: number) => {
@@ -1342,14 +1412,43 @@ export const completarEquipesCftp = (params: {
     return tracked;
   };
 
-  const markBusy = (profId: string, isoDate: string, slotKey: string) => {
+  const markBusy = (
+    profId: string,
+    isoDate: string,
+    slotKey: string,
+    opts?: { aulaConjunta?: boolean; groupKey?: string }
+  ) => {
     if (!profId || !isoDate || !slotKey) return;
-    if (!busySlots.has(profId)) busySlots.set(profId, new Set());
-    busySlots.get(profId)!.add(`${isoDate}|${slotKey}`);
+    if (!busySlots.has(profId)) busySlots.set(profId, new Map());
+    const slotMap = busySlots.get(profId)!;
+    const k = `${isoDate}|${slotKey}`;
+    const existing = slotMap.get(k);
+    if (!existing) {
+      slotMap.set(k, {
+        aulaConjunta: Boolean(opts?.aulaConjunta),
+        groupKey: String(opts?.groupKey || '')
+      });
+    }
   };
 
-  const isBusy = (profId: string, isoDate: string, slotKey: string): boolean =>
-    Boolean(busySlots.get(profId)?.has(`${isoDate}|${slotKey}`));
+  const isBusy = (
+    profId: string,
+    isoDate: string,
+    slotKey: string,
+    currentJointGroupKey?: string
+  ): boolean => {
+    const entry = busySlots.get(profId)?.get(`${isoDate}|${slotKey}`);
+    if (!entry) return false;
+    if (
+      entry.aulaConjunta &&
+      currentJointGroupKey &&
+      entry.groupKey &&
+      entry.groupKey === currentJointGroupKey
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   // 1) Already-taught hours
   for (const rec of horasAulaRecords) {
@@ -1404,7 +1503,7 @@ export const completarEquipesCftp = (params: {
     }
   }
 
-  // 3) Other CFTP teams
+  // 3) Other CFTP teams (outros cursos, outros módulos, outras matérias MEAF/TAP/DP)
   for (const otherTeam of allSystemTeams) {
     if (targetTeamIds.has(otherTeam.id)) continue;
     if (!Array.isArray(otherTeam.escalaAulas) || otherTeam.escalaAulas.length === 0) continue;
@@ -1414,14 +1513,41 @@ export const completarEquipesCftp = (params: {
       const { slotKey } = normalizeHorarioSlot(item.horario);
       const tKey = canonicalTurmaKey(item.turma);
       const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const isJointOther = Boolean(item.aulaConjunta || otherTeam.aulaConjunta);
+      const jointGrpOther = item.aulaConjuntaGrupo || (isJointOther ? `conj|${otherTeam.id}|${iso}|${slotKey}` : '');
       const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
       for (const pid of pids) {
-        markBusy(pid, iso, slotKey);
-        const dedupKey = `${pid}|${iso}|${tKey}`;
+        markBusy(pid, iso, slotKey, { aulaConjunta: isJointOther, groupKey: jointGrpOther });
+        const dedupKey = isJointOther && jointGrpOther ? `${pid}|${jointGrpOther}` : `${pid}|${iso}|${tKey}`;
         if (!recordedLessonDedup.has(dedupKey)) {
           recordedLessonDedup.add(dedupKey);
           addHours(pid, iso, hrs);
         }
+      }
+    }
+  }
+
+  // 3B) Calendário de Capacitação Continuada (CCT) — bloqueia conflito de horário e contabiliza horas
+  for (const cct of cctCalendarioAulas || []) {
+    if (cct.status === 'CANCELADA') continue;
+    const iso = normalizeScheduleDateIso(cct.dataAula);
+    if (!iso) continue;
+    const slotKey = cct.slotKey || normalizeHorarioSlot(cct.horario).slotKey;
+    const hrs = Number(cct.horas || CFTP_LESSON_HOURS);
+    for (const pid of cct.professorIds || []) {
+      if (!pid) continue;
+      if (slotKey && slotKey !== 'slot_0') {
+        markBusy(pid, iso, slotKey, {
+          aulaConjunta: Boolean(cct.aulaConjunta),
+          groupKey: cct.aulaConjuntaGrupo || ''
+        });
+      }
+      const dedupKey = cct.aulaConjunta && cct.aulaConjuntaGrupo
+        ? `${pid}|cct|${cct.aulaConjuntaGrupo}`
+        : `${pid}|cct|${cct.id}|${iso}|${slotKey}`;
+      if (!recordedLessonDedup.has(dedupKey)) {
+        recordedLessonDedup.add(dedupKey);
+        addHours(pid, iso, hrs);
       }
     }
   }
@@ -1511,6 +1637,9 @@ export const completarEquipesCftp = (params: {
             }
           : resolveProf01ForDate(team, lesson.data, userById);
 
+        const isJoint = Boolean(team.aulaConjunta);
+        const jointGroupKey = isJoint ? `conj|${team.id}|${lesson.data}|${lesson.slotKey}` : undefined;
+
         const assigned: EscalaAulaEquipeCftp = {
           key: lesson.key,
           data: lesson.data,
@@ -1522,6 +1651,8 @@ export const completarEquipesCftp = (params: {
           prof01Id: p01.id,
           prof01Nome: p01.nome,
           prof01Sigla: p01.sigla,
+          aulaConjunta: isJoint || undefined,
+          aulaConjuntaGrupo: jointGroupKey,
           mudancas: []
         };
 
@@ -1547,8 +1678,8 @@ export const completarEquipesCftp = (params: {
           ];
           for (const pp of pastPosts) {
             if (!pp.id) continue;
-            markBusy(pp.id, lesson.data, lesson.slotKey);
-            const dedupKey = `${pp.id}|${lesson.data}|${tKey}`;
+            markBusy(pp.id, lesson.data, lesson.slotKey, { aulaConjunta: isJoint, groupKey: jointGroupKey });
+            const dedupKey = isJoint && jointGroupKey ? `${pp.id}|${jointGroupKey}` : `${pp.id}|${lesson.data}|${tKey}`;
             if (!recordedLessonDedup.has(dedupKey)) {
               recordedLessonDedup.add(dedupKey);
               addHours(pp.id, lesson.data, lesson.horas);
@@ -1621,15 +1752,16 @@ export const completarEquipesCftp = (params: {
       excludedId: string,
       lastTeamP01Id?: string
     ): User | null => {
-      const { lesson } = item;
+      const { lesson, assigned } = item;
       const mes = lesson.mes;
       const ano = lesson.data.slice(0, 4);
       const hrs = lesson.horas;
+      const jointGrp = assigned.aulaConjuntaGrupo;
 
       const evaluatePool = (pool: User[]): User | null => {
         const candidates = pool.filter((u) => {
           if (u.id === excludedId) return false;
-          if (isBusy(u.id, lesson.data, lesson.slotKey)) return false;
+          if (isBusy(u.id, lesson.data, lesson.slotKey, jointGrp)) return false;
           const mAfter = getMonthHours(u.id, mes) + hrs;
           const yAfter = getYearHours(u.id, ano) + hrs;
           if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
@@ -1674,16 +1806,31 @@ export const completarEquipesCftp = (params: {
       return evaluatePool(prof01CandidatesPool) || evaluatePool(prof01FallbackPool);
     };
 
+    // Cache para sincronizar Prof 01 entre turmas irmãs de uma mesma "Aula conjunta" no mesmo dia/horário
+    const jointSlotProf01Cache = new Map<string, { id?: string; nome?: string; sigla?: string }>();
+
     for (const item of allWorkItems) {
       const { team, lesson, assigned } = item;
       const prevP01 = teamLastProf01.get(team.id) || null;
+      const jointGrp = assigned.aulaConjunta ? assigned.aulaConjuntaGrupo : undefined;
 
       if (item.existingPastItem) {
         if (assigned.prof01Id) {
-          cftpAssignedHours.set(
-            assigned.prof01Id,
-            (cftpAssignedHours.get(assigned.prof01Id) || 0) + lesson.horas
-          );
+          if (jointGrp && !jointSlotProf01Cache.has(jointGrp)) {
+            jointSlotProf01Cache.set(jointGrp, {
+              id: assigned.prof01Id,
+              nome: assigned.prof01Nome,
+              sigla: assigned.prof01Sigla
+            });
+          }
+          const cftpDedup = jointGrp ? `${assigned.prof01Id}|${jointGrp}` : '';
+          if (!cftpDedup || !recordedLessonDedup.has(`cftp|${cftpDedup}`)) {
+            if (cftpDedup) recordedLessonDedup.add(`cftp|${cftpDedup}`);
+            cftpAssignedHours.set(
+              assigned.prof01Id,
+              (cftpAssignedHours.get(assigned.prof01Id) || 0) + lesson.horas
+            );
+          }
           teamLastProf01.set(team.id, {
             id: assigned.prof01Id,
             nome: assigned.prof01Nome,
@@ -1691,6 +1838,15 @@ export const completarEquipesCftp = (params: {
             plannedId: assigned.prof01Id
           });
         }
+        continue;
+      }
+
+      // Se já resolvemos o Prof 01 para outra turma desta MESMA Aula Conjunta neste exato dia/horário, replica sem duplicar horas!
+      if (jointGrp && jointSlotProf01Cache.has(jointGrp)) {
+        const sharedP01 = jointSlotProf01Cache.get(jointGrp)!;
+        assigned.prof01Id = sharedP01.id;
+        assigned.prof01Nome = sharedP01.nome;
+        assigned.prof01Sigla = sharedP01.sigla;
         continue;
       }
 
@@ -1704,6 +1860,7 @@ export const completarEquipesCftp = (params: {
       let changeReason = '';
 
       if (plannedUser) {
+        const p01BusyElsewhere = isBusy(plannedUser.id, lesson.data, lesson.slotKey, jointGrp);
         const willingMonthly = isProfessorWillingToExceedMonthlyCap(plannedUser, materia);
         const willingAnnual = isProfessorWillingToExceedAnnualCap(plannedUser, materia);
         const exceedsMonthly = getMonthHours(plannedUser.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT;
@@ -1712,7 +1869,23 @@ export const completarEquipesCftp = (params: {
         const mustReplaceForCap =
           (exceedsMonthly && !willingMonthly) || (exceedsAnnual && !willingAnnual);
 
-        if (mustReplaceForCap) {
+        if (p01BusyElsewhere) {
+          const rep = pickReplacementProf01(item, plannedUser.id, prevP01?.id);
+          if (rep) {
+            const repSigla = getProfessorSiglaDisplay(rep);
+            finalP01 = { id: rep.id, nome: rep.name, sigla: repSigla };
+            changeReason = 'Conflito de horário global (docente já alocado em outra aula no mesmo dia/horário)';
+            warnings.push(
+              `Conflito global de horário: Prof. 01 ${plannedUser.name} já possui outra aula em ${lesson.data} (${lesson.horario}); na equipe "${team.apelidoEquipe}" (${lesson.turma}) foi substituído por ${rep.name}.`
+            );
+          } else {
+            finalP01 = { id: undefined, nome: undefined, sigla: undefined };
+            changeReason = 'Conflito de horário global (docente já alocado em outra aula no mesmo dia/horário)';
+            warnings.push(
+              `Conflito global de horário: Prof. 01 ${plannedUser.name} já está alocado em outra aula em ${lesson.data} (${lesson.horario}); posto 01 da equipe "${team.apelidoEquipe}" (${lesson.turma}) ficou em aberto para ajuste ou marcação de "Aula conjunta".`
+            );
+          }
+        } else if (mustReplaceForCap) {
           const reasonLabel =
             exceedsMonthly && !willingMonthly
               ? `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês) — Prof. 01 não aceita exceder honorários mensais`
@@ -1756,6 +1929,10 @@ export const completarEquipesCftp = (params: {
       assigned.prof01Nome = finalP01.nome;
       assigned.prof01Sigla = finalP01.sigla;
 
+      if (jointGrp) {
+        jointSlotProf01Cache.set(jointGrp, finalP01);
+      }
+
       if (
         prevP01 &&
         finalP01.nome &&
@@ -1790,9 +1967,14 @@ export const completarEquipesCftp = (params: {
       }
 
       if (assigned.prof01Id) {
-        markBusy(assigned.prof01Id, lesson.data, lesson.slotKey);
+        markBusy(assigned.prof01Id, lesson.data, lesson.slotKey, {
+          aulaConjunta: Boolean(assigned.aulaConjunta),
+          groupKey: jointGrp
+        });
         const tKey = canonicalTurmaKey(lesson.turma);
-        const dedupKey = `${assigned.prof01Id}|${lesson.data}|${tKey}`;
+        const dedupKey = jointGrp
+          ? `${assigned.prof01Id}|${jointGrp}`
+          : `${assigned.prof01Id}|${lesson.data}|${tKey}`;
         if (!recordedLessonDedup.has(dedupKey)) {
           recordedLessonDedup.add(dedupKey);
           addHours(assigned.prof01Id, lesson.data, lesson.horas);
@@ -1849,7 +2031,8 @@ export const completarEquipesCftp = (params: {
       posto: '02' | '03' | '04',
       usedInThisLesson: Set<string>
     ): { prof: User | null; motivo?: string } => {
-      const { lesson, team } = item;
+      const { lesson, team, assigned } = item;
+      const jointGrp = assigned.aulaConjunta ? assigned.aulaConjuntaGrupo : undefined;
       const mes = lesson.mes;
       const ano = lesson.data.slice(0, 4);
       const hrs = lesson.horas;
@@ -1879,7 +2062,7 @@ export const completarEquipesCftp = (params: {
       const compatFreeCandidates = baseCandidates.filter(
         (u) =>
           canTeacherLevelAssumePost(u.teacherLevel, posto) &&
-          !isBusy(u.id, lesson.data, lesson.slotKey) &&
+          !isBusy(u.id, lesson.data, lesson.slotKey, jointGrp) &&
           !isSlotBlocked(u) &&
           !hasAvoidConflict(u.id, Array.from(usedInThisLesson)) &&
           getMonthHours(u.id, mes) + hrs <= CFTP_MONTHLY_HOUR_LIMIT &&
@@ -1921,7 +2104,7 @@ export const completarEquipesCftp = (params: {
         const incUser = userById.get(incumbent.profId);
         const incInPool = incUser && baseCandidates.some((c) => c.id === incUser.id);
         if (incUser && incInPool) {
-          const incBusy = isBusy(incUser.id, lesson.data, lesson.slotKey);
+          const incBusy = isBusy(incUser.id, lesson.data, lesson.slotKey, jointGrp);
           const incSlotBlocked = isSlotBlocked(incUser);
           const incMonthAfter = getMonthHours(incUser.id, mes) + hrs;
           const incYearAfter = getYearHours(incUser.id, ano) + hrs;
@@ -1936,7 +2119,7 @@ export const completarEquipesCftp = (params: {
           );
 
           if (incBusy) {
-            rotationReason = 'Conflito de horário com outra turma';
+            rotationReason = 'Conflito de horário global (outra turma/módulo/matéria ou CCT)';
           } else if (incSlotBlocked) {
             rotationReason = `Indisponibilidade no horário (${lesson.horario})`;
           } else if (incAvoid) {
@@ -1972,7 +2155,7 @@ export const completarEquipesCftp = (params: {
 
       const otherIds = Array.from(usedInThisLesson);
       const scored = baseCandidates.map((u) => {
-        const busy = isBusy(u.id, lesson.data, lesson.slotKey) ? 1 : 0;
+        const busy = isBusy(u.id, lesson.data, lesson.slotKey, jointGrp) ? 1 : 0;
         const slotBlocked = isSlotBlocked(u) ? 1 : 0;
         const mHours = getMonthHours(u.id, mes);
         const over36 = mHours + hrs > CFTP_MONTHLY_HOUR_LIMIT ? 1 : 0;
@@ -2039,11 +2222,62 @@ export const completarEquipesCftp = (params: {
       return { prof: best.u, motivo: rotationReason || 'Escala automática' };
     };
 
+    // Cache para replicar Prof 02/03/04 entre turmas irmãs de uma mesma "Aula conjunta" sem duplicar horas
+    const jointSlotPostsCache = new Map<
+      string,
+      {
+        prof02Id?: string;
+        prof02Nome?: string;
+        prof02Sigla?: string;
+        prof03Id?: string;
+        prof03Nome?: string;
+        prof03Sigla?: string;
+        prof04Id?: string;
+        prof04Nome?: string;
+        prof04Sigla?: string;
+      }
+    >();
+
     for (const item of allWorkItems) {
       totalLessonsScheduled += 1;
-      if (item.existingPastItem) continue;
+      if (item.existingPastItem) {
+        const jgPast = item.assigned.aulaConjunta ? item.assigned.aulaConjuntaGrupo : undefined;
+        if (jgPast && !jointSlotPostsCache.has(jgPast)) {
+          jointSlotPostsCache.set(jgPast, {
+            prof02Id: item.assigned.prof02Id,
+            prof02Nome: item.assigned.prof02Nome,
+            prof02Sigla: item.assigned.prof02Sigla,
+            prof03Id: item.assigned.prof03Id,
+            prof03Nome: item.assigned.prof03Nome,
+            prof03Sigla: item.assigned.prof03Sigla,
+            prof04Id: item.assigned.prof04Id,
+            prof04Nome: item.assigned.prof04Nome,
+            prof04Sigla: item.assigned.prof04Sigla
+          });
+        }
+        continue;
+      }
 
       const { team, lesson, assigned, qtdProfessores } = item;
+      const jointGrp = assigned.aulaConjunta ? assigned.aulaConjuntaGrupo : undefined;
+
+      // Se esta turma compartilha a mesma "Aula conjunta" (mesma equipe, data e horário), replica a mesma escala sem duplicar horas
+      if (jointGrp && jointSlotPostsCache.has(jointGrp)) {
+        const cached = jointSlotPostsCache.get(jointGrp)!;
+        assigned.prof02Id = cached.prof02Id;
+        assigned.prof02Nome = cached.prof02Nome;
+        assigned.prof02Sigla = cached.prof02Sigla;
+        assigned.prof03Id = cached.prof03Id;
+        assigned.prof03Nome = cached.prof03Nome;
+        assigned.prof03Sigla = cached.prof03Sigla;
+        if (qtdProfessores >= 4) {
+          assigned.prof04Id = cached.prof04Id;
+          assigned.prof04Nome = cached.prof04Nome;
+          assigned.prof04Sigla = cached.prof04Sigla;
+        }
+        continue;
+      }
+
       const usedInLesson = new Set<string>();
       if (assigned.prof01Id) usedInLesson.add(assigned.prof01Id);
 
@@ -2105,12 +2339,29 @@ export const completarEquipesCftp = (params: {
           incMap[posto] = { profId: chosen.id, lastMes: lesson.mes, streak: 1 };
         }
 
-        markBusy(chosen.id, lesson.data, lesson.slotKey);
+        markBusy(chosen.id, lesson.data, lesson.slotKey, {
+          aulaConjunta: Boolean(assigned.aulaConjunta),
+          groupKey: jointGrp
+        });
         addHours(chosen.id, lesson.data, lesson.horas);
         cftpAssignedHours.set(chosen.id, (cftpAssignedHours.get(chosen.id) || 0) + lesson.horas);
       }
 
       assigned.mudancas = mudancas;
+
+      if (jointGrp) {
+        jointSlotPostsCache.set(jointGrp, {
+          prof02Id: assigned.prof02Id,
+          prof02Nome: assigned.prof02Nome,
+          prof02Sigla: assigned.prof02Sigla,
+          prof03Id: assigned.prof03Id,
+          prof03Nome: assigned.prof03Nome,
+          prof03Sigla: assigned.prof03Sigla,
+          prof04Id: assigned.prof04Id,
+          prof04Nome: assigned.prof04Nome,
+          prof04Sigla: assigned.prof04Sigla
+        });
+      }
     }
 
     for (const uEntry of unfilledPostsSummary.values()) {
@@ -2119,7 +2370,7 @@ export const completarEquipesCftp = (params: {
         .map((m) => `${m.slice(5, 7)}/${m.slice(0, 4)}`)
         .join(', ');
       warnings.push(
-        `Atenção: na equipe "${uEntry.teamName}" (Posto ${uEntry.posto}), ${uEntry.count} aula(s) em ${mesesFmt} ficaram em aberto porque todos os docentes elegíveis livres atingiram o limite de honorários (opção NÃO exceder). Caso deseje, você pode incluí-los manualmente.`
+        `Atenção: na equipe "${uEntry.teamName}" (Posto ${uEntry.posto}), ${uEntry.count} aula(s) em ${mesesFmt} ficaram em aberto porque todos os docentes elegíveis livres atingiram o limite de honorários (opção NÃO exceder) ou possuem conflito de horário global. Caso deseje, você pode incluí-los manualmente.`
       );
     }
 
@@ -2155,6 +2406,7 @@ export const completarEquipesCftp = (params: {
       horasAulaRecords,
       aulasSessoes,
       interiorAvailabilities: activeInteriorForCourse,
+      cctCalendarioAulas,
       subjectFilter
     });
     finalTeams = intRes.updatedTeams;
@@ -2226,6 +2478,8 @@ export const detectTeamHonorariosExcessWarnings = (params: {
   teachersPool: User[];
   horasAulaRecords: GestaoCursosHoraAula[];
   aulasSessoes: GestaoCursosAulaSessao[];
+  cctCalendarioAulas?: CctCalendarioAula[];
+  isAulaConjunta?: boolean;
 }): HonorariosExcessAlert[] => {
   const {
     course,
@@ -2236,7 +2490,9 @@ export const detectTeamHonorariosExcessWarnings = (params: {
     excludeTeamIds = [],
     teachersPool,
     horasAulaRecords,
-    aulasSessoes
+    aulasSessoes,
+    cctCalendarioAulas = [],
+    isAulaConjunta = false
   } = params;
 
   if (members.length === 0 || lessons.length === 0) return [];
@@ -2314,15 +2570,36 @@ export const detectTeamHonorariosExcessWarnings = (params: {
     for (const item of otherTeam.escalaAulas) {
       const iso = normalizeScheduleDateIso(item.data);
       if (!iso) continue;
+      const { slotKey } = normalizeHorarioSlot(item.horario);
       const tKey = canonicalTurmaKey(item.turma);
       const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const isJointOther = Boolean(item.aulaConjunta || otherTeam.aulaConjunta);
+      const jointGrpOther = item.aulaConjuntaGrupo || (isJointOther ? `conj|${otherTeam.id}|${iso}|${slotKey}` : '');
       const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
       for (const pid of pids) {
-        const dKey = `${pid}|${iso}|${tKey}`;
+        const dKey = isJointOther && jointGrpOther ? `${pid}|${jointGrpOther}` : `${pid}|${iso}|${tKey}`;
         if (!recordedDedup.has(dKey)) {
           recordedDedup.add(dKey);
           addBase(pid, iso, hrs);
         }
+      }
+    }
+  }
+
+  for (const cct of cctCalendarioAulas || []) {
+    if (cct.status === 'CANCELADA') continue;
+    const iso = normalizeScheduleDateIso(cct.dataAula);
+    if (!iso) continue;
+    const slotKey = cct.slotKey || normalizeHorarioSlot(cct.horario).slotKey;
+    const hrs = Number(cct.horas || CFTP_LESSON_HOURS);
+    for (const pid of cct.professorIds || []) {
+      if (!pid) continue;
+      const dKey = cct.aulaConjunta && cct.aulaConjuntaGrupo
+        ? `${pid}|cct|${cct.aulaConjuntaGrupo}`
+        : `${pid}|cct|${cct.id}|${iso}|${slotKey}`;
+      if (!recordedDedup.has(dKey)) {
+        recordedDedup.add(dKey);
+        addBase(pid, iso, hrs);
       }
     }
   }
@@ -2340,7 +2617,9 @@ export const detectTeamHonorariosExcessWarnings = (params: {
     const localDedup = new Set<string>();
 
     for (const l of applicableLessons) {
-      const dKey = `${u.id}|${l.data}|${canonicalTurmaKey(l.turma)}`;
+      const dKey = isAulaConjunta
+        ? `${u.id}|joint|${l.data}|${l.slotKey}`
+        : `${u.id}|${l.data}|${canonicalTurmaKey(l.turma)}`;
       if (recordedDedup.has(dKey) || localDedup.has(dKey)) continue;
       localDedup.add(dKey);
       const mes = l.mes;

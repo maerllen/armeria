@@ -47,6 +47,9 @@ export interface GeneratedHistoryDraft {
   dataCompensacao: string | null;
   horarioCompensacao: string | null;
   situacaoTexto: string;
+  escopoAdequacao?: string | null;
+  cursoOrigemGatilhoId?: string | null;
+  cursoOrigemGatilhoNome?: string | null;
   responsavelId?: string | null;
   responsavelNome?: string | null;
   justificativaManual?: string | null;
@@ -60,6 +63,14 @@ export interface RangeAdaptationEngineInput {
   turmaPriorityOrder?: string[];
   preservedManualOverrides?: Map<string, { aulaEfetivaNum: number; aprovadoAdmin: number; motivo?: string | null }>;
   externalOccupiedSlots?: ExternalRangeSlot[];
+  /** ISO date YYYY-MM-DD used to lock already-occurred past lessons when protectPastLessons is enabled */
+  todayIso?: string;
+  /** When true, lessons with isoDate < todayIso are locked and cannot be moved (used for in-progress courses) */
+  protectPastLessons?: boolean;
+  /** Optional scope tag for history entries (e.g., 'CURSO_ATUAL', 'OUTRO_CURSO_ANDAMENTO', 'OUTRO_CURSO_NAO_INICIADO') */
+  escopoAdequacao?: string;
+  cursoOrigemGatilhoId?: string | null;
+  cursoOrigemGatilhoNome?: string | null;
 }
 
 export interface RangeAdaptationEngineResult {
@@ -91,6 +102,8 @@ interface InternalTurmaSlot {
   endMin: number;
   originalLessonNum: number;
   effectiveLessonNum: number;
+  lockedFirstLesson: boolean;
+  lockedPast: boolean;
   lockedManual: boolean;
   aprovadoAdmin: number;
   manualMotivo?: string | null;
@@ -352,8 +365,15 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     lessonsDataByTurmaKey,
     turmaPriorityOrder = [],
     preservedManualOverrides = new Map(),
-    externalOccupiedSlots = []
+    externalOccupiedSlots = [],
+    todayIso = '',
+    protectPastLessons = false,
+    escopoAdequacao = 'CURSO_ATUAL',
+    cursoOrigemGatilhoId = null,
+    cursoOrigemGatilhoNome = null
   } = input;
+
+  const cleanTodayIso = normalizeDateToIsoServer(todayIso);
 
   const defaultLessonLookup = buildLessonLookup(lessonsData);
   const turmaLessonLookupMap = new Map<string, Map<number, ParsedLessonMeta>>();
@@ -406,10 +426,15 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
       endMin: win.endMin,
       originalLessonNum: 0,
       effectiveLessonNum: 0,
+      lockedFirstLesson: false,
+      lockedPast: Boolean(protectPastLessons && cleanTodayIso && isoDate < cleanTodayIso),
       lockedManual: false,
       aprovadoAdmin: 0
     });
   });
+
+  const isSlotImmutable = (slot: InternalTurmaSlot): boolean =>
+    Boolean(slot.lockedFirstLesson || slot.lockedPast || slot.lockedManual);
 
   // Ordenar cronologicamente os slots MEAF de cada turma e atribuir a grade original 1..M
   const allTurmaKeys = Array.from(slotsByTurma.keys());
@@ -419,12 +444,52 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     list.forEach((slot, k) => {
       slot.originalLessonNum = k + 1;
       slot.effectiveLessonNum = k + 1;
+      // REGRA INVIOLÁVEL: A 1ª aula (índice 0) nunca pode ser alterada — sempre será a prevista no cronograma
+      if (k === 0) {
+        slot.lockedFirstLesson = true;
+      }
+      // Para cursos em andamento, preservar exatamente a aula efetiva que já ocorreu no passado
+      if (slot.lockedPast) {
+        const prevEff = Number(adaptedRows[slot.rowIndex]?.aulaEfetivaNum || 0);
+        if (prevEff >= 1 && prevEff <= list.length) {
+          slot.effectiveLessonNum = prevEff;
+        }
+      }
     });
 
-    // Aplicar eventuais alterações manuais previamente aprovadas (preservando bijeção na turma)
+    // Garantir bijeção caso aulas passadas já tivessem alguma permutação prévia
+    if (protectPastLessons && cleanTodayIso && list.some(s => s.lockedPast)) {
+      const usedPast = new Set<number>();
+      for (const s of list) {
+        if (s.lockedPast) {
+          if (usedPast.has(s.effectiveLessonNum)) {
+            s.effectiveLessonNum = s.originalLessonNum;
+          }
+          usedPast.add(s.effectiveLessonNum);
+        }
+      }
+      // Também manter aula 1 no índice 0 se não estiver travada no passado em outro slot
+      if (list[0] && !list[0].lockedPast && !usedPast.has(1)) {
+        list[0].effectiveLessonNum = 1;
+        usedPast.add(1);
+      }
+      const remainingNums: number[] = [];
+      for (let num = 1; num <= list.length; num++) {
+        if (!usedPast.has(num)) remainingNums.push(num);
+      }
+      let remIdx = 0;
+      for (let k = 0; k < list.length; k++) {
+        const s = list[k];
+        if (s.lockedPast || (k === 0 && s.effectiveLessonNum === 1)) continue;
+        s.effectiveLessonNum = remainingNums[remIdx++];
+      }
+    }
+
+    // Aplicar eventuais alterações manuais previamente aprovadas (preservando bijeção e aula 1 / aulas passadas)
     if (preservedManualOverrides.size > 0) {
       const assignedByIndex = new Map<number, { aulaEfetivaNum: number; aprovadoAdmin: number; motivo?: string | null }>();
       list.forEach((slot, k) => {
+        if (k === 0 || slot.lockedPast) return;
         const key = `${tKey}|${slot.isoDate}|${slot.slotKey}`;
         const ov = preservedManualOverrides.get(key);
         if (ov && ov.aulaEfetivaNum >= 1 && ov.aulaEfetivaNum <= list.length) {
@@ -433,6 +498,9 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
       });
       if (assignedByIndex.size > 0) {
         const usedLessons = new Set<number>();
+        list.forEach((slot, k) => {
+          if (k === 0 || slot.lockedPast) usedLessons.add(slot.effectiveLessonNum);
+        });
         const validLocks = new Map<number, { aulaEfetivaNum: number; aprovadoAdmin: number; motivo?: string | null }>();
         for (const [k, ov] of assignedByIndex.entries()) {
           if (!usedLessons.has(ov.aulaEfetivaNum)) {
@@ -446,6 +514,7 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
         }
         let remPtr = 0;
         list.forEach((slot, k) => {
+          if (k === 0 || slot.lockedPast) return;
           const lock = validLocks.get(k);
           if (lock) {
             slot.effectiveLessonNum = lock.aulaEfetivaNum;
@@ -526,7 +595,281 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     return total;
   };
 
-  // Executa as passagens padrão (Etapas 2, 4 e 5: antecipação de MANEJO + compensação de TIRO)
+  // Pré-computa as regras pedagógicas e de segurança de cada turma:
+  // 1) HARD: Aulas de TIRO consecutivas no plano original NUNCA podem ser separadas ([L, L+1]).
+  // 2) REGRA DE ACOPLAMENTO ÚNICA: O último MANEJO imediatamente anterior a uma aula/bloco de TIRO
+  //    deve permanecer imediatamente antes desse TIRO ([ultimoManejo, tiro_1, ..., tiro_m]).
+  // 3) HARD: A 1ª aula do cronograma (índice 0) NUNCA é alterada.
+  // 4) HARD: Aulas já ocorridas no passado (quando protectPastLessons=true) e alterações manuais NUNCA são alteradas.
+  interface TurmaCouplingMeta {
+    consecutiveTiroPairs: Array<[number, number]>;
+    precedingManejoPairs: Array<[number, number]>;
+    precedingManejoSet: Set<number>;
+    tiroToPrecedingManejo: Map<number, number>;
+    tiroNextMap: Map<number, number>;
+    tiroPrevMap: Map<number, number>;
+  }
+
+  const turmaCouplingByKey = new Map<string, TurmaCouplingMeta>();
+  for (const tKey of resolvedPriorityOrder) {
+    const list = slotsByTurma.get(tKey) || [];
+    const consecutiveTiroPairs: Array<[number, number]> = [];
+    const precedingManejoPairs: Array<[number, number]> = [];
+    const precedingManejoSet = new Set<number>();
+    const tiroToPrecedingManejo = new Map<number, number>();
+    const tiroNextMap = new Map<number, number>();
+    const tiroPrevMap = new Map<number, number>();
+
+    for (let num = 1; num <= list.length; num++) {
+      const mCur = getTurmaLessonMeta(tKey, num);
+      if (mCur.modality !== 'TIRO') continue;
+      if (num > 1) {
+        const mPrev = getTurmaLessonMeta(tKey, num - 1);
+        if (mPrev.modality === 'TIRO') {
+          consecutiveTiroPairs.push([num - 1, num]);
+          tiroNextMap.set(num - 1, num);
+          tiroPrevMap.set(num, num - 1);
+        } else if (mPrev.modality === 'MANEJO') {
+          precedingManejoPairs.push([num - 1, num]);
+          precedingManejoSet.add(num - 1);
+          tiroToPrecedingManejo.set(num, num - 1);
+        }
+      }
+    }
+
+    turmaCouplingByKey.set(tKey, {
+      consecutiveTiroPairs,
+      precedingManejoPairs,
+      precedingManejoSet,
+      tiroToPrecedingManejo,
+      tiroNextMap,
+      tiroPrevMap
+    });
+  }
+
+  // Validador de invariantes para qualquer ordem candidata de aulas numa turma
+  const validateCandidateOrder = (
+    tKey: string,
+    slots: InternalTurmaSlot[],
+    candidateOrder: number[],
+    requirePrecedingManejo: boolean
+  ): boolean => {
+    if (candidateOrder.length !== slots.length) return false;
+    const posOf = new Map<number, number>();
+    for (let i = 0; i < candidateOrder.length; i++) {
+      const num = candidateOrder[i];
+      if (posOf.has(num)) return false;
+      posOf.set(num, i);
+      if (isSlotImmutable(slots[i]) && num !== slots[i].effectiveLessonNum) {
+        return false;
+      }
+    }
+
+    const coupling = turmaCouplingByKey.get(tKey);
+    if (!coupling) return true;
+
+    // 1) HARD: NUNCA separar duas aulas de TIRO consecutivas
+    for (const [a, b] of coupling.consecutiveTiroPairs) {
+      const pa = posOf.get(a);
+      const pb = posOf.get(b);
+      if (pa === undefined || pb === undefined) return false;
+      // Só tolera se já estivesse travado separadamente por edição manual/passado
+      const pinnedSep = isSlotImmutable(slots[pa]) || isSlotImmutable(slots[pb]);
+      if (!pinnedSep && pb !== pa + 1) return false;
+    }
+
+    // 2) REGRA DE ACOPLAMENTO ÚNICA: O manejo imediatamente anterior ao tiro deve permanecer junto ao tiro
+    if (requirePrecedingManejo) {
+      for (const [m, t] of coupling.precedingManejoPairs) {
+        const pm = posOf.get(m);
+        const pt = posOf.get(t);
+        if (pm === undefined || pt === undefined) return false;
+        const mLocked = isSlotImmutable(slots[pm]);
+        const tLocked = isSlotImmutable(slots[pt]);
+        if (!mLocked && !tLocked && pt !== pm + 1) return false;
+        // Se apenas o manejo está travado no índice 0 (Aula 1) e t ainda está colado, manter acoplado enquanto requirePrecedingManejo=true
+        if (mLocked && !tLocked && pt !== pm + 1) return false;
+      }
+    }
+
+    return true;
+  };
+
+  // Identifica a unidade atômica contígua [uStart..uEnd] que contém um slot de TIRO no índice `k`
+  const getAtomicUnitBoundsForTiro = (
+    tKey: string,
+    slots: InternalTurmaSlot[],
+    k: number,
+    includePrecedingManejo: boolean
+  ): { start: number; end: number; hasImmutable: boolean } => {
+    const coupling = turmaCouplingByKey.get(tKey);
+    let start = k;
+    let end = k;
+
+    // Expande para trás em aulas de TIRO consecutivas
+    while (start > 0) {
+      const curNum = slots[start].effectiveLessonNum;
+      const prevNum = slots[start - 1].effectiveLessonNum;
+      if (coupling?.tiroPrevMap.get(curNum) === prevNum) {
+        start--;
+      } else {
+        break;
+      }
+    }
+    // Expande para frente em aulas de TIRO consecutivas
+    while (end + 1 < slots.length) {
+      const curNum = slots[end].effectiveLessonNum;
+      const nextNum = slots[end + 1].effectiveLessonNum;
+      if (coupling?.tiroNextMap.get(curNum) === nextNum) {
+        end++;
+      } else {
+        break;
+      }
+    }
+    // Inclui o MANEJO imediatamente anterior ao primeiro TIRO da sequência
+    if (includePrecedingManejo && start > 0) {
+      const firstTiroNum = slots[start].effectiveLessonNum;
+      const expectedPrevManejo = coupling?.tiroToPrecedingManejo.get(firstTiroNum);
+      if (expectedPrevManejo && slots[start - 1].effectiveLessonNum === expectedPrevManejo) {
+        start--;
+      }
+    }
+
+    let hasImmutable = false;
+    for (let p = start; p <= end; p++) {
+      if (isSlotImmutable(slots[p])) {
+        hasImmutable = true;
+        break;
+      }
+    }
+    return { start, end, hasImmutable };
+  };
+
+  // Particiona um intervalo contíguo de slots desbloqueados em unidades atômicas
+  // ([ultimoManejo, tiro_1..tiro_m] ou [tiro_1..tiro_m] ou aula individual de manejo livre)
+  const partitionIntoAtomicUnits = (
+    tKey: string,
+    slots: InternalTurmaSlot[],
+    includePrecedingManejo: boolean
+  ): Array<{ start: number; end: number; lessons: number[]; hasTiro: boolean; immutable: boolean }> => {
+    const coupling = turmaCouplingByKey.get(tKey);
+    const units: Array<{ start: number; end: number; lessons: number[]; hasTiro: boolean; immutable: boolean }> = [];
+    let i = 0;
+    while (i < slots.length) {
+      if (isSlotImmutable(slots[i])) {
+        const meta = getTurmaLessonMeta(tKey, slots[i].effectiveLessonNum);
+        units.push({
+          start: i,
+          end: i,
+          lessons: [slots[i].effectiveLessonNum],
+          hasTiro: meta.modality === 'TIRO',
+          immutable: true
+        });
+        i++;
+        continue;
+      }
+
+      const curNum = slots[i].effectiveLessonNum;
+      const curMeta = getTurmaLessonMeta(tKey, curNum);
+
+      // Caso A: este slot é o manejo imediatamente anterior ao próximo slot (que é TIRO e desbloqueado)
+      if (
+        includePrecedingManejo &&
+        curMeta.modality === 'MANEJO' &&
+        i + 1 < slots.length &&
+        !isSlotImmutable(slots[i + 1]) &&
+        coupling?.tiroToPrecedingManejo.get(slots[i + 1].effectiveLessonNum) === curNum
+      ) {
+        let end = i + 1;
+        while (
+          end + 1 < slots.length &&
+          !isSlotImmutable(slots[end + 1]) &&
+          coupling?.tiroNextMap.get(slots[end].effectiveLessonNum) === slots[end + 1].effectiveLessonNum
+        ) {
+          end++;
+        }
+        units.push({
+          start: i,
+          end,
+          lessons: slots.slice(i, end + 1).map(s => s.effectiveLessonNum),
+          hasTiro: true,
+          immutable: false
+        });
+        i = end + 1;
+        continue;
+      }
+
+      // Caso B: início de sequência contígua de TIRO
+      if (curMeta.modality === 'TIRO') {
+        let end = i;
+        while (
+          end + 1 < slots.length &&
+          !isSlotImmutable(slots[end + 1]) &&
+          coupling?.tiroNextMap.get(slots[end].effectiveLessonNum) === slots[end + 1].effectiveLessonNum
+        ) {
+          end++;
+        }
+        units.push({
+          start: i,
+          end,
+          lessons: slots.slice(i, end + 1).map(s => s.effectiveLessonNum),
+          hasTiro: true,
+          immutable: false
+        });
+        i = end + 1;
+        continue;
+      }
+
+      // Caso C: aula de MANEJO livre
+      units.push({
+        start: i,
+        end: i,
+        lessons: [curNum],
+        hasTiro: false,
+        immutable: false
+      });
+      i++;
+    }
+    return units;
+  };
+
+  // Helper para coletar turmas atualmente em conflito de TIRO
+  const getConflictedTurmaKeysNow = (): Set<string> => {
+    const conflicted = new Set<string>();
+    for (const isoDate of sortedDates) {
+      const dayTiros = allSlotsFlat.filter(
+        item =>
+          item.slot.isoDate === isoDate &&
+          getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum).modality === 'TIRO'
+      );
+      const dayExt = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
+      for (let i = 0; i < dayTiros.length; i++) {
+        for (let j = i + 1; j < dayTiros.length; j++) {
+          if (
+            timeWindowsOverlap(
+              dayTiros[i].slot.startMin,
+              dayTiros[i].slot.endMin,
+              dayTiros[j].slot.startMin,
+              dayTiros[j].slot.endMin
+            )
+          ) {
+            conflicted.add(dayTiros[i].turmaKey);
+            conflicted.add(dayTiros[j].turmaKey);
+          }
+        }
+        for (const ext of dayExt) {
+          if (timeWindowsOverlap(dayTiros[i].slot.startMin, dayTiros[i].slot.endMin, ext.startMin, ext.endMin)) {
+            conflicted.add(dayTiros[i].turmaKey);
+          }
+        }
+      }
+    }
+    return conflicted;
+  };
+
+  const blockMovedMotivoByRowIndex = new Map<number, string>();
+
+  // ETAPAS 2, 4 e 5 – Adequação padrão preservando [último manejo + tiro(s) consecutivo(s)] e Aula 1
   const runStandardManejoPasses = (maxPassesLimit: number) => {
     for (let pass = 0; pass < maxPassesLimit; pass++) {
       let changedInPass = false;
@@ -550,9 +893,9 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
         const keptTiroSlots: Array<{ turmaKey: string; indexInTurma: number; slot: InternalTurmaSlot }> = [];
 
         const orderedCandidates = [...dayTiroSlots].sort((a, b) => {
-          if (a.slot.lockedManual !== b.slot.lockedManual) {
-            return a.slot.lockedManual ? -1 : 1;
-          }
+          const aLock = isSlotImmutable(a.slot);
+          const bLock = isSlotImmutable(b.slot);
+          if (aLock !== bLock) return aLock ? -1 : 1;
           return (
             a.slot.startMin - b.slot.startMin ||
             (priorityRank.get(a.turmaKey) ?? 9999) - (priorityRank.get(b.turmaKey) ?? 9999)
@@ -580,45 +923,91 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
           const displacedTiroNum = candidate.slot.effectiveLessonNum;
           const displacedTiroMeta = getTurmaLessonMeta(candidate.turmaKey, displacedTiroNum);
 
-          if (candidate.slot.lockedManual) {
+          if (isSlotImmutable(candidate.slot)) {
             keptTiroSlots.push(candidate);
             continue;
           }
 
-          // ETAPA 4 – Localizar a próxima aula de MANEJO disponível na própria grade curricular da turma afetada (j > k)
-          let manejoIdx = -1;
-          for (let j = k + 1; j < turmaSlots.length; j++) {
-            if (turmaSlots[j].lockedManual) continue;
-            const metaJ = getTurmaLessonMeta(candidate.turmaKey, turmaSlots[j].effectiveLessonNum);
-            if (metaJ.modality === 'MANEJO') {
-              manejoIdx = j;
+          // Identificar a unidade acoplada [último manejo, tiro_1, ..., tiro_m]
+          const unit = getAtomicUnitBoundsForTiro(candidate.turmaKey, turmaSlots, k, true);
+          if (unit.hasImmutable) {
+            keptTiroSlots.push(candidate);
+            continue;
+          }
+
+          const coupling = turmaCouplingByKey.get(candidate.turmaKey);
+          const snapshot = turmaSlots.map(s => s.effectiveLessonNum);
+          const currentConflicts = countTotalRangeConflicts();
+
+          // Localizar a próxima aula de MANEJO livre (que não esteja acoplada a outro tiro) após unit.end
+          let appliedManejoIdx = -1;
+          let appliedOrder: number[] | null = null;
+          for (let j = unit.end + 1; j < turmaSlots.length; j++) {
+            if (isSlotImmutable(turmaSlots[j])) continue;
+            const numJ = turmaSlots[j].effectiveLessonNum;
+            const metaJ = getTurmaLessonMeta(candidate.turmaKey, numJ);
+            if (metaJ.modality !== 'MANEJO') continue;
+            // Não arrancar o manejo acoplado de um tiro subsequente
+            if (
+              coupling?.precedingManejoSet.has(numJ) &&
+              j + 1 < turmaSlots.length &&
+              coupling?.tiroToPrecedingManejo.get(turmaSlots[j + 1].effectiveLessonNum) === numJ
+            ) {
+              continue;
+            }
+
+            // Construir ordem rotacionando a aula livre `j` para antes de `unit.start` (mantendo apenas índices desbloqueados)
+            const unlockedChain: number[] = [];
+            for (let idxPos = unit.start; idxPos <= j; idxPos++) {
+              if (!isSlotImmutable(turmaSlots[idxPos])) unlockedChain.push(idxPos);
+            }
+            if (unlockedChain.length < 2) continue;
+
+            const candidateOrder = [...snapshot];
+            const movedManejoNum = candidateOrder[unlockedChain[unlockedChain.length - 1]];
+            for (let c = unlockedChain.length - 1; c >= 1; c--) {
+              candidateOrder[unlockedChain[c]] = candidateOrder[unlockedChain[c - 1]];
+            }
+            candidateOrder[unlockedChain[0]] = movedManejoNum;
+
+            if (!validateCandidateOrder(candidate.turmaKey, turmaSlots, candidateOrder, true)) {
+              continue;
+            }
+
+            // Verificar se este deslocamento não piora os conflitos (ou resolve o conflito atual)
+            for (let p = 0; p < turmaSlots.length; p++) {
+              turmaSlots[p].effectiveLessonNum = candidateOrder[p];
+            }
+            const nextConflicts = countTotalRangeConflicts();
+            for (let p = 0; p < turmaSlots.length; p++) {
+              turmaSlots[p].effectiveLessonNum = snapshot[p];
+            }
+
+            // Aceitar se reduziu conflitos globais OU deslocou este tiro para fora do slot atual sem piorar conflitos
+            if (nextConflicts < currentConflicts || (nextConflicts <= currentConflicts && j === unit.end + 1)) {
+              appliedManejoIdx = j;
+              appliedOrder = candidateOrder;
               break;
             }
           }
 
-          if (manejoIdx === -1) {
+          if (appliedManejoIdx === -1 || !appliedOrder) {
             keptTiroSlots.push(candidate);
             continue;
           }
 
-          const manejoLessonNum = turmaSlots[manejoIdx].effectiveLessonNum;
+          const manejoLessonNum = snapshot[appliedManejoIdx];
           const manejoMeta = getTurmaLessonMeta(candidate.turmaKey, manejoLessonNum);
 
-          const unlockedChain: number[] = [];
-          for (let idxPos = k; idxPos <= manejoIdx; idxPos++) {
-            if (!turmaSlots[idxPos].lockedManual) unlockedChain.push(idxPos);
+          for (let p = 0; p < turmaSlots.length; p++) {
+            turmaSlots[p].effectiveLessonNum = appliedOrder[p];
           }
 
-          const nextCompSlotIdx = unlockedChain[1];
-          for (let c = unlockedChain.length - 1; c >= 1; c--) {
-            turmaSlots[unlockedChain[c]].effectiveLessonNum = turmaSlots[unlockedChain[c - 1]].effectiveLessonNum;
-          }
-          turmaSlots[unlockedChain[0]].effectiveLessonNum = manejoLessonNum;
-
-          const compSlot = turmaSlots[nextCompSlotIdx];
+          const newTiroPos = appliedOrder.indexOf(displacedTiroNum);
+          const compSlot = turmaSlots[newTiroPos >= 0 ? newTiroPos : Math.min(k + 1, turmaSlots.length - 1)];
           const motivoConflito = conflictWithExternal
-            ? `Conflito de utilização do estande de tiro com ${conflictWithExternal.courseName || 'outro CFTP'} (Turma ${conflictWithExternal.turma}).`
-            : `Conflito de utilização do estande de tiro (prioridade mantida para Turma ${conflictWithKept!.slot.turmaRaw}).`;
+            ? `Conflito de utilização do estande de tiro com ${conflictWithExternal.courseName || 'outro CFTP'} (Turma ${conflictWithExternal.turma}). Bloco [manejo prévio + tiro] preservado intacto.`
+            : `Conflito de utilização do estande de tiro (prioridade mantida para Turma ${conflictWithKept!.slot.turmaRaw}). Bloco [manejo prévio + tiro] preservado intacto.`;
 
           historyEntries.push({
             turma: candidate.slot.turmaRaw,
@@ -630,17 +1019,20 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
             armamentoOriginal: displacedTiroMeta.weapon || null,
             dataOriginal: candidate.slot.brDate,
             horarioOriginal: candidate.slot.horarioRaw,
-            novaAulaNum: manejoLessonNum,
-            novaAtividade: manejoMeta.activity,
-            novaModalidade: 'MANEJO',
-            novoArmamento: manejoMeta.weapon || null,
+            novaAulaNum: turmaSlots[k].effectiveLessonNum,
+            novaAtividade: getTurmaLessonMeta(candidate.turmaKey, turmaSlots[k].effectiveLessonNum).activity,
+            novaModalidade: getTurmaLessonMeta(candidate.turmaKey, turmaSlots[k].effectiveLessonNum).modality,
+            novoArmamento: getTurmaLessonMeta(candidate.turmaKey, turmaSlots[k].effectiveLessonNum).weapon || null,
             dataAjustada: candidate.slot.brDate,
             horarioAjustado: candidate.slot.horarioRaw,
             motivo: motivoConflito,
-            aulaCompensadaInfo: `Aula ${String(displacedTiroNum).padStart(2, '0')} (${displacedTiroMeta.activity}) reprogramada para ${compSlot.brDate} (${compSlot.horarioRaw}) no lugar da Aula ${String(manejoLessonNum).padStart(2, '0')} (${manejoMeta.activity}) antecipada.`,
+            aulaCompensadaInfo: `Aula ${String(displacedTiroNum).padStart(2, '0')} (${displacedTiroMeta.activity}) reprogramada em conjunto com seu manejo prévio para ${compSlot.brDate} (${compSlot.horarioRaw}), antecipando Aula ${String(manejoLessonNum).padStart(2, '0')} (${manejoMeta.activity}).`,
             dataCompensacao: compSlot.brDate,
             horarioCompensacao: compSlot.horarioRaw,
-            situacaoTexto: 'Adequação automática realizada.'
+            situacaoTexto: 'Adequação automática realizada (manejo prévio e tiro mantidos juntos).',
+            escopoAdequacao,
+            cursoOrigemGatilhoId,
+            cursoOrigemGatilhoNome
           });
 
           changedInPass = true;
@@ -654,37 +1046,35 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     }
   };
 
-  // ETAPAS 2, 4 e 5 – Adequação padrão (sem deslocar blocos de armamento)
+  // PASSO 1 – Adequação padrão acoplada ([último manejo, tiro(s) consecutivo(s)])
   const maxPasses = Math.max(20, allSlotsFlat.length * 4);
   runStandardManejoPasses(maxPasses);
 
-  // ETAPA 5B – ÚLTIMO RECURSO: Movimentação em BLOCOS INTACTOS (Revólver e Calibre 12)
-  // Se ainda restarem conflitos de tiro real (duas turmas no mesmo dia e horário com TIRO),
-  // permite passar blocos completos de Revólver (Manejo 1, Manejo 2 e Tiro Real) ou Calibre 12
-  // para frente/outra posição entre aulas de Pistola, SEM separar o bloco nem perder/duplicar aulas.
-  const blockMovedMotivoByRowIndex = new Map<number, string>();
+  // PASSO 2 – BLOCOS INTACTOS DE ARMAMENTO (Revólver e Calibre 12) entre aulas de Pistola
+  // Nunca altera a 1ª aula (índice 0), aulas passadas ou travadas manualmente, e nunca separa
+  // blocos Revólver/Calibre 12 nem viola [último manejo + tiro(s) consecutivo(s)].
   const findContiguousWeaponBlocks = (
     turmaKey: string,
     slots: InternalTurmaSlot[]
   ): Array<{ group: 'REVOLVER' | 'CALIBRE12'; startIdx: number; endIdx: number }> => {
     const blocks: Array<{ group: 'REVOLVER' | 'CALIBRE12'; startIdx: number; endIdx: number }> = [];
-    let i = 0;
+    let i = 1; // Índice 0 (1ª aula do cronograma) é estritamente imutável
     while (i < slots.length) {
       const meta = getTurmaLessonMeta(turmaKey, slots[i].effectiveLessonNum);
       if (meta.weaponGroup === 'REVOLVER' || meta.weaponGroup === 'CALIBRE12') {
         const grp = meta.weaponGroup;
         const start = i;
         let hasTiro = meta.modality === 'TIRO';
-        let hasLocked = slots[i].lockedManual;
+        let hasImmutable = isSlotImmutable(slots[i]);
         while (i + 1 < slots.length) {
           const nextMeta = getTurmaLessonMeta(turmaKey, slots[i + 1].effectiveLessonNum);
           if (nextMeta.weaponGroup !== grp) break;
           i++;
           if (nextMeta.modality === 'TIRO') hasTiro = true;
-          if (slots[i].lockedManual) hasLocked = true;
+          if (isSlotImmutable(slots[i])) hasImmutable = true;
         }
         const end = i;
-        if (hasTiro && !hasLocked) {
+        if (hasTiro && !hasImmutable) {
           blocks.push({ group: grp, startIdx: start, endIdx: end });
         }
       }
@@ -698,38 +1088,7 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
     const currentConflicts = countTotalRangeConflicts();
     if (currentConflicts === 0) break;
 
-    // Identificar quais turmas possuem slots em conflito de TIRO neste momento
-    const conflictedTurmaKeys = new Set<string>();
-    for (const isoDate of sortedDates) {
-      const dayTiros = allSlotsFlat.filter(
-        item =>
-          item.slot.isoDate === isoDate &&
-          getTurmaLessonMeta(item.turmaKey, item.slot.effectiveLessonNum).modality === 'TIRO'
-      );
-      const dayExt = externalOccupiedSlots.filter(ext => ext.isoDate === isoDate);
-      for (let i = 0; i < dayTiros.length; i++) {
-        for (let j = i + 1; j < dayTiros.length; j++) {
-          if (
-            timeWindowsOverlap(
-              dayTiros[i].slot.startMin,
-              dayTiros[i].slot.endMin,
-              dayTiros[j].slot.startMin,
-              dayTiros[j].slot.endMin
-            )
-          ) {
-            conflictedTurmaKeys.add(dayTiros[i].turmaKey);
-            conflictedTurmaKeys.add(dayTiros[j].turmaKey);
-          }
-        }
-        for (const ext of dayExt) {
-          if (timeWindowsOverlap(dayTiros[i].slot.startMin, dayTiros[i].slot.endMin, ext.startMin, ext.endMin)) {
-            conflictedTurmaKeys.add(dayTiros[i].turmaKey);
-          }
-        }
-      }
-    }
-
-    // Ordenar turmas candidatas: primeiro menor prioridade (turmas que devem ceder), mas permite avaliar todas as envolvidas
+    const conflictedTurmaKeys = getConflictedTurmaKeysNow();
     const candidateTurmas = Array.from(conflictedTurmaKeys).sort(
       (a, b) => (priorityRank.get(b) ?? 0) - (priorityRank.get(a) ?? 0)
     );
@@ -750,7 +1109,7 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
 
     for (const tKey of candidateTurmas) {
       const slots = slotsByTurma.get(tKey);
-      if (!slots || slots.length < 2) continue;
+      if (!slots || slots.length < 3) continue;
 
       const blocks = findContiguousWeaponBlocks(tKey, slots);
       if (blocks.length === 0) continue;
@@ -765,15 +1124,16 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
           ...snapshot.slice(blk.endIdx + 1)
         ];
 
-        for (let targetStart = 0; targetStart <= remainingLessons.length; targetStart++) {
+        // targetStart começa em 1 para JAMAIS alterar a 1ª aula (índice 0)
+        for (let targetStart = 1; targetStart <= remainingLessons.length; targetStart++) {
           if (targetStart === blk.startIdx) continue;
 
-          // Não mover sobre slots travados manualmente pelo administrador
+          // Não mover sobre slots imutáveis (1ª aula, aulas passadas ou travadas manualmente)
           const affectedMin = Math.min(blk.startIdx, targetStart);
           const affectedMax = Math.max(blk.endIdx, targetStart + blockLen - 1);
           let touchesLock = false;
           for (let p = affectedMin; p <= affectedMax; p++) {
-            if (slots[p]?.lockedManual) {
+            if (!slots[p] || isSlotImmutable(slots[p])) {
               touchesLock = true;
               break;
             }
@@ -795,13 +1155,14 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
             ...remainingLessons.slice(targetStart)
           ];
 
-          // Aplica temporariamente para medir conflitos reais
+          if (!validateCandidateOrder(tKey, slots, candidateOrder, true)) {
+            continue;
+          }
+
           for (let p = 0; p < slots.length; p++) {
             slots[p].effectiveLessonNum = candidateOrder[p];
           }
           const newConflicts = countTotalRangeConflicts();
-
-          // Restaura snapshot
           for (let p = 0; p < slots.length; p++) {
             slots[p].effectiveLessonNum = snapshot[p];
           }
@@ -907,11 +1268,203 @@ export function runCftpRangeAdaptationEngine(input: RangeAdaptationEngineInput):
       aulaCompensadaInfo: `Bloco intacto de ${groupLabel} (${blockRangeLabel}, ${firstOrigSlot.brDate}–${lastOrigSlot.brDate}) movido sem separação para ${firstDestSlot.brDate} (${firstDestSlot.horarioRaw}) até ${lastDestSlot.brDate} (${lastDestSlot.horarioRaw}).`,
       dataCompensacao: firstDestSlot.brDate,
       horarioCompensacao: firstDestSlot.horarioRaw,
-      situacaoTexto: `Bloco intacto de ${groupLabel} reposicionado automaticamente (último recurso).`
+      situacaoTexto: `Bloco intacto de ${groupLabel} reposicionado automaticamente (último recurso).`,
+      escopoAdequacao,
+      cursoOrigemGatilhoId,
+      cursoOrigemGatilhoNome
     });
 
-    // Reavalia passagens padrão após movimentar o bloco, caso libere resoluções adicionais
     runStandardManejoPasses(Math.max(10, allSlotsFlat.length * 2));
+  }
+
+  // PASSO 3 – REPOSICIONAMENTO GENERALIZADO DE UNIDADES ATÔMICAS EM TODA A GRADE (INCLUSIVE OUTROS MÓDULOS)
+  // Mantém datas e horários fixos, substituindo apenas o conteúdo previsto no plano de aulas:
+  // - 1ª rodada (`requirePrecedingManejo = true`): preserva [último manejo + tiro(s) consecutivo(s)] + Aula 1 + tiros consecutivos.
+  // - 2ª rodada (apenas se ainda restarem conflitos): relaxa somente o acoplamento do manejo prévio,
+  //   MANTENDO estritamente a 1ª aula intacta e tiros consecutivos sempre juntos.
+  const runGeneralizedAtomicRelocation = (requirePrecedingManejo: boolean) => {
+    const maxRelocPasses = 40;
+    for (let rPass = 0; rPass < maxRelocPasses; rPass++) {
+      const currentConflicts = countTotalRangeConflicts();
+      if (currentConflicts === 0) break;
+
+      const conflictedTurmaKeys = getConflictedTurmaKeysNow();
+      const candidateTurmas = Array.from(conflictedTurmaKeys).sort(
+        (a, b) => (priorityRank.get(b) ?? 0) - (priorityRank.get(a) ?? 0)
+      );
+
+      let bestReloc: {
+        turmaKey: string;
+        unitStart: number;
+        unitEnd: number;
+        unitLessons: number[];
+        destSlotIndex: number;
+        newOrder: number[];
+        newConflicts: number;
+        distance: number;
+        turmaRank: number;
+      } | null = null;
+
+      for (const tKey of candidateTurmas) {
+        const slots = slotsByTurma.get(tKey);
+        if (!slots || slots.length < 3) continue;
+
+        const snapshot = slots.map(s => s.effectiveLessonNum);
+        const units = partitionIntoAtomicUnits(tKey, slots, requirePrecedingManejo);
+        const tRank = priorityRank.get(tKey) ?? 0;
+
+        // Separa segmentos contínuos entre slots imutáveis (para nunca cruzar um slot passado/manual/aula 1)
+        // Na verdade podemos mover unidades entre quaisquer posições desbloqueadas reconstruindo o array
+        // mantendo cada slot imutável fixo em seu índice original!
+        const mutableUnitIndices = units
+          .map((u, idx) => ({ u, idx }))
+          .filter(x => !x.u.immutable);
+
+        if (mutableUnitIndices.length < 2) continue;
+
+        const rebuildOrderWithMutableUnits = (orderedMutableUnits: typeof units): number[] | null => {
+          const flattened: number[] = [];
+          for (const mu of orderedMutableUnits) {
+            flattened.push(...mu.lessons);
+          }
+          const result: number[] = new Array(slots.length);
+          let ptr = 0;
+          for (let i = 0; i < slots.length; i++) {
+            if (isSlotImmutable(slots[i])) {
+              result[i] = snapshot[i];
+            } else {
+              if (ptr >= flattened.length) return null;
+              result[i] = flattened[ptr++];
+            }
+          }
+          if (ptr !== flattened.length) return null;
+          return result;
+        };
+
+        const mutableUnitsOnly = mutableUnitIndices.map(x => x.u);
+
+        for (let fromIdx = 0; fromIdx < mutableUnitsOnly.length; fromIdx++) {
+          const movingUnit = mutableUnitsOnly[fromIdx];
+          if (!movingUnit.hasTiro) continue;
+
+          const withoutMoving = [
+            ...mutableUnitsOnly.slice(0, fromIdx),
+            ...mutableUnitsOnly.slice(fromIdx + 1)
+          ];
+
+          for (let insertAt = 0; insertAt <= withoutMoving.length; insertAt++) {
+            if (insertAt === fromIdx) continue;
+            const reorderedMutable = [
+              ...withoutMoving.slice(0, insertAt),
+              movingUnit,
+              ...withoutMoving.slice(insertAt)
+            ];
+
+            const candidateOrder = rebuildOrderWithMutableUnits(reorderedMutable);
+            if (!candidateOrder) continue;
+            if (!validateCandidateOrder(tKey, slots, candidateOrder, requirePrecedingManejo)) continue;
+
+            for (let p = 0; p < slots.length; p++) {
+              slots[p].effectiveLessonNum = candidateOrder[p];
+            }
+            const newConflicts = countTotalRangeConflicts();
+            for (let p = 0; p < slots.length; p++) {
+              slots[p].effectiveLessonNum = snapshot[p];
+            }
+
+            if (newConflicts >= currentConflicts) continue;
+
+            const destSlotIndex = candidateOrder.indexOf(movingUnit.lessons[0]);
+            const distance = Math.abs(destSlotIndex - movingUnit.start);
+
+            const isBetter =
+              !bestReloc ||
+              newConflicts < bestReloc.newConflicts ||
+              (newConflicts === bestReloc.newConflicts && tRank > bestReloc.turmaRank) ||
+              (newConflicts === bestReloc.newConflicts && tRank === bestReloc.turmaRank && distance < bestReloc.distance);
+
+            if (isBetter) {
+              bestReloc = {
+                turmaKey: tKey,
+                unitStart: movingUnit.start,
+                unitEnd: movingUnit.end,
+                unitLessons: movingUnit.lessons,
+                destSlotIndex: destSlotIndex >= 0 ? destSlotIndex : movingUnit.start,
+                newOrder: candidateOrder,
+                newConflicts,
+                distance,
+                turmaRank: tRank
+              };
+            }
+          }
+        }
+      }
+
+      if (!bestReloc) break;
+
+      const targetSlots = slotsByTurma.get(bestReloc.turmaKey)!;
+      const origSlot = targetSlots[bestReloc.unitStart];
+      const destSlot = targetSlots[bestReloc.destSlotIndex];
+      const firstLessonNum = bestReloc.unitLessons[0];
+      const lastLessonNum = bestReloc.unitLessons[bestReloc.unitLessons.length - 1];
+      const unitRangeLabel =
+        bestReloc.unitLessons.length > 1
+          ? `Aulas ${String(firstLessonNum).padStart(2, '0')} a ${String(lastLessonNum).padStart(2, '0')}`
+          : `Aula ${String(firstLessonNum).padStart(2, '0')}`;
+
+      for (let p = 0; p < targetSlots.length; p++) {
+        targetSlots[p].effectiveLessonNum = bestReloc.newOrder[p];
+      }
+
+      const relocReason = requirePrecedingManejo
+        ? `Adequação flexível da grade: bloco [${unitRangeLabel}] (manejo prévio + tiro) reposicionado intacto para ${destSlot.brDate} (${destSlot.horarioRaw}) mantendo datas/horários e a 1ª aula inalterada.`
+        : `Adequação em último recurso: sequência de tiro [${unitRangeLabel}] reposicionada para ${destSlot.brDate} (${destSlot.horarioRaw}) mantendo tiros consecutivos juntos e a 1ª aula inalterada.`;
+
+      for (const lNum of bestReloc.unitLessons) {
+        const pos = bestReloc.newOrder.indexOf(lNum);
+        if (pos >= 0 && targetSlots[pos]) {
+          blockMovedMotivoByRowIndex.set(targetSlots[pos].rowIndex, relocReason);
+        }
+      }
+
+      const origMeta = getTurmaLessonMeta(bestReloc.turmaKey, firstLessonNum);
+      const replacedNum = targetSlots[bestReloc.unitStart].effectiveLessonNum;
+      const replacedMeta = getTurmaLessonMeta(bestReloc.turmaKey, replacedNum);
+      historyEntries.push({
+        turma: origSlot.turmaRaw,
+        tipoOperacao: 'AUTOMATICA',
+        statusRegistro: 'APLICADA',
+        aulaOriginalNum: firstLessonNum,
+        atividadeOriginal: `${unitRangeLabel} (${origMeta.activity})`,
+        modalidadeOriginal: 'TIRO',
+        armamentoOriginal: origMeta.weapon || null,
+        dataOriginal: origSlot.brDate,
+        horarioOriginal: origSlot.horarioRaw,
+        novaAulaNum: replacedNum,
+        novaAtividade: replacedMeta.activity,
+        novaModalidade: replacedMeta.modality,
+        novoArmamento: replacedMeta.weapon || null,
+        dataAjustada: origSlot.brDate,
+        horarioAjustado: origSlot.horarioRaw,
+        motivo: relocReason,
+        aulaCompensadaInfo: `${unitRangeLabel} reposicionada para ${destSlot.brDate} (${destSlot.horarioRaw}) sem alterar datas/horários da grade.`,
+        dataCompensacao: destSlot.brDate,
+        horarioCompensacao: destSlot.horarioRaw,
+        situacaoTexto: requirePrecedingManejo
+          ? 'Adequação flexível com manejo prévio e tiro preservados juntos.'
+          : 'Adequação em último recurso com tiros consecutivos e 1ª aula preservados.',
+        escopoAdequacao,
+        cursoOrigemGatilhoId,
+        cursoOrigemGatilhoNome
+      });
+    }
+  };
+
+  if (countTotalRangeConflicts() > 0) {
+    runGeneralizedAtomicRelocation(true);
+  }
+  if (countTotalRangeConflicts() > 0) {
+    runGeneralizedAtomicRelocation(false);
   }
 
   // ETAPA 6 – VALIDAÇÃO COMPLETA DA PROGRAMAÇÃO (integridade, ausência de duplicidade/perda, conflitos finais)
@@ -1228,6 +1781,8 @@ export function evaluateExistingScheduleIntegrity(
       endMin: win.endMin,
       originalLessonNum: Number(row.aulaOriginalNum || 0),
       effectiveLessonNum: Number(row.aulaEfetivaNum || 0),
+      lockedFirstLesson: false,
+      lockedPast: false,
       lockedManual: Boolean(row.adequacaoManual),
       aprovadoAdmin: Number(row.aprovadoAdmin || 0),
       manualMotivo: row.motivoAdequacao || null

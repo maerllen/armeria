@@ -45,7 +45,13 @@ export async function ensureCftpAdequacaoSchema(pool: any): Promise<void> {
       ['MOTIVO_ADEQUACAO', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `MOTIVO_ADEQUACAO` VARCHAR(500) DEFAULT NULL AFTER `APROVADO_ADMIN`'],
       ['COMPENSACAO_REF_DATA', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `COMPENSACAO_REF_DATA` VARCHAR(32) DEFAULT NULL AFTER `MOTIVO_ADEQUACAO`'],
       ['COMPENSACAO_REF_HORARIO', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `COMPENSACAO_REF_HORARIO` VARCHAR(100) DEFAULT NULL AFTER `COMPENSACAO_REF_DATA`'],
-      ['COMPENSACAO_REF_AULA_NUM', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `COMPENSACAO_REF_AULA_NUM` INT DEFAULT NULL AFTER `COMPENSACAO_REF_HORARIO`']
+      ['COMPENSACAO_REF_AULA_NUM', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `COMPENSACAO_REF_AULA_NUM` INT DEFAULT NULL AFTER `COMPENSACAO_REF_HORARIO`'],
+      ['AULA_CONJUNTA', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA` TINYINT(1) NOT NULL DEFAULT 0 AFTER `COMPENSACAO_REF_AULA_NUM`'],
+      ['AULA_CONJUNTA_GRUPO', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA_GRUPO` VARCHAR(120) DEFAULT NULL AFTER `AULA_CONJUNTA`'],
+      ['AULA_CONJUNTA_MARCADO_POR_ID', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA_MARCADO_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `AULA_CONJUNTA_GRUPO`'],
+      ['AULA_CONJUNTA_MARCADO_POR_NOME', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `AULA_CONJUNTA_MARCADO_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `AULA_CONJUNTA_MARCADO_POR_ID`'],
+      ['ADEQUACAO_ORIGEM_CURSO_ID', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `ADEQUACAO_ORIGEM_CURSO_ID` VARCHAR(64) DEFAULT NULL AFTER `AULA_CONJUNTA_MARCADO_POR_NOME`'],
+      ['MODULO_ORIGEM_AULA', 'ALTER TABLE `HORARIO_MODULO_CFTP` ADD COLUMN `MODULO_ORIGEM_AULA` VARCHAR(100) DEFAULT NULL AFTER `ADEQUACAO_ORIGEM_CURSO_ID`']
     ];
 
     for (const [colName, ddl] of columnsToAdd) {
@@ -84,6 +90,9 @@ export async function ensureCftpAdequacaoSchema(pool: any): Promise<void> {
         \`DATA_COMPENSACAO\` VARCHAR(32) DEFAULT NULL,
         \`HORARIO_COMPENSACAO\` VARCHAR(100) DEFAULT NULL,
         \`SITUACAO_TEXTO\` VARCHAR(255) DEFAULT NULL,
+        \`ESCOPO_ADEQUACAO\` VARCHAR(40) NOT NULL DEFAULT 'CURSO_ATUAL',
+        \`CURSO_ORIGEM_GATILHO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CURSO_ORIGEM_GATILHO_NOME\` VARCHAR(255) DEFAULT NULL,
         \`RESPONSAVEL_ID\` VARCHAR(64) DEFAULT NULL,
         \`RESPONSAVEL_NOME\` VARCHAR(255) DEFAULT NULL,
         \`JUSTIFICATIVA_MANUAL\` TEXT DEFAULT NULL,
@@ -94,6 +103,22 @@ export async function ensureCftpAdequacaoSchema(pool: any): Promise<void> {
         KEY \`idx_cftp_adeq_hist_data\` (\`DATA_HORA_ADEQUACAO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+
+    const histColumnsToAdd: Array<[string, string]> = [
+      ['ESCOPO_ADEQUACAO', "ALTER TABLE `CFTP_ADEQUACAO_HISTORICO` ADD COLUMN `ESCOPO_ADEQUACAO` VARCHAR(40) NOT NULL DEFAULT 'CURSO_ATUAL' AFTER `SITUACAO_TEXTO`"],
+      ['CURSO_ORIGEM_GATILHO_ID', 'ALTER TABLE `CFTP_ADEQUACAO_HISTORICO` ADD COLUMN `CURSO_ORIGEM_GATILHO_ID` VARCHAR(64) DEFAULT NULL AFTER `ESCOPO_ADEQUACAO`'],
+      ['CURSO_ORIGEM_GATILHO_NOME', 'ALTER TABLE `CFTP_ADEQUACAO_HISTORICO` ADD COLUMN `CURSO_ORIGEM_GATILHO_NOME` VARCHAR(255) DEFAULT NULL AFTER `CURSO_ORIGEM_GATILHO_ID`']
+    ];
+    for (const [colName, ddl] of histColumnsToAdd) {
+      const [colCheck]: any = await pool.query(
+        `SELECT COUNT(*) as cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'CFTP_ADEQUACAO_HISTORICO' AND COLUMN_NAME = ?`,
+        [colName]
+      );
+      if (!colCheck?.[0]?.cnt) {
+        await pool.query(ddl);
+      }
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`CFTP_ADEQUACAO_CONFIG\` (
@@ -208,6 +233,8 @@ interface CoursePlanMetaRow {
   name: string;
   module?: string | null;
   code?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
   lessonPlanId?: string | null;
   lessonPlanName?: string | null;
   planosAulaJson?: any;
@@ -257,7 +284,8 @@ async function loadCoursePlanMeta(conn: any, courseId: string): Promise<CoursePl
   try {
     const [rows]: any = await conn.query(
       `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
-              CODIGO_CURSOS_ACADEMIA as code, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              CODIGO_CURSOS_ACADEMIA as code, DATA_INICIO_CURSOS_ACADEMIA as startDate,
+              DATA_TERMINO_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
               PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName, PLANOS_AULA_JSON as planosAulaJson
        FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
       [courseId]
@@ -266,7 +294,8 @@ async function loadCoursePlanMeta(conn: any, courseId: string): Promise<CoursePl
   } catch {
     const [rows]: any = await conn.query(
       `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
-              CODIGO_CURSOS_ACADEMIA as code, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              CODIGO_CURSOS_ACADEMIA as code, DATA_INICIO_CURSOS_ACADEMIA as startDate,
+              DATA_TERMINO_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
               PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName
        FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
       [courseId]
@@ -479,8 +508,9 @@ async function appendHistoryRecordsTx(
         NOVA_AULA_NUM, NOVA_ATIVIDADE, NOVA_MODALIDADE, NOVO_ARMAMENTO,
         DATA_AJUSTADA, HORARIO_AJUSTADO,
         MOTIVO, AULA_COMPENSADA_INFO, DATA_COMPENSACAO, HORARIO_COMPENSACAO,
-        SITUACAO_TEXTO, RESPONSAVEL_ID, RESPONSAVEL_NOME, JUSTIFICATIVA_MANUAL, DATA_HORA_ADEQUACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        SITUACAO_TEXTO, ESCOPO_ADEQUACAO, CURSO_ORIGEM_GATILHO_ID, CURSO_ORIGEM_GATILHO_NOME,
+        RESPONSAVEL_ID, RESPONSAVEL_NOME, JUSTIFICATIVA_MANUAL, DATA_HORA_ADEQUACAO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         nextNum,
@@ -505,6 +535,9 @@ async function appendHistoryRecordsTx(
         e.dataCompensacao ? String(e.dataCompensacao).slice(0, 32) : null,
         e.horarioCompensacao ? String(e.horarioCompensacao).slice(0, 100) : null,
         e.situacaoTexto ? String(e.situacaoTexto).slice(0, 255) : null,
+        e.escopoAdequacao ? String(e.escopoAdequacao).slice(0, 40) : 'CURSO_ATUAL',
+        e.cursoOrigemGatilhoId ? String(e.cursoOrigemGatilhoId).slice(0, 64) : null,
+        e.cursoOrigemGatilhoNome ? String(e.cursoOrigemGatilhoNome).slice(0, 255) : null,
         e.responsavelId || null,
         e.responsavelNome ? String(e.responsavelNome).slice(0, 255) : null,
         e.justificativaManual ? String(e.justificativaManual).slice(0, 2000) : null
@@ -534,8 +567,10 @@ export async function persistAdaptedScheduleRowsTx(
         ATIVIDADE_ORIGINAL, MODALIDADE_ORIGINAL, ARMAMENTO_ORIGINAL,
         ATIVIDADE_EFETIVA, MODALIDADE_EFETIVA, ARMAMENTO_EFETIVO,
         STATUS_ADEQUACAO, ADEQUACAO_MANUAL, APROVADO_ADMIN, MOTIVO_ADEQUACAO,
-        COMPENSACAO_REF_DATA, COMPENSACAO_REF_HORARIO, COMPENSACAO_REF_AULA_NUM
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        COMPENSACAO_REF_DATA, COMPENSACAO_REF_HORARIO, COMPENSACAO_REF_AULA_NUM,
+        AULA_CONJUNTA, AULA_CONJUNTA_GRUPO, AULA_CONJUNTA_MARCADO_POR_ID, AULA_CONJUNTA_MARCADO_POR_NOME,
+        ADEQUACAO_ORIGEM_CURSO_ID, MODULO_ORIGEM_AULA
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         rowId,
         courseId,
@@ -560,7 +595,13 @@ export async function persistAdaptedScheduleRowsTx(
         r.motivoAdequacao ? String(r.motivoAdequacao).slice(0, 500) : null,
         r.compensacaoRefData ? String(r.compensacaoRefData).slice(0, 32) : null,
         r.compensacaoRefHorario ? String(r.compensacaoRefHorario).slice(0, 100) : null,
-        r.compensacaoRefAulaNum ?? null
+        r.compensacaoRefAulaNum ?? null,
+        r.aulaConjunta ? 1 : 0,
+        r.aulaConjuntaGrupo ? String(r.aulaConjuntaGrupo).slice(0, 120) : null,
+        r.aulaConjuntaMarcadoPorId ? String(r.aulaConjuntaMarcadoPorId).slice(0, 64) : null,
+        r.aulaConjuntaMarcadoPorNome ? String(r.aulaConjuntaMarcadoPorNome).slice(0, 255) : null,
+        r.adequacaoOrigemCursoId ? String(r.adequacaoOrigemCursoId).slice(0, 64) : null,
+        r.moduloOrigemAula ? String(r.moduloOrigemAula).slice(0, 100) : null
       ]
     );
     savedRows.push({ ...r, id: rowId });
@@ -625,7 +666,13 @@ async function loadCourseScheduleRows(conn: any, courseId: string): Promise<Cftp
       MOTIVO_ADEQUACAO as motivoAdequacao,
       COMPENSACAO_REF_DATA as compensacaoRefData,
       COMPENSACAO_REF_HORARIO as compensacaoRefHorario,
-      COMPENSACAO_REF_AULA_NUM as compensacaoRefAulaNum
+      COMPENSACAO_REF_AULA_NUM as compensacaoRefAulaNum,
+      AULA_CONJUNTA as aulaConjunta,
+      AULA_CONJUNTA_GRUPO as aulaConjuntaGrupo,
+      AULA_CONJUNTA_MARCADO_POR_ID as aulaConjuntaMarcadoPorId,
+      AULA_CONJUNTA_MARCADO_POR_NOME as aulaConjuntaMarcadoPorNome,
+      ADEQUACAO_ORIGEM_CURSO_ID as adequacaoOrigemCursoId,
+      MODULO_ORIGEM_AULA as moduloOrigemAula
      FROM HORARIO_MODULO_CFTP
      WHERE CURSO_ID_HORARIO_MODULO_CFTP = ?
      ORDER BY ORDEM_LINHA_HORARIO_MODULO_CFTP ASC, DATA_CRIACAO_HORARIO_MODULO_CFTP ASC`,
@@ -657,7 +704,13 @@ async function loadCourseScheduleRows(conn: any, courseId: string): Promise<Cftp
     compensacaoRefAulaNum:
       r.compensacaoRefAulaNum !== null && r.compensacaoRefAulaNum !== undefined
         ? Number(r.compensacaoRefAulaNum)
-        : null
+        : null,
+    aulaConjunta: Boolean(r.aulaConjunta),
+    aulaConjuntaGrupo: r.aulaConjuntaGrupo || null,
+    aulaConjuntaMarcadoPorId: r.aulaConjuntaMarcadoPorId || null,
+    aulaConjuntaMarcadoPorNome: r.aulaConjuntaMarcadoPorNome || null,
+    adequacaoOrigemCursoId: r.adequacaoOrigemCursoId || null,
+    moduloOrigemAula: r.moduloOrigemAula || null
   }));
 }
 
@@ -684,6 +737,7 @@ export async function runTransactionalCftpRangeAdaptation(
   try {
     await conn.beginTransaction();
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     const courseMeta = await loadCoursePlanMeta(conn, opts.courseId);
     const planBundle = await loadCourseLessonPlansBundle(
       conn,
@@ -740,22 +794,227 @@ export async function runTransactionalCftpRangeAdaptation(
       lessonsDataByTurmaKey: planBundle.lessonsDataByTurmaKey,
       turmaPriorityOrder: priorityOrder,
       preservedManualOverrides,
-      externalOccupiedSlots: externalSlots
+      externalOccupiedSlots: externalSlots,
+      todayIso,
+      protectPastLessons: true,
+      escopoAdequacao: 'CURSO_ATUAL'
     });
 
-    const savedRows = await persistAdaptedScheduleRowsTx(conn, opts.courseId, engineResult.adaptedRows);
+    let finalAdaptedRows = engineResult.adaptedRows;
+    let finalSummary: CftpAdequacaoResumo = engineResult.summary;
+    const cursosRelacionadosAjustados: NonNullable<CftpAdequacaoResumo['cursosRelacionadosAjustados']> = [];
+
+    // ETAPA MULTI-CFTP: Se ainda houver conflitos residuais com outros cursos CFTP (em andamento com aulas futuras
+    // ainda não ocorridas OU cursos ainda não iniciados), tenta adequar as aulas FUTURAS desses outros cursos
+    // mantendo suas datas/horários fixos, preservando 1ª aula, aulas passadas e tiros consecutivos!
+    if (finalSummary.conflitosNaoResolvidos.length > 0 && externalSlots.length > 0) {
+      const currentTiroSlots: ExternalRangeSlot[] = [];
+      for (const r of finalAdaptedRows) {
+        if (!isMeafScheduleRow(r) || r.modalidadeEfetiva !== 'TIRO') continue;
+        const isoDate = normalizeDateToIsoServer(r.data);
+        if (!isoDate) continue;
+        const win = parseHorarioWindowServer(r.horario);
+        currentTiroSlots.push({
+          courseId: opts.courseId,
+          courseName: courseMeta?.name || opts.courseId,
+          turma: r.turma,
+          isoDate,
+          startMin: win.startMin,
+          endMin: win.endMin,
+          horario: r.horario
+        });
+      }
+
+      // Identifica cursos externos que colidem com o curso atual em datas FUTURAS (isoDate >= todayIso)
+      const collidingOtherCourseIds = new Set<string>();
+      for (const curSlot of currentTiroSlots) {
+        if (curSlot.isoDate < todayIso) continue;
+        for (const ext of externalSlots) {
+          if (ext.isoDate !== curSlot.isoDate) continue;
+          if (ext.startMin < curSlot.endMin && curSlot.startMin < ext.endMin) {
+            collidingOtherCourseIds.add(ext.courseId);
+          }
+        }
+      }
+
+      for (const otherCourseId of collidingOtherCourseIds) {
+        const otherMeta = await loadCoursePlanMeta(conn, otherCourseId);
+        if (!otherMeta) continue;
+        const otherRows = await loadCourseScheduleRows(conn, otherCourseId);
+        if (otherRows.length === 0) continue;
+
+        const hasFutureMeaf = otherRows.some(
+          r => isMeafScheduleRow(r) && normalizeDateToIsoServer(r.data) >= todayIso
+        );
+        if (!hasFutureMeaf) continue;
+
+        const otherPlanBundle = await loadCourseLessonPlansBundle(conn, otherMeta, otherRows);
+        if (otherPlanBundle.primaryItems.length === 0 && otherPlanBundle.lessonsDataByTurmaKey.size === 0) {
+          continue;
+        }
+
+        // Prioridades e overrides manuais do outro curso
+        let otherPriorityOrder: string[] | undefined;
+        const [otherCfg]: any = await conn.query(
+          `SELECT PRIORIDADE_TURMAS_JSON as prioJson FROM CFTP_ADEQUACAO_CONFIG WHERE CURSO_ID = ? LIMIT 1`,
+          [otherCourseId]
+        );
+        if (otherCfg?.[0]?.prioJson) {
+          try {
+            const parsed =
+              typeof otherCfg[0].prioJson === 'string' ? JSON.parse(otherCfg[0].prioJson) : otherCfg[0].prioJson;
+            if (Array.isArray(parsed)) otherPriorityOrder = parsed.map(String);
+          } catch (_) {}
+        }
+
+        const otherManualOverrides = new Map<
+          string,
+          { aulaEfetivaNum: number; aprovadoAdmin: number; motivo?: string | null }
+        >();
+        for (const ex of otherRows) {
+          if (!isMeafScheduleRow(ex)) continue;
+          if ((ex.adequacaoManual || Number(ex.aprovadoAdmin || 0) === 1) && ex.aulaEfetivaNum) {
+            const key = buildSlotOverrideKey(ex.turma, ex.data, ex.horario);
+            otherManualOverrides.set(key, {
+              aulaEfetivaNum: Number(ex.aulaEfetivaNum),
+              aprovadoAdmin: Number(ex.aprovadoAdmin || 1),
+              motivo: ex.motivoAdequacao || null
+            });
+          }
+        }
+
+        // Slots externos vistos pelo `otherCourseId`: todos os demais cursos (exceto ele e o curso atual) + os tiros do curso atual
+        const thirdPartySlots = (await loadExternalOccupiedRangeSlots(conn, otherCourseId)).filter(
+          s => s.courseId !== opts.courseId
+        );
+        const otherExternalSlots: ExternalRangeSlot[] = [...thirdPartySlots, ...currentTiroSlots];
+
+        const otherStartIso = normalizeDateToIsoServer(otherMeta.startDate);
+        const situacaoCurso: 'EM_ANDAMENTO' | 'NAO_INICIADO' =
+          otherStartIso && otherStartIso <= todayIso ? 'EM_ANDAMENTO' : 'NAO_INICIADO';
+        const escopoOther =
+          situacaoCurso === 'EM_ANDAMENTO' ? 'OUTRO_CURSO_ANDAMENTO' : 'OUTRO_CURSO_NAO_INICIADO';
+
+        // Contagem de colisões atuais entre otherCourseId e currentTiroSlots antes do ajuste
+        const countCollisionsWithCurrent = (rowsToCheck: CftpModuleScheduleRow[]): number => {
+          let hits = 0;
+          for (const r of rowsToCheck) {
+            if (!isMeafScheduleRow(r) || r.modalidadeEfetiva !== 'TIRO') continue;
+            const iso = normalizeDateToIsoServer(r.data);
+            if (!iso) continue;
+            const w = parseHorarioWindowServer(r.horario);
+            for (const c of currentTiroSlots) {
+              if (c.isoDate === iso && w.startMin < c.endMin && c.startMin < w.endMin) {
+                hits++;
+              }
+            }
+          }
+          return hits;
+        };
+
+        const collisionsBefore = countCollisionsWithCurrent(otherRows);
+        if (collisionsBefore === 0) continue;
+
+        const otherRes = runCftpRangeAdaptationEngine({
+          courseId: otherCourseId,
+          scheduleRows: otherRows,
+          lessonsData: otherPlanBundle.primaryItems,
+          lessonsDataByTurmaKey: otherPlanBundle.lessonsDataByTurmaKey,
+          turmaPriorityOrder: otherPriorityOrder,
+          preservedManualOverrides: otherManualOverrides,
+          externalOccupiedSlots: otherExternalSlots,
+          todayIso,
+          protectPastLessons: true,
+          escopoAdequacao: escopoOther,
+          cursoOrigemGatilhoId: opts.courseId,
+          cursoOrigemGatilhoNome: courseMeta?.name || opts.courseId
+        });
+
+        const collisionsAfter = countCollisionsWithCurrent(otherRes.adaptedRows);
+        // Só aplica no outro curso se reduziu efetivamente os conflitos com o curso atual e não gerou novos conflitos
+        if (collisionsAfter < collisionsBefore && otherRes.summary.conflitosNaoResolvidos.length <= collisionsAfter) {
+          const taggedOtherRows = otherRes.adaptedRows.map(r =>
+            r.statusAdequacao && r.statusAdequacao !== 'MANTIDA'
+              ? { ...r, adequacaoOrigemCursoId: opts.courseId }
+              : r
+          );
+          await persistAdaptedScheduleRowsTx(conn, otherCourseId, taggedOtherRows);
+          await appendHistoryRecordsTx(conn, otherCourseId, otherRes.historyEntries);
+          await upsertAdequacaoConfigTx(conn, otherCourseId, otherRes.resolvedPriorityOrder, otherRes.summary, opts.actor);
+
+          cursosRelacionadosAjustados.push({
+            cursoId: otherCourseId,
+            cursoNome: otherMeta.name || otherCourseId,
+            situacaoCurso,
+            qtdAdequacoes: otherRes.summary.qtdAdequacoesRealizadas,
+            turmasModificadas: otherRes.summary.turmasModificadas
+          });
+        }
+      }
+
+      if (cursosRelacionadosAjustados.length > 0) {
+        const refreshedExternal = await loadExternalOccupiedRangeSlots(conn, opts.courseId);
+        const reeval = evaluateExistingScheduleIntegrity(
+          opts.courseId,
+          finalAdaptedRows,
+          planBundle.primaryItems,
+          refreshedExternal,
+          planBundle.lessonsDataByTurmaKey
+        );
+        finalAdaptedRows = reeval.updatedRows;
+        finalSummary = {
+          ...reeval.summary,
+          cursosRelacionadosAjustados
+        };
+      }
+    }
+
+    const savedRows = await persistAdaptedScheduleRowsTx(conn, opts.courseId, finalAdaptedRows);
 
     const historyToAppend: GeneratedHistoryDraft[] = [...engineResult.historyEntries];
+    if (cursosRelacionadosAjustados.length > 0) {
+      historyToAppend.push({
+        turma: 'MULTI-CFTP',
+        tipoOperacao: 'AUTOMATICA',
+        statusRegistro: 'APLICADA',
+        aulaOriginalNum: null,
+        atividadeOriginal: null,
+        modalidadeOriginal: null,
+        armamentoOriginal: null,
+        dataOriginal: null,
+        horarioOriginal: null,
+        novaAulaNum: null,
+        novaAtividade: null,
+        novaModalidade: null,
+        novoArmamento: null,
+        dataAjustada: null,
+        horarioAjustado: null,
+        motivo: `Adequação coordenada entre cursos CFTP: aulas futuras ajustadas em ${cursosRelacionadosAjustados
+          .map(c => `${c.cursoNome} (${c.situacaoCurso === 'EM_ANDAMENTO' ? 'em andamento' : 'não iniciado'})`)
+          .join(', ')} para eliminar conflitos no estande de tiro.`,
+        aulaCompensadaInfo: cursosRelacionadosAjustados
+          .map(c => `${c.cursoNome}: ${c.qtdAdequacoes} adequação(ões) nas turmas ${c.turmasModificadas.join(', ') || '—'}`)
+          .join(' | '),
+        dataCompensacao: null,
+        horarioCompensacao: null,
+        situacaoTexto: 'Conflito resolvido com adequação de aulas futuras de outro(s) CFTP(s).',
+        escopoAdequacao: 'MULTI_CURSO',
+        cursoOrigemGatilhoId: opts.courseId,
+        cursoOrigemGatilhoNome: courseMeta?.name || opts.courseId,
+        responsavelId: opts.actor?.id || null,
+        responsavelNome: opts.actor?.name || null
+      });
+    }
     if (opts.extraHistoryLog) {
       historyToAppend.push(opts.extraHistoryLog);
     }
     await appendHistoryRecordsTx(conn, opts.courseId, historyToAppend);
-    await upsertAdequacaoConfigTx(conn, opts.courseId, engineResult.resolvedPriorityOrder, engineResult.summary, opts.actor);
+    await upsertAdequacaoConfigTx(conn, opts.courseId, engineResult.resolvedPriorityOrder, finalSummary, opts.actor);
 
     await conn.commit();
     return {
       adaptedRows: savedRows,
-      summary: engineResult.summary,
+      summary: finalSummary,
       resolvedPriorityOrder: engineResult.resolvedPriorityOrder
     };
   } catch (err) {
@@ -793,6 +1052,9 @@ function mapHistoryRow(r: any): CftpAdequacaoHistoricoItem {
     dataCompensacao: r.dataCompensacao || null,
     horarioCompensacao: r.horarioCompensacao || null,
     situacaoTexto: r.situacaoTexto || null,
+    escopoAdequacao: r.escopoAdequacao || null,
+    cursoOrigemGatilhoId: r.cursoOrigemGatilhoId || null,
+    cursoOrigemGatilhoNome: r.cursoOrigemGatilhoNome || null,
     responsavelId: r.responsavelId || null,
     responsavelNome: r.responsavelNome || null,
     justificativaManual: r.justificativaManual || null,
@@ -901,7 +1163,9 @@ export function registerCftpAdequacaoRoutes(
           DATA_AJUSTADA as dataAjustada, HORARIO_AJUSTADO as horarioAjustado,
           MOTIVO as motivo, AULA_COMPENSADA_INFO as aulaCompensadaInfo,
           DATA_COMPENSACAO as dataCompensacao, HORARIO_COMPENSACAO as horarioCompensacao,
-          SITUACAO_TEXTO as situacaoTexto, RESPONSAVEL_ID as responsavelId,
+          SITUACAO_TEXTO as situacaoTexto, ESCOPO_ADEQUACAO as escopoAdequacao,
+          CURSO_ORIGEM_GATILHO_ID as cursoOrigemGatilhoId, CURSO_ORIGEM_GATILHO_NOME as cursoOrigemGatilhoNome,
+          RESPONSAVEL_ID as responsavelId,
           RESPONSAVEL_NOME as responsavelNome, JUSTIFICATIVA_MANUAL as justificativaManual,
           DATA_HORA_ADEQUACAO as dataHoraAdequacao
          FROM CFTP_ADEQUACAO_HISTORICO

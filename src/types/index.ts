@@ -1069,6 +1069,12 @@ export interface CftpModuleScheduleRow {
   compensacaoRefData?: string | null;
   compensacaoRefHorario?: string | null;
   compensacaoRefAulaNum?: number | null;
+  aulaConjunta?: boolean;
+  aulaConjuntaGrupo?: string | null;
+  aulaConjuntaMarcadoPorId?: string | null;
+  aulaConjuntaMarcadoPorNome?: string | null;
+  adequacaoOrigemCursoId?: string | null;
+  moduloOrigemAula?: string | null;
   professoresEscalados?: Array<{
     posto: '01' | '02' | '03' | '04';
     id?: string;
@@ -1112,6 +1118,13 @@ export interface CftpAdequacaoResumo {
   conflitosNaoResolvidos: CftpAdequacaoConflitoPendente[];
   semConflitosEstande: boolean;
   integridadeValidada: boolean;
+  cursosRelacionadosAjustados?: Array<{
+    cursoId: string;
+    cursoNome: string;
+    situacaoCurso: 'EM_ANDAMENTO' | 'NAO_INICIADO';
+    qtdAdequacoes: number;
+    turmasModificadas: string[];
+  }>;
   executadoEm: string;
 }
 
@@ -1147,6 +1160,9 @@ export interface CftpAdequacaoHistoricoItem {
   dataCompensacao?: string | null;
   horarioCompensacao?: string | null;
   situacaoTexto?: string | null;
+  escopoAdequacao?: string | null;
+  cursoOrigemGatilhoId?: string | null;
+  cursoOrigemGatilhoNome?: string | null;
   responsavelId?: string | null;
   responsavelNome?: string | null;
   justificativaManual?: string | null;
@@ -1272,6 +1288,8 @@ export interface EscalaAulaEquipeCftp {
   prof04Id?: string;
   prof04Nome?: string;
   prof04Sigla?: string;
+  aulaConjunta?: boolean;
+  aulaConjuntaGrupo?: string;
   mudancas?: EscalaAulaMudancaCftp[];
 }
 
@@ -1297,10 +1315,36 @@ export interface EquipeProfessoresCursoFormacao {
   qtdProfessores?: number;
   periodosProf01?: PeriodoProf01EquipeCftp[];
   escalaAulas?: EscalaAulaEquipeCftp[];
+  aulaConjunta?: boolean;
+  aulaConjuntaSlots?: string[];
+  aulaConjuntaMarcadoPorId?: string;
+  aulaConjuntaMarcadoPorNome?: string;
   data1: string;
   data2: string;
   criadoPorId?: string;
   criadoPorNome?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CctCalendarioAula {
+  id: string;
+  cursoId?: string;
+  cursoNome?: string;
+  materia?: string;
+  dataAula: string; // YYYY-MM-DD
+  horario: string;
+  slotKey?: string;
+  turma?: string;
+  localSala?: string;
+  professorIds: string[];
+  aulaConjunta?: boolean;
+  aulaConjuntaGrupo?: string;
+  marcadoPorId?: string;
+  marcadoPorNome?: string;
+  horas?: number;
+  status?: 'AGENDADA' | 'REALIZADA' | 'CANCELADA';
+  observacoes?: string;
   createdAt?: string;
   updatedAt?: string;
 }

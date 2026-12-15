@@ -598,6 +598,53 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                         )}
                       </div>
 
+                      {/* Cursos CFTP Relacionados Ajustados (Adequação Multi-CFTP em aulas futuras) */}
+                      {Array.isArray(resumo.cursosRelacionadosAjustados) &&
+                        resumo.cursosRelacionadosAjustados.length > 0 && (
+                          <div className="bg-indigo-950/30 border border-indigo-500/40 rounded-xl p-4 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-xs font-extrabold uppercase text-indigo-300 tracking-wider">
+                                Outros Cursos CFTP Ajustados Automaticamente ({resumo.cursosRelacionadosAjustados.length})
+                              </h3>
+                              <span className="text-[10px] text-indigo-200/80">
+                                Somente aulas futuras (não ocorridas), preservando a 1ª aula e pares de tiro consecutivos
+                              </span>
+                            </div>
+                            <div className="space-y-2">
+                              {resumo.cursosRelacionadosAjustados.map((rc) => (
+                                <div
+                                  key={rc.cursoId}
+                                  className="p-3 rounded-lg bg-slate-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-bold text-white">{rc.cursoNome}</span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                                          rc.situacaoCurso === 'nao_iniciado'
+                                            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                                            : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                        }`}
+                                      >
+                                        {rc.situacaoCurso === 'nao_iniciado' ? 'Não iniciado' : 'Em andamento'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      Turmas ajustadas:{' '}
+                                      <span className="font-mono text-indigo-200">
+                                        {rc.turmasModificadas.join(', ') || '—'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/40 font-mono font-bold text-indigo-200 text-xs">
+                                    {rc.qtdAdequacoes} adequação(ões)
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                       {/* Relação das Aulas Antecipadas e Compensadas */}
                       <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
                         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">

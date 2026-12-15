@@ -27,6 +27,7 @@ import {
   ProfessorEquipe,
   AuxiliarTabelaEquipe,
   EquipeProfessoresCursoFormacao,
+  CctCalendarioAula,
   DisponibilidadeProfessorInteriorCftp,
   TurmaCftp,
   AlunoTurmaCftp,
@@ -4098,6 +4099,50 @@ class StorageService {
       if (!res.ok) return { success: false, error: data.error };
 
       await this.refreshDomains(['calendar', 'courses']);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  // --- CALENDÁRIO DE CAPACITAÇÃO CONTINUADA (CCT) - AGENDA GLOBAL ---
+  public async getCctCalendarioAulas(): Promise<CctCalendarioAula[]> {
+    try {
+      const res = await fetch('/api/cct-calendario-aulas');
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async saveCctCalendarioAula(
+    aula: Partial<CctCalendarioAula>
+  ): Promise<{ success: boolean; id?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/cct-calendario-aulas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...aula, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
+      return { success: true, id: data.id };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteCctCalendarioAula(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/cct-calendario-aulas/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error };
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
