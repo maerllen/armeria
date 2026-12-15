@@ -15,8 +15,8 @@ import {
   UserCheck
 } from 'lucide-react';
 import {
-  CFTP_ANNUAL_HOUR_LIMIT,
-  CFTP_MONTHLY_HOUR_LIMIT,
+  getCftpAnnualHourLimit,
+  getCftpMonthlyHourLimit,
   GlobalConflictSubstituteOption,
   GlobalProfessorConflictLessonSide,
   GlobalProfessorScheduleConflict
@@ -423,9 +423,9 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                                 sub.excedeMensal ? 'text-amber-300' : 'text-emerald-300'
                               }
                             >
-                              {sub.horasMesDepois}h/{CFTP_MONTHLY_HOUR_LIMIT}h
+                              {sub.horasMesDepois}h/{sub.limiteMensal || getCftpMonthlyHourLimit(conflict.data)}h
                             </strong>{' '}
-                            • Ano: {sub.horasAnoDepois}h/{CFTP_ANNUAL_HOUR_LIMIT}h
+                            • Ano: {sub.horasAnoDepois}h/{sub.limiteAnual || getCftpAnnualHourLimit(conflict.data)}h
                           </div>
                           <div className="flex flex-wrap gap-1 pt-0.5">
                             {sub.naPortaria && (
@@ -440,7 +440,7 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                             )}
                             {sub.excedeMensal && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[9px] font-bold text-amber-200">
-                                Autorizou exceder 36h/mês
+                                Autorizou exceder {sub.limiteMensal || getCftpMonthlyHourLimit(conflict.data)}h/mês
                               </span>
                             )}
                             {sub.horarioIndisponivel && (

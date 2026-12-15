@@ -26,8 +26,8 @@ import {
 import { storage } from '../services/storage';
 import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import {
-  CFTP_ANNUAL_HOUR_LIMIT,
-  CFTP_MONTHLY_HOUR_LIMIT,
+  getCftpAnnualHourLimit,
+  getCftpMonthlyHourLimit,
   GlobalConflictSubstituteOption,
   GlobalProfessorScheduleConflict,
   HonorariosExcessAlert,
@@ -1347,11 +1347,12 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       return;
     }
 
+    const formAnnualLimit = getCftpAnnualHourLimit(selectedCourse?.startDate || new Date().getFullYear());
     for (const s of filledSlots) {
       const p01User = userById.get(s.prof01Id);
       if (p01User) {
         const hrs = getAnnualHours(p01User);
-        if (hrs >= 240) {
+        if (hrs >= formAnnualLimit) {
           setPending240Confirm({ profName: p01User.name, hours: hrs });
           return;
         }
@@ -1611,14 +1612,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             const parts: string[] = [];
             if (!a.willingMonthly && a.exceededMonths.length > 0) {
               parts.push(
-                `mensal > ${CFTP_MONTHLY_HOUR_LIMIT}h (${a.exceededMonths
+                `mensal > ${a.exceededMonths[0]?.limiteMensal || getCftpMonthlyHourLimit(a.exceededMonths[0]?.mes?.slice(0, 4))}h (${a.exceededMonths
                   .map((m) => `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)}: ${m.horasComEquipe}h`)
                   .join(', ')})`
               );
             }
             if (!a.willingAnnual && a.exceededYears.length > 0) {
               parts.push(
-                `anual > ${CFTP_ANNUAL_HOUR_LIMIT}h (${a.exceededYears
+                `anual > ${a.exceededYears[0]?.limiteAnual || getCftpAnnualHourLimit(a.exceededYears[0]?.ano)}h (${a.exceededYears
                   .map((y) => `${y.ano}: ${y.horasComEquipe}h`)
                   .join(', ')})`
               );
@@ -1715,12 +1716,13 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       setCftpWarningsMap((prev) => ({ ...prev, [course.id]: result.warnings }));
       setCftpSummariesMap((prev) => ({ ...prev, [course.id]: result.teacherSummaries }));
 
+      const courseMonthlyLimit = getCftpMonthlyHourLimit(course.startDate || new Date().getFullYear());
       onSuccessMessage(
         `Equipes completadas com sucesso! ${result.totalLessonsScheduled} aula(s) escalada(s) entre ${result.updatedTeams.length} equipe(s) com ${result.totalMudancas} mudança(s) registrada(s)` +
           (result.interiorAllocationsCount > 0
             ? ` (incluindo ${result.interiorAllocationsCount} aula(s) de Professor(es) do Interior)`
             : '') +
-          `, respeitando ≤ ${CFTP_MONTHLY_HOUR_LIMIT}h/mês, permanência na equipe e divisão justa, e sincronizadas no horário do CFTP.`
+          `, respeitando ≤ ${courseMonthlyLimit}h/mês, permanência na equipe e divisão justa, e sincronizadas no horário do CFTP.`
       );
       onRefresh();
     } catch (err: any) {
@@ -1885,8 +1887,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       }
 
       if (allocRes.totalAllocations === 0) {
+        const intMonthlyLimit = getCftpMonthlyHourLimit(course.startDate || new Date().getFullYear());
         onSuccessMessage(
-          `Período(s) de ${prof.name} salvo(s)! Nenhuma aula compatível de ${interiorSubjectDraft} foi encontrada disponível nas datas informadas (verifique se há equipes criadas com turmas nessas datas, limite de 36h/mês e compatibilidade de numérica).`
+          `Período(s) de ${prof.name} salvo(s)! Nenhuma aula compatível de ${interiorSubjectDraft} foi encontrada disponível nas datas informadas (verifique se há equipes criadas com turmas nessas datas, limite de ${intMonthlyLimit}h/mês e compatibilidade de numérica).`
         );
       } else {
         onSuccessMessage(
@@ -2539,7 +2542,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                       : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
                                   }`}
                                 >
-                                  Exceder honorários mensais ({CFTP_MONTHLY_HOUR_LIMIT}h): {willingM ? 'SIM' : 'NÃO'}
+                                  Exceder honorários mensais ({getCftpMonthlyHourLimit(selectedCourse?.startDate)}h): {willingM ? 'SIM' : 'NÃO'}
                                 </span>
                                 <span
                                   className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
@@ -2548,7 +2551,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                       : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
                                   }`}
                                 >
-                                  Exceder honorários anuais ({CFTP_ANNUAL_HOUR_LIMIT}h): {willingY ? 'SIM' : 'NÃO'}
+                                  Exceder honorários anuais ({getCftpAnnualHourLimit(selectedCourse?.startDate)}h): {willingY ? 'SIM' : 'NÃO'}
                                 </span>
                               </div>
                             </>
@@ -2918,11 +2921,17 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                           <>
                             O docente marcou <strong>NÃO</strong> em{' '}
                             {refusesMonthly && (
-                              <strong>&quot;Disposto a exceder honorários mensais&quot; ({CFTP_MONTHLY_HOUR_LIMIT}h/mês)</strong>
+                              <strong>
+                                &quot;Disposto a exceder honorários mensais&quot; (
+                                {alert.exceededMonths[0]?.limiteMensal || getCftpMonthlyHourLimit(selectedCourse?.startDate)}h/mês)
+                              </strong>
                             )}
                             {refusesMonthly && refusesAnnual ? ' e ' : ''}
                             {refusesAnnual && (
-                              <strong>&quot;Disposto a exceder honorários anuais&quot; ({CFTP_ANNUAL_HOUR_LIMIT}h/ano)</strong>
+                              <strong>
+                                &quot;Disposto a exceder honorários anuais&quot; (
+                                {alert.exceededYears[0]?.limiteAnual || getCftpAnnualHourLimit(selectedCourse?.startDate)}h/ano)
+                              </strong>
                             )}
                             . Com as turmas selecionadas, o limite será excedido em:{' '}
                             <strong className="font-mono">
@@ -2984,7 +2993,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
               <span>Grupos de Equipes por CFTP ({cftpGroups.length})</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Clique em um grupo de CFTP para visualizar as equipes criadas com seu Professor 01, definir manualmente os professores 02, 03 e 04 ou clicar em <strong className="text-cyan-300">Completar equipes</strong> para gerar automaticamente a escala equilibrada (≤ 36h/mês).
+              Clique em um grupo de CFTP para visualizar as equipes criadas com seu Professor 01, definir manualmente os professores 02, 03 e 04 ou clicar em <strong className="text-cyan-300">Completar equipes</strong> para gerar automaticamente a escala equilibrada (≤ {getCftpMonthlyHourLimit(selectedCourse?.startDate)}h/mês).
             </p>
           </div>
         </div>
@@ -3879,12 +3888,12 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                         ...(!a.willingMonthly
                                           ? a.exceededMonths.map(
                                               (m) =>
-                                                `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)} (${m.horasComEquipe}h > ${CFTP_MONTHLY_HOUR_LIMIT}h)`
+                                                `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)} (${m.horasComEquipe}h > ${m.limiteMensal || getCftpMonthlyHourLimit(m.mes.slice(0, 4))}h)`
                                             )
                                           : []),
                                         ...(!a.willingAnnual
                                           ? a.exceededYears.map(
-                                              (y) => `Ano ${y.ano} (${y.horasComEquipe}h > ${CFTP_ANNUAL_HOUR_LIMIT}h)`
+                                              (y) => `Ano ${y.ano} (${y.horasComEquipe}h > ${y.limiteAnual || getCftpAnnualHourLimit(y.ano)}h)`
                                             )
                                           : [])
                                       ].join('; ')}
@@ -3973,8 +3982,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                       })}
                     </div>
 
-                    {/* Resumo de Distribuição de Aulas por Professor (36h/mês & Justiça) */}
-                    {groupSummaries.length > 0 && (
+                    {/* Resumo de Distribuição de Aulas por Professor (Limite Mensal & Justiça) */}
+                    {groupSummaries.length > 0 && (() => {
+                      const groupMonthlyLimit = getCftpMonthlyHourLimit(group.course?.startDate || new Date().getFullYear());
+                      const groupMonthlyLessons = Math.floor(groupMonthlyLimit / 2);
+                      return (
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="text-xs font-bold text-white flex items-center gap-1.5">
@@ -3984,7 +3996,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             </span>
                           </div>
                           <span className="text-[10px] text-slate-400">
-                            Limite mensal alvo: <strong className="text-emerald-300">≤ {CFTP_MONTHLY_HOUR_LIMIT}h/mês</strong> (18 aulas)
+                            Limite mensal alvo:{' '}
+                            <strong className="text-emerald-300">≤ {groupMonthlyLimit}h/mês</strong> ({groupMonthlyLessons} aulas)
                           </span>
                         </div>
                         <div className="overflow-x-auto">
@@ -4001,7 +4014,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/70">
-                              {groupSummaries.map((s) => (
+                              {groupSummaries.map((s) => {
+                                const hasAnyMonthOver = (Object.entries(s.horasPorMes) as [string, number][]).some(
+                                  ([m, hrs]) => Number(hrs) > getCftpMonthlyHourLimit(m.slice(0, 4))
+                                );
+                                return (
                                 <tr key={s.professorId} className="hover:bg-slate-900/50">
                                   <td className="py-2 px-3">
                                     <span className="font-mono font-black text-amber-300 mr-1.5">
@@ -4025,7 +4042,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   <td className="py-2 px-3 text-center">
                                     <span
                                       className={`inline-flex px-2 py-0.5 rounded font-mono font-bold border ${
-                                        s.picoMensalHoras <= CFTP_MONTHLY_HOUR_LIMIT
+                                        !hasAnyMonthOver
                                           ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                                           : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
                                       }`}
@@ -4041,7 +4058,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                           <span
                                             key={m}
                                             className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
-                                              Number(hrs) <= CFTP_MONTHLY_HOUR_LIMIT
+                                              Number(hrs) <= getCftpMonthlyHourLimit(m.slice(0, 4))
                                                 ? 'bg-slate-900 text-slate-300 border-slate-700'
                                                 : 'bg-rose-950/60 text-rose-300 border-rose-500/40'
                                             }`}
@@ -4052,12 +4069,14 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                     </div>
                                   </td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
 
                     {/* LISTA DE HORÁRIOS DOS PROFESSORES (FILTRÁVEL POR TURMA OU POR EQUIPE + COLUNA SEPARADA DE MUDANÇAS) */}
                     <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
@@ -4386,17 +4405,19 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         )}
       </div>
 
-      {/* Modal Confirmação >= 240h/ano para Professor 01 */}
-      {pending240Confirm && (
+      {/* Modal Confirmação >= Limite Anual para Professor 01 */}
+      {pending240Confirm && (() => {
+        const modalAnnualLimit = getCftpAnnualHourLimit(selectedCourse?.startDate || new Date().getFullYear());
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
           <div className="bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
             <div className="flex items-center gap-2.5 text-amber-400">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h3 className="text-base font-bold text-white">Atenção — Limite Anual de 240h</h3>
+              <h3 className="text-base font-bold text-white">Atenção — Limite Anual de {modalAnnualLimit}h</h3>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               O professor <strong>{pending240Confirm.profName}</strong> já possui{' '}
-              <strong className="text-amber-300">{pending240Confirm.hours} h/a</strong> no ano corrente (igual ou superior a 240h). Deseja confirmar a criação da equipe mesmo assim?
+              <strong className="text-amber-300">{pending240Confirm.hours} h/a</strong> no ano corrente (igual ou superior a {modalAnnualLimit}h). Deseja confirmar a criação da equipe mesmo assim?
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
               <button
@@ -4427,7 +4448,8 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal Aviso Não Restritivo — Horário Indisponível do Professor 01 */}
       {pendingSlotWarningConfirm && pendingSlotWarningConfirm.length > 0 && (

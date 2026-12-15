@@ -969,6 +969,9 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
               </div>
 
               {/* Condições de Limite de Honorários (Todas as Classes: 01, 02, 03 e 04) */}
+              {(() => {
+                const activeLimits = storage.getFolhaHourLimitsForYear(new Date().getFullYear());
+                return (
               <div className="bg-slate-950 p-4 rounded-xl border border-amber-500/30 space-y-3">
                 <div>
                   <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
@@ -976,7 +979,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                     <span>Limite de Honorários — Horas-Aula Mensais e Anuais (Todas as Classes)</span>
                   </h4>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Ao marcar <strong>Sim</strong> em qualquer uma das opções abaixo, você declara estar ciente de que poderá ter mês (acima de 36h/a) e/ou ano (acima de 240h/a) em que excederá a quantidade paga de horas-aula. Marcando <strong>Não</strong>, o preenchimento automático de equipes no CFTP respeitará rigorosamente o seu limite.
+                    Ao marcar <strong>Sim</strong> em qualquer uma das opções abaixo, você declara estar ciente de que poderá ter mês (acima de {activeLimits.horasAulaMes}h/a) e/ou ano (acima de {activeLimits.horasAulaAno}h/a) em que excederá a quantidade paga de horas-aula. Marcando <strong>Não</strong>, o preenchimento automático de equipes no CFTP respeitará rigorosamente o seu limite.
                   </p>
                 </div>
 
@@ -988,8 +991,8 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                       </span>
                       <span className="text-[11px] text-slate-400 block mt-0.5">
                         {dispostoExcederMensais
-                          ? 'Ciente de que poderá exceder o limite mensal pago de 36 horas-aula no mês.'
-                          : 'Não exceder 36 horas-aula mensais na escalação automática do CFTP.'}
+                          ? `Ciente de que poderá exceder o limite mensal pago de ${activeLimits.horasAulaMes} horas-aula no mês.`
+                          : `Não exceder ${activeLimits.horasAulaMes} horas-aula mensais na escalação automática do CFTP.`}
                       </span>
                     </div>
                     <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
@@ -1017,8 +1020,8 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                       </span>
                       <span className="text-[11px] text-slate-400 block mt-0.5">
                         {dispostoExcederAnuais
-                          ? 'Ciente de que poderá exceder o limite anual pago de 240 horas-aula no ano.'
-                          : 'Não exceder 240 horas-aula anuais na escalação automática do CFTP.'}
+                          ? `Ciente de que poderá exceder o limite anual pago de ${activeLimits.horasAulaAno} horas-aula no ano.`
+                          : `Não exceder ${activeLimits.horasAulaAno} horas-aula anuais na escalação automática do CFTP.`}
                       </span>
                     </div>
                     <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
@@ -1040,6 +1043,8 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                   </div>
                 </div>
               </div>
+                );
+              })()}
 
               {/* Horários em que NÃO pode ministrar aulas nos CFTPs em que está na Portaria */}
               {myPortariaCftpCourses.length > 0 && (

@@ -33,6 +33,7 @@ import {
   canTeacherLevelAssumePost,
   getUserTeacherSubjects,
   getAnnualHourColorClass,
+  getAnnualHourThresholds,
   isProfessorEffectivelyActiveForSubject,
   getProfessorPrefiroNaoTrabalharForSubject
 } from '../types';
@@ -1644,6 +1645,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       newSlots.push({ userId: '', userName: '', searchText: '' });
     }
 
+    const curAnnualLimit = storage.getFolhaHourLimitsForYear(new Date().getFullYear()).horasAulaAno;
+    const curAnnualWarn = getAnnualHourThresholds(curAnnualLimit).nearWarningMin;
     let usedAvoidedFallback = false;
     const pickBestForPost = (postLevel: '02' | '03'): User | null => {
       const pool = eligibleTeachers.filter((u) => !pickedIds.has(u.id));
@@ -1653,8 +1656,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         const flaggedAvoid = notToWorkIds.includes(u.id) ? 1 : 0;
         const hasOverlap = overlappingIds.has(u.id) ? 1 : 0;
         const hours = getAnnualHoursForTeacher(u);
-        const over240 = hours >= 240 ? 1 : 0;
-        const over220 = hours > 220 ? 1 : 0;
+        const over240 = hours >= curAnnualLimit ? 1 : 0;
+        const over220 = hours > curAnnualWarn ? 1 : 0;
         return { u, compat, flaggedAvoid, hasOverlap, over240, over220, hours, tie: Math.random() };
       });
       scored.sort(
@@ -1775,7 +1778,10 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       return;
     }
 
-    // Verificar regra de 240h (alerta + confirmação obrigatória) e >220h (sugestão de substituto da mesma portaria)
+    // Verificar regra do teto anual vigente (alerta + confirmação obrigatória) e limite de atenção (sugestão de substituto da mesma portaria)
+    const teamRefYear = (selectedCourse.startDate || '').slice(0, 4) || String(new Date().getFullYear());
+    const activeAnnualLimit = storage.getFolhaHourLimitsForYear(teamRefYear).horasAulaAno;
+    const activeAnnualWarn = getAnnualHourThresholds(activeAnnualLimit).nearWarningMin;
     const allProfsPool = (() => {
       const map = new Map<string, User>();
       users.filter((u) => Boolean(u.isTeacher)).forEach((u) => map.set(u.id, u));
@@ -1791,10 +1797,10 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       const profObj = allProfsPool.find((u) => u.id === slot.userId);
       if (!profObj) return;
       const hrs = getAnnualHoursForTeacher(profObj);
-      if (hrs >= 240) {
+      if (hrs >= activeAnnualLimit) {
         over240Names.push(`${profObj.name} (${hrs} h/a)`);
       }
-      if (hrs > 220) {
+      if (hrs > activeAnnualWarn) {
         const targetPost = (idx === 0 ? '01' : idx === 1 ? '02' : idx === 2 ? '03' : '04') as TeacherLevel;
         const alts = allProfsPool
           .filter((cand) => {
@@ -1802,7 +1808,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
             if (!isProfessorEffectivelyActiveForSubject(cand, teamMateria, 'cftp')) return false;
             if (portariaIds.size > 0 && !portariaIds.has(cand.id)) return false;
             if (!canTeacherLevelAssumePost(cand.teacherLevel, targetPost)) return false;
-            return getAnnualHoursForTeacher(cand) <= 220;
+            return getAnnualHoursForTeacher(cand) <= activeAnnualWarn;
           })
           .sort((a, b) => getAnnualHoursForTeacher(a) - getAnnualHoursForTeacher(b))
           .slice(0, 3)
@@ -1820,7 +1826,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
       const tips = over220Suggestions
         .map((s) => `${s.profName} (${s.hours}h)${s.substitutes.length > 0 ? ` → Sugestão: ${s.substitutes.join(', ')}` : ''}`)
         .join(' | ');
-      showTopAlert(`Atenção (>220 h/a): ${tips}`, 'warning');
+      showTopAlert(`Atenção (>${activeAnnualWarn} h/a): ${tips}`, 'warning');
     }
 
     await executeSaveTeam(selectedCourse);
@@ -9990,8 +9996,13 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
         />
       )}
 
-      {/* Modal Confirmação: Usuário com horas aulas anuais atingida (>=240h) */}
-      {pendingTeam240Confirm && (
+      {/* Modal Confirmação: Usuário com horas aulas anuais atingida */}
+      {pendingTeam240Confirm && (() => {
+        const modalAnnualLimit = storage.getFolhaHourLimitsForYear(
+          (pendingTeam240Confirm.course?.startDate || '').slice(0, 4) || new Date().getFullYear()
+        ).horasAulaAno;
+        const modalAnnualWarn = getAnnualHourThresholds(modalAnnualLimit).nearWarningMin;
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
           <div className="bg-slate-900 border border-red-500/60 rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
             <div className="flex items-start gap-3">
@@ -10003,7 +10014,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                   Usuário com horas aulas anuais atingida
                 </h3>
                 <p className="text-xs text-slate-300 mt-1">
-                  O(s) professor(es) abaixo já atingiram a marca de <strong>240 horas-aula anuais</strong>:
+                  O(s) professor(es) abaixo já atingiram a marca de <strong>{modalAnnualLimit} horas-aula anuais</strong>:
                 </p>
               </div>
             </div>
@@ -10021,8 +10032,10 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                 </div>
                 {pendingTeam240Confirm.over220Suggestions.map((s, idx) => (
                   <div key={idx} className="text-[11px]">
-                    <strong>{s.profName}</strong> (<span className={getAnnualHourColorClass(s.hours)}>{s.hours}h</span>):{' '}
-                    {s.substitutes.length > 0 ? s.substitutes.join(', ') : 'Sem substituto abaixo de 220h disponível na portaria.'}
+                    <strong>{s.profName}</strong> (<span className={getAnnualHourColorClass(s.hours, modalAnnualLimit)}>{s.hours}h</span>):{' '}
+                    {s.substitutes.length > 0
+                      ? s.substitutes.join(', ')
+                      : `Sem substituto abaixo de ${modalAnnualWarn}h disponível na portaria.`}
                   </div>
                 ))}
               </div>
@@ -10051,7 +10064,8 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
     </div>
   );

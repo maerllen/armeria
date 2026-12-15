@@ -54,7 +54,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'materiais': 'Módulo de Materiais',
   'iniciar-aula-mobile': 'Iniciar Aula',
   'cursos': 'CFTP',
-  'gestao-cursos': 'Gestão CFTP',
+  'gestao-cursos': 'Gestão CFTP e CCT',
   'gerencia-cursos': 'Gerência CFTP',
   'permutas-aulas': 'Permutas CFTP',
   'calendario': 'Calendário CFTP',

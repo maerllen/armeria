@@ -77,23 +77,121 @@ export function canTeacherReplacePost(
   return cand <= target;
 }
 
-export function getHourColorClass(hours: number): string {
-  if (hours <= 190) return 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30';
-  if (hours <= 230) return 'text-amber-400 bg-amber-500/15 border-amber-500/30';
-  if (hours <= 239) return 'text-orange-400 bg-orange-500/15 border-orange-500/30';
+export const DEFAULT_HORAS_AULA_MES = 36;
+export const DEFAULT_HORAS_AULA_ANO = 240;
+
+export interface FolhaHourLimits {
+  horasAulaMes: number;
+  horasAulaAno: number;
+  customizado: boolean;
+}
+
+const activeFolhaHourLimitsByYear = new Map<number, FolhaHourLimits>();
+
+export function setActiveFolhaHourLimitsMap(
+  parametros?: Array<{ ano: number; horasAulaMes?: number | null; horasAulaAno?: number | null }>,
+  folhaConfigs?: Array<{ ano: number; horasAulaMes?: number | null; horasAulaAno?: number | null }>
+): void {
+  activeFolhaHourLimitsByYear.clear();
+  if (Array.isArray(folhaConfigs)) {
+    for (const cfg of folhaConfigs) {
+      const y = Number(cfg?.ano || 0);
+      if (!Number.isInteger(y) || y < 2000) continue;
+      const m = Number(cfg?.horasAulaMes || 0);
+      const a = Number(cfg?.horasAulaAno || 0);
+      if (m >= 1 || a >= 1) {
+        activeFolhaHourLimitsByYear.set(y, {
+          horasAulaMes: m >= 1 ? Math.round(m) : DEFAULT_HORAS_AULA_MES,
+          horasAulaAno: a >= 1 ? Math.round(a) : DEFAULT_HORAS_AULA_ANO,
+          customizado: true
+        });
+      }
+    }
+  }
+  if (Array.isArray(parametros)) {
+    for (const p of parametros) {
+      const y = Number(p?.ano || 0);
+      if (!Number.isInteger(y) || y < 2000) continue;
+      const m = Number(p?.horasAulaMes || 0);
+      const a = Number(p?.horasAulaAno || 0);
+      activeFolhaHourLimitsByYear.set(y, {
+        horasAulaMes: m >= 1 ? Math.round(m) : DEFAULT_HORAS_AULA_MES,
+        horasAulaAno: a >= 1 ? Math.round(a) : DEFAULT_HORAS_AULA_ANO,
+        customizado: true
+      });
+    }
+  }
+}
+
+export function getActiveFolhaHourLimits(ano?: number | string | null): FolhaHourLimits {
+  const parsed =
+    typeof ano === 'number'
+      ? ano
+      : typeof ano === 'string' && /^\d{4}/.test(ano.trim())
+      ? Number(ano.trim().slice(0, 4))
+      : new Date().getFullYear();
+  const targetYear = Number.isInteger(parsed) && parsed >= 2000 ? parsed : new Date().getFullYear();
+  const direct = activeFolhaHourLimitsByYear.get(targetYear);
+  if (direct) return direct;
+  return {
+    horasAulaMes: DEFAULT_HORAS_AULA_MES,
+    horasAulaAno: DEFAULT_HORAS_AULA_ANO,
+    customizado: false
+  };
+}
+
+export function getAnnualHourThresholds(annualLimit?: number): {
+  greenMax: number;
+  yellowMax: number;
+  orangeMax: number;
+  redMin: number;
+  nearWarningMin: number;
+} {
+  const limit = Math.max(1, Math.round(annualLimit ?? getActiveFolhaHourLimits().horasAulaAno));
+  if (limit === DEFAULT_HORAS_AULA_ANO) {
+    return { greenMax: 190, yellowMax: 230, orangeMax: 239, redMin: 240, nearWarningMin: 220 };
+  }
+  const orangeMax = Math.max(0, limit - 1);
+  const yellowMax = Math.max(0, Math.min(orangeMax, Math.round(limit * (230 / 240))));
+  const greenMax = Math.max(0, Math.min(yellowMax, Math.round(limit * (190 / 240))));
+  const nearWarningMin = Math.max(0, Math.min(orangeMax, Math.round(limit * (220 / 240))));
+  return { greenMax, yellowMax, orangeMax, redMin: limit, nearWarningMin };
+}
+
+export function getMonthlyHourThresholds(monthlyLimit?: number): {
+  greenMax: number;
+  yellowMax: number;
+  redMin: number;
+} {
+  const limit = Math.max(1, Math.round(monthlyLimit ?? getActiveFolhaHourLimits().horasAulaMes));
+  if (limit === DEFAULT_HORAS_AULA_MES) {
+    return { greenMax: 28, yellowMax: 35, redMin: 36 };
+  }
+  const yellowMax = Math.max(0, limit - 1);
+  const greenMax = Math.max(0, Math.min(yellowMax, Math.round(limit * (28 / 36))));
+  return { greenMax, yellowMax, redMin: limit };
+}
+
+export function getHourColorClass(hours: number, annualLimit?: number): string {
+  const t = getAnnualHourThresholds(annualLimit);
+  if (hours <= t.greenMax) return 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30';
+  if (hours <= t.yellowMax) return 'text-amber-400 bg-amber-500/15 border-amber-500/30';
+  if (hours <= t.orangeMax) return 'text-orange-400 bg-orange-500/15 border-orange-500/30';
   return 'text-rose-400 bg-rose-500/15 border-rose-500/30';
 }
 
-export function getAnnualHourColorClass(hours: number): string {
-  if (hours <= 190) return 'text-emerald-400';
-  if (hours <= 230) return 'text-yellow-400';
-  if (hours <= 239) return 'text-orange-400';
+export function getAnnualHourColorClass(hours: number, annualLimit?: number): string {
+  const t = getAnnualHourThresholds(annualLimit);
+  if (hours <= t.greenMax) return 'text-emerald-400';
+  if (hours <= t.yellowMax) return 'text-yellow-400';
+  if (hours <= t.orangeMax) return 'text-orange-400';
   return 'text-red-400';
 }
 
-export function getMonthlyHourColorClass(hours: number): string {
-  if (hours <= 28) return 'text-emerald-400';
-  if (hours <= 35) return 'text-yellow-400';
+export function getMonthlyHourColorClass(hours: number, monthlyLimit?: number): string {
+  const t = getMonthlyHourThresholds(monthlyLimit);
+  if (hours <= t.greenMax) return 'text-emerald-400';
+  if (hours <= t.yellowMax) return 'text-yellow-400';
   return 'text-red-400';
 }
 
@@ -4056,6 +4154,23 @@ export interface GestaoCursosFolhaConfig {
   diaFechamento: number;
   dataInicio: string;
   dataFim: string;
+  horasAulaMes?: number;
+  horasAulaAno?: number;
+  criadoPorId?: string | null;
+  criadoPorNome?: string | null;
+  criadoPorMasp?: string | null;
+  atualizadoPorId?: string | null;
+  atualizadoPorNome?: string | null;
+  atualizadoPorMasp?: string | null;
+  criadoEm?: string | null;
+  atualizadoEm?: string | null;
+}
+
+export interface GestaoCursosFolhaParametroAnual {
+  id: string;
+  ano: number;
+  horasAulaMes: number;
+  horasAulaAno: number;
   criadoPorId?: string | null;
   criadoPorNome?: string | null;
   criadoPorMasp?: string | null;
@@ -4071,13 +4186,17 @@ export interface GestaoCursosFolhaConfigHistorico {
   folhaConfigId: string;
   ano: number;
   mes: number;
-  operacao: 'CRIAR' | 'EDITAR';
+  operacao: 'CRIAR' | 'EDITAR' | 'ALTERAR_LIMITES';
   diaFechamentoAnterior?: number | null;
   dataInicioAnterior?: string | null;
   dataFimAnterior?: string | null;
-  diaFechamentoNovo: number;
-  dataInicioNovo: string;
-  dataFimNovo: string;
+  diaFechamentoNovo?: number | null;
+  dataInicioNovo?: string | null;
+  dataFimNovo?: string | null;
+  horasAulaMesAnterior?: number | null;
+  horasAulaAnoAnterior?: number | null;
+  horasAulaMesNovo?: number | null;
+  horasAulaAnoNovo?: number | null;
   atualizadoPorId?: string | null;
   atualizadoPorNome?: string | null;
   atualizadoPorMasp?: string | null;

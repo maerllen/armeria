@@ -15,6 +15,8 @@ import {
   TeacherSubject,
   User,
   canTeacherLevelAssumePost,
+  getActiveFolhaHourLimits,
+  getAnnualHourThresholds,
   getProfessorHorariosIndisponiveisForCourse,
   getProfessorPrefiroNaoTrabalharForSubject,
   getUserTeacherSubjects,
@@ -32,6 +34,15 @@ export const CFTP_MONTHLY_HOUR_LIMIT = 36;
 export const CFTP_ANNUAL_HOUR_LIMIT = 240;
 export const CFTP_ANNUAL_HOUR_WARN = 220;
 export const CFTP_LESSON_HOURS = 2;
+
+export const getCftpMonthlyHourLimit = (yearOrIso?: number | string | null): number =>
+  getActiveFolhaHourLimits(yearOrIso).horasAulaMes;
+
+export const getCftpAnnualHourLimit = (yearOrIso?: number | string | null): number =>
+  getActiveFolhaHourLimits(yearOrIso).horasAulaAno;
+
+export const getCftpAnnualHourWarn = (yearOrIso?: number | string | null): number =>
+  getAnnualHourThresholds(getCftpAnnualHourLimit(yearOrIso)).nearWarningMin;
 
 export interface CftpScheduleLessonItem {
   key: string;
@@ -1155,11 +1166,13 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
         if (isBusy(intProf.id, isoDate, slotKey)) continue;
 
         const hrs = CFTP_LESSON_HOURS;
-        // Respect monthly (36h/mês) and annual (240h/ano) caps unless professor explicitly opted SIM
+        const monthlyLimit = getCftpMonthlyHourLimit(ano);
+        const annualLimit = getCftpAnnualHourLimit(ano);
+        // Respect monthly and annual caps configured in Fechamento da Folha unless professor explicitly opted SIM
         const intWillingMonthly = isProfessorWillingToExceedMonthlyCap(intProf, materia);
         const intWillingAnnual = isProfessorWillingToExceedAnnualCap(intProf, materia);
-        if (getMonthHours(intProf.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT && !intWillingMonthly) continue;
-        if (getYearHours(intProf.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT && !intWillingAnnual) continue;
+        if (getMonthHours(intProf.id, mes) + hrs > monthlyLimit && !intWillingMonthly) continue;
+        if (getYearHours(intProf.id, ano) + hrs > annualLimit && !intWillingAnnual) continue;
 
         const intLevel = normalizeTeacherLevel(intProf.teacherLevel);
 
@@ -1803,16 +1816,19 @@ export const completarEquipesCftp = (params: {
       const hrs = lesson.horas;
       const jointGrp = assigned.aulaConjuntaGrupo;
 
+      const monthlyLimit = getCftpMonthlyHourLimit(ano);
+      const annualLimit = getCftpAnnualHourLimit(ano);
+
       const evaluatePool = (pool: User[]): User | null => {
         const candidates = pool.filter((u) => {
           if (u.id === excludedId) return false;
           if (isBusy(u.id, lesson.data, lesson.slotKey, jointGrp)) return false;
           const mAfter = getMonthHours(u.id, mes) + hrs;
           const yAfter = getYearHours(u.id, ano) + hrs;
-          if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
+          if (mAfter > monthlyLimit && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
             return false;
           }
-          if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !isProfessorWillingToExceedAnnualCap(u, materia)) {
+          if (yAfter > annualLimit && !isProfessorWillingToExceedAnnualCap(u, materia)) {
             return false;
           }
           return true;
@@ -1824,8 +1840,8 @@ export const completarEquipesCftp = (params: {
           const slotBlocked = isProfessorUnavailableAtCftpSlot(u, materia, course.id, lesson.slotKey) ? 1 : 0;
           const mHours = getMonthHours(u.id, mes);
           const yHours = getYearHours(u.id, ano);
-          const over36 = mHours + hrs > CFTP_MONTHLY_HOUR_LIMIT ? 1 : 0;
-          const over240 = yHours + hrs > CFTP_ANNUAL_HOUR_LIMIT ? 1 : 0;
+          const over36 = mHours + hrs > monthlyLimit ? 1 : 0;
+          const over240 = yHours + hrs > annualLimit ? 1 : 0;
           const notPortaria = hasPortaria && !portariaIds.has(u.id) ? 1 : 0;
           const sameAsPrev = lastTeamP01Id && u.id === lastTeamP01Id ? 0 : 1;
           const cftpHrs = cftpAssignedHours.get(u.id) || 0;
@@ -1905,11 +1921,13 @@ export const completarEquipesCftp = (params: {
       let changeReason = '';
 
       if (plannedUser) {
+        const monthlyLimit = getCftpMonthlyHourLimit(ano);
+        const annualLimit = getCftpAnnualHourLimit(ano);
         const p01BusyElsewhere = isBusy(plannedUser.id, lesson.data, lesson.slotKey, jointGrp);
         const willingMonthly = isProfessorWillingToExceedMonthlyCap(plannedUser, materia);
         const willingAnnual = isProfessorWillingToExceedAnnualCap(plannedUser, materia);
-        const exceedsMonthly = getMonthHours(plannedUser.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT;
-        const exceedsAnnual = getYearHours(plannedUser.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT;
+        const exceedsMonthly = getMonthHours(plannedUser.id, mes) + hrs > monthlyLimit;
+        const exceedsAnnual = getYearHours(plannedUser.id, ano) + hrs > annualLimit;
 
         const mustReplaceForCap =
           (exceedsMonthly && !willingMonthly) || (exceedsAnnual && !willingAnnual);
@@ -1933,8 +1951,8 @@ export const completarEquipesCftp = (params: {
         } else if (mustReplaceForCap) {
           const reasonLabel =
             exceedsMonthly && !willingMonthly
-              ? `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês) — Prof. 01 não aceita exceder honorários mensais`
-              : `Limite anual (${CFTP_ANNUAL_HOUR_LIMIT}h/ano) — Prof. 01 não aceita exceder honorários anuais`;
+              ? `Limite mensal (${monthlyLimit}h/mês) — Prof. 01 não aceita exceder honorários mensais`
+              : `Limite anual (${annualLimit}h/ano) — Prof. 01 não aceita exceder honorários anuais`;
 
           const rep = pickReplacementProf01(item, plannedUser.id, prevP01?.id);
 
@@ -2084,16 +2102,20 @@ export const completarEquipesCftp = (params: {
       const incMap = teamIncumbent.get(team.id)!;
       const incumbent = incMap[posto];
 
+      const monthlyLimit = getCftpMonthlyHourLimit(ano);
+      const annualLimit = getCftpAnnualHourLimit(ano);
+      const annualWarn = getCftpAnnualHourWarn(ano);
+
       // Filtro RIGOROSO de honorários: se o professor marcou NÃO em "Disposto a exceder honorários mensais"
-      // (ou anuais), ele JAMAIS será escalado automaticamente acima de 36h/mês (ou 240h/ano).
+      // (ou anuais), ele JAMAIS será escalado automaticamente acima do teto vigente do Fechamento da Folha.
       const baseCandidates = eligibleTeachers.filter((u) => {
         if (usedInThisLesson.has(u.id)) return false;
         const mAfter = getMonthHours(u.id, mes) + hrs;
         const yAfter = getYearHours(u.id, ano) + hrs;
-        if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
+        if (mAfter > monthlyLimit && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
           return false;
         }
-        if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !isProfessorWillingToExceedAnnualCap(u, materia)) {
+        if (yAfter > annualLimit && !isProfessorWillingToExceedAnnualCap(u, materia)) {
           return false;
         }
         return true;
@@ -2110,8 +2132,8 @@ export const completarEquipesCftp = (params: {
           !isBusy(u.id, lesson.data, lesson.slotKey, jointGrp) &&
           !isSlotBlocked(u) &&
           !hasAvoidConflict(u.id, Array.from(usedInThisLesson)) &&
-          getMonthHours(u.id, mes) + hrs <= CFTP_MONTHLY_HOUR_LIMIT &&
-          getYearHours(u.id, ano) + hrs <= CFTP_ANNUAL_HOUR_LIMIT
+          getMonthHours(u.id, mes) + hrs <= monthlyLimit &&
+          getYearHours(u.id, ano) + hrs <= annualLimit
       );
       const non01CompatFree = compatFreeCandidates.filter((u) => !isProf01User(u));
       const non01PortariaCompatFree = hasPortaria
@@ -2169,12 +2191,12 @@ export const completarEquipesCftp = (params: {
             rotationReason = `Indisponibilidade no horário (${lesson.horario})`;
           } else if (incAvoid) {
             rotationReason = 'Restrição de preferência da equipe';
-          } else if (incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT && !incWillingMonthly) {
-            rotationReason = `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês)`;
-          } else if (incYearAfter > CFTP_ANNUAL_HOUR_LIMIT && !incWillingAnnual) {
-            rotationReason = `Limite anual (${CFTP_ANNUAL_HOUR_LIMIT}h/ano)`;
+          } else if (incMonthAfter > monthlyLimit && !incWillingMonthly) {
+            rotationReason = `Limite mensal (${monthlyLimit}h/mês)`;
+          } else if (incYearAfter > annualLimit && !incWillingAnnual) {
+            rotationReason = `Limite anual (${annualLimit}h/ano)`;
           } else if (
-            incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT &&
+            incMonthAfter > monthlyLimit &&
             incWillingMonthly &&
             hasFairReplacementUnderCap &&
             incAssigned - minFairHours >= 8
@@ -2203,10 +2225,10 @@ export const completarEquipesCftp = (params: {
         const busy = isBusy(u.id, lesson.data, lesson.slotKey, jointGrp) ? 1 : 0;
         const slotBlocked = isSlotBlocked(u) ? 1 : 0;
         const mHours = getMonthHours(u.id, mes);
-        const over36 = mHours + hrs > CFTP_MONTHLY_HOUR_LIMIT ? 1 : 0;
+        const over36 = mHours + hrs > monthlyLimit ? 1 : 0;
         const yHours = getYearHours(u.id, ano);
-        const over240 = yHours + hrs > CFTP_ANNUAL_HOUR_LIMIT ? 1 : 0;
-        const over220 = yHours + hrs > CFTP_ANNUAL_HOUR_WARN ? 1 : 0;
+        const over240 = yHours + hrs > annualLimit ? 1 : 0;
+        const over220 = yHours + hrs > annualWarn ? 1 : 0;
         const incompat = canTeacherLevelAssumePost(u.teacherLevel, posto) ? 0 : 1;
         const avoid = hasAvoidConflict(u.id, otherIds) ? 1 : 0;
         const notPortaria = hasPortaria && !portariaIds.has(u.id) ? 1 : 0;
@@ -2465,10 +2487,16 @@ export const completarEquipesCftp = (params: {
     0
   );
 
-  const exceeded = teacherSummaries.filter((s) => s.picoMensalHoras > CFTP_MONTHLY_HOUR_LIMIT);
+  const courseRefYear = (course.startDate || '').slice(0, 4) || String(new Date().getFullYear());
+  const courseMonthlyLimit = getCftpMonthlyHourLimit(courseRefYear);
+  const exceeded = teacherSummaries.filter((s) =>
+    Object.entries(s.horasPorMes || {}).some(
+      ([ym, hrs]) => hrs > getCftpMonthlyHourLimit(ym.slice(0, 4))
+    )
+  );
   if (exceeded.length > 0) {
     warnings.push(
-      `Observação: os seguintes docentes (que autorizaram exceder honorários mensais) ultrapassaram ${CFTP_MONTHLY_HOUR_LIMIT}h/mês para completar as equipes respeitando as preferências: ${exceeded
+      `Observação: os seguintes docentes (que autorizaram exceder honorários mensais) ultrapassaram o limite mensal vigente (${courseMonthlyLimit}h/mês) para completar as equipes respeitando as preferências: ${exceeded
         .map((e) => `${e.sigla} (${e.picoMensalHoras}h/mês)`)
         .join(', ')}.`
     );
@@ -2496,12 +2524,14 @@ export interface HonorariosExcessAlert {
     horasAntes: number;
     horasComEquipe: number;
     aulasExcedentes: number;
+    limiteMensal: number;
   }>;
   exceededYears: Array<{
     ano: string;
     horasAntes: number;
     horasComEquipe: number;
     aulasExcedentes: number;
+    limiteAnual: number;
   }>;
 }
 
@@ -2675,32 +2705,36 @@ export const detectTeamHonorariosExcessWarnings = (params: {
 
     const exceededMonths: HonorariosExcessAlert['exceededMonths'] = [];
     for (const [mes, added] of Array.from(addByMonth.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const monthLimit = getCftpMonthlyHourLimit(mes.slice(0, 4));
       const before = baseMonthly.get(u.id)?.get(mes) || 0;
       const after = before + added;
-      if (after > CFTP_MONTHLY_HOUR_LIMIT) {
-        const excessHours = after - Math.max(before, CFTP_MONTHLY_HOUR_LIMIT);
+      if (after > monthLimit) {
+        const excessHours = after - Math.max(before, monthLimit);
         exceededMonths.push({
           mes,
           horasAntes: before,
           horasComEquipe: after,
-          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS))
+          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS)),
+          limiteMensal: monthLimit
         });
       }
     }
 
     const exceededYears: HonorariosExcessAlert['exceededYears'] = [];
     for (const [ano, added] of Array.from(addByYear.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const yearLimit = getCftpAnnualHourLimit(ano);
       const tracked = baseAnnual.get(u.id)?.get(ano) || 0;
       const before =
         ano === curYear && Number(u.horaAulaTotal || 0) > tracked ? Number(u.horaAulaTotal || 0) : tracked;
       const after = before + added;
-      if (after > CFTP_ANNUAL_HOUR_LIMIT) {
-        const excessHours = after - Math.max(before, CFTP_ANNUAL_HOUR_LIMIT);
+      if (after > yearLimit) {
+        const excessHours = after - Math.max(before, yearLimit);
         exceededYears.push({
           ano,
           horasAntes: before,
           horasComEquipe: after,
-          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS))
+          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS)),
+          limiteAnual: yearLimit
         });
       }
     }
@@ -2768,6 +2802,8 @@ export interface GlobalConflictSubstituteOption {
   horasMesDepois: number;
   horasAnoAntes: number;
   horasAnoDepois: number;
+  limiteMensal: number;
+  limiteAnual: number;
   naPortaria: boolean;
   interiorDisponivel: boolean;
   excedeMensal: boolean;
@@ -3265,6 +3301,10 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
       isProf01: boolean;
     }> = [];
 
+    const monthlyLimit = getCftpMonthlyHourLimit(ano);
+    const annualLimit = getCftpAnnualHourLimit(ano);
+    const annualWarn = getCftpAnnualHourWarn(ano);
+
     for (const u of eligibleByLotacao) {
       if (isBusy(u.id, side.data, side.slotKey) || projectedBusy.has(`${u.id}|${side.data}|${side.slotKey}`)) {
         diagBusyCount += 1;
@@ -3279,11 +3319,11 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
       const willingMonthly = isProfessorWillingToExceedMonthlyCap(u, materia);
       const willingAnnual = isProfessorWillingToExceedAnnualCap(u, materia);
 
-      if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !willingMonthly) {
+      if (mAfter > monthlyLimit && !willingMonthly) {
         diagCapCount += 1;
         continue;
       }
-      if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !willingAnnual) {
+      if (yAfter > annualLimit && !willingAnnual) {
         diagCapCount += 1;
         continue;
       }
@@ -3303,9 +3343,9 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
         naPortaria: !hasPortaria || portariaSet.has(u.id),
         interiorAvail: interiorAvailableIds.has(u.id),
         isInteriorFallback01: posto === '01' && u.professorLotacao === 'Interior',
-        over36: mAfter > CFTP_MONTHLY_HOUR_LIMIT,
-        over240: yAfter > CFTP_ANNUAL_HOUR_LIMIT,
-        over220: yAfter > CFTP_ANNUAL_HOUR_WARN,
+        over36: mAfter > monthlyLimit,
+        over240: yAfter > annualLimit,
+        over220: yAfter > annualWarn,
         isProf01: normalizeTeacherLevel(u.teacherLevel) === '01'
       });
     }
@@ -3339,7 +3379,7 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
       if (!c.slotBlocked) reasons.push('sem indisponibilidade neste horário');
       else reasons.push('atenção: horário marcado como indisponível (única opção)');
       if (!c.over36 && !c.over240) {
-        reasons.push(`dentro do teto (${c.mBefore + hrs}h/${CFTP_MONTHLY_HOUR_LIMIT}h mês)`);
+        reasons.push(`dentro do teto (${c.mBefore + hrs}h/${monthlyLimit}h mês)`);
       } else {
         reasons.push(`autorizado a exceder honorários (${c.mBefore + hrs}h mês)`);
       }
@@ -3355,6 +3395,8 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
         horasMesDepois: c.mBefore + hrs,
         horasAnoAntes: c.yBefore,
         horasAnoDepois: c.yBefore + hrs,
+        limiteMensal: monthlyLimit,
+        limiteAnual: annualLimit,
         naPortaria: c.naPortaria,
         interiorDisponivel: c.interiorAvail,
         excedeMensal: c.over36,

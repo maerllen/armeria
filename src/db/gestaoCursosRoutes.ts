@@ -10215,6 +10215,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     if (folhaAuditSchemaEnsured) return;
     try {
       const cols: Array<[string, string]> = [
+        ['HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG', 'INT NOT NULL DEFAULT 36'],
+        ['HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG', 'INT NOT NULL DEFAULT 240'],
         ['CRIADO_POR_ID', 'VARCHAR(64) DEFAULT NULL'],
         ['CRIADO_POR_NOME', 'VARCHAR(255) DEFAULT NULL'],
         ['CRIADO_POR_MASP', 'VARCHAR(32) DEFAULT NULL'],
@@ -10229,6 +10231,26 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
         }
       }
+
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS\` (
+          \`ID_PARAMETRO\` VARCHAR(64) NOT NULL,
+          \`ANO\` INT NOT NULL,
+          \`HORAS_AULA_MES\` INT NOT NULL DEFAULT 36,
+          \`HORAS_AULA_ANO\` INT NOT NULL DEFAULT 240,
+          \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+          \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+          \`CRIADO_POR_MASP\` VARCHAR(32) DEFAULT NULL,
+          \`ATUALIZADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+          \`ATUALIZADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+          \`ATUALIZADO_POR_MASP\` VARCHAR(32) DEFAULT NULL,
+          \`CRIADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          \`ATUALIZADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`ID_PARAMETRO\`),
+          UNIQUE KEY \`uk_folha_param_ano\` (\`ANO\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
       await pool.query(`
         CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO\` (
           \`ID_HISTORICO\` VARCHAR(64) NOT NULL,
@@ -10239,9 +10261,13 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           \`DIA_FECHAMENTO_ANTERIOR\` INT DEFAULT NULL,
           \`DATA_INICIO_ANTERIOR\` DATE DEFAULT NULL,
           \`DATA_FIM_ANTERIOR\` DATE DEFAULT NULL,
-          \`DIA_FECHAMENTO_NOVO\` INT NOT NULL,
-          \`DATA_INICIO_NOVO\` DATE NOT NULL,
-          \`DATA_FIM_NOVO\` DATE NOT NULL,
+          \`DIA_FECHAMENTO_NOVO\` INT DEFAULT NULL,
+          \`DATA_INICIO_NOVO\` DATE DEFAULT NULL,
+          \`DATA_FIM_NOVO\` DATE DEFAULT NULL,
+          \`HORAS_AULA_MES_ANTERIOR\` INT DEFAULT NULL,
+          \`HORAS_AULA_ANO_ANTERIOR\` INT DEFAULT NULL,
+          \`HORAS_AULA_MES_NOVO\` INT DEFAULT NULL,
+          \`HORAS_AULA_ANO_NOVO\` INT DEFAULT NULL,
           \`ATUALIZADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
           \`ATUALIZADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
           \`ATUALIZADO_POR_MASP\` VARCHAR(32) DEFAULT NULL,
@@ -10253,6 +10279,29 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           KEY \`idx_folha_hist_autor\` (\`ATUALIZADO_POR_ID\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+
+      const histCols: Array<[string, string]> = [
+        ['HORAS_AULA_MES_ANTERIOR', 'INT DEFAULT NULL'],
+        ['HORAS_AULA_ANO_ANTERIOR', 'INT DEFAULT NULL'],
+        ['HORAS_AULA_MES_NOVO', 'INT DEFAULT NULL'],
+        ['HORAS_AULA_ANO_NOVO', 'INT DEFAULT NULL']
+      ];
+      for (const [col, def] of histCols) {
+        try {
+          await pool.query(`ALTER TABLE GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO ADD COLUMN \`${col}\` ${def}`);
+        } catch (err: any) {
+          if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
+        }
+      }
+      try {
+        await pool.query(`
+          ALTER TABLE GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO
+            MODIFY COLUMN \`DIA_FECHAMENTO_NOVO\` INT DEFAULT NULL,
+            MODIFY COLUMN \`DATA_INICIO_NOVO\` DATE DEFAULT NULL,
+            MODIFY COLUMN \`DATA_FIM_NOVO\` DATE DEFAULT NULL
+        `);
+      } catch {}
+
       folhaAuditSchemaEnsured = true;
     } catch (err) {
       console.warn('Aviso ao garantir schema de auditoria da folha:', err);
@@ -10277,6 +10326,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         diaFechamento: Number(r.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || 25),
         dataInicio: r.data_inicio_iso || toIsoDateOnly(r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
         dataFim: r.data_fim_iso || toIsoDateOnly(r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
+        horasAulaMes: Number(r.HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG || 36),
+        horasAulaAno: Number(r.HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG || 240),
         criadoPorId: r.CRIADO_POR_ID || null,
         criadoPorNome: r.CRIADO_POR_NOME || null,
         criadoPorMasp: r.CRIADO_POR_MASP || null,
@@ -10290,6 +10341,182 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     } catch (err: any) {
       console.error('Erro em GET /gestao-cursos/folha-config:', err);
       return res.status(500).json({ error: err.message || 'Erro ao carregar configuração de folha.' });
+    }
+  });
+
+  apiRouter.get('/gestao-cursos/folha-limites', async (_req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensureFolhaAuditSchema(pool);
+      const [rows]: any = await pool.query(
+        `SELECT *
+         FROM GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS
+         ORDER BY ANO DESC`
+      );
+      const mapped = (rows || []).map((r: any) => ({
+        id: r.ID_PARAMETRO,
+        ano: Number(r.ANO),
+        horasAulaMes: Number(r.HORAS_AULA_MES || 36),
+        horasAulaAno: Number(r.HORAS_AULA_ANO || 240),
+        criadoPorId: r.CRIADO_POR_ID || null,
+        criadoPorNome: r.CRIADO_POR_NOME || null,
+        criadoPorMasp: r.CRIADO_POR_MASP || null,
+        atualizadoPorId: r.ATUALIZADO_POR_ID || null,
+        atualizadoPorNome: r.ATUALIZADO_POR_NOME || null,
+        atualizadoPorMasp: r.ATUALIZADO_POR_MASP || null,
+        criadoEm: r.CRIADO_EM || null,
+        atualizadoEm: r.ATUALIZADO_EM || null
+      }));
+      return res.json(mapped);
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/folha-limites:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar limites anuais de horas-aula.' });
+    }
+  });
+
+  apiRouter.post('/gestao-cursos/folha-limites', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensureFolhaAuditSchema(pool);
+      const { ano, horasAulaMes, horasAulaAno, actor } = req.body || {};
+      let dbActor: any = null;
+      if (actor) {
+        dbActor = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
+        if (!dbActor || !isUnrestrictedAdminDbUser(dbActor)) {
+          return res.status(403).json({ error: 'Apenas Administrador da Academia de Polícia ou perfil Geral pode alterar os limites de horas-aula.' });
+        }
+      }
+      const fAno = Number(ano || new Date().getFullYear());
+      const fHorasMes = Math.round(Number(horasAulaMes));
+      const fHorasAno = Math.round(Number(horasAulaAno));
+      if (!Number.isInteger(fAno) || fAno < 2000 || fAno > 2100) {
+        return res.status(400).json({ error: 'Ano de competência inválido.' });
+      }
+      if (!Number.isFinite(fHorasMes) || fHorasMes < 1 || fHorasMes > 744) {
+        return res.status(400).json({ error: 'Informe um limite válido de horas-aula por mês (entre 1 e 744).' });
+      }
+      if (!Number.isFinite(fHorasAno) || fHorasAno < fHorasMes || fHorasAno > 8760) {
+        return res.status(400).json({ error: 'O limite anual de horas-aula deve ser maior ou igual ao limite mensal (máximo 8760).' });
+      }
+
+      const actorId = dbActor?.id || actor?.id || null;
+      const actorNome = dbActor?.name || actor?.name || null;
+      const actorMasp = dbActor?.masp || actor?.masp || null;
+
+      const [prevRows]: any = await pool.query(
+        `SELECT ID_PARAMETRO as id, HORAS_AULA_MES as horasMes, HORAS_AULA_ANO as horasAno
+         FROM GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS
+         WHERE ANO = ?
+         LIMIT 1`,
+        [fAno]
+      );
+      const prevRow = prevRows?.[0] || null;
+      const paramId = prevRow?.id || `folha_param_${fAno}`;
+
+      await pool.query(
+        `INSERT INTO GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS (
+           ID_PARAMETRO, ANO, HORAS_AULA_MES, HORAS_AULA_ANO,
+           CRIADO_POR_ID, CRIADO_POR_NOME, CRIADO_POR_MASP,
+           ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP,
+           ATUALIZADO_EM
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+         ON DUPLICATE KEY UPDATE
+           HORAS_AULA_MES = VALUES(HORAS_AULA_MES),
+           HORAS_AULA_ANO = VALUES(HORAS_AULA_ANO),
+           ATUALIZADO_POR_ID = VALUES(ATUALIZADO_POR_ID),
+           ATUALIZADO_POR_NOME = VALUES(ATUALIZADO_POR_NOME),
+           ATUALIZADO_POR_MASP = VALUES(ATUALIZADO_POR_MASP),
+           ATUALIZADO_EM = NOW()`,
+        [
+          paramId,
+          fAno,
+          fHorasMes,
+          fHorasAno,
+          actorId,
+          actorNome,
+          actorMasp,
+          actorId,
+          actorNome,
+          actorMasp
+        ]
+      );
+
+      // Mantém todas as competências mensais daquele ano sincronizadas com os novos limites
+      await pool.query(
+        `UPDATE GESTAO_CURSOS_FOLHA_CONFIG
+         SET HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG = ?,
+             HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG = ?
+         WHERE ANO_GESTAO_CURSOS_FOLHA_CONFIG = ?`,
+        [fHorasMes, fHorasAno, fAno]
+      );
+
+      // Registra no histórico imutável de auditoria da folha
+      try {
+        const histId = `fhist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`.slice(0, 64);
+        const ipOrigem = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim().slice(0, 64) || null;
+        await pool.query(
+          `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO (
+             ID_HISTORICO, FOLHA_CONFIG_ID, ANO, MES, OPERACAO,
+             HORAS_AULA_MES_ANTERIOR, HORAS_AULA_ANO_ANTERIOR,
+             HORAS_AULA_MES_NOVO, HORAS_AULA_ANO_NOVO,
+             ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP, IP_ORIGEM, CRIADO_EM
+           ) VALUES (?, ?, ?, 0, 'ALTERAR_LIMITES', ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+          [
+            histId,
+            paramId,
+            fAno,
+            prevRow ? Number(prevRow.horasMes) : 36,
+            prevRow ? Number(prevRow.horasAno) : 240,
+            fHorasMes,
+            fHorasAno,
+            actorId,
+            actorNome,
+            actorMasp,
+            ipOrigem
+          ]
+        );
+      } catch (histErr) {
+        console.warn('Aviso ao gravar histórico de auditoria dos limites da folha:', histErr);
+      }
+
+      const [savedRows]: any = await pool.query(
+        `SELECT * FROM GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS WHERE ANO = ? LIMIT 1`,
+        [fAno]
+      );
+      const sr = savedRows?.[0];
+      const savedParam = sr
+        ? {
+            id: sr.ID_PARAMETRO,
+            ano: Number(sr.ANO),
+            horasAulaMes: Number(sr.HORAS_AULA_MES),
+            horasAulaAno: Number(sr.HORAS_AULA_ANO),
+            criadoPorId: sr.CRIADO_POR_ID || null,
+            criadoPorNome: sr.CRIADO_POR_NOME || null,
+            criadoPorMasp: sr.CRIADO_POR_MASP || null,
+            atualizadoPorId: sr.ATUALIZADO_POR_ID || null,
+            atualizadoPorNome: sr.ATUALIZADO_POR_NOME || null,
+            atualizadoPorMasp: sr.ATUALIZADO_POR_MASP || null,
+            criadoEm: sr.CRIADO_EM || null,
+            atualizadoEm: sr.ATUALIZADO_EM || null
+          }
+        : {
+            id: paramId,
+            ano: fAno,
+            horasAulaMes: fHorasMes,
+            horasAulaAno: fHorasAno,
+            criadoPorId: actorId,
+            criadoPorNome: actorNome,
+            criadoPorMasp: actorMasp,
+            atualizadoPorId: actorId,
+            atualizadoPorNome: actorNome,
+            atualizadoPorMasp: actorMasp,
+            atualizadoEm: new Date().toISOString()
+          };
+
+      return res.json({ success: true, parametro: savedParam });
+    } catch (err: any) {
+      console.error('Erro em POST /gestao-cursos/folha-limites:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao salvar limites de horas-aula.' });
     }
   });
 
@@ -10323,13 +10550,22 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         folhaConfigId: r.FOLHA_CONFIG_ID,
         ano: Number(r.ANO),
         mes: Number(r.MES),
-        operacao: r.OPERACAO === 'EDITAR' ? 'EDITAR' : 'CRIAR',
+        operacao:
+          r.OPERACAO === 'ALTERAR_LIMITES'
+            ? 'ALTERAR_LIMITES'
+            : r.OPERACAO === 'EDITAR'
+            ? 'EDITAR'
+            : 'CRIAR',
         diaFechamentoAnterior: r.DIA_FECHAMENTO_ANTERIOR != null ? Number(r.DIA_FECHAMENTO_ANTERIOR) : null,
         dataInicioAnterior: r.data_inicio_ant_iso || toIsoDateOnly(r.DATA_INICIO_ANTERIOR) || null,
         dataFimAnterior: r.data_fim_ant_iso || toIsoDateOnly(r.DATA_FIM_ANTERIOR) || null,
-        diaFechamentoNovo: Number(r.DIA_FECHAMENTO_NOVO),
-        dataInicioNovo: r.data_inicio_novo_iso || toIsoDateOnly(r.DATA_INICIO_NOVO),
-        dataFimNovo: r.data_fim_novo_iso || toIsoDateOnly(r.DATA_FIM_NOVO),
+        diaFechamentoNovo: r.DIA_FECHAMENTO_NOVO != null ? Number(r.DIA_FECHAMENTO_NOVO) : null,
+        dataInicioNovo: r.data_inicio_novo_iso || toIsoDateOnly(r.DATA_INICIO_NOVO) || null,
+        dataFimNovo: r.data_fim_novo_iso || toIsoDateOnly(r.DATA_FIM_NOVO) || null,
+        horasAulaMesAnterior: r.HORAS_AULA_MES_ANTERIOR != null ? Number(r.HORAS_AULA_MES_ANTERIOR) : null,
+        horasAulaAnoAnterior: r.HORAS_AULA_ANO_ANTERIOR != null ? Number(r.HORAS_AULA_ANO_ANTERIOR) : null,
+        horasAulaMesNovo: r.HORAS_AULA_MES_NOVO != null ? Number(r.HORAS_AULA_MES_NOVO) : null,
+        horasAulaAnoNovo: r.HORAS_AULA_ANO_NOVO != null ? Number(r.HORAS_AULA_ANO_NOVO) : null,
         atualizadoPorId: r.ATUALIZADO_POR_ID || null,
         atualizadoPorNome: r.ATUALIZADO_POR_NOME || null,
         atualizadoPorMasp: r.ATUALIZADO_POR_MASP || null,
@@ -10425,7 +10661,7 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     try {
       const pool = getPool();
       await ensureFolhaAuditSchema(pool);
-      const { id, ano, mes, diaFechamento, dataInicio, dataFim, actor } = req.body;
+      const { id, ano, mes, diaFechamento, dataInicio, dataFim, horasAulaMes, horasAulaAno, actor } = req.body;
       let dbActor: any = null;
       if (actor) {
         dbActor = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
@@ -10454,12 +10690,32 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const actorNome = dbActor?.name || actor?.name || null;
       const actorMasp = dbActor?.masp || actor?.masp || null;
 
+      // Resolve limites anuais vigentes para este ano (parâmetro anual -> payload -> padrão 36/240)
+      const [paramRows]: any = await pool.query(
+        `SELECT HORAS_AULA_MES as horasMes, HORAS_AULA_ANO as horasAno
+         FROM GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS
+         WHERE ANO = ?
+         LIMIT 1`,
+        [fAno]
+      );
+      const paramRow = paramRows?.[0] || null;
+      const fHorasMes =
+        horasAulaMes != null && Number(horasAulaMes) >= 1
+          ? Math.round(Number(horasAulaMes))
+          : Number(paramRow?.horasMes || 36);
+      const fHorasAno =
+        horasAulaAno != null && Number(horasAulaAno) >= fHorasMes
+          ? Math.round(Number(horasAulaAno))
+          : Math.max(fHorasMes, Number(paramRow?.horasAno || 240));
+
       // Carrega estado anterior para trilha imutável de auditoria multi-ano
       const [prevRows]: any = await pool.query(
         `SELECT ID_GESTAO_CURSOS_FOLHA_CONFIG as id,
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG as dia,
            DATE_FORMAT(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_inicio_iso,
-           DATE_FORMAT(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_fim_iso
+           DATE_FORMAT(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_fim_iso,
+           HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG as horas_mes,
+           HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG as horas_ano
          FROM GESTAO_CURSOS_FOLHA_CONFIG
          WHERE ANO_GESTAO_CURSOS_FOLHA_CONFIG = ? AND MES_GESTAO_CURSOS_FOLHA_CONFIG = ?
          LIMIT 1`,
@@ -10468,18 +10724,42 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const prevRow = prevRows?.[0] || null;
       const effectiveCfgId = prevRow?.id || cfgId;
 
+      // Garante registro anual em GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS para este ano
+      await pool.query(
+        `INSERT IGNORE INTO GESTAO_CURSOS_FOLHA_PARAMETROS_ANUAIS (
+           ID_PARAMETRO, ANO, HORAS_AULA_MES, HORAS_AULA_ANO,
+           CRIADO_POR_ID, CRIADO_POR_NOME, CRIADO_POR_MASP,
+           ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `folha_param_${fAno}`,
+          fAno,
+          fHorasMes,
+          fHorasAno,
+          actorId,
+          actorNome,
+          actorMasp,
+          actorId,
+          actorNome,
+          actorMasp
+        ]
+      );
+
       await pool.query(
         `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG (
            ID_GESTAO_CURSOS_FOLHA_CONFIG, ANO_GESTAO_CURSOS_FOLHA_CONFIG, MES_GESTAO_CURSOS_FOLHA_CONFIG,
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG,
+           HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG, HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG,
            CRIADO_POR_ID, CRIADO_POR_NOME, CRIADO_POR_MASP,
            ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP,
            ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
          ON DUPLICATE KEY UPDATE
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG),
            DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
            DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
+           HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG),
+           HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG),
            ATUALIZADO_POR_ID = VALUES(ATUALIZADO_POR_ID),
            ATUALIZADO_POR_NOME = VALUES(ATUALIZADO_POR_NOME),
            ATUALIZADO_POR_MASP = VALUES(ATUALIZADO_POR_MASP),
@@ -10491,6 +10771,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
           fDia,
           fInicio,
           fFim,
+          fHorasMes,
+          fHorasAno,
           actorId,
           actorNome,
           actorMasp,
@@ -10510,8 +10792,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
              ID_HISTORICO, FOLHA_CONFIG_ID, ANO, MES, OPERACAO,
              DIA_FECHAMENTO_ANTERIOR, DATA_INICIO_ANTERIOR, DATA_FIM_ANTERIOR,
              DIA_FECHAMENTO_NOVO, DATA_INICIO_NOVO, DATA_FIM_NOVO,
+             HORAS_AULA_MES_ANTERIOR, HORAS_AULA_ANO_ANTERIOR,
+             HORAS_AULA_MES_NOVO, HORAS_AULA_ANO_NOVO,
              ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP, IP_ORIGEM, CRIADO_EM
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
           [
             histId,
             effectiveCfgId,
@@ -10524,6 +10808,10 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             fDia,
             fInicio,
             fFim,
+            prevRow ? Number(prevRow.horas_mes || 36) : null,
+            prevRow ? Number(prevRow.horas_ano || 240) : null,
+            fHorasMes,
+            fHorasAno,
             actorId,
             actorNome,
             actorMasp,
@@ -10562,6 +10850,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             diaFechamento: Number(sr.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || fDia),
             dataInicio: sr.data_inicio_iso || fInicio,
             dataFim: sr.data_fim_iso || fFim,
+            horasAulaMes: Number(sr.HORAS_AULA_MES_GESTAO_CURSOS_FOLHA_CONFIG || fHorasMes),
+            horasAulaAno: Number(sr.HORAS_AULA_ANO_GESTAO_CURSOS_FOLHA_CONFIG || fHorasAno),
             criadoPorId: sr.CRIADO_POR_ID || null,
             criadoPorNome: sr.CRIADO_POR_NOME || null,
             criadoPorMasp: sr.CRIADO_POR_MASP || null,
@@ -10578,6 +10868,8 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             diaFechamento: fDia,
             dataInicio: fInicio,
             dataFim: fFim,
+            horasAulaMes: fHorasMes,
+            horasAulaAno: fHorasAno,
             criadoPorId: actorId,
             criadoPorNome: actorNome,
             criadoPorMasp: actorMasp,

@@ -15,6 +15,8 @@ import {
   isMeafUnitObj,
   getAnnualHourColorClass,
   getMonthlyHourColorClass,
+  getAnnualHourThresholds,
+  getMonthlyHourThresholds,
   DEFAULT_SYSTEM_LOGO
 } from '../types';
 import { storage } from '../services/storage';
@@ -70,7 +72,9 @@ import {
   FolderArchive,
   ChevronLeft,
   ChevronRight,
-  Filter
+  Filter,
+  Lock,
+  Save
 } from 'lucide-react';
 
 interface ModuloGestaoCursosProps {
@@ -165,6 +169,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const remessas = storage.getGestaoCursosRemessas();
   const permutas = storage.getGestaoCursosPermutas();
   const folhaConfigs = storage.getGestaoCursosFolhaConfig();
+  const folhaParametrosAnuais = storage.getGestaoCursosFolhaParametrosAnuais();
   const horasAulaRecords = storage.getGestaoCursosHorasAula();
 
   // Tabs
@@ -178,6 +183,79 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
   const [editingFolhaKeys, setEditingFolhaKeys] = useState<Record<string, boolean>>({});
   const [savingFolhaKey, setSavingFolhaKey] = useState<string | null>(null);
   const [folhaProfSearch, setFolhaProfSearch] = useState('');
+  const [editingFolhaLimits, setEditingFolhaLimits] = useState(false);
+  const [savingFolhaLimits, setSavingFolhaLimits] = useState(false);
+  const [folhaLimitsDraft, setFolhaLimitsDraft] = useState<{ horasAulaMes: string; horasAulaAno: string }>({
+    horasAulaMes: '36',
+    horasAulaAno: '240'
+  });
+
+  const activeFolhaYearParam = useMemo(
+    () => folhaParametrosAnuais.find((p) => Number(p.ano) === Number(folhaYear)) || null,
+    [folhaParametrosAnuais, folhaYear]
+  );
+
+  const activeFolhaYearLimits = useMemo(() => {
+    const resolved = storage.getFolhaHourLimitsForYear(folhaYear);
+    return {
+      horasAulaMes: resolved.horasAulaMes,
+      horasAulaAno: resolved.horasAulaAno,
+      customizado: Boolean(activeFolhaYearParam) || resolved.customizado,
+      atualizadoPorNome: activeFolhaYearParam?.atualizadoPorNome || activeFolhaYearParam?.criadoPorNome || null,
+      atualizadoPorMasp: activeFolhaYearParam?.atualizadoPorMasp || activeFolhaYearParam?.criadoPorMasp || null,
+      atualizadoEm: activeFolhaYearParam?.atualizadoEm || activeFolhaYearParam?.criadoEm || null
+    };
+  }, [folhaYear, activeFolhaYearParam, folhaConfigs, folhaParametrosAnuais]);
+
+  const activeAnnualThresholds = useMemo(
+    () => getAnnualHourThresholds(activeFolhaYearLimits.horasAulaAno),
+    [activeFolhaYearLimits.horasAulaAno]
+  );
+  const activeMonthlyThresholds = useMemo(
+    () => getMonthlyHourThresholds(activeFolhaYearLimits.horasAulaMes),
+    [activeFolhaYearLimits.horasAulaMes]
+  );
+
+  const handleStartEditFolhaLimits = () => {
+    setFolhaLimitsDraft({
+      horasAulaMes: String(activeFolhaYearLimits.horasAulaMes),
+      horasAulaAno: String(activeFolhaYearLimits.horasAulaAno)
+    });
+    setEditingFolhaLimits(true);
+  };
+
+  const handleSaveFolhaLimits = async () => {
+    const mesVal = Math.round(Number(folhaLimitsDraft.horasAulaMes));
+    const anoVal = Math.round(Number(folhaLimitsDraft.horasAulaAno));
+    if (!Number.isFinite(mesVal) || mesVal < 1 || mesVal > 744) {
+      showTopAlert('Informe um limite válido para Horas-Aula Mês (entre 1 e 744).', 'error');
+      return;
+    }
+    if (!Number.isFinite(anoVal) || anoVal < mesVal || anoVal > 8760) {
+      showTopAlert('O limite de Horas-Aula Ano deve ser maior ou igual ao limite mensal (máximo 8760).', 'error');
+      return;
+    }
+    setSavingFolhaLimits(true);
+    try {
+      const res = await storage.saveFolhaHourLimits({
+        ano: folhaYear,
+        horasAulaMes: mesVal,
+        horasAulaAno: anoVal
+      });
+      if (!res.success) {
+        showTopAlert(res.error || 'Erro ao salvar limites de horas-aula.', 'error');
+      } else {
+        setEditingFolhaLimits(false);
+        showTopAlert(
+          `Limites de horas-aula do ano ${folhaYear} atualizados para ${mesVal}h/mês e ${anoVal}h/ano em todo o sistema.`,
+          'success'
+        );
+        await onRefresh();
+      }
+    } finally {
+      setSavingFolhaLimits(false);
+    }
+  };
 
   const isStrictIsoDate = (v?: string | null): v is string => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
 
@@ -241,7 +319,9 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
         mes: month,
         diaFechamento: syncedDia,
         dataInicio: cleanInicio,
-        dataFim: cleanFim
+        dataFim: cleanFim,
+        horasAulaMes: activeFolhaYearLimits.horasAulaMes,
+        horasAulaAno: activeFolhaYearLimits.horasAulaAno
       });
       if (!res.success) {
         showTopAlert(res.error || 'Erro ao salvar fechamento da folha.', 'error');
@@ -3018,7 +3098,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
             </span>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
-            Gestão CFTP
+            Gestão CFTP e CCT
           </h1>
           <p className="text-xs text-slate-400">
             Grade de turmas, montagem de caixas de aula, movimentação com dupla assinatura e previsão de gastos de munições e armamento.
@@ -3563,7 +3643,10 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setFolhaYear((y) => y - 1)}
+                  onClick={() => {
+                    setEditingFolhaLimits(false);
+                    setFolhaYear((y) => y - 1);
+                  }}
                   className="p-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500 text-slate-300 transition"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -3573,11 +3656,165 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setFolhaYear((y) => y + 1)}
+                  onClick={() => {
+                    setEditingFolhaLimits(false);
+                    setFolhaYear((y) => y + 1);
+                  }}
                   className="p-2 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500 text-slate-300 transition"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
+              </div>
+            </div>
+
+            {/* Parâmetros de Limite de Horas-Aula (Mês / Ano) vinculados ao Ano Vigente */}
+            <div
+              className={`rounded-xl border p-4 transition ${
+                editingFolhaLimits
+                  ? 'bg-slate-950 border-amber-500/60'
+                  : 'bg-slate-950/80 border-slate-800'
+              }`}
+            >
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                <div className="space-y-1 max-w-xl">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                      Limites de Horas-Aula — Folha {folhaYear}
+                    </h3>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                        editingFolhaLimits
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                          : activeFolhaYearLimits.customizado
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {editingFolhaLimits
+                        ? 'Editando Limites'
+                        : activeFolhaYearLimits.customizado
+                        ? 'Configurado'
+                        : 'Padrão (36h / 240h)'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Os valores abaixo são salvos junto ao ano vigente do Fechamento da Folha e passam a reger imediatamente todas as restrições, alertas, escalas e exibições de horas-aula em todo o sistema.
+                  </p>
+                  {activeFolhaYearLimits.atualizadoEm && (
+                    <div className="flex items-center gap-1.5 text-[10px] text-slate-400 pt-0.5">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span>
+                        Última gravação em {formatTimestamp(activeFolhaYearLimits.atualizadoEm)}
+                        {activeFolhaYearLimits.atualizadoPorNome
+                          ? ` por ${activeFolhaYearLimits.atualizadoPorNome}${
+                              activeFolhaYearLimits.atualizadoPorMasp
+                                ? ` (MASP ${formatMasp(activeFolhaYearLimits.atualizadoPorMasp)})`
+                                : ''
+                            }`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-end gap-3 shrink-0">
+                  <div className="w-36">
+                    <label className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      {!editingFolhaLimits && <Lock className="w-3 h-3 text-slate-500" />}
+                      <span>Horas-Aula Mês</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={1}
+                        max={744}
+                        readOnly={!editingFolhaLimits}
+                        disabled={!editingFolhaLimits || savingFolhaLimits}
+                        value={
+                          editingFolhaLimits
+                            ? folhaLimitsDraft.horasAulaMes
+                            : String(activeFolhaYearLimits.horasAulaMes)
+                        }
+                        onChange={(e) =>
+                          setFolhaLimitsDraft((prev) => ({ ...prev, horasAulaMes: e.target.value }))
+                        }
+                        className={`w-full rounded-lg px-3 py-2 pr-9 text-sm font-mono font-black border transition ${
+                          editingFolhaLimits
+                            ? 'bg-slate-900 border-amber-500 text-white focus:outline-none focus:ring-1 focus:ring-amber-400'
+                            : 'bg-slate-900/70 border-slate-800 text-amber-300 cursor-not-allowed select-none opacity-95'
+                        }`}
+                      />
+                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 pointer-events-none">
+                        h/a
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="w-36">
+                    <label className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      {!editingFolhaLimits && <Lock className="w-3 h-3 text-slate-500" />}
+                      <span>Horas-Aula Ano</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={1}
+                        max={8760}
+                        readOnly={!editingFolhaLimits}
+                        disabled={!editingFolhaLimits || savingFolhaLimits}
+                        value={
+                          editingFolhaLimits
+                            ? folhaLimitsDraft.horasAulaAno
+                            : String(activeFolhaYearLimits.horasAulaAno)
+                        }
+                        onChange={(e) =>
+                          setFolhaLimitsDraft((prev) => ({ ...prev, horasAulaAno: e.target.value }))
+                        }
+                        className={`w-full rounded-lg px-3 py-2 pr-9 text-sm font-mono font-black border transition ${
+                          editingFolhaLimits
+                            ? 'bg-slate-900 border-amber-500 text-white focus:outline-none focus:ring-1 focus:ring-amber-400'
+                            : 'bg-slate-900/70 border-slate-800 text-amber-300 cursor-not-allowed select-none opacity-95'
+                        }`}
+                      />
+                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 pointer-events-none">
+                        h/a
+                      </span>
+                    </div>
+                  </div>
+
+                  {!editingFolhaLimits ? (
+                    <button
+                      type="button"
+                      onClick={handleStartEditFolhaLimits}
+                      className="h-[38px] px-4 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-amber-500/60 text-amber-300 font-bold text-xs flex items-center gap-1.5 transition"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Alterar Horas-Aula</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingFolhaLimits}
+                        onClick={handleSaveFolhaLimits}
+                        className="h-[38px] px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{savingFolhaLimits ? 'Salvando...' : 'Salvar Horas-Aula'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingFolhaLimits}
+                        onClick={() => setEditingFolhaLimits(false)}
+                        className="h-[38px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-bold text-xs flex items-center justify-center transition"
+                        title="Cancelar alteração"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -3784,8 +4021,21 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   <span>Consolidado Global de Horas-Aula Ministradas — Ano {folhaYear}</span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Anual: <span className="text-emerald-400 font-semibold">&le;190h verde</span> • <span className="text-yellow-400 font-semibold">191–230h amarelo</span> • <span className="text-orange-400 font-semibold">231–239h laranja</span> • <span className="text-red-400 font-semibold">&ge;240h vermelho</span>
-                  {' | '}Mensal: <span className="text-emerald-400 font-semibold">&le;28h verde</span> • <span className="text-yellow-400 font-semibold">29–35h amarelo</span> • <span className="text-red-400 font-semibold">&ge;36h vermelho</span>
+                  Anual ({activeFolhaYearLimits.horasAulaAno}h):{' '}
+                  <span className="text-emerald-400 font-semibold">&le;{activeAnnualThresholds.greenMax}h verde</span> •{' '}
+                  <span className="text-yellow-400 font-semibold">
+                    {activeAnnualThresholds.greenMax + 1}–{activeAnnualThresholds.yellowMax}h amarelo
+                  </span> •{' '}
+                  <span className="text-orange-400 font-semibold">
+                    {activeAnnualThresholds.yellowMax + 1}–{activeAnnualThresholds.orangeMax}h laranja
+                  </span> •{' '}
+                  <span className="text-red-400 font-semibold">&ge;{activeAnnualThresholds.redMin}h vermelho</span>
+                  {' | '}Mensal ({activeFolhaYearLimits.horasAulaMes}h):{' '}
+                  <span className="text-emerald-400 font-semibold">&le;{activeMonthlyThresholds.greenMax}h verde</span> •{' '}
+                  <span className="text-yellow-400 font-semibold">
+                    {activeMonthlyThresholds.greenMax + 1}–{activeMonthlyThresholds.yellowMax}h amarelo
+                  </span> •{' '}
+                  <span className="text-red-400 font-semibold">&ge;{activeMonthlyThresholds.redMin}h vermelho</span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -3840,12 +4090,22 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                         <td className="py-2.5 px-3 text-center font-mono text-slate-300">{row.horasCftp} h/a</td>
                         <td className="py-2.5 px-3 text-center font-mono text-slate-300">{row.horasItinerante} h/a</td>
                         <td className="py-2.5 px-3 text-center">
-                          <span className={`font-mono font-black ${getMonthlyHourColorClass(row.totalMes)}`}>
+                          <span
+                            className={`font-mono font-black ${getMonthlyHourColorClass(
+                              row.totalMes,
+                              activeFolhaYearLimits.horasAulaMes
+                            )}`}
+                          >
                             {row.totalMes} h/a
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <span className={`font-mono font-black ${getAnnualHourColorClass(row.totalAno)}`}>
+                          <span
+                            className={`font-mono font-black ${getAnnualHourColorClass(
+                              row.totalAno,
+                              activeFolhaYearLimits.horasAulaAno
+                            )}`}
+                          >
                             {row.totalAno} h/a
                           </span>
                         </td>

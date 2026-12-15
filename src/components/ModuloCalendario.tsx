@@ -17,7 +17,8 @@ import {
   TurmaCftp,
   CftpAdequacaoStatus,
   getAnnualHourColorClass,
-  getMonthlyHourColorClass
+  getMonthlyHourColorClass,
+  getMonthlyHourThresholds
 } from '../types';
 import { storage } from '../services/storage';
 import { buildStandardDocumentTitle, printWithWindowTitle, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -4249,11 +4250,26 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 </span>
               </div>
               <div className="bg-slate-950 border border-amber-500/30 rounded-xl px-3 py-2">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Horas-Aula do Mês</span>
-                <span className={`text-lg font-black font-mono ${getMonthlyHourColorClass(myReportMonthLessons.length * 2)}`}>
-                  {myReportMonthLessons.length * 2} h/a
-                </span>
-                <span className="text-[10px] text-slate-500 block">Prev.: 36h/mês (&le;28 verde)</span>
+                {(() => {
+                  const repLimits = storage.getFolhaHourLimitsForYear(reportYear);
+                  const repMonthThr = getMonthlyHourThresholds(repLimits.horasAulaMes);
+                  return (
+                    <>
+                      <span className="text-[10px] text-slate-400 uppercase font-bold block">Horas-Aula do Mês</span>
+                      <span
+                        className={`text-lg font-black font-mono ${getMonthlyHourColorClass(
+                          myReportMonthLessons.length * 2,
+                          repLimits.horasAulaMes
+                        )}`}
+                      >
+                        {myReportMonthLessons.length * 2} h/a
+                      </span>
+                      <span className="text-[10px] text-slate-500 block">
+                        Prev.: {repLimits.horasAulaMes}h/mês (&le;{repMonthThr.greenMax} verde)
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -4274,7 +4290,12 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
               </div>
               <div className="bg-slate-950 border border-emerald-500/30 rounded-xl px-3 py-2">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block">Horas-Aula (Min./Total)</span>
-                <span className={`text-base font-black font-mono ${getAnnualHourColorClass(myReportFilteredLessons.length * 2)}`}>
+                <span
+                  className={`text-base font-black font-mono ${getAnnualHourColorClass(
+                    myReportFilteredLessons.length * 2,
+                    storage.getFolhaHourLimitsForYear(reportYear).horasAulaAno
+                  )}`}
+                >
                   {myReportTaughtCourseLessons.length * 2}/{myReportFilteredLessons.length * 2} horas-aulas
                 </span>
                 <span className="text-[10px] text-slate-400 block truncate">
@@ -4284,27 +4305,41 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
             </div>
 
             <div className="lg:col-span-2 bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3">
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 font-mono block">
-                  Global (Ano {reportYear})
-                </span>
-                <div className="mt-2 flex items-baseline space-x-2">
-                  <span className={`text-3xl font-black font-mono ${getAnnualHourColorClass(myGlobalAnnualHours.totalHoras)}`}>
-                    {myGlobalAnnualHours.totalHoras}
-                  </span>
-                  <span className="text-xs text-slate-400 font-semibold">h/a</span>
-                </div>
-                <span className="text-[10px] text-slate-400 block">
-                  {myGlobalAnnualHours.totalAulas} aula(s) ministrada(s)
-                </span>
-              </div>
-              <div className="bg-slate-950 border border-cyan-500/30 rounded-xl px-3 py-2 space-y-0.5">
-                <span className="text-[10px] text-cyan-300 uppercase font-bold block">CFTP + Itinerante</span>
-                <div className="text-[11px] font-mono text-slate-300">
-                  CFTP: <strong>{myGlobalAnnualHours.horasCftp}h</strong> • Itin.: <strong>{myGlobalAnnualHours.horasItinerante}h</strong>
-                </div>
-                <span className="text-[9px] text-slate-500 block">Limite anual: 240 h/a</span>
-              </div>
+              {(() => {
+                const repLimits = storage.getFolhaHourLimitsForYear(reportYear);
+                return (
+                  <>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 font-mono block">
+                        Global (Ano {reportYear})
+                      </span>
+                      <div className="mt-2 flex items-baseline space-x-2">
+                        <span
+                          className={`text-3xl font-black font-mono ${getAnnualHourColorClass(
+                            myGlobalAnnualHours.totalHoras,
+                            repLimits.horasAulaAno
+                          )}`}
+                        >
+                          {myGlobalAnnualHours.totalHoras}
+                        </span>
+                        <span className="text-xs text-slate-400 font-semibold">h/a</span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 block">
+                        {myGlobalAnnualHours.totalAulas} aula(s) ministrada(s)
+                      </span>
+                    </div>
+                    <div className="bg-slate-950 border border-cyan-500/30 rounded-xl px-3 py-2 space-y-0.5">
+                      <span className="text-[10px] text-cyan-300 uppercase font-bold block">CFTP + Itinerante</span>
+                      <div className="text-[11px] font-mono text-slate-300">
+                        CFTP: <strong>{myGlobalAnnualHours.horasCftp}h</strong> • Itin.: <strong>{myGlobalAnnualHours.horasItinerante}h</strong>
+                      </div>
+                      <span className="text-[9px] text-slate-500 block">
+                        Limite anual: {repLimits.horasAulaAno} h/a
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -4331,8 +4366,13 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                       }`}
                     >
                       <div>
-                        <div className="text-xs font-extrabold">{mItem.label}</div>
-                        <div className={`text-[11px] font-mono font-bold ${getMonthlyHourColorClass(mItem.horasPresentes)}`}>
+                        <div className="text-xs font-bold">{mItem.label}</div>
+                        <div
+                          className={`text-[11px] font-mono font-bold ${getMonthlyHourColorClass(
+                            mItem.horasPresentes,
+                            storage.getFolhaHourLimitsForYear(mItem.year).horasAulaMes
+                          )}`}
+                        >
                           {mItem.presentes} min. ({mItem.horasPresentes} h/a)
                         </div>
                         <div className="text-[10px] font-mono text-slate-400">
@@ -4368,7 +4408,12 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 </h4>
                 <span className="text-[11px] text-slate-400">
                   Somente aulas efetivamente iniciadas com sua presença na equipe:{' '}
-                  <strong className={getMonthlyHourColorClass(myReportMonthLessons.length * 2)}>
+                  <strong
+                    className={getMonthlyHourColorClass(
+                      myReportMonthLessons.length * 2,
+                      storage.getFolhaHourLimitsForYear(reportYear).horasAulaMes
+                    )}
+                  >
                     {myReportMonthLessons.length} aula(s) • {myReportMonthLessons.length * 2} horas-aula computadas
                   </strong>
                 </span>

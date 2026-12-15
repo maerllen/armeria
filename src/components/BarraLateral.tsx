@@ -166,7 +166,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'gestao-cursos',
-      label: 'Gestão CFTP',
+      label: 'Gestão CFTP e CCT',
       icon: ClipboardList,
       visible: allowedModules.includes('gestao-cursos')
     },

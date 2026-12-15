@@ -14,6 +14,7 @@ import {
   canTeacherLevelAssumePost,
   getUserTeacherSubjects,
   getAnnualHourColorClass,
+  getAnnualHourThresholds,
   isProfessorEffectivelyActiveForSubject
 } from '../types';
 import { storage } from '../services/storage';
@@ -1630,8 +1631,13 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
         return;
       }
       const subHours = teacherTaughtHoursMap.get(String(chosenSub.id)) || 0;
-      if (subHours >= 240 && !reqConfirmOver240) {
-        showTopAlert('Usuário com horas aulas anuais atingida. Confirme explicitamente que deseja prosseguir com esta movimentação.', 'warning');
+      const permRefYear = (requestModalLessons[0]?.dataAula || '').slice(0, 4) || String(new Date().getFullYear());
+      const activeAnnualLimit = storage.getFolhaHourLimitsForYear(permRefYear).horasAulaAno;
+      if (subHours >= activeAnnualLimit && !reqConfirmOver240) {
+        showTopAlert(
+          `Usuário com horas aulas anuais atingida (${activeAnnualLimit} h/a). Confirme explicitamente que deseja prosseguir com esta movimentação.`,
+          'warning'
+        );
         return;
       }
     }
@@ -3385,16 +3391,28 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                       {(() => {
                         const selSub = evaluatedSubs.find((x) => String(x.u.id) === String(reqSubId));
                         if (!selSub) return null;
+                        const permRefYear = (requestModalLessons[0]?.dataAula || '').slice(0, 4) || String(new Date().getFullYear());
+                        const activeAnnualLimit = storage.getFolhaHourLimitsForYear(permRefYear).horasAulaAno;
+                        const activeAnnualWarn = getAnnualHourThresholds(activeAnnualLimit).nearWarningMin;
                         const selHours = teacherTaughtHoursMap.get(String(selSub.u.id)) || 0;
                         const suggestedAlts = evaluatedSubs
-                          .filter((x) => x.canPick && x.u.id !== selSub.u.id && (teacherTaughtHoursMap.get(String(x.u.id)) || 0) <= 220)
+                          .filter(
+                            (x) =>
+                              x.canPick &&
+                              x.u.id !== selSub.u.id &&
+                              (teacherTaughtHoursMap.get(String(x.u.id)) || 0) <= activeAnnualWarn
+                          )
                           .slice(0, 4);
                         return (
                           <div className="mt-2 space-y-2">
-                            {selHours > 220 && (
+                            {selHours > activeAnnualWarn && (
                               <div className="rounded-xl bg-orange-950/50 border border-orange-500/40 p-2.5 text-[11px] text-orange-200 space-y-1.5">
                                 <div className="font-bold">
-                                  Professor com carga anual elevada (<span className={getAnnualHourColorClass(selHours)}>{selHours} h/a</span> &gt; 220 h/a). Sugestão de substituição (mesma portaria e numérica compatível):
+                                  Professor com carga anual elevada (
+                                  <span className={getAnnualHourColorClass(selHours, activeAnnualLimit)}>
+                                    {selHours} h/a
+                                  </span>{' '}
+                                  &gt; {activeAnnualWarn} h/a). Sugestão de substituição (mesma portaria e numérica compatível):
                                 </div>
                                 {suggestedAlts.length > 0 ? (
                                   <div className="flex flex-wrap gap-1.5">
@@ -3416,11 +3434,13 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                                     })}
                                   </div>
                                 ) : (
-                                  <div className="text-orange-300/80">Nenhum outro docente compatível abaixo de 220 h/a disponível nesta portaria/horário.</div>
+                                  <div className="text-orange-300/80">
+                                    Nenhum outro docente compatível abaixo de {activeAnnualWarn} h/a disponível nesta portaria/horário.
+                                  </div>
                                 )}
                               </div>
                             )}
-                            {selHours >= 240 && (
+                            {selHours >= activeAnnualLimit && (
                               <label className="flex items-start gap-2 rounded-xl bg-red-950/60 border border-red-500/60 p-3 text-xs text-red-200 cursor-pointer">
                                 <input
                                   type="checkbox"
@@ -3429,7 +3449,9 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                                   className="mt-0.5 rounded border-red-400 bg-slate-950 text-red-500 focus:ring-red-500"
                                 />
                                 <span>
-                                  <strong className="text-red-300 uppercase">Usuário com horas aulas anuais atingida ({selHours} h/a).</strong>{' '}
+                                  <strong className="text-red-300 uppercase">
+                                    Usuário com horas aulas anuais atingida ({selHours}/{activeAnnualLimit} h/a).
+                                  </strong>{' '}
                                   Confirmo que, mesmo assim, desejo realizar esta movimentação.
                                 </span>
                               </label>

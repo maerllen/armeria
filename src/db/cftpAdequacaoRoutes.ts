@@ -285,7 +285,7 @@ async function loadCoursePlanMeta(conn: any, courseId: string): Promise<CoursePl
     const [rows]: any = await conn.query(
       `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
               CODIGO_CURSOS_ACADEMIA as code, DATA_INICIO_CURSOS_ACADEMIA as startDate,
-              DATA_TERMINO_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              DATA_FIM_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
               PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName, PLANOS_AULA_JSON as planosAulaJson
        FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
       [courseId]
@@ -295,7 +295,7 @@ async function loadCoursePlanMeta(conn: any, courseId: string): Promise<CoursePl
     const [rows]: any = await conn.query(
       `SELECT ID_CURSOS_ACADEMIA as id, NOME_CURSOS_ACADEMIA as name, MODULO_CURSOS_ACADEMIA as module,
               CODIGO_CURSOS_ACADEMIA as code, DATA_INICIO_CURSOS_ACADEMIA as startDate,
-              DATA_TERMINO_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
+              DATA_FIM_CURSOS_ACADEMIA as endDate, PLANO_AULA_ID_CURSOS_ACADEMIA as lessonPlanId,
               PLANO_AULA_NOME_CURSOS_ACADEMIA as lessonPlanName
        FROM CURSOS_ACADEMIA WHERE ID_CURSOS_ACADEMIA = ? LIMIT 1`,
       [courseId]

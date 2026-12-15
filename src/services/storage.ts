@@ -81,6 +81,10 @@ import {
   GestaoCursosPermuta,
   GestaoCursosHoraAula,
   GestaoCursosFolhaConfig,
+  GestaoCursosFolhaParametroAnual,
+  FolhaHourLimits,
+  setActiveFolhaHourLimitsMap,
+  getActiveFolhaHourLimits,
   TeacherLevel,
   LessonExamType,
   LessonExamShotSpec,
@@ -156,6 +160,7 @@ export interface AppState {
   gestaoCursosPermutas: GestaoCursosPermuta[];
   gestaoCursosHorasAula: GestaoCursosHoraAula[];
   gestaoCursosFolhaConfig: GestaoCursosFolhaConfig[];
+  gestaoCursosFolhaParametrosAnuais: GestaoCursosFolhaParametroAnual[];
 }
 
 class StorageService {
@@ -236,7 +241,8 @@ class StorageService {
     gestaoCursosAulasSessoes: [],
     gestaoCursosPermutas: [],
     gestaoCursosHorasAula: [],
-    gestaoCursosFolhaConfig: []
+    gestaoCursosFolhaConfig: [],
+    gestaoCursosFolhaParametrosAnuais: []
   };
 
   private realtimeClientId: string =
@@ -448,7 +454,24 @@ class StorageService {
         { url: '/api/gestao-cursos/aulas-sessoes', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosAulasSessoes = d; } },
         { url: '/api/gestao-cursos/permutas', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosPermutas = d; } },
         { url: '/api/gestao-cursos/horas-aula', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosHorasAula = d; } },
-        { url: '/api/gestao-cursos/folha-config', apply: (d) => { if (Array.isArray(d)) this.state.gestaoCursosFolhaConfig = d; } }
+        {
+          url: '/api/gestao-cursos/folha-config',
+          apply: (d) => {
+            if (Array.isArray(d)) {
+              this.state.gestaoCursosFolhaConfig = d;
+              this.syncActiveFolhaHourLimits();
+            }
+          }
+        },
+        {
+          url: '/api/gestao-cursos/folha-limites',
+          apply: (d) => {
+            if (Array.isArray(d)) {
+              this.state.gestaoCursosFolhaParametrosAnuais = d;
+              this.syncActiveFolhaHourLimits();
+            }
+          }
+        }
       ],
       weapons: [
         { url: '/api/weapons', apply: (d) => { if (Array.isArray(d)) this.state.weapons = d; } },
@@ -684,7 +707,8 @@ class StorageService {
         gestaoCursosAulasSessoesRes,
         gestaoCursosPermutasRes,
         gestaoCursosHorasAulaRes,
-        gestaoCursosFolhaConfigRes
+        gestaoCursosFolhaConfigRes,
+        gestaoCursosFolhaLimitesRes
       ] = await Promise.all([
         fetchSync('/api/users'),
         fetchSync('/api/departments'),
@@ -746,7 +770,8 @@ class StorageService {
         fetchSync('/api/gestao-cursos/aulas-sessoes'),
         fetchSync('/api/gestao-cursos/permutas'),
         fetchSync('/api/gestao-cursos/horas-aula'),
-        fetchSync('/api/gestao-cursos/folha-config')
+        fetchSync('/api/gestao-cursos/folha-config'),
+        fetchSync('/api/gestao-cursos/folha-limites')
       ]);
 
       this.state.users = usersRes || [];
@@ -809,6 +834,8 @@ class StorageService {
       this.state.gestaoCursosPermutas = Array.isArray(gestaoCursosPermutasRes) ? gestaoCursosPermutasRes : [];
       this.state.gestaoCursosHorasAula = Array.isArray(gestaoCursosHorasAulaRes) ? gestaoCursosHorasAulaRes : [];
       this.state.gestaoCursosFolhaConfig = Array.isArray(gestaoCursosFolhaConfigRes) ? gestaoCursosFolhaConfigRes : [];
+      this.state.gestaoCursosFolhaParametrosAnuais = Array.isArray(gestaoCursosFolhaLimitesRes) ? gestaoCursosFolhaLimitesRes : [];
+      this.syncActiveFolhaHourLimits();
 
       try {
         const rawExpTrf = localStorage.getItem('pcmg_explosivo_transfers');
@@ -8685,8 +8712,64 @@ class StorageService {
     return this.state.gestaoCursosHorasAula || [];
   }
 
+  private syncActiveFolhaHourLimits(): void {
+    setActiveFolhaHourLimitsMap(
+      this.state.gestaoCursosFolhaParametrosAnuais,
+      this.state.gestaoCursosFolhaConfig
+    );
+  }
+
   public getGestaoCursosFolhaConfig(): GestaoCursosFolhaConfig[] {
     return this.state.gestaoCursosFolhaConfig || [];
+  }
+
+  public getGestaoCursosFolhaParametrosAnuais(): GestaoCursosFolhaParametroAnual[] {
+    return this.state.gestaoCursosFolhaParametrosAnuais || [];
+  }
+
+  public getFolhaHourLimitsForYear(ano?: number | string | null): FolhaHourLimits {
+    this.syncActiveFolhaHourLimits();
+    return getActiveFolhaHourLimits(ano);
+  }
+
+  public async saveFolhaHourLimits(payload: {
+    ano: number;
+    horasAulaMes: number;
+    horasAulaAno: number;
+  }): Promise<{ success: boolean; parametro?: GestaoCursosFolhaParametroAnual; error?: string }> {
+    try {
+      const res = await fetch('/api/gestao-cursos/folha-limites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar limites de horas-aula.' };
+      if (data.parametro) {
+        const list = Array.isArray(this.state.gestaoCursosFolhaParametrosAnuais)
+          ? [...this.state.gestaoCursosFolhaParametrosAnuais]
+          : [];
+        const idx = list.findIndex((p) => Number(p.ano) === Number(data.parametro.ano));
+        if (idx >= 0) list[idx] = data.parametro;
+        else list.unshift(data.parametro);
+        this.state.gestaoCursosFolhaParametrosAnuais = list;
+        // Sincroniza também os meses já carregados em memória para o mesmo ano
+        this.state.gestaoCursosFolhaConfig = (this.state.gestaoCursosFolhaConfig || []).map((c) =>
+          Number(c.ano) === Number(data.parametro.ano)
+            ? {
+                ...c,
+                horasAulaMes: Number(data.parametro.horasAulaMes),
+                horasAulaAno: Number(data.parametro.horasAulaAno)
+              }
+            : c
+        );
+        this.syncActiveFolhaHourLimits();
+      }
+      await this.refreshDomains(['gestao-cursos']);
+      return { success: true, parametro: data.parametro };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar limites de horas-aula.' };
+    }
   }
 
   public async saveFolhaConfig(payload: {
@@ -8696,6 +8779,8 @@ class StorageService {
     diaFechamento: number;
     dataInicio: string;
     dataFim: string;
+    horasAulaMes?: number;
+    horasAulaAno?: number;
   }): Promise<{ success: boolean; config?: GestaoCursosFolhaConfig; error?: string }> {
     try {
       const res = await fetch('/api/gestao-cursos/folha-config', {
@@ -8715,6 +8800,7 @@ class StorageService {
         if (idx >= 0) list[idx] = data.config;
         else list.unshift(data.config);
         this.state.gestaoCursosFolhaConfig = list;
+        this.syncActiveFolhaHourLimits();
       }
       await this.refreshDomains(['gestao-cursos']);
       return { success: true, config: data.config };
