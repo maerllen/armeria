@@ -10210,9 +10210,59 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     }
   });
 
+  let folhaAuditSchemaEnsured = false;
+  const ensureFolhaAuditSchema = async (pool: any): Promise<void> => {
+    if (folhaAuditSchemaEnsured) return;
+    try {
+      const cols: Array<[string, string]> = [
+        ['CRIADO_POR_ID', 'VARCHAR(64) DEFAULT NULL'],
+        ['CRIADO_POR_NOME', 'VARCHAR(255) DEFAULT NULL'],
+        ['CRIADO_POR_MASP', 'VARCHAR(32) DEFAULT NULL'],
+        ['ATUALIZADO_POR_ID', 'VARCHAR(64) DEFAULT NULL'],
+        ['ATUALIZADO_POR_NOME', 'VARCHAR(255) DEFAULT NULL'],
+        ['ATUALIZADO_POR_MASP', 'VARCHAR(32) DEFAULT NULL']
+      ];
+      for (const [col, def] of cols) {
+        try {
+          await pool.query(`ALTER TABLE GESTAO_CURSOS_FOLHA_CONFIG ADD COLUMN \`${col}\` ${def}`);
+        } catch (err: any) {
+          if (err?.code !== 'ER_DUP_FIELDNAME') throw err;
+        }
+      }
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS \`GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO\` (
+          \`ID_HISTORICO\` VARCHAR(64) NOT NULL,
+          \`FOLHA_CONFIG_ID\` VARCHAR(64) NOT NULL,
+          \`ANO\` INT NOT NULL,
+          \`MES\` INT NOT NULL,
+          \`OPERACAO\` VARCHAR(32) NOT NULL,
+          \`DIA_FECHAMENTO_ANTERIOR\` INT DEFAULT NULL,
+          \`DATA_INICIO_ANTERIOR\` DATE DEFAULT NULL,
+          \`DATA_FIM_ANTERIOR\` DATE DEFAULT NULL,
+          \`DIA_FECHAMENTO_NOVO\` INT NOT NULL,
+          \`DATA_INICIO_NOVO\` DATE NOT NULL,
+          \`DATA_FIM_NOVO\` DATE NOT NULL,
+          \`ATUALIZADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+          \`ATUALIZADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+          \`ATUALIZADO_POR_MASP\` VARCHAR(32) DEFAULT NULL,
+          \`IP_ORIGEM\` VARCHAR(64) DEFAULT NULL,
+          \`CRIADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (\`ID_HISTORICO\`),
+          KEY \`idx_folha_hist_ano_mes\` (\`ANO\`, \`MES\`, \`CRIADO_EM\`),
+          KEY \`idx_folha_hist_config\` (\`FOLHA_CONFIG_ID\`),
+          KEY \`idx_folha_hist_autor\` (\`ATUALIZADO_POR_ID\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      folhaAuditSchemaEnsured = true;
+    } catch (err) {
+      console.warn('Aviso ao garantir schema de auditoria da folha:', err);
+    }
+  };
+
   apiRouter.get('/gestao-cursos/folha-config', async (_req: Request, res: Response) => {
     try {
       const pool = getPool();
+      await ensureFolhaAuditSchema(pool);
       const [rows]: any = await pool.query(
         `SELECT *,
            DATE_FORMAT(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_inicio_iso,
@@ -10227,6 +10277,12 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
         diaFechamento: Number(r.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || 25),
         dataInicio: r.data_inicio_iso || toIsoDateOnly(r.DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
         dataFim: r.data_fim_iso || toIsoDateOnly(r.DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
+        criadoPorId: r.CRIADO_POR_ID || null,
+        criadoPorNome: r.CRIADO_POR_NOME || null,
+        criadoPorMasp: r.CRIADO_POR_MASP || null,
+        atualizadoPorId: r.ATUALIZADO_POR_ID || null,
+        atualizadoPorNome: r.ATUALIZADO_POR_NOME || null,
+        atualizadoPorMasp: r.ATUALIZADO_POR_MASP || null,
         criadoEm: r.CRIADO_EM_GESTAO_CURSOS_FOLHA_CONFIG,
         atualizadoEm: r.ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
       }));
@@ -10234,6 +10290,56 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
     } catch (err: any) {
       console.error('Erro em GET /gestao-cursos/folha-config:', err);
       return res.status(500).json({ error: err.message || 'Erro ao carregar configuração de folha.' });
+    }
+  });
+
+  apiRouter.get('/gestao-cursos/folha-config/historico', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensureFolhaAuditSchema(pool);
+      const { ano, mes } = req.query;
+      const params: any[] = [];
+      let sql = `
+        SELECT *,
+          DATE_FORMAT(DATA_INICIO_ANTERIOR, '%Y-%m-%d') as data_inicio_ant_iso,
+          DATE_FORMAT(DATA_FIM_ANTERIOR, '%Y-%m-%d') as data_fim_ant_iso,
+          DATE_FORMAT(DATA_INICIO_NOVO, '%Y-%m-%d') as data_inicio_novo_iso,
+          DATE_FORMAT(DATA_FIM_NOVO, '%Y-%m-%d') as data_fim_novo_iso
+        FROM GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO
+        WHERE 1=1
+      `;
+      if (ano) {
+        sql += ' AND ANO = ?';
+        params.push(Number(ano));
+      }
+      if (mes) {
+        sql += ' AND MES = ?';
+        params.push(Number(mes));
+      }
+      sql += ' ORDER BY CRIADO_EM DESC LIMIT 1000';
+      const [rows]: any = await pool.query(sql, params);
+      const mapped = (rows || []).map((r: any) => ({
+        id: r.ID_HISTORICO,
+        folhaConfigId: r.FOLHA_CONFIG_ID,
+        ano: Number(r.ANO),
+        mes: Number(r.MES),
+        operacao: r.OPERACAO === 'EDITAR' ? 'EDITAR' : 'CRIAR',
+        diaFechamentoAnterior: r.DIA_FECHAMENTO_ANTERIOR != null ? Number(r.DIA_FECHAMENTO_ANTERIOR) : null,
+        dataInicioAnterior: r.data_inicio_ant_iso || toIsoDateOnly(r.DATA_INICIO_ANTERIOR) || null,
+        dataFimAnterior: r.data_fim_ant_iso || toIsoDateOnly(r.DATA_FIM_ANTERIOR) || null,
+        diaFechamentoNovo: Number(r.DIA_FECHAMENTO_NOVO),
+        dataInicioNovo: r.data_inicio_novo_iso || toIsoDateOnly(r.DATA_INICIO_NOVO),
+        dataFimNovo: r.data_fim_novo_iso || toIsoDateOnly(r.DATA_FIM_NOVO),
+        atualizadoPorId: r.ATUALIZADO_POR_ID || null,
+        atualizadoPorNome: r.ATUALIZADO_POR_NOME || null,
+        atualizadoPorMasp: r.ATUALIZADO_POR_MASP || null,
+        ipOrigem: r.IP_ORIGEM || null,
+        criadoEm: r.CRIADO_EM
+      }));
+      return res.json(mapped);
+    } catch (err: any) {
+      console.error('Erro em GET /gestao-cursos/folha-config/historico:', err);
+      return res.status(500).json({ error: err.message || 'Erro ao carregar histórico do fechamento da folha.' });
     }
   });
 
@@ -10318,9 +10424,11 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
   apiRouter.post('/gestao-cursos/folha-config', async (req: Request, res: Response) => {
     try {
       const pool = getPool();
+      await ensureFolhaAuditSchema(pool);
       const { id, ano, mes, diaFechamento, dataInicio, dataFim, actor } = req.body;
+      let dbActor: any = null;
       if (actor) {
-        const dbActor = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
+        dbActor = await fetchDbUser(pool, { id: actor.id, masp: actor.masp });
         if (!dbActor || !isUnrestrictedAdminDbUser(dbActor)) {
           return res.status(403).json({ error: 'Apenas Administrador da Academia de Polícia ou perfil Geral pode configurar o fechamento da folha.' });
         }
@@ -10342,19 +10450,89 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
       const fDia = Math.min(31, Math.max(1, fimDay || Number(diaFechamento || 25)));
       const cfgId = id || `folha_${fAno}_${fMes}`;
 
+      const actorId = dbActor?.id || actor?.id || null;
+      const actorNome = dbActor?.name || actor?.name || null;
+      const actorMasp = dbActor?.masp || actor?.masp || null;
+
+      // Carrega estado anterior para trilha imutável de auditoria multi-ano
+      const [prevRows]: any = await pool.query(
+        `SELECT ID_GESTAO_CURSOS_FOLHA_CONFIG as id,
+           DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG as dia,
+           DATE_FORMAT(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_inicio_iso,
+           DATE_FORMAT(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG, '%Y-%m-%d') as data_fim_iso
+         FROM GESTAO_CURSOS_FOLHA_CONFIG
+         WHERE ANO_GESTAO_CURSOS_FOLHA_CONFIG = ? AND MES_GESTAO_CURSOS_FOLHA_CONFIG = ?
+         LIMIT 1`,
+        [fAno, fMes]
+      );
+      const prevRow = prevRows?.[0] || null;
+      const effectiveCfgId = prevRow?.id || cfgId;
+
       await pool.query(
         `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG (
            ID_GESTAO_CURSOS_FOLHA_CONFIG, ANO_GESTAO_CURSOS_FOLHA_CONFIG, MES_GESTAO_CURSOS_FOLHA_CONFIG,
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG, DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG,
+           CRIADO_POR_ID, CRIADO_POR_NOME, CRIADO_POR_MASP,
+           ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP,
            ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
-         ) VALUES (?, ?, ?, ?, ?, ?, NOW())
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
          ON DUPLICATE KEY UPDATE
            DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG),
            DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_INICIO_GESTAO_CURSOS_FOLHA_CONFIG),
            DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG = VALUES(DATA_FIM_GESTAO_CURSOS_FOLHA_CONFIG),
+           ATUALIZADO_POR_ID = VALUES(ATUALIZADO_POR_ID),
+           ATUALIZADO_POR_NOME = VALUES(ATUALIZADO_POR_NOME),
+           ATUALIZADO_POR_MASP = VALUES(ATUALIZADO_POR_MASP),
            ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG = NOW()`,
-        [cfgId, fAno, fMes, fDia, fInicio, fFim]
+        [
+          effectiveCfgId,
+          fAno,
+          fMes,
+          fDia,
+          fInicio,
+          fFim,
+          actorId,
+          actorNome,
+          actorMasp,
+          actorId,
+          actorNome,
+          actorMasp
+        ]
       );
+
+      // Registra no histórico imutável de fechamento da folha para auditoria multi-ano
+      try {
+        const histId = `fhist_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`.slice(0, 64);
+        const operacao = prevRow ? 'EDITAR' : 'CRIAR';
+        const ipOrigem = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim().slice(0, 64) || null;
+        await pool.query(
+          `INSERT INTO GESTAO_CURSOS_FOLHA_CONFIG_HISTORICO (
+             ID_HISTORICO, FOLHA_CONFIG_ID, ANO, MES, OPERACAO,
+             DIA_FECHAMENTO_ANTERIOR, DATA_INICIO_ANTERIOR, DATA_FIM_ANTERIOR,
+             DIA_FECHAMENTO_NOVO, DATA_INICIO_NOVO, DATA_FIM_NOVO,
+             ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME, ATUALIZADO_POR_MASP, IP_ORIGEM, CRIADO_EM
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+          [
+            histId,
+            effectiveCfgId,
+            fAno,
+            fMes,
+            operacao,
+            prevRow ? Number(prevRow.dia) : null,
+            prevRow ? (prevRow.data_inicio_iso || null) : null,
+            prevRow ? (prevRow.data_fim_iso || null) : null,
+            fDia,
+            fInicio,
+            fFim,
+            actorId,
+            actorNome,
+            actorMasp,
+            ipOrigem
+          ]
+        );
+      } catch (histErr) {
+        console.warn('Aviso ao gravar histórico de auditoria do fechamento da folha:', histErr);
+      }
 
       // Recalcula o mês/ano de folha das horas-aula dentro desse intervalo
       try {
@@ -10384,16 +10562,28 @@ export function registerGestaoCursosRoutes(apiRouter: Router, deps: GestaoCursos
             diaFechamento: Number(sr.DIA_FECHAMENTO_GESTAO_CURSOS_FOLHA_CONFIG || fDia),
             dataInicio: sr.data_inicio_iso || fInicio,
             dataFim: sr.data_fim_iso || fFim,
+            criadoPorId: sr.CRIADO_POR_ID || null,
+            criadoPorNome: sr.CRIADO_POR_NOME || null,
+            criadoPorMasp: sr.CRIADO_POR_MASP || null,
+            atualizadoPorId: sr.ATUALIZADO_POR_ID || null,
+            atualizadoPorNome: sr.ATUALIZADO_POR_NOME || null,
+            atualizadoPorMasp: sr.ATUALIZADO_POR_MASP || null,
             criadoEm: sr.CRIADO_EM_GESTAO_CURSOS_FOLHA_CONFIG,
             atualizadoEm: sr.ATUALIZADO_EM_GESTAO_CURSOS_FOLHA_CONFIG
           }
         : {
-            id: cfgId,
+            id: effectiveCfgId,
             ano: fAno,
             mes: fMes,
             diaFechamento: fDia,
             dataInicio: fInicio,
             dataFim: fFim,
+            criadoPorId: actorId,
+            criadoPorNome: actorNome,
+            criadoPorMasp: actorMasp,
+            atualizadoPorId: actorId,
+            atualizadoPorNome: actorNome,
+            atualizadoPorMasp: actorMasp,
             atualizadoEm: new Date().toISOString()
           };
 

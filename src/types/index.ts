@@ -4056,7 +4056,32 @@ export interface GestaoCursosFolhaConfig {
   diaFechamento: number;
   dataInicio: string;
   dataFim: string;
+  criadoPorId?: string | null;
+  criadoPorNome?: string | null;
+  criadoPorMasp?: string | null;
+  atualizadoPorId?: string | null;
+  atualizadoPorNome?: string | null;
+  atualizadoPorMasp?: string | null;
   criadoEm?: string | null;
   atualizadoEm?: string | null;
+}
+
+export interface GestaoCursosFolhaConfigHistorico {
+  id: string;
+  folhaConfigId: string;
+  ano: number;
+  mes: number;
+  operacao: 'CRIAR' | 'EDITAR';
+  diaFechamentoAnterior?: number | null;
+  dataInicioAnterior?: string | null;
+  dataFimAnterior?: string | null;
+  diaFechamentoNovo: number;
+  dataInicioNovo: string;
+  dataFimNovo: string;
+  atualizadoPorId?: string | null;
+  atualizadoPorNome?: string | null;
+  atualizadoPorMasp?: string | null;
+  ipOrigem?: string | null;
+  criadoEm: string;
 }
 

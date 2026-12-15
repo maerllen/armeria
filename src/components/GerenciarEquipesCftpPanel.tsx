@@ -445,7 +445,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
   const courseTimeSlotByKey = useMemo(() => {
     const map = new Map<string, { ordinalLabel: string; horario: string }>();
     courseTimeSlots.forEach((s) => {
-      map.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horario });
+      map.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horarioLabel });
     });
     return map;
   }, [courseTimeSlots]);
@@ -461,17 +461,17 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
     const slots = course.id === selectedCourse?.id ? courseTimeSlots : extractCftpCourseTimeSlots(course);
     const byKey = new Map<string, { ordinalLabel: string; horario: string }>();
     slots.forEach((s) => {
-      byKey.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horario });
+      byKey.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horarioLabel });
     });
     const formatted: string[] = [];
     const seen = new Set<string>();
     for (const key of rawKeys) {
       const meta = byKey.get(key);
       const label = meta
-        ? `${meta.ordinalLabel} (${meta.horario})`
+        ? `${meta.ordinalLabel} (Impossibilitado)`
         : key.startsWith('slot_')
-        ? `${key.replace('slot_', '')}º Horário`
-        : key;
+        ? `${key.replace('slot_', '')}º Horário (Impossibilitado)`
+        : `${key} (Impossibilitado)`;
       if (!seen.has(label)) {
         seen.add(label);
         formatted.push(label);
