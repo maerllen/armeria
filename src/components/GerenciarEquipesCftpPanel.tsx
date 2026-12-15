@@ -56,6 +56,10 @@ import {
 import { GlobalProfessorConflictsBanner } from './GlobalProfessorConflictsBanner';
 import { getUserLinkedSubjects } from '../utils/cftpLessonPlanResolver';
 import {
+  buildCftpTurmaDisplaySuffixMap,
+  formatCftpTurmaDisplay
+} from '../utils/cftpTurmaDisplay';
+import {
   AlertOctagon,
   AlertTriangle,
   Calendar,
@@ -453,6 +457,15 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         return a.name.localeCompare(b.name, 'pt-BR');
       });
   };
+
+  // Display-only suffix map for overlapping CFTP modules sharing the same turma nomenclature (e.g. DL01 vs DL01A)
+  const turmaDisplaySuffixMap = useMemo(
+    () => buildCftpTurmaDisplaySuffixMap(formacaoCourses, storage.getTurmasCftp(), equipesProfessoresCftp),
+    [formacaoCourses, equipesProfessoresCftp]
+  );
+
+  const fmtTurma = (rawTurma: string | undefined | null, cursoIdRaw?: string | null): string =>
+    formatCftpTurmaDisplay(rawTurma, cursoIdRaw, { suffixMap: turmaDisplaySuffixMap });
 
   // Time slots defined for the selected course (e.g. 1º Horário: 08:00 às 09:40)
   const courseTimeSlots = useMemo(
@@ -1997,6 +2010,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           .filter(Boolean)
           .join('<br/>');
 
+        const dispTurma = fmtTurma(aula.turma, team.cursoId);
         const mudancasHtml =
           Array.isArray(aula.mudancas) && aula.mudancas.length > 0
             ? aula.mudancas
@@ -2004,7 +2018,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                   (m) =>
                     `<div style="margin-bottom:3px;padding:2px 4px;background:#fef3c7;border-left:2px solid #d97706;">` +
                     `<strong>P${escapeHtmlText(m.posto)}: ${escapeHtmlText(m.anteriorSigla || '—')} → ${escapeHtmlText(m.novoSigla)}</strong><br/>` +
-                    `<span style="font-size:9px;">${escapeHtmlText(formatBrDate(aula.data))} • ${escapeHtmlText(aula.horario)} • Turma ${escapeHtmlText(aula.turma)}</span>` +
+                    `<span style="font-size:9px;">${escapeHtmlText(formatBrDate(aula.data))} • ${escapeHtmlText(aula.horario)} • Turma ${escapeHtmlText(dispTurma)}</span>` +
                     (m.motivo ? `<br/><span style="font-size:9px;color:#6b7280;">${escapeHtmlText(m.motivo)}</span>` : '') +
                     `</div>`
                 )
@@ -2015,7 +2029,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
           <tr>
             <td style="font-family:monospace;white-space:nowrap;">${escapeHtmlText(formatBrDate(aula.data))} (${escapeHtmlText(formatWeekdayShort(aula.data))})</td>
             <td style="font-family:monospace;white-space:nowrap;">${escapeHtmlText(aula.horario)}</td>
-            <td style="font-family:monospace;font-weight:700;">${escapeHtmlText(aula.turma)}</td>
+            <td style="font-family:monospace;font-weight:700;">${escapeHtmlText(dispTurma)}</td>
             <td><strong>${escapeHtmlText(team.apelidoEquipe)}</strong> (${escapeHtmlText(team.materia)})</td>
             <td>${profLines || '—'}</td>
             <td>${mudancasHtml}</td>
@@ -2709,7 +2723,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 {isSelected && <Check className="w-3 h-3" />}
                               </span>
                             )}
-                            <span>Turma {info.turmaLabel}</span>
+                            <span>Turma {fmtTurma(info.turmaLabel, selectedCourse?.id)}</span>
                           </span>
                           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
                             {info.lessonCount} aula(s) • {info.totalHours}h
@@ -2801,7 +2815,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                       key={i}
                       className="px-2 py-0.5 rounded bg-slate-950/70 border border-amber-500/30 font-mono text-[10px]"
                     >
-                      {formatBrDate(c.data)} {c.horario} ({c.turmas.join(' × ')})
+                      {formatBrDate(c.data)} {c.horario} ({c.turmas.map((t) => fmtTurma(t, selectedCourse?.id)).join(' × ')})
                     </span>
                   ))}
                   {selectedTurmasConflicts.length > 8 && (
@@ -2852,7 +2866,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             key={idx}
                             className="px-2 py-0.5 rounded bg-slate-900 border border-amber-500/30 font-mono text-[10px] text-amber-200"
                           >
-                            {formatBrDate(cl.data)} • {cl.ordinalLabel} ({cl.horario}) • Turma {cl.turma}
+                            {formatBrDate(cl.data)} • {cl.ordinalLabel} ({cl.horario}) • Turma {fmtTurma(cl.turma, selectedCourse?.id)}
                           </span>
                         ))}
                         {w.conflictingLessons.length > 8 && (
@@ -3737,7 +3751,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                         key={t}
                                         className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-mono font-bold"
                                       >
-                                        {t}
+                                        {fmtTurma(t, group.cursoId)}
                                       </span>
                                     ))
                                   ) : (
@@ -4072,7 +4086,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 group.label,
                                 filteredScheduleRows,
                                 eqName,
-                                turmaFilterVal || 'Todas'
+                                turmaFilterVal ? fmtTurma(turmaFilterVal, group.cursoId) : 'Todas'
                               );
                             }}
                             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition"
@@ -4124,7 +4138,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                               <option value="">Todas as turmas ({allTurmasInGroup.length})</option>
                               {allTurmasInGroup.map((tr) => (
                                 <option key={tr} value={tr}>
-                                  Turma {tr}
+                                  Turma {fmtTurma(tr, group.cursoId)}
                                 </option>
                               ))}
                             </select>
@@ -4230,7 +4244,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                     </td>
                                     <td className="py-2.5 px-3 whitespace-nowrap">
                                       <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono font-black text-amber-300">
-                                        {aula.turma}
+                                        {fmtTurma(aula.turma, team.cursoId)}
                                       </span>
                                       {aula.sala && (
                                         <div className="text-[10px] text-slate-500 mt-0.5">{aula.sala}</div>
@@ -4314,11 +4328,11 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 <div className="font-black text-rose-200 flex items-center gap-1">
                                                   <AlertOctagon className="w-3 h-3 text-rose-400 shrink-0" />
                                                   <span>
-                                                    Conflito [{rc.professorSigla}] com {otherSide.cursoNome} ({otherSide.materia} • Turma {otherSide.turma})
+                                                    Conflito [{rc.professorSigla}] com {otherSide.cursoNome} ({otherSide.materia} • Turma {fmtTurma(otherSide.turma, otherSide.cursoId)})
                                                   </span>
                                                 </div>
                                                 <div className="text-emerald-300">
-                                                  <strong>Sugestão:</strong> alterar Turma {rc.suggestion.turmaAlterada.turma} (P{rc.suggestion.turmaAlterada.posto})
+                                                  <strong>Sugestão:</strong> alterar Turma {fmtTurma(rc.suggestion.turmaAlterada.turma, rc.suggestion.turmaAlterada.cursoId)} (P{rc.suggestion.turmaAlterada.posto})
                                                   {sub ? ` → ${sub.professorNome} [${sub.professorSigla}]` : ' (sem substituto livre)'}
                                                 </div>
                                               </div>
@@ -4342,7 +4356,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                                 </span>
                                               </div>
                                               <div className="text-[10px] font-mono text-slate-200">
-                                                {formatBrDate(aula.data)} • {aula.horario} • Turma {aula.turma}
+                                                {formatBrDate(aula.data)} • {aula.horario} • Turma {fmtTurma(aula.turma, team.cursoId)}
                                               </div>
                                               {m.motivo && (
                                                 <div className="text-[10px] text-amber-300/90">
@@ -4451,7 +4465,7 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                         key={idx}
                         className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-200"
                       >
-                        {formatBrDate(cl.data)} • {cl.ordinalLabel} • Turma {cl.turma}
+                        {formatBrDate(cl.data)} • {cl.ordinalLabel} • Turma {fmtTurma(cl.turma, selectedCourse?.id)}
                       </span>
                     ))}
                     {w.conflictingLessons.length > 6 && (

@@ -25,6 +25,7 @@ import {
   buildStandardDocumentTitle
 } from '../utils/printHelper';
 import { showTopAlert } from './TopLayerAlert';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -227,7 +228,7 @@ function buildPermutasOnePerPageHtml(
                 <td><strong>Disciplina:</strong> ${escapeHtmlText(p.disciplinaNome || p.siglaDisciplina || '—')} (${escapeHtmlText(p.siglaDisciplina || '—')})</td>
               </tr>
               <tr>
-                <td><strong>Turma:</strong> ${escapeHtmlText(p.turmaCodigo)}</td>
+                <td><strong>Turma:</strong> ${escapeHtmlText(formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId))}</td>
                 <td><strong>Número da Aula:</strong> Aula ${escapeHtmlText(p.numeroAula)}</td>
               </tr>
               <tr>
@@ -1474,7 +1475,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
 
                     <div>
                       <div className="text-xs font-bold text-white">
-                        Turma {lesson.turmaCodigo} — Aula {lesson.numeroAula}
+                        Turma {formatCftpTurmaDisplay(lesson.turmaCodigo, lesson.cursoId)} — Aula {lesson.numeroAula}
                       </div>
                       <div className="text-[11px] text-slate-400 truncate">
                         {lesson.cursoModulo || lesson.cursoNome}
@@ -1620,7 +1621,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                           >
                             <span className="text-slate-300">
                               <strong className="text-amber-300">{l.brDate}</strong> • Turma{' '}
-                              <strong>{l.turmaCodigo}</strong> (Aula {l.numeroAula}):
+                              <strong>{formatCftpTurmaDisplay(l.turmaCodigo, l.cursoId)}</strong> (Aula {l.numeroAula}):
                             </span>
                             <div className="flex items-center gap-2">
                               <span className="text-[11px] text-slate-400">Prof. 02 que sobe p/ 01:</span>
@@ -1732,7 +1733,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                     Selecionadas:{' '}
                     <strong className="text-amber-300">
                       {selectedLessons.length === 1
-                        ? `${selectedLessons[0].brDate} (${selectedLessons[0].horarioInicio}–${selectedLessons[0].horarioFim}) — Turma ${selectedLessons[0].turmaCodigo}, Aula ${selectedLessons[0].numeroAula}`
+                        ? `${selectedLessons[0].brDate} (${selectedLessons[0].horarioInicio}–${selectedLessons[0].horarioFim}) — Turma ${formatCftpTurmaDisplay(selectedLessons[0].turmaCodigo, selectedLessons[0].cursoId)}, Aula ${selectedLessons[0].numeroAula}`
                         : `${selectedLessons.length} aulas selecionadas (será gerada 1 permuta por aula / 1 por folha na impressão)`}
                     </strong>
                   </span>
@@ -1818,7 +1819,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                         </span>
                       </div>
                       <div className="text-sm font-bold text-white">
-                        Turma {p.turmaCodigo} — Aula {p.numeroAula} ({p.siglaDisciplina || 'CFTP'})
+                        Turma {formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId)} — Aula {p.numeroAula} ({p.siglaDisciplina || 'CFTP'})
                         {p.cursoModulo ? ` • ${p.cursoModulo}` : ''}
                       </div>
                       {renderPermutaChainSummary(p)}
@@ -1916,7 +1917,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-slate-400">
-                          {formatIsoToBrDate(p.dataAula)} • Turma {p.turmaCodigo} (Aula {p.numeroAula})
+                          {formatIsoToBrDate(p.dataAula)} • Turma {formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId)} (Aula {p.numeroAula})
                         </span>
                         <button
                           type="button"
@@ -2142,7 +2143,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                       </td>
                       <td className="py-3 px-3">
                         <div className="font-bold text-white">
-                          Turma {p.turmaCodigo} • Aula {p.numeroAula}{' '}
+                          Turma {formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId)} • Aula {p.numeroAula}{' '}
                           <span className="font-mono text-cyan-300">({p.siglaDisciplina || 'CFTP'})</span>
                         </div>
                         <div className="text-[11px] text-slate-400">
@@ -2211,7 +2212,7 @@ export const PainelPermutasAulas: React.FC<PainelPermutasAulasProps> = ({
                 </h4>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Protocolo <strong className="font-mono text-amber-300">{actionModal.permuta.protocolo}</strong> — Turma{' '}
-                  {actionModal.permuta.turmaCodigo} ({formatIsoToBrDate(actionModal.permuta.dataAula)})
+                  {formatCftpTurmaDisplay(actionModal.permuta.turmaCodigo, actionModal.permuta.cursoId)} ({formatIsoToBrDate(actionModal.permuta.dataAula)})
                 </p>
               </div>
               <button

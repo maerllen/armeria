@@ -23,6 +23,10 @@ import {
   isProfessorWillingToExceedMonthlyCap,
   normalizeTeacherLevel
 } from '../types';
+import {
+  buildCftpTurmaDisplaySuffixMap,
+  formatCftpTurmaDisplay
+} from './cftpTurmaDisplay';
 
 export const CFTP_MONTHLY_HOUR_LIMIT = 36;
 export const CFTP_ANNUAL_HOUR_LIMIT = 240;
@@ -2846,6 +2850,9 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
   } = params;
 
   const todayIso = getLocalTodayIso();
+  const turmaDisplaySuffixMap = buildCftpTurmaDisplaySuffixMap(courses, undefined, allSystemTeams);
+  const fmtTurmaDisp = (turmaRaw: string, cursoIdRaw: string): string =>
+    formatCftpTurmaDisplay(turmaRaw, cursoIdRaw, { suffixMap: turmaDisplaySuffixMap });
   const userById = new Map<string, User>();
   const userByNormName = new Map<string, User>();
   for (const u of teachersPool) {
@@ -3490,10 +3497,10 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
               : 'Mantida a aula já ocorrida e sugerida substituição na aula futura.';
         } else if (bestA && !bestB) {
           targetSide = 'A';
-          decisionReason = `Apenas na Turma ${occA.turma} (${occA.cursoNome} • ${occA.materia}) há docente substituto elegível disponível dentro das regras.`;
+          decisionReason = `Apenas na Turma ${fmtTurmaDisp(occA.turma, occA.cursoId)} (${occA.cursoNome} • ${occA.materia}) há docente substituto elegível disponível dentro das regras.`;
         } else if (!bestA && bestB) {
           targetSide = 'B';
-          decisionReason = `Apenas na Turma ${occB.turma} (${occB.cursoNome} • ${occB.materia}) há docente substituto elegível disponível dentro das regras.`;
+          decisionReason = `Apenas na Turma ${fmtTurmaDisp(occB.turma, occB.cursoId)} (${occB.cursoNome} • ${occB.materia}) há docente substituto elegível disponível dentro das regras.`;
         } else if (bestA && bestB) {
           // Both sides have valid substitutes — pick the best side by system rules:
           // 1) Prefer altering draft (unsaved) over already-saved schedule
@@ -3512,18 +3519,18 @@ export const detectGlobalProfessorScheduleConflicts = (params: {
             targetSide = occA.posto === '01' ? 'B' : 'A';
             const kept = targetSide === 'B' ? occA : occB;
             const alt = targetSide === 'B' ? occB : occA;
-            decisionReason = `Preservado o docente como Professor 01 (Chefe) na Turma ${kept.turma} (${kept.cursoNome}) e sugerida substituição no Posto ${alt.posto} da Turma ${alt.turma} (${alt.cursoNome}).`;
+            decisionReason = `Preservado o docente como Professor 01 (Chefe) na Turma ${fmtTurmaDisp(kept.turma, kept.cursoId)} (${kept.cursoNome}) e sugerida substituição no Posto ${alt.posto} da Turma ${fmtTurmaDisp(alt.turma, alt.cursoId)} (${alt.cursoNome}).`;
           } else if (qCmp !== 0) {
             targetSide = qCmp < 0 ? 'A' : 'B';
             const alt = targetSide === 'A' ? occA : occB;
-            decisionReason = `A Turma ${alt.turma} (${alt.cursoNome} • ${alt.materia}) possui substituto com melhor aderência às regras (disponibilidade, preferências e teto de honorários).`;
+            decisionReason = `A Turma ${fmtTurmaDisp(alt.turma, alt.cursoId)} (${alt.cursoNome} • ${alt.materia}) possui substituto com melhor aderência às regras (disponibilidade, preferências e teto de honorários).`;
           } else if (preferredCursoId && (occA.cursoId === preferredCursoId) !== (occB.cursoId === preferredCursoId)) {
             targetSide = occA.cursoId === preferredCursoId ? 'A' : 'B';
             const alt = targetSide === 'A' ? occA : occB;
-            decisionReason = `Sugerida alteração na Turma ${alt.turma} do CFTP atualmente em gerenciamento, preservando a escala consolidada do outro curso.`;
+            decisionReason = `Sugerida alteração na Turma ${fmtTurmaDisp(alt.turma, alt.cursoId)} do CFTP atualmente em gerenciamento, preservando a escala consolidada do outro curso.`;
           } else {
             targetSide = 'B';
-            decisionReason = `Preservada a Turma ${occA.turma} (${occA.cursoNome}) e sugerida substituição na Turma ${occB.turma} (${occB.cursoNome}).`;
+            decisionReason = `Preservada a Turma ${fmtTurmaDisp(occA.turma, occA.cursoId)} (${occA.cursoNome}) e sugerida substituição na Turma ${fmtTurmaDisp(occB.turma, occB.cursoId)} (${occB.cursoNome}).`;
           }
         } else {
           // Neither side has a free eligible substitute

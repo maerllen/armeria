@@ -29,6 +29,7 @@ import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp
 import { ModalAdequacaoEstandeCftp, ADEQUACAO_STATUS_META } from './ModalAdequacaoEstandeCftp';
 import { getLocalTodayIso, normalizeSubjectCode, normPersonName, resolveLessonPlanForCourseSubject } from '../utils/cftpScheduleFormat';
 import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   Calendar,
   Clock,
@@ -2075,8 +2076,10 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       if (searchTerm) {
         const q = searchTerm.toLowerCase();
         const profStr = item.professores.map(p => `${p.sigla} ${p.nome}`).join(' ').toLowerCase();
+        const dispTurmaLower = formatCftpTurmaDisplay(item.turmaLabel, selectedCftpCourseObj?.id).toLowerCase();
         if (
           !item.turmaLabel.toLowerCase().includes(q) &&
+          !dispTurmaLower.includes(q) &&
           !item.sala.toLowerCase().includes(q) &&
           !profStr.includes(q) &&
           !(item.equipeApelido || '').toLowerCase().includes(q)
@@ -2433,7 +2436,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
       } else if (myReportPermutasGroupBy === 'TURMA') {
         const tk = normCftpTurmaKey(p.turmaCodigo) || 'SEM_TURMA';
         groupKey = tk;
-        groupLabel = `Turma ${p.turmaCodigo || '—'}${p.cursoModulo ? ` • ${p.cursoModulo}` : ''}`;
+        groupLabel = `Turma ${formatCftpTurmaDisplay(p.turmaCodigo || '—', p.cursoId)}${p.cursoModulo ? ` • ${p.cursoModulo}` : ''}`;
       } else {
         const isSol =
           (uid && p.solicitanteUserId === uid) ||
@@ -2830,7 +2833,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 <tr>
                   <td style="font-family:monospace;text-align:center;font-weight:bold;">${escapeHtmlText(l.brDate)}</td>
                   <td style="text-align:center;">${escapeHtmlText(l.slotTime)}</td>
-                  <td style="text-align:center;font-weight:bold;">${escapeHtmlText(l.turmaLabel)}</td>
+                  <td style="text-align:center;font-weight:bold;">${escapeHtmlText(formatCftpTurmaDisplay(l.turmaLabel, selectedReportCourseObj?.id))}</td>
                   <td style="text-align:center;">${escapeHtmlText(l.sigla)}</td>
                 </tr>
               `
@@ -2949,7 +2952,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 <tr>
                   <td style="font-family: monospace; font-weight: bold; text-align: center; white-space: nowrap;">${escapeHtmlText(l.brDate)}</td>
                   <td style="text-align: center; white-space: nowrap;">${escapeHtmlText(l.slotTime)}</td>
-                  <td style="font-weight: bold; text-align: center; white-space: nowrap;">${escapeHtmlText(l.turmaLabel)}</td>
+                  <td style="font-weight: bold; text-align: center; white-space: nowrap;">${escapeHtmlText(formatCftpTurmaDisplay(l.turmaLabel, selectedReportCourseObj?.id))}</td>
                   <td>${escapeHtmlText(l.usuarioNome)}</td>
                   <td style="min-width: 150px;">&nbsp;</td>
                 </tr>
@@ -3616,7 +3619,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                       <option value="TODAS">Todas as Turmas ({cftpAvailableTurmas.length})</option>
                       {cftpAvailableTurmas.map(t => (
                         <option key={t} value={t}>
-                          Turma {t}
+                          Turma {formatCftpTurmaDisplay(t, selectedCftpCourseObj?.id)}
                         </option>
                       ))}
                     </select>
@@ -3840,11 +3843,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                                                         aprovadoAdmin: ci.aprovadoAdmin
                                                       })
                                                     }
-                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${ci.turmaLabel} (${ci.aulaNumero}ª aula)${descText}${showAdeqTag ? ` | ${adeqMeta.label}` : ''}${weaponText ? ` | Arma: ${weaponText}` : ''} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
+                                                    title={`${ci.brDate} | ${slot.title} (${slot.timeLabel}) | Turma ${formatCftpTurmaDisplay(ci.turmaLabel, selectedCftpCourseObj?.id)} (${ci.aulaNumero}ª aula)${descText}${showAdeqTag ? ` | ${adeqMeta.label}` : ''}${weaponText ? ` | Arma: ${weaponText}` : ''} | ${ci.professores.length > 0 ? ci.professores.map(p => `${p.nome} [${p.sigla}]`).join(', ') : 'Sem equipe designada'}`}
                                                     className={`cursor-pointer hover:opacity-90 transition py-0.5 px-1 border rounded shadow-xs w-full text-center flex flex-col items-center justify-center leading-tight ${cardBgClass}`}
                                                   >
                                                     <div className="flex flex-wrap items-center justify-center gap-1 w-full text-[9px] font-mono">
-                                                      <span className="font-black text-black">{ci.turmaLabel}</span>
+                                                      <span className="font-black text-black">{formatCftpTurmaDisplay(ci.turmaLabel, selectedCftpCourseObj?.id)}</span>
                                                       <span className="font-bold text-slate-700">{ci.aulaNumero}ª</span>
                                                       {showAdeqTag && (
                                                         <span
@@ -3899,7 +3902,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                   {cftpDetailCell.sigla}
                 </span>
                 <h3 className="text-base font-extrabold text-slate-100">
-                  Detalhes da Aula — {cftpDetailCell.turma}
+                  Detalhes da Aula — {formatCftpTurmaDisplay(cftpDetailCell.turma, selectedCftpCourseObj?.id)}
                 </h3>
                 {cftpDetailCell.isoDate < getLocalTodayIso() && (
                   <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase">
@@ -3920,7 +3923,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-1">
                 <div className="text-sm font-bold text-white">{cftpDetailCell.disciplina}</div>
                 <div className="text-amber-400 font-mono font-bold">
-                  Turma {cftpDetailCell.turma} • {cftpDetailCell.aulaNumero}ª Aula sequencial
+                  Turma {formatCftpTurmaDisplay(cftpDetailCell.turma, selectedCftpCourseObj?.id)} • {cftpDetailCell.aulaNumero}ª Aula sequencial
                 </div>
               </div>
 
@@ -3936,7 +3939,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Turma</span>
-                  <span className="text-white font-bold">{cftpDetailCell.turma}</span>
+                  <span className="text-white font-bold">{formatCftpTurmaDisplay(cftpDetailCell.turma, selectedCftpCourseObj?.id)}</span>
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Sala / Local</span>
@@ -4409,7 +4412,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                       <tr key={l.key} className="hover:bg-slate-950/60">
                         <td className="py-2.5 px-3 font-mono font-bold text-slate-100 whitespace-nowrap">{l.brDate}</td>
                         <td className="py-2.5 px-3 font-mono text-amber-300 whitespace-nowrap">{l.slotTime}</td>
-                        <td className="py-2.5 px-3 font-mono font-black text-white whitespace-nowrap">{l.turmaLabel}</td>
+                        <td className="py-2.5 px-3 font-mono font-black text-white whitespace-nowrap">{formatCftpTurmaDisplay(l.turmaLabel, selectedReportCourseObj?.id)}</td>
                         <td className="py-2.5 px-3 font-mono text-cyan-300 font-bold">{l.sigla}</td>
                         <td className="py-2.5 px-3 text-slate-200 font-medium">
                           <span>{l.usuarioNome}</span>
@@ -4541,7 +4544,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({ currentUser, onO
                                   {p.horarioInicio ? ` • ${p.horarioInicio}–${p.horarioFim || ''}` : ''}
                                 </span>
                                 <span className="font-bold text-white">
-                                  Turma {p.turmaCodigo} — Aula {p.numeroAula} ({p.siglaDisciplina || 'CFTP'})
+                                  Turma {formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId)} — Aula {p.numeroAula} ({p.siglaDisciplina || 'CFTP'})
                                 </span>
                               </div>
                               <div className="text-[11px] text-slate-300">

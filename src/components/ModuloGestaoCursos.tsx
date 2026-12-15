@@ -37,6 +37,7 @@ import {
   isWeaponPracticeLesson,
   computeLessonAmmoNeed
 } from './PrevisaoGastosCursoPanel';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   GraduationCap,
   Award,
@@ -1666,7 +1667,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                       <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-300 flex items-center gap-1.5">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          Turma {activeTurma?.turmaCodigo} tem {turmaStudents} alunos (combine com outra caixa se necessário).
+                          Turma {formatCftpTurmaDisplay(activeTurma?.turmaCodigo, activeFormacaoCourse?.id)} tem {turmaStudents} alunos (combine com outra caixa se necessário).
                         </span>
                       </div>
                     )}
@@ -1675,7 +1676,11 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
                     <span className="text-[10px] text-slate-500 font-mono truncate">
                       {box.status === 'Em Aula'
-                        ? `Turma ${box.turmaAtual || '—'}`
+                        ? `Turma ${formatCftpTurmaDisplay(
+                            box.turmaAtual || '—',
+                            (box.remessaAtivaId ? remessas.find((r) => r.id === box.remessaAtivaId)?.cursoId : undefined) ||
+                              activeFormacaoCourse?.id
+                          )}`
                         : `Criada por ${box.criadoPorNome || 'MEAF'}`}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1836,7 +1841,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-200">
                   <span className="text-slate-400">TURMA:</span>
-                  <strong className="text-emerald-300">{rem.turmaCodigo}</strong>
+                  <strong className="text-emerald-300">{formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)}</strong>
                 </span>
                 {(cftpLabel !== 'Sem CFTP' || moduloLabel !== 'Sem Módulo') && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 font-mono text-slate-300">
@@ -2092,7 +2097,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                     <div className="min-w-0 flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold text-amber-400">{rem.protocolo}</span>
                       <span className="text-slate-300 font-semibold">
-                        Turma {rem.turmaCodigo} · Aula {rem.numeroAula}
+                        Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} · Aula {rem.numeroAula}
                       </span>
                       <span className="text-slate-400 truncate">{custodianLabel}</span>
                     </div>
@@ -3188,7 +3193,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                                 isSelected ? 'text-amber-300' : 'text-slate-100'
                               }`}
                             >
-                              Turma {t.turmaCodigo}
+                              Turma {formatCftpTurmaDisplay(t.turmaCodigo, activeFormacaoCourse?.id)}
                             </span>
                             {t.activeBoxesCount > 0 && (
                               <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[10px] font-mono font-bold">
@@ -3220,7 +3225,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   <div className="px-4 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-100">
-                        Aulas e Materiais — Turma {activeTurma.turmaCodigo} ({activeTurma.qtdAlunos} alunos)
+                        Aulas e Materiais — Turma {formatCftpTurmaDisplay(activeTurma.turmaCodigo, activeFormacaoCourse?.id)} ({activeTurma.qtdAlunos} alunos)
                       </h3>
                       <p className="text-[11px] text-slate-400">
                         Regra aplicada: 1 arma por aluno em aulas de Manejo/Tiro e cálculo de munição conforme o Mapa de Aula selecionado.
@@ -4126,7 +4131,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               <p>
                 <span className="text-slate-400">Turma / Aula:</span>{' '}
                 <strong className="text-slate-100">
-                  Turma {signProfessorRemessa.turmaCodigo} • Aula {signProfessorRemessa.numeroAula}
+                  Turma {formatCftpTurmaDisplay(signProfessorRemessa.turmaCodigo, signProfessorRemessa.cursoId)} • Aula {signProfessorRemessa.numeroAula}
                 </strong>
               </p>
             </div>
@@ -4218,7 +4223,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               <p>
                 <span className="text-slate-400">Turma / Aula:</span>{' '}
                 <strong className="text-slate-100">
-                  Turma {confirmMeafReturnRemessa.turmaCodigo} • Aula {confirmMeafReturnRemessa.numeroAula}
+                  Turma {formatCftpTurmaDisplay(confirmMeafReturnRemessa.turmaCodigo, confirmMeafReturnRemessa.cursoId)} • Aula {confirmMeafReturnRemessa.numeroAula}
                 </strong>
               </p>
               {Number(confirmMeafReturnRemessa.tirosAcumuladosLinha || 0) > 0 && (
@@ -4301,7 +4306,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
                   — {meafDirectRemessa.protocolo}
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Turma {meafDirectRemessa.turmaCodigo} • Aula {meafDirectRemessa.numeroAula} • Prof. atual:{' '}
+                  Turma {formatCftpTurmaDisplay(meafDirectRemessa.turmaCodigo, meafDirectRemessa.cursoId)} • Aula {meafDirectRemessa.numeroAula} • Prof. atual:{' '}
                   <strong className="text-slate-200">{meafDirectRemessa.professorNome}</strong>
                 </p>
               </div>
@@ -4588,7 +4593,7 @@ export const ModuloGestaoCursos: React.FC<ModuloGestaoCursosProps> = ({
               <p>
                 <span className="text-slate-400">Curso / Turma:</span>{' '}
                 <strong className="text-slate-100">
-                  {deleteConfirmRemessa.cursoNome || deleteConfirmRemessa.tipoCurso} • Turma {deleteConfirmRemessa.turmaCodigo} (Aula {deleteConfirmRemessa.numeroAula})
+                  {deleteConfirmRemessa.cursoNome || deleteConfirmRemessa.tipoCurso} • Turma {formatCftpTurmaDisplay(deleteConfirmRemessa.turmaCodigo, deleteConfirmRemessa.cursoId)} (Aula {deleteConfirmRemessa.numeroAula})
                 </strong>
               </p>
               <p>

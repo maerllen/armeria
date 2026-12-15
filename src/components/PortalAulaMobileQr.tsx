@@ -27,6 +27,7 @@ import {
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   extractLessonMaterialRequirements,
   evaluateRemessasForLessonRequirements,
@@ -2089,7 +2090,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
 
           <div className="min-w-0 flex-1">
             <h1 className="text-sm font-bold text-slate-100 truncate">
-              Turma {openedLesson.turmaLabel} · Aula {openedLesson.aulaNumero}
+              Turma {formatCftpTurmaDisplay(openedLesson.turmaLabel, openedLesson.cursoId)} · Aula {openedLesson.aulaNumero}
             </h1>
             <p className="text-xs text-slate-400 truncate">
               {openedLesson.disciplina} · {openedLesson.horarioInicio}–{openedLesson.horarioFim}
@@ -2766,7 +2767,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                 <div>
                   <h2 className="text-base font-bold text-slate-100">Encerrar aula</h2>
                   <p className="text-xs text-slate-400">
-                    Turma {openedLesson.turmaLabel} · Aula {openedLesson.aulaNumero}
+                    Turma {formatCftpTurmaDisplay(openedLesson.turmaLabel, openedLesson.cursoId)} · Aula {openedLesson.aulaNumero}
                   </p>
                 </div>
                 <button
@@ -3389,7 +3390,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                           : 'Próxima aula'}
                     </p>
                     <h2 className="text-xl font-bold text-slate-100 tracking-tight">
-                      Turma {lesson.turmaLabel} · Aula {lesson.aulaNumero}
+                      Turma {formatCftpTurmaDisplay(lesson.turmaLabel, lesson.cursoId)} · Aula {lesson.aulaNumero}
                     </h2>
                     <p className="text-sm text-slate-300">
                       {lesson.disciplina}
@@ -3596,9 +3597,9 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
                       <Lock className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {activeOpenLesson
-                          ? `Finalize a Aula ${activeOpenLesson.aulaNumero} (Turma ${activeOpenLesson.turmaLabel}) para abrir esta aula.`
+                          ? `Finalize a Aula ${activeOpenLesson.aulaNumero} (Turma ${formatCftpTurmaDisplay(activeOpenLesson.turmaLabel, activeOpenLesson.cursoId)}) para abrir esta aula.`
                           : earlierOpen
-                            ? `Aguardando encerramento da aula anterior (Turma ${earlierOpen.turmaCodigo} · Aula ${earlierOpen.numeroAula}) para iniciar.`
+                            ? `Aguardando encerramento da aula anterior (Turma ${formatCftpTurmaDisplay(earlierOpen.turmaCodigo, earlierOpen.cursoId)} · Aula ${earlierOpen.numeroAula}) para iniciar.`
                             : 'Finalize a aula anterior primeiro.'}
                       </span>
                     </p>
@@ -3655,7 +3656,7 @@ export const PortalAulaMobileQr: React.FC<PortalAulaMobileQrProps> = ({ onExitTo
               <div>
                 <h2 className="text-base font-bold text-slate-100">Recibo Eletrônico</h2>
                 <p className="text-xs text-slate-400">
-                  Turma {receiptLesson.turmaLabel} · Aula {receiptLesson.aulaNumero}
+                  Turma {formatCftpTurmaDisplay(receiptLesson.turmaLabel, receiptLesson.cursoId)} · Aula {receiptLesson.aulaNumero}
                 </p>
               </div>
               <button

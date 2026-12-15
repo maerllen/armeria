@@ -21,6 +21,10 @@ import {
   GlobalProfessorConflictLessonSide,
   GlobalProfessorScheduleConflict
 } from '../utils/cftpEquipeScheduler';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
+
+const formatSideTurma = (side: GlobalProfessorConflictLessonSide): string =>
+  side.sourceType === 'CFTP' ? formatCftpTurmaDisplay(side.turma, side.cursoId) : side.turma;
 
 interface GlobalProfessorConflictsBannerProps {
   conflicts: GlobalProfessorScheduleConflict[];
@@ -100,7 +104,7 @@ const renderLessonSideBox = (
 
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
         <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-200 font-mono font-black">
-          Turma {side.turma}
+          Turma {formatSideTurma(side)}
         </span>
         <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-300 font-mono font-bold">
           {side.materia}
@@ -342,7 +346,7 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                         <span>
                           {isApplyingThis
                             ? 'Aplicando...'
-                            : `Aplicar Substituição na Turma ${suggestion.turmaAlterada.turma}`}
+                            : `Aplicar Substituição na Turma ${formatSideTurma(suggestion.turmaAlterada)}`}
                         </span>
                       </button>
                     )}
@@ -355,7 +359,7 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                         Turma que será alterada
                       </div>
                       <div className="font-black text-white">
-                        Turma {suggestion.turmaAlterada.turma}{' '}
+                        Turma {formatSideTurma(suggestion.turmaAlterada)}{' '}
                         <span className="font-mono text-amber-300">
                           ({suggestion.turmaAlterada.materia} • P{suggestion.turmaAlterada.posto})
                         </span>
@@ -381,7 +385,7 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                         <span className="font-mono text-amber-300">[{conflict.professorSigla}]</span>
                       </div>
                       <div className="text-[10px] text-emerald-300">
-                        Permanece na <strong>Turma {suggestion.turmaMantida.turma}</strong> (
+                        Permanece na <strong>Turma {formatSideTurma(suggestion.turmaMantida)}</strong> (
                         {suggestion.turmaMantida.cursoNome} • {suggestion.turmaMantida.materia}
                         {suggestion.turmaMantida.posto !== 'CCT'
                           ? ` • P${suggestion.turmaMantida.posto}`
@@ -482,7 +486,7 @@ export const GlobalProfessorConflictsBanner: React.FC<GlobalProfessorConflictsBa
                               disabled={isApplyingThis || applyingAll}
                               onClick={() => onApplySuggestion(conflict, alt)}
                               className="ml-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-emerald-600 text-emerald-300 hover:text-white font-bold transition"
-                              title={`Substituir por ${alt.professorNome} na Turma ${suggestion.turmaAlterada.turma}`}
+                              title={`Substituir por ${alt.professorNome} na Turma ${formatSideTurma(suggestion.turmaAlterada)}`}
                             >
                               Usar
                             </button>

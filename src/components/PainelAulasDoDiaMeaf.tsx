@@ -26,6 +26,7 @@ import {
   roundSuggestedCourseAmmo
 } from '../utils/cftpScheduleFormat';
 import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   extractLessonMaterialRequirements,
   evaluateBoxesForLessonRequirements,
@@ -1506,7 +1507,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                             value={l.key}
                                             disabled={Boolean(emittedInfo) || usedOther}
                                           >
-                                            {l.horarioInicio} • Turma {l.turmaLabel} • Aula {l.aulaNumero} ({l.materiaCode}) —{' '}
+                                            {l.horarioInicio} • Turma {formatCftpTurmaDisplay(l.turmaLabel, l.cursoId)} • Aula {l.aulaNumero} ({l.materiaCode}) —{' '}
                                             {l.isManejoOnly ? '[Apenas Manejo]' : '[Tiro]'}
                                             {l.weaponSummaryLabel ? ` • ${l.weaponSummaryLabel}` : ''}
                                             {emittedInfo
@@ -1840,7 +1841,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                                   }))
                                 }
                                 className="w-4 h-4 accent-amber-500 rounded disabled:opacity-40"
-                                aria-label={`Incluir Aula ${lesson.aulaNumero} da Turma ${lesson.turmaLabel}`}
+                                aria-label={`Incluir Aula ${lesson.aulaNumero} da Turma ${formatCftpTurmaDisplay(lesson.turmaLabel, lesson.cursoId)}`}
                               />
                             </td>
                             <td className="px-3 py-3 font-mono font-bold text-slate-100 tabular-nums whitespace-nowrap">
@@ -1850,7 +1851,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                               {horarioDesc}
                             </td>
                             <td className="px-3 py-3 whitespace-nowrap">
-                              <p className="font-bold text-slate-100">Turma {lesson.turmaLabel}</p>
+                              <p className="font-bold text-slate-100">Turma {formatCftpTurmaDisplay(lesson.turmaLabel, lesson.cursoId)}</p>
                               <p className="text-[11px] text-slate-400">
                                 Aula {lesson.aulaNumero} ({lesson.sigla}) • {lesson.quantidadeAlunos} al.
                               </p>
@@ -2074,7 +2075,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                       </span>
                       <span className="text-slate-400 mx-2">•</span>
                       <span className="text-slate-300">
-                        Turma {r.turmaCodigo} (Aula {r.numeroAula}) — Prof. {r.professorNome}
+                        Turma {formatCftpTurmaDisplay(r.turmaCodigo, r.cursoId)} (Aula {r.numeroAula}) — Prof. {r.professorNome}
                       </span>
                     </div>
                     <button
@@ -2343,7 +2344,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                         </span>
                       </div>
                       <p className="font-bold text-slate-100">
-                        {rem.cursoNome || 'Curso de Formação'} • Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                        {rem.cursoNome || 'Curso de Formação'} • Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} • Aula {rem.numeroAula}
                         {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
                       </p>
                       <p className="text-slate-300">
@@ -2453,7 +2454,7 @@ export const PainelAulasDoDiaMeaf: React.FC<PainelAulasDoDiaMeafProps> = ({
                 Confirmação de Recebimento — Setor Físico MEAF
               </span>
               <h3 className="text-sm font-bold text-slate-100 mt-0.5">
-                Protocolo {confirmMeafReturnModal.protocolo} — Turma {confirmMeafReturnModal.turmaCodigo} (Aula {confirmMeafReturnModal.numeroAula})
+                Protocolo {confirmMeafReturnModal.protocolo} — Turma {formatCftpTurmaDisplay(confirmMeafReturnModal.turmaCodigo, confirmMeafReturnModal.cursoId)} (Aula {confirmMeafReturnModal.numeroAula})
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Devolvido por: <strong className="text-slate-200">{confirmMeafReturnModal.devolvidoPorNome || confirmMeafReturnModal.professorNome}</strong>

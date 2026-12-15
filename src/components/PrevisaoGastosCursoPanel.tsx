@@ -33,6 +33,7 @@ import {
   getCourseLinkedLessonPlans,
   resolveLessonPlanForCftpTurma
 } from '../utils/cftpLessonPlanResolver';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   Printer,
   BarChart3,
@@ -763,7 +764,8 @@ function buildForecastForCourses(params: {
             const sep = computeAmmoSeparationWithBoxes(calShareShots, cal, primaryDesc);
             const dateBr = schedDate?.br || 'A definir';
             const boxWord = sep.boxesCount === 1 ? 'caixa de munições' : 'caixas de munições';
-            const formattedLine = `${t.turmaCodigo} – AULA ${lesson.lessonNumber} – ${primaryDesc} – ${sep.roundedAmmo.toLocaleString('pt-BR')} munições ${cal} – ${sep.boxesCount} ${boxWord} – ${dateBr}`;
+            const dispTurmaLine = formatCftpTurmaDisplay(t.turmaCodigo, course.id);
+            const formattedLine = `${dispTurmaLine} – AULA ${lesson.lessonNumber} – ${primaryDesc} – ${sep.roundedAmmo.toLocaleString('pt-BR')} munições ${cal} – ${sep.boxesCount} ${boxWord} – ${dateBr}`;
 
             turmaLessonSeparationRows.push({
               key: `${course.id}|${normStr(t.turmaCodigo)}|${lesson.lessonNumber}|${ck}`,
@@ -1094,7 +1096,7 @@ function buildTurmaChartSvg(data: ComputedForecastData): string {
     .map((r, idx) => {
       const y = 34 + idx * rowH;
       const w = Math.max(4, Math.round((r.totalShots / maxVal) * barMaxW));
-      const label = `Turma ${r.turmaCodigo} (${r.qtdAlunos} al.)`;
+      const label = `Turma ${formatCftpTurmaDisplay(r.turmaCodigo, r.cursoId)} (${r.qtdAlunos} al.)`;
       return `
         <g>
           <text x="12" y="${y + 15}" font-family="Arial, sans-serif" font-size="10.5" font-weight="700" fill="#1e293b">${escapeHtmlText(label)}</text>
@@ -1154,7 +1156,7 @@ function renderReportSectionHtml(params: {
     .map(
       (t) => `
       <tr>
-        <td style="font-weight:700;">Turma ${escapeHtmlText(t.turmaCodigo)}</td>
+        <td style="font-weight:700;">Turma ${escapeHtmlText(formatCftpTurmaDisplay(t.turmaCodigo, t.cursoId))}</td>
         <td>${escapeHtmlText(t.cursoNome)}</td>
         <td style="text-align:center;font-family:'Courier New',monospace;">${t.qtdAlunos}</td>
         <td style="text-align:center;font-family:'Courier New',monospace;">${t.liveFireLessonsCount}</td>
@@ -1196,7 +1198,7 @@ function renderReportSectionHtml(params: {
     .map(
       (s) => `
       <tr>
-        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(s.turmaCodigo)}</td>
+        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(formatCftpTurmaDisplay(s.turmaCodigo, s.courseId))}</td>
         <td style="text-align:center;font-weight:700;white-space:nowrap;">AULA ${s.lessonNumber}</td>
         <td style="font-weight:700;">${escapeHtmlText(s.weaponShotDesc)}</td>
         <td style="text-align:right;font-family:'Courier New',monospace;font-weight:700;white-space:nowrap;">${s.roundedAmmo.toLocaleString('pt-BR')} munições</td>
@@ -1865,7 +1867,7 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
       .map(
         (s) => `
       <tr>
-        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(s.turmaCodigo)}</td>
+        <td style="font-weight:700;white-space:nowrap;">${escapeHtmlText(formatCftpTurmaDisplay(s.turmaCodigo, s.courseId))}</td>
         <td style="text-align:center;font-weight:700;white-space:nowrap;">AULA ${s.lessonNumber}</td>
         <td>
           <div style="font-weight:700;">${escapeHtmlText(s.weaponShotDesc)}</div>
@@ -2326,7 +2328,7 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
                 <option value="ALL">Todas as Turmas ({availableTurmaNames.length})</option>
                 {availableTurmaNames.map((t) => (
                   <option key={t} value={t}>
-                    Turma {t}
+                    Turma {activeTargetCourses.length === 1 ? formatCftpTurmaDisplay(t, activeTargetCourses[0].id) : t}
                   </option>
                 ))}
               </select>
@@ -2618,7 +2620,7 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
                 {forecast.turmaRows.map((t) => (
                   <tr key={t.key} className="hover:bg-slate-800/30">
                     <td className="px-4 py-2.5 font-bold text-amber-300 whitespace-nowrap">
-                      Turma {t.turmaCodigo}
+                      Turma {formatCftpTurmaDisplay(t.turmaCodigo, t.cursoId)}
                     </td>
                     {activeTargetCourses.length > 1 && (
                       <td className="px-4 py-2.5 text-slate-300">{t.cursoNome}</td>
@@ -2768,7 +2770,7 @@ export const PrevisaoGastosCursoPanel: React.FC<PrevisaoGastosCursoPanelProps> =
                       }`}
                     >
                       <td className="px-4 py-2.5 whitespace-nowrap">
-                        <div className="font-bold text-amber-300">{row.turmaCodigo}</div>
+                        <div className="font-bold text-amber-300">{formatCftpTurmaDisplay(row.turmaCodigo, row.courseId)}</div>
                         <div className="text-[10px] font-mono text-slate-400">
                           {row.qtdAlunos} aluno(s)
                           {activeTargetCourses.length > 1 ? ` · ${row.courseName}` : ''}

@@ -43,6 +43,7 @@ import { ModalAdequacaoEstandeCftp } from './ModalAdequacaoEstandeCftp';
 import { CftpPortariaSelector } from './CftpPortariaSelector';
 import { GerenciarEquipesCftpPanel } from './GerenciarEquipesCftpPanel';
 import { GlobalProfessorConflictsBanner } from './GlobalProfessorConflictsBanner';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   GlobalConflictSubstituteOption,
   GlobalProfessorScheduleConflict,
@@ -4639,7 +4640,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                               : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-600'
                           }`}
                         >
-                          <span>{tCode}</span>
+                          <span>{formatCftpTurmaDisplay(tCode, crs.id)}</span>
                           <span className="font-mono tabular-nums opacity-80">({countAlunos})</span>
                           {isSavedTurma && (
                             <span className="text-[9px] text-emerald-400 font-semibold">• Vinculada</span>
@@ -4675,7 +4676,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                           key={tReg.id}
                           className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-700 bg-slate-950 text-slate-200 font-mono"
                         >
-                          <strong className="text-amber-300">{tReg.turma}</strong>
+                          <strong className="text-amber-300">{formatCftpTurmaDisplay(tReg.turma, crs.id)}</strong>
                           <span className="text-slate-400">({tCount} aluno{tCount === 1 ? '' : 's'})</span>
                           {canManageFormacaoTurmas && (
                             <button
@@ -4684,7 +4685,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 setDeleteTarget({
                                   type: 'turma-cftp',
                                   id: tReg.id,
-                                  name: `Turma ${tReg.turma} e todos os seus alunos`
+                                  name: `Turma ${formatCftpTurmaDisplay(tReg.turma, crs.id)} e todos os seus alunos`
                                 })
                               }
                               className="text-slate-400 hover:text-red-400 transition ml-0.5"
@@ -4707,7 +4708,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                   <div className="px-4 py-4 text-xs text-slate-400 text-center">
                     {activeTurmaFilter === 'TODAS'
                       ? 'Nenhum aluno cadastrado para este CFTP até o momento. Você pode vincular a turma agora e inserir alunos depois.'
-                      : `Nenhum aluno cadastrado na turma ${activeTurmaFilter} até o momento.`}
+                      : `Nenhum aluno cadastrado na turma ${formatCftpTurmaDisplay(activeTurmaFilter, crs.id)} até o momento.`}
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-80 overflow-y-auto">
@@ -4748,7 +4749,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                     placeholder="Turma"
                                   />
                                 ) : (
-                                  al.turma || <span className="text-amber-400 italic">Não informada</span>
+                                  al.turma ? formatCftpTurmaDisplay(al.turma, crs.id) : <span className="text-amber-400 italic">Não informada</span>
                                 )}
                               </td>
                               <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
@@ -5427,7 +5428,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                       >
                                         <option value="">Todas ({turmaOptions.length})</option>
                                         {turmaOptions.map(opt => (
-                                          <option key={opt} value={opt}>{opt}</option>
+                                          <option key={opt} value={opt}>{formatCftpTurmaDisplay(opt, crs.id)}</option>
                                         ))}
                                       </select>
                                     </th>
@@ -5483,7 +5484,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                         >
                                           <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.data || '—'}</td>
                                           <td className="py-1.5 px-3 font-mono tabular-nums whitespace-nowrap">{row.horario || '—'}</td>
-                                          <td className="py-1.5 px-3 font-semibold whitespace-nowrap">{row.turma || '—'}</td>
+                                          <td className="py-1.5 px-3 font-semibold whitespace-nowrap">{row.turma ? formatCftpTurmaDisplay(row.turma, crs.id) : '—'}</td>
                                           <td className="py-1.5 px-3 font-mono text-amber-300 whitespace-nowrap">{row.sigla || '—'}</td>
                                           <td className="py-1.5 px-3">{row.disciplina || '—'}</td>
                                           <td className="py-1.5 px-3 whitespace-nowrap">{row.sala || '—'}</td>
@@ -5537,9 +5538,9 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                                     className="text-[10px] text-rose-200 bg-rose-950/80 border border-rose-500/60 rounded px-2 py-1"
                                                   >
                                                     <strong className="text-rose-300">Conflito [{rc.professorSigla}]:</strong>{' '}
-                                                    também em <strong>{otherSide.cursoNome}</strong> ({otherSide.materia} • Turma {otherSide.turma}).{' '}
+                                                    também em <strong>{otherSide.cursoNome}</strong> ({otherSide.materia} • Turma {formatCftpTurmaDisplay(otherSide.turma, otherSide.cursoId)}).{' '}
                                                     <span className="text-emerald-300">
-                                                      <strong>Sugestão:</strong> alterar Turma {rc.suggestion.turmaAlterada.turma} (P{rc.suggestion.turmaAlterada.posto})
+                                                      <strong>Sugestão:</strong> alterar Turma {formatCftpTurmaDisplay(rc.suggestion.turmaAlterada.turma, rc.suggestion.turmaAlterada.cursoId)} (P{rc.suggestion.turmaAlterada.posto})
                                                       {sub ? ` → ${sub.professorNome} [${sub.professorSigla}]` : ' (ajuste manual)'}.
                                                     </span>
                                                   </div>
@@ -5672,7 +5673,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                 : 0;
                               return (
                                 <option key={tCode} value={tCode}>
-                                  {tCode} ({existingCount} aluno{existingCount === 1 ? '' : 's'} cadastrado{existingCount === 1 ? '' : 's'})
+                                  {formatCftpTurmaDisplay(tCode, selectedTurmaCourse?.id)} ({existingCount} aluno{existingCount === 1 ? '' : 's'} cadastrado{existingCount === 1 ? '' : 's'})
                                 </option>
                               );
                             })}
@@ -5715,7 +5716,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                       : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-amber-500/50'
                                   }`}
                                 >
-                                  <span>{tCode}</span>
+                                  <span>{formatCftpTurmaDisplay(tCode, selectedTurmaCourse?.id)}</span>
                                   <span className="font-mono text-[11px] opacity-80">({existingCount})</span>
                                 </button>
                               );
@@ -5983,7 +5984,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                         <Users className="w-4 h-4 text-amber-400" />
                         <h3 className="text-sm font-bold text-white">
                           {effectiveSelectedTurma
-                            ? `Alunos cadastrados — Turma ${effectiveSelectedTurma} (${savedAlunosForView.length})`
+                            ? `Alunos cadastrados — Turma ${formatCftpTurmaDisplay(effectiveSelectedTurma, selectedTurmaCourse?.id)} (${savedAlunosForView.length})`
                             : `Alunos cadastrados no CFTP — Todas as Turmas (${savedAlunosForView.length})`}
                         </h3>
                         {courseLinkedTurmas.length > 0 && (
@@ -6000,12 +6001,12 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                               setDeleteTarget({
                                 type: 'turma-cftp',
                                 id: savedTurmaRecord.id,
-                                name: `Turma ${savedTurmaRecord.turma} e seus alunos`
+                                name: `Turma ${formatCftpTurmaDisplay(savedTurmaRecord.turma, selectedTurmaCourse?.id)} e seus alunos`
                               })
                             }
                             className="px-2.5 py-1 rounded-md border border-red-500/40 text-red-300 hover:bg-red-500/10 text-[11px] font-semibold"
                           >
-                            Excluir Turma {savedTurmaRecord.turma}
+                            Excluir Turma {formatCftpTurmaDisplay(savedTurmaRecord.turma, selectedTurmaCourse?.id)}
                           </button>
                         )}
                       </div>
@@ -6021,7 +6022,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                               key={tReg.id}
                               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-700 bg-slate-900 text-slate-200 font-mono"
                             >
-                              <strong className="text-amber-300">{tReg.turma}</strong>
+                              <strong className="text-amber-300">{formatCftpTurmaDisplay(tReg.turma, selectedTurmaCourse?.id)}</strong>
                               <span className="text-slate-400">({tCount})</span>
                               <button
                                 type="button"
@@ -6029,11 +6030,11 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                   setDeleteTarget({
                                     type: 'turma-cftp',
                                     id: tReg.id,
-                                    name: `Turma ${tReg.turma} e todos os seus alunos`
+                                    name: `Turma ${formatCftpTurmaDisplay(tReg.turma, selectedTurmaCourse?.id)} e todos os seus alunos`
                                   })
                                 }
                                 className="text-slate-400 hover:text-red-400 transition"
-                                title={`Excluir turma ${tReg.turma}`}
+                                title={`Excluir turma ${formatCftpTurmaDisplay(tReg.turma, selectedTurmaCourse?.id)}`}
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -6046,7 +6047,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                     {savedAlunosForView.length === 0 ? (
                       <div className="px-5 py-6 text-center text-xs text-slate-400">
                         {effectiveSelectedTurma
-                          ? `Nenhum aluno cadastrado para a turma ${effectiveSelectedTurma} até o momento.`
+                          ? `Nenhum aluno cadastrado para a turma ${formatCftpTurmaDisplay(effectiveSelectedTurma, selectedTurmaCourse?.id)} até o momento.`
                           : 'Nenhum aluno cadastrado para este curso CFTP até o momento.'}
                       </div>
                     ) : (
@@ -6086,7 +6087,7 @@ export const AcademyModule: React.FC<AcademyModuleProps> = ({
                                         className="w-24 bg-slate-950 border border-amber-500/60 rounded-md px-2.5 py-1 text-xs text-white font-mono focus:outline-none"
                                       />
                                     ) : (
-                                      al.turma
+                                      formatCftpTurmaDisplay(al.turma, selectedTurmaCourse?.id)
                                     )}
                                   </td>
                                   <td className="py-2.5 px-4 font-mono tabular-nums whitespace-nowrap">

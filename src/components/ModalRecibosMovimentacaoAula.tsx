@@ -12,6 +12,7 @@ import {
 } from '../utils/printHelper';
 import { buildGestaoCursosReceiptLines } from './ModalReciboGestaoCursos';
 import { resolveRemessaCftpScheduleLabel } from '../utils/cftpScheduleFormat';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import { storage } from '../services/storage';
 import {
   X,
@@ -320,7 +321,7 @@ function renderSingleReceiptHtml(
       <div class="meta-grid">
         <div class="meta-card">
           <div class="k">Curso / Turma</div>
-          <div class="v">${escapeHtmlText(remessa.cursoNome || 'Curso de Formação')} • Turma ${escapeHtmlText(remessa.turmaCodigo)}</div>
+          <div class="v">${escapeHtmlText(remessa.cursoNome || 'Curso de Formação')} • Turma ${escapeHtmlText(formatCftpTurmaDisplay(remessa.turmaCodigo, remessa.cursoId))}</div>
         </div>
         <div class="meta-card">
           <div class="k">Aula / Disciplina</div>
@@ -590,7 +591,7 @@ export const ModalRecibosMovimentacaoAula: React.FC<ModalRecibosMovimentacaoAula
                       {resolvedSala ? ` • ${resolvedSala}` : ''}
                     </p>
                     <p className="text-xs text-slate-400">
-                      Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                      Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} • Aula {rem.numeroAula}
                       {rem.tituloAula ? ` — ${rem.tituloAula}` : ''}
                     </p>
                   </div>

@@ -35,6 +35,7 @@ import {
   evaluateRemessasForLessonRequirements,
   type LessonMaterialRequirements
 } from '../utils/lessonMaterialRequirements';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   Clock,
   Play,
@@ -1009,14 +1010,16 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
   }, [todasBaseLessons]);
 
   const todasTurmaOptions = useMemo(() => {
-    const map = new Map<string, { key: string; label: string; count: number }>();
+    const map = new Map<string, { key: string; label: string; count: number; cursoId?: string }>();
     for (const l of todasBaseLessons) {
       if (todasCourseFilter !== 'TODOS' && l.cursoId !== todasCourseFilter) continue;
-      const ex = map.get(l.turmaKey);
+      const dispLabel = formatCftpTurmaDisplay(l.turmaLabel, l.cursoId);
+      const optKey = todasCourseFilter === 'TODOS' ? `${l.cursoId}|${l.turmaKey}` : l.turmaKey;
+      const ex = map.get(optKey);
       if (ex) {
         ex.count += 1;
       } else {
-        map.set(l.turmaKey, { key: l.turmaKey, label: l.turmaLabel, count: 1 });
+        map.set(optKey, { key: optKey, label: dispLabel, count: 1, cursoId: l.cursoId });
       }
     }
     return Array.from(map.values()).sort((a, b) =>
@@ -1029,7 +1032,10 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
     if (filterScope === 'proximas') return proximasLessons;
     return todasBaseLessons.filter((l) => {
       if (todasCourseFilter !== 'TODOS' && l.cursoId !== todasCourseFilter) return false;
-      if (todasTurmaFilter !== 'TODAS' && l.turmaKey !== todasTurmaFilter) return false;
+      if (todasTurmaFilter !== 'TODAS') {
+        const expectedKey = todasCourseFilter === 'TODOS' ? `${l.cursoId}|${l.turmaKey}` : l.turmaKey;
+        if (expectedKey !== todasTurmaFilter && l.turmaKey !== todasTurmaFilter) return false;
+      }
       return true;
     });
   }, [
@@ -2436,7 +2442,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 <div className="space-y-0.5">
                   <p className="font-bold text-slate-100">
                     <span className="font-mono text-amber-400 mr-2">{rem.protocolo}</span>
-                    Turma {rem.turmaCodigo} • Aula {rem.numeroAula} ({rem.tipoRecibo === 'SOBRA_MUNICOES' ? 'Sobra de Munições' : 'Armamento/Materiais'})
+                    Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} • Aula {rem.numeroAula} ({rem.tipoRecibo === 'SOBRA_MUNICOES' ? 'Sobra de Munições' : 'Armamento/Materiais'})
                   </p>
                   <p className="text-[11px] text-slate-400">
                     Remetente: <strong className="text-slate-200">{rem.remetenteNome}</strong> • Modalidade:{' '}
@@ -2488,7 +2494,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 <div className="space-y-0.5">
                   <p className="font-bold text-slate-100">
                     <span className="font-mono text-red-300 mr-2">{rem.protocolo}</span>
-                    Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                    Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} • Aula {rem.numeroAula}
                     {rem.dataAula ? ` • ${formatBr(String(rem.dataAula).slice(0, 10))}` : ''}
                     {rem.horarioInicio ? ` (${rem.horarioInicio}${rem.horarioFim ? `–${rem.horarioFim}` : ''})` : ''}
                   </p>
@@ -2591,7 +2597,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     {activeLesson.brDate} • {activeLesson.horarioInicio} às {activeLesson.horarioFim}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">
-                    Turma {activeLesson.turmaLabel}
+                    Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300">
                     {activeLesson.sala || 'Sala / Estande'}
@@ -2887,7 +2893,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                   </div>
                   {activeClaimablePreviousRemessas.map((cr) => (
                     <p key={cr.id} className="text-[11px] text-slate-300">
-                      • <span className="font-mono text-amber-300">{cr.protocolo}</span> — Turma {cr.turmaCodigo}, Aula {cr.numeroAula} (Prof. {cr.professorNome}):{' '}
+                      • <span className="font-mono text-amber-300">{cr.protocolo}</span> — Turma {formatCftpTurmaDisplay(cr.turmaCodigo, cr.cursoId)}, Aula {cr.numeroAula} (Prof. {cr.professorNome}):{' '}
                       {(cr.caixas || []).filter((c) => !c.devolvida).map((c) => c.caixaNome).join(', ')}
                     </p>
                   ))}
@@ -3006,7 +3012,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                           {startingClass
                             ? 'Confirmando...'
                             : earlierOpenDesktop
-                              ? `Aguardando encerrar Aula ${earlierOpenDesktop.numeroAula} (Turma ${earlierOpenDesktop.turmaCodigo})`
+                              ? `Aguardando encerrar Aula ${earlierOpenDesktop.numeroAula} (Turma ${formatCftpTurmaDisplay(earlierOpenDesktop.turmaCodigo, earlierOpenDesktop.cursoId)})`
                               : blockedByNoMaterial
                                 ? 'Aguardando Material Previsto para Iniciar'
                                 : needsReceiptToStart
@@ -3207,7 +3213,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
                     <p className="text-xs font-semibold text-slate-200">
-                      Turma {activeLesson.turmaLabel} — {activeTurmaStudentsCount} aluno(s) matriculado(s)
+                      Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} — {activeTurmaStudentsCount} aluno(s) matriculado(s)
                     </p>
                     <p className="text-[11px] text-slate-400">
                       {effectiveExamType === 'RECUPERACAO' ? (
@@ -3229,7 +3235,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     {effectiveExamType === 'RECUPERACAO' ? (
                       <>
                         <p className="font-semibold text-purple-200">
-                          Nenhum aluno em recuperação encontrado para a Turma {activeLesson.turmaLabel} ({activeLesson.sigla}).
+                          Nenhum aluno em recuperação encontrado para a Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} ({activeLesson.sigla}).
                         </p>
                         <p className="text-[11px] text-slate-400 mt-1">
                           Somente alunos com nota inferior à mínima de aprovação ou faltosos/sem nota na Prova de Tiro aparecem nesta lista. Se a Prova de Tiro foi concluída agora, clique em sincronizar.
@@ -3237,7 +3243,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       </>
                     ) : (
                       <span>
-                        Nenhum aluno cadastrado na Turma {activeLesson.turmaLabel} no módulo de Gestão de Cursos de Formação. Cadastre os alunos da turma para que apareçam automaticamente na chamada.
+                        Nenhum aluno cadastrado na Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} no módulo de Gestão de Cursos de Formação. Cadastre os alunos da turma para que apareçam automaticamente na chamada.
                       </span>
                     )}
                   </div>
@@ -3697,7 +3703,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     <span>Próxima Aula Consecutiva ({activeLesson.nextLesson.horarioInicio}–{activeLesson.nextLesson.horarioFim})</span>
                   </div>
                   <p className="text-xs text-slate-200">
-                    Turma <strong>{activeLesson.nextLesson.turmaLabel}</strong> • Aula {activeLesson.nextLesson.aulaNumero} ({activeLesson.nextLesson.sala || activeLesson.sala})
+                    Turma <strong>{formatCftpTurmaDisplay(activeLesson.nextLesson.turmaLabel, activeLesson.cursoId)}</strong> • Aula {activeLesson.nextLesson.aulaNumero} ({activeLesson.nextLesson.sala || activeLesson.sala})
                   </p>
                   <p className="text-xs text-slate-300">
                     <strong>Professores da próxima aula:</strong>{' '}
@@ -3799,7 +3805,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                 {slotDesc}
               </td>
               <td className="px-4 py-3 whitespace-nowrap">
-                <div className="font-bold text-slate-200">Turma {lesson.turmaLabel}</div>
+                <div className="font-bold text-slate-200">Turma {formatCftpTurmaDisplay(lesson.turmaLabel, lesson.cursoId)}</div>
                 {showCftpBadge && (
                   <div className="text-[10px] font-mono text-amber-300/90 mt-0.5 truncate max-w-[180px]" title={lesson.cursoNome}>
                     {lesson.cursoNome}
@@ -4199,7 +4205,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-sm font-bold text-slate-100">
-                  Encerrar Aula — Turma {activeLesson.turmaLabel} (Aula {activeLesson.aulaNumero})
+                  Encerrar Aula — Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} (Aula {activeLesson.aulaNumero})
                 </h3>
                 <p className="text-xs text-slate-400">
                   Defina a devolução de armas, materiais, munições e eventuais armas com PANE para gerar as guias oficiais.
@@ -4751,7 +4757,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               <p>
                 <span className="text-slate-400">Turma / Aula:</span>{' '}
                 <strong className="text-slate-100">
-                  Turma {directSignRemessa.turmaCodigo} • Aula {directSignRemessa.numeroAula}
+                  Turma {formatCftpTurmaDisplay(directSignRemessa.turmaCodigo, directSignRemessa.cursoId)} • Aula {directSignRemessa.numeroAula}
                 </strong>
               </p>
               <p>
@@ -4800,7 +4806,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
             <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-100">
-                  Encerrar Aula {activeLesson.aulaNumero} — Turma {activeLesson.turmaLabel}
+                  Encerrar Aula {activeLesson.aulaNumero} — Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Confirme o encerramento da chamada
@@ -4928,7 +4934,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                       {modalShotsConfig.length} Tiros
                     </span>
                     <span className="text-[11px] font-mono text-slate-400">
-                      Turma {activeLesson.turmaLabel} • Aula {activeLesson.aulaNumero}
+                      Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} • Aula {activeLesson.aulaNumero}
                     </span>
                   </div>
                   <h3 className="text-base font-extrabold text-slate-100 mt-1">
@@ -5233,7 +5239,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                     <span>Recibo de Recebimento de Materiais da Aula</span>
                   </div>
                   <h3 className="text-base font-extrabold text-slate-100 mt-1">
-                    Turma {activeLesson.turmaLabel} • Aula {activeLesson.aulaNumero} ({activeLesson.sigla})
+                    Turma {formatCftpTurmaDisplay(activeLesson.turmaLabel, activeLesson.cursoId)} • Aula {activeLesson.aulaNumero} ({activeLesson.sigla})
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     {activeLesson.brDate} • {activeLesson.horarioInicio} às {activeLesson.horarioFim}
@@ -5350,7 +5356,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
                                 />
                                 <span className="font-mono font-bold text-amber-300">{rem.protocolo}</span>
                                 <span className="text-slate-200 font-semibold">
-                                  Turma {rem.turmaCodigo} • Aula {rem.numeroAula}
+                                  Turma {formatCftpTurmaDisplay(rem.turmaCodigo, rem.cursoId)} • Aula {rem.numeroAula}
                                 </span>
                               </div>
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-200">
@@ -5451,7 +5457,7 @@ export const PainelMinhasAulas: React.FC<PainelMinhasAulasProps> = ({
               <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1">
                 <p className="font-mono font-bold text-amber-300">{regularizeRemessa.protocolo}</p>
                 <p className="text-slate-200 font-semibold">
-                  Turma {regularizeRemessa.turmaCodigo} • Aula {regularizeRemessa.numeroAula}
+                  Turma {formatCftpTurmaDisplay(regularizeRemessa.turmaCodigo, regularizeRemessa.cursoId)} • Aula {regularizeRemessa.numeroAula}
                 </p>
                 <p className="text-[11px] text-slate-400">
                   {regularizeRemessa.observacoesDevolucao ||

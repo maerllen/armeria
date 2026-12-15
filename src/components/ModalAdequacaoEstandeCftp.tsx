@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import { storage } from '../services/storage';
 import { showTopAlert } from './TopLayerAlert';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 
 interface ModalAdequacaoEstandeCftpProps {
   courseId: string;
@@ -546,7 +547,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                                 className="p-2.5 rounded-lg bg-slate-950/80 border border-red-500/30 text-xs text-red-200 flex flex-wrap items-center justify-between gap-2"
                               >
                                 <span>
-                                  <strong className="text-white">Turma {c.turma}</strong> • {c.data} ({c.horario}) — Aula {String(c.aulaNum).padStart(2, '0')} ({c.atividade})
+                                  <strong className="text-white">Turma {formatCftpTurmaDisplay(c.turma, courseId)}</strong> • {c.data} ({c.horario}) — Aula {String(c.aulaNum).padStart(2, '0')} ({c.atividade})
                                 </span>
                                 <span className="text-[11px] text-red-300">{c.motivo}</span>
                               </div>
@@ -591,7 +592,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                                 key={t}
                                 className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-mono font-bold text-xs"
                               >
-                                Turma {t}
+                                Turma {formatCftpTurmaDisplay(t, courseId)}
                               </span>
                             ))}
                           </div>
@@ -632,7 +633,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                                     <div className="text-[11px] text-slate-400">
                                       Turmas ajustadas:{' '}
                                       <span className="font-mono text-indigo-200">
-                                        {rc.turmasModificadas.join(', ') || '—'}
+                                        {rc.turmasModificadas.map((tm) => formatCftpTurmaDisplay(tm, rc.cursoId)).join(', ') || '—'}
                                       </span>
                                     </div>
                                   </div>
@@ -674,7 +675,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                               <tbody className="divide-y divide-slate-800/80 text-slate-200">
                                 {resumo.aulasAntecipadasECompensadas.map((m, idx) => (
                                   <tr key={idx} className="hover:bg-slate-900/50">
-                                    <td className="px-3 py-2.5 font-mono font-bold text-amber-300">{m.turma}</td>
+                                    <td className="px-3 py-2.5 font-mono font-bold text-amber-300">{formatCftpTurmaDisplay(m.turma, courseId)}</td>
                                     <td className="px-3 py-2.5 font-mono text-[11px]">
                                       <div>{m.dataOriginal}</div>
                                       <div className="text-slate-400">{m.horarioOriginal}</div>
@@ -765,7 +766,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                         <option value="TODAS">Todas as Turmas ({details?.turmasDisponiveis?.length || 0})</option>
                         {(details?.turmasDisponiveis || []).map(t => (
                           <option key={t} value={t}>
-                            Turma {t}
+                            Turma {formatCftpTurmaDisplay(t, courseId)}
                           </option>
                         ))}
                       </select>
@@ -827,7 +828,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                                     <div className="text-slate-400">{row.horario}</div>
                                   </td>
                                   <td className="px-3 py-2.5 font-mono font-bold text-amber-300 whitespace-nowrap">
-                                    {row.turma}
+                                    {formatCftpTurmaDisplay(row.turma, courseId)}
                                   </td>
 
                                   {gradeMode !== 'ajustada' && (
@@ -994,7 +995,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                         <option value="TODAS">Todas as Turmas</option>
                         {(details?.turmasDisponiveis || []).map(t => (
                           <option key={t} value={t}>
-                            Turma {t}
+                            Turma {formatCftpTurmaDisplay(t, courseId)}
                           </option>
                         ))}
                       </select>
@@ -1067,7 +1068,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                             <div className="space-y-1">
                               <div>
                                 <span className="text-slate-400 font-semibold">Turma afetada: </span>
-                                <strong className="text-amber-300 font-mono">{item.turma}</strong>
+                                <strong className="text-amber-300 font-mono">{formatCftpTurmaDisplay(item.turma, courseId)}</strong>
                               </div>
                               {item.atividadeOriginal && (
                                 <div>
@@ -1163,7 +1164,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
                               {idx + 1}º
                             </span>
                             <span className="font-mono font-bold text-white">
-                              Turma {turmaLabelByKey.get(tKey) || tKey}
+                              Turma {formatCftpTurmaDisplay(turmaLabelByKey.get(tKey) || tKey, courseId)}
                             </span>
                           </div>
                           <div className="flex items-center gap-1">
@@ -1277,7 +1278,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
               <h3 className="text-sm font-extrabold text-white">
                 {actionModal.kind === 'manual' && 'Alterar / Reprogramar Aula Manualmente'}
                 {actionModal.kind === 'reverter-slot' && 'Reverter Adequação desta Aula'}
-                {actionModal.kind === 'reverter-turma' && `Reverter Turma ${actionModal.turma}`}
+                {actionModal.kind === 'reverter-turma' && `Reverter Turma ${formatCftpTurmaDisplay(actionModal.turma, courseId)}`}
                 {actionModal.kind === 'reverter-curso' && 'Reverter Todo o Curso para Grade Original'}
                 {actionModal.kind === 'aprovar' && 'Aprovar Adequação Sugerida'}
                 {actionModal.kind === 'rejeitar' && 'Rejeitar Adequação Sugerida'}
@@ -1294,7 +1295,7 @@ export const ModalAdequacaoEstandeCftp: React.FC<ModalAdequacaoEstandeCftpProps>
             {actionModal.row && (
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
                 <div className="font-mono font-bold text-amber-300">
-                  Turma {actionModal.row.turma} • {actionModal.row.data} ({actionModal.row.horario})
+                  Turma {formatCftpTurmaDisplay(actionModal.row.turma, courseId)} • {actionModal.row.data} ({actionModal.row.horario})
                 </div>
                 <div className="text-slate-300">
                   Aula atual neste horário:{' '}

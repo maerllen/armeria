@@ -25,6 +25,7 @@ import {
   formatIsoToBrDate
 } from '../utils/cftpScheduleFormat';
 import { resolveCftpLessonProfessors } from '../utils/cftpLessonProfessors';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   escapeHtmlText,
   printDocumentInPage,
@@ -320,7 +321,7 @@ function buildPermutasOnePerPageHtml(
                 <td><strong>${isItinerante ? 'Nome do Curso Itinerante' : 'Nome do CFTP'}:</strong> ${escapeHtmlText(p.cursoNome || p.cursoModulo || '—')} ${p.cursoAno ? `(${escapeHtmlText(p.cursoAno)})` : ''}</td>
               </tr>
               <tr>
-                <td><strong>Turma:</strong> ${escapeHtmlText(p.turmaCodigo)}${isItinerante && p.departamentoNome ? ` • <strong>Departamento:</strong> ${escapeHtmlText(p.departamentoNome)}` : ''}</td>
+                <td><strong>Turma:</strong> ${escapeHtmlText(isItinerante ? p.turmaCodigo : formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId))}${isItinerante && p.departamentoNome ? ` • <strong>Departamento:</strong> ${escapeHtmlText(p.departamentoNome)}` : ''}</td>
                 <td><strong>Número da Aula / Disciplina:</strong> Aula ${escapeHtmlText(p.numeroAula)} (${escapeHtmlText(p.siglaDisciplina || p.disciplinaNome || '—')})</td>
               </tr>
               <tr>
@@ -1944,7 +1945,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                 {p.cursoAno ? ` (${p.cursoAno})` : ''}
               </span>
               <span className="text-slate-500">•</span>
-              <span className="text-slate-200 font-semibold">Turma: {p.turmaCodigo}</span>
+              <span className="text-slate-200 font-semibold">Turma: {isItinerante ? p.turmaCodigo : formatCftpTurmaDisplay(p.turmaCodigo, p.cursoId)}</span>
               {isItinerante && p.departamentoNome && (
                 <>
                   <span className="text-slate-500">•</span>
@@ -2690,7 +2691,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                                 {lesson.tipoCurso === 'ITINERANTE' ? 'Curso Itinerante' : 'CFTP'}
                               </span>
                               <span className="text-sm font-bold text-white">{lesson.cursoNome}</span>
-                              <span className="text-xs font-semibold text-slate-300">Turma {lesson.turmaCodigo}</span>
+                              <span className="text-xs font-semibold text-slate-300">Turma {lesson.tipoCurso === 'ITINERANTE' ? lesson.turmaCodigo : formatCftpTurmaDisplay(lesson.turmaCodigo, lesson.cursoId)}</span>
                               {lesson.tipoCurso === 'ITINERANTE' && lesson.departamentoNome && (
                                 <span className="text-xs text-cyan-300 font-semibold">• {lesson.departamentoNome}</span>
                               )}
@@ -3276,7 +3277,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
                 </h3>
                 <p className="text-[11px] text-slate-400">
                   {requestModalLessons.length === 1
-                    ? `${requestModalLessons[0].cursoNome} • Turma ${requestModalLessons[0].turmaCodigo} • Aula ${requestModalLessons[0].numeroAula} (${requestModalLessons[0].brDate})`
+                    ? `${requestModalLessons[0].cursoNome} • Turma ${requestModalLessons[0].tipoCurso === 'ITINERANTE' ? requestModalLessons[0].turmaCodigo : formatCftpTurmaDisplay(requestModalLessons[0].turmaCodigo, requestModalLessons[0].cursoId)} • Aula ${requestModalLessons[0].numeroAula} (${requestModalLessons[0].brDate})`
                     : `${requestModalLessons.length} aulas selecionadas para permuta`}
                 </p>
               </div>
@@ -3534,7 +3535,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
             <form onSubmit={handleSubstituteSign} className="p-5 space-y-4">
               <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-slate-300 space-y-1">
                 <div><strong>Protocolo:</strong> {subSignTarget.protocolo}</div>
-                <div><strong>Curso / Turma:</strong> {subSignTarget.cursoNome || subSignTarget.cursoModulo} • {subSignTarget.turmaCodigo}</div>
+                <div><strong>Curso / Turma:</strong> {subSignTarget.cursoNome || subSignTarget.cursoModulo} • {subSignTarget.tipoCurso === 'ITINERANTE' ? subSignTarget.turmaCodigo : formatCftpTurmaDisplay(subSignTarget.turmaCodigo, subSignTarget.cursoId)}</div>
                 <div><strong>Data / Hora:</strong> {formatIsoToBrDate(subSignTarget.dataAula)} • {subSignTarget.horarioInicio}–{subSignTarget.horarioFim}</div>
                 <div><strong>Solicitante:</strong> [{subSignTarget.postoSolicitante || '03'}] {subSignTarget.solicitanteNome}</div>
               </div>
@@ -3580,7 +3581,7 @@ export const ModuloPermutasAulas: React.FC<ModuloPermutasAulasProps> = ({
               <div>
                 <h3 className="text-sm font-extrabold text-white">Corrigir Solicitação e Assinar Novamente</h3>
                 <p className="text-[11px] text-violet-300">
-                  {fixTarget.protocolo} • {fixTarget.cursoNome || fixTarget.cursoModulo} • Turma {fixTarget.turmaCodigo}
+                  {fixTarget.protocolo} • {fixTarget.cursoNome || fixTarget.cursoModulo} • Turma {fixTarget.tipoCurso === 'ITINERANTE' ? fixTarget.turmaCodigo : formatCftpTurmaDisplay(fixTarget.turmaCodigo, fixTarget.cursoId)}
                 </p>
               </div>
               <button

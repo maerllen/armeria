@@ -10,6 +10,7 @@ import {
   buildStandardDocumentTitle
 } from '../utils/printHelper';
 import { resolveRemessaCftpScheduleLabel } from '../utils/cftpScheduleFormat';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import { storage } from '../services/storage';
 import {
   X,
@@ -320,7 +321,7 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
     </div>
     <div class="meta-card">
       <div class="k">Turma / Alunos</div>
-      <div class="v">${escapeHtmlText(remessa.turmaCodigo)} (${remessa.quantidadeAlunos} aluno(s))</div>
+      <div class="v">${escapeHtmlText(formatCftpTurmaDisplay(remessa.turmaCodigo, remessa.cursoId))} (${remessa.quantidadeAlunos} aluno(s))</div>
     </div>
     <div class="meta-card">
       <div class="k">Aula</div>
@@ -452,7 +453,7 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
                 Recibo de Remessa de Aula — {remessa.protocolo}
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                {remessa.cursoNome || remessa.tipoCurso} • Turma {remessa.turmaCodigo} • Aula {remessa.numeroAula}
+                {remessa.cursoNome || remessa.tipoCurso} • Turma {formatCftpTurmaDisplay(remessa.turmaCodigo, remessa.cursoId)} • Aula {remessa.numeroAula}
               </p>
             </div>
           </div>
@@ -512,7 +513,7 @@ export const ModalReciboGestaoCursos: React.FC<ModalReciboGestaoCursosProps> = (
               </span>
               <p className="text-xs font-bold text-slate-100 mt-1">{remessa.cursoNome || remessa.tipoCurso}</p>
               <p className="text-[11px] text-amber-400 font-mono mt-0.5">
-                Turma {remessa.turmaCodigo} • Aula {remessa.numeroAula}
+                Turma {formatCftpTurmaDisplay(remessa.turmaCodigo, remessa.cursoId)} • Aula {remessa.numeroAula}
                 {remessa.tituloAula ? ` (${remessa.tituloAula})` : ''}
               </p>
               <p className="text-[11px] text-slate-200 font-semibold mt-1">

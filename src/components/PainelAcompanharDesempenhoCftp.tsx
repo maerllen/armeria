@@ -21,6 +21,7 @@ import {
   printDocumentInPage
 } from '../utils/printHelper';
 import { showTopAlert } from './TopLayerAlert';
+import { formatCftpTurmaDisplay } from '../utils/cftpTurmaDisplay';
 import {
   BarChart3,
   FileText,
@@ -745,7 +746,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       const salasText = Array.from(g.salas).join(', ');
       list.push({
         key: gk,
-        title: `Turma ${g.turmaLabel}${salasText ? ` — ${salasText}` : ''}`,
+        title: `Turma ${formatCftpTurmaDisplay(g.turmaLabel, g.cursoId)}${salasText ? ` — ${salasText}` : ''}`,
         subtitle: `${g.cursoNome} · ${g.sessions.length} aula(s) registrada(s)`,
         metrics: computeMetricsForSessions(g.sessions, enrolled),
         cursoId: g.cursoId,
@@ -859,14 +860,14 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
       const tk = normCftpTurmaKey(t.turma);
       const gk = `${t.cursoId}|${tk}`;
       if (!map.has(gk)) {
-        map.set(gk, `Turma ${t.turma}`);
+        map.set(gk, `Turma ${formatCftpTurmaDisplay(t.turma, t.cursoId)}`);
       }
     }
     for (const s of enrichedSessions) {
       if (reportCourseId !== 'TODOS' && s.cursoId !== reportCourseId) continue;
       const gk = `${s.cursoId}|${s.turmaKey}`;
       if (!map.has(gk)) {
-        map.set(gk, `Turma ${s.turmaLabel}${s.salaLabel ? ` — ${s.salaLabel}` : ''}`);
+        map.set(gk, `Turma ${formatCftpTurmaDisplay(s.turmaLabel, s.cursoId)}${s.salaLabel ? ` — ${s.salaLabel}` : ''}`);
       }
     }
     return Array.from(map.entries()).sort((a, b) =>
@@ -897,14 +898,15 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
   }, [scopedEquipesCftp, enrichedSessions, reportCourseId, normalizedLockedSubject]);
 
   const reportAlunoOptions = useMemo(() => {
-    const map = new Map<string, { id: string; nome: string; masp: string; turma: string }>();
+    const map = new Map<string, { id: string; nome: string; masp: string; turma: string; cursoId?: string }>();
     for (const a of scopedAlunosTurmaCftp) {
       if (reportCourseId !== 'TODOS' && a.cursoId !== reportCourseId) continue;
       map.set(a.id, {
         id: a.id,
         nome: a.nomeCompleto,
         masp: a.masp || '',
-        turma: a.turma || ''
+        turma: a.turma || '',
+        cursoId: a.cursoId
       });
     }
     for (const s of enrichedSessions) {
@@ -915,7 +917,8 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
             id: al.alunoId,
             nome: al.alunoNome,
             masp: al.alunoMasp || '',
-            turma: s.turmaLabel
+            turma: s.turmaLabel,
+            cursoId: s.cursoId
           });
         }
       }
@@ -1137,7 +1140,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
               return `
                 <tr>
                   <td>${escapeHtmlText(formatIsoBr(s.dataAula))}<br/><span class="muted">${escapeHtmlText(s.horarioInicio || '')}${s.horarioFim ? `–${escapeHtmlText(s.horarioFim)}` : ''}</span></td>
-                  <td><strong>${escapeHtmlText(item.turmaLabel)}</strong>${item.salaLabel ? `<br/><span class="muted">${escapeHtmlText(item.salaLabel)}</span>` : ''}</td>
+                  <td><strong>${escapeHtmlText(formatCftpTurmaDisplay(item.turmaLabel, item.cursoId))}</strong>${item.salaLabel ? `<br/><span class="muted">${escapeHtmlText(item.salaLabel)}</span>` : ''}</td>
                   <td>Aula ${escapeHtmlText(s.numeroAula)} (${escapeHtmlText(item.sigla)})<br/><span class="muted">${escapeHtmlText(tipoLabel)} · ${escapeHtmlText(item.equipeNome)}</span></td>
                   <td class="${al.presente ? 'ok' : 'bad'}">${escapeHtmlText(freqTxt)}</td>
                   ${includeProva || includeRecup ? `<td><strong>${escapeHtmlText(statusNota)}</strong>${tirosTxt !== '—' ? `<br/><span class="muted">${escapeHtmlText(tirosTxt)}</span>` : ''}</td>` : ''}
@@ -1233,7 +1236,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
             <div class="section-block">
               <div class="section-header">
                 <div>
-                  <strong>${escapeHtmlText(formatIsoBr(s.dataAula))} · ${escapeHtmlText(s.horarioInicio || '')}${s.horarioFim ? `–${escapeHtmlText(s.horarioFim)}` : ''} · Turma ${escapeHtmlText(item.turmaLabel)}${item.salaLabel ? ` (${escapeHtmlText(item.salaLabel)})` : ''}</strong>
+                  <strong>${escapeHtmlText(formatIsoBr(s.dataAula))} · ${escapeHtmlText(s.horarioInicio || '')}${s.horarioFim ? `–${escapeHtmlText(s.horarioFim)}` : ''} · Turma ${escapeHtmlText(formatCftpTurmaDisplay(item.turmaLabel, item.cursoId))}${item.salaLabel ? ` (${escapeHtmlText(item.salaLabel)})` : ''}</strong>
                   <div class="muted">
                     ${escapeHtmlText(item.cursoNome)} · Aula ${escapeHtmlText(s.numeroAula)} (${escapeHtmlText(item.sigla)}) — ${escapeHtmlText(tipoLabel)}
                     ${s.notaMinima !== null && s.notaMinima !== undefined && showScore ? ` · Mínimo: ${escapeHtmlText(s.notaMinima)}` : ''}
@@ -1872,7 +1875,7 @@ export const PainelAcompanharDesempenhoCftp: React.FC<PainelAcompanharDesempenho
                         <option key={al.id} value={al.id}>
                           {al.nome}
                           {al.masp ? ` — MASP ${formatMasp(al.masp)}` : ''}
-                          {al.turma ? ` (Turma ${al.turma})` : ''}
+                          {al.turma ? ` (Turma ${formatCftpTurmaDisplay(al.turma, al.cursoId)})` : ''}
                         </option>
                       ))}
                   </select>
