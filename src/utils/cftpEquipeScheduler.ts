@@ -18,6 +18,8 @@ import {
   getProfessorPrefiroNaoTrabalharForSubject,
   getUserTeacherSubjects,
   isProfessorEffectivelyActiveForSubject,
+  isProfessorWillingToExceedAnnualCap,
+  isProfessorWillingToExceedMonthlyCap,
   normalizeTeacherLevel
 } from '../types';
 
@@ -1063,9 +1065,11 @@ export const aplicarProfessoresInteriorNaEscala = (params: {
         if (isBusy(intProf.id, isoDate, slotKey)) continue;
 
         const hrs = CFTP_LESSON_HOURS;
-        // Respect monthly (36h/mês) and annual (240h/ano) caps
-        if (getMonthHours(intProf.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT) continue;
-        if (getYearHours(intProf.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT) continue;
+        // Respect monthly (36h/mês) and annual (240h/ano) caps unless professor explicitly opted SIM
+        const intWillingMonthly = isProfessorWillingToExceedMonthlyCap(intProf, materia);
+        const intWillingAnnual = isProfessorWillingToExceedAnnualCap(intProf, materia);
+        if (getMonthHours(intProf.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT && !intWillingMonthly) continue;
+        if (getYearHours(intProf.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT && !intWillingAnnual) continue;
 
         const intLevel = normalizeTeacherLevel(intProf.teacherLevel);
 
@@ -1490,7 +1494,6 @@ export const completarEquipesCftp = (params: {
       }
 
       const qtdProfs = (team.qtdProfessores || 3) >= 4 ? 4 : 3;
-      let prevP01: { id?: string; nome?: string; sigla?: string } | null = null;
 
       const items: TeamLessonWorkItem[] = lessons.map((lesson) => {
         const prevSaved = existingMap.get(lesson.key);
@@ -1500,21 +1503,13 @@ export const completarEquipesCftp = (params: {
             (prevSaved.prof02Id || prevSaved.prof03Id || prevSaved.prof04Id)
         );
 
-        const p01 = resolveProf01ForDate(team, lesson.data, userById);
-        const initialMudancas: EscalaAulaMudancaCftp[] = [];
-        if (prevP01 && p01.nome && (prevP01.id || prevP01.nome) !== (p01.id || p01.nome)) {
-          initialMudancas.push({
-            posto: '01',
-            anteriorId: prevP01.id,
-            anteriorNome: prevP01.nome,
-            anteriorSigla: prevP01.sigla || '—',
-            novoId: p01.id || '',
-            novoNome: p01.nome,
-            novoSigla: p01.sigla || '—',
-            motivo: 'Troca programada de Professor 01'
-          });
-        }
-        if (p01.nome || p01.id) prevP01 = p01;
+        const p01 = isPastTaught && prevSaved?.prof01Id
+          ? {
+              id: prevSaved.prof01Id,
+              nome: prevSaved.prof01Nome,
+              sigla: prevSaved.prof01Sigla
+            }
+          : resolveProf01ForDate(team, lesson.data, userById);
 
         const assigned: EscalaAulaEquipeCftp = {
           key: lesson.key,
@@ -1527,21 +1522,10 @@ export const completarEquipesCftp = (params: {
           prof01Id: p01.id,
           prof01Nome: p01.nome,
           prof01Sigla: p01.sigla,
-          mudancas: initialMudancas
+          mudancas: []
         };
 
-        // Reserve Professor 01 (for this lesson's date) immediately
-        if (assigned.prof01Id) {
-          markBusy(assigned.prof01Id, lesson.data, lesson.slotKey);
-          const tKey = canonicalTurmaKey(lesson.turma);
-          const dedupKey = `${assigned.prof01Id}|${lesson.data}|${tKey}`;
-          if (!recordedLessonDedup.has(dedupKey)) {
-            recordedLessonDedup.add(dedupKey);
-            addHours(assigned.prof01Id, lesson.data, lesson.horas);
-          }
-        }
-
-        // Preserve past already-taught assignments for compatibility
+        // Preserve past already-taught assignments immediately so they count in prior hours
         if (isPastTaught && prevSaved) {
           assigned.prof02Id = prevSaved.prof02Id;
           assigned.prof02Nome = prevSaved.prof02Nome;
@@ -1555,7 +1539,8 @@ export const completarEquipesCftp = (params: {
             assigned.prof04Sigla = prevSaved.prof04Sigla;
           }
           const tKey = canonicalTurmaKey(lesson.turma);
-          const pastPosts: Array<{ id?: string; posto: '02' | '03' | '04' }> = [
+          const pastPosts: Array<{ id?: string; posto: '01' | '02' | '03' | '04' }> = [
+            { id: assigned.prof01Id, posto: '01' },
             { id: assigned.prof02Id, posto: '02' },
             { id: assigned.prof03Id, posto: '03' },
             { id: assigned.prof04Id, posto: '04' }
@@ -1602,13 +1587,237 @@ export const completarEquipesCftp = (params: {
       teamIncumbent.set(team.id, { '02': null, '03': null, '04': null });
     }
 
-    // Contabiliza previamente as horas já reservadas como Professor 01 neste CFTP
-    // (evita que Professores 01 que já têm carga como 01 pareçam ter 0h na divisão justa)
+    // PASSO 1 (Cronológico): Resolve e reserva o Professor 01 de cada aula respeitando
+    // "Disposto a exceder honorários mensais" (36h) e "Disposto a exceder honorários anuais" (240h).
+    // - Se Prof. 01 marcou SIM: mantém ele em TODAS as aulas das turmas selecionadas (não substitui).
+    // - Se Prof. 01 marcou NÃO: quando atingir 36h/mês (ou 240h/ano), substitui automaticamente por outro Prof. 01 elegível!
+    const teamLastProf01 = new Map<
+      string,
+      { id?: string; nome?: string; sigla?: string; plannedId?: string }
+    >();
+    const prof01CapReplacementStats = new Map<
+      string,
+      {
+        origNome: string;
+        origSigla: string;
+        teamNames: Set<string>;
+        months: Set<string>;
+        replacements: Set<string>;
+        replacedCount: number;
+        unfilledCount: number;
+        reasonLabel: string;
+      }
+    >();
+
+    const prof01CandidatesPool = eligibleTeachers.filter(
+      (u) => normalizeTeacherLevel(u.teacherLevel) === '01'
+    );
+    const prof01FallbackPool = allActiveSubjectTeachers.filter(
+      (u) => normalizeTeacherLevel(u.teacherLevel) === '01'
+    );
+
+    const pickReplacementProf01 = (
+      item: TeamLessonWorkItem,
+      excludedId: string,
+      lastTeamP01Id?: string
+    ): User | null => {
+      const { lesson } = item;
+      const mes = lesson.mes;
+      const ano = lesson.data.slice(0, 4);
+      const hrs = lesson.horas;
+
+      const evaluatePool = (pool: User[]): User | null => {
+        const candidates = pool.filter((u) => {
+          if (u.id === excludedId) return false;
+          if (isBusy(u.id, lesson.data, lesson.slotKey)) return false;
+          const mAfter = getMonthHours(u.id, mes) + hrs;
+          const yAfter = getYearHours(u.id, ano) + hrs;
+          if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
+            return false;
+          }
+          if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !isProfessorWillingToExceedAnnualCap(u, materia)) {
+            return false;
+          }
+          return true;
+        });
+
+        if (candidates.length === 0) return null;
+
+        const scored = candidates.map((u) => {
+          const slotBlocked = isProfessorUnavailableAtCftpSlot(u, materia, course.id, lesson.slotKey) ? 1 : 0;
+          const mHours = getMonthHours(u.id, mes);
+          const yHours = getYearHours(u.id, ano);
+          const over36 = mHours + hrs > CFTP_MONTHLY_HOUR_LIMIT ? 1 : 0;
+          const over240 = yHours + hrs > CFTP_ANNUAL_HOUR_LIMIT ? 1 : 0;
+          const notPortaria = hasPortaria && !portariaIds.has(u.id) ? 1 : 0;
+          const sameAsPrev = lastTeamP01Id && u.id === lastTeamP01Id ? 0 : 1;
+          const cftpHrs = cftpAssignedHours.get(u.id) || 0;
+          return { u, slotBlocked, over36, over240, notPortaria, sameAsPrev, cftpHrs, mHours, yHours };
+        });
+
+        scored.sort(
+          (a, b) =>
+            a.slotBlocked - b.slotBlocked ||
+            a.over36 - b.over36 ||
+            a.over240 - b.over240 ||
+            a.notPortaria - b.notPortaria ||
+            a.sameAsPrev - b.sameAsPrev ||
+            a.cftpHrs - b.cftpHrs ||
+            a.mHours - b.mHours ||
+            a.yHours - b.yHours ||
+            a.u.name.localeCompare(b.u.name, 'pt-BR')
+        );
+
+        return scored[0]?.u || null;
+      };
+
+      return evaluatePool(prof01CandidatesPool) || evaluatePool(prof01FallbackPool);
+    };
+
     for (const item of allWorkItems) {
-      if (item.assigned.prof01Id) {
+      const { team, lesson, assigned } = item;
+      const prevP01 = teamLastProf01.get(team.id) || null;
+
+      if (item.existingPastItem) {
+        if (assigned.prof01Id) {
+          cftpAssignedHours.set(
+            assigned.prof01Id,
+            (cftpAssignedHours.get(assigned.prof01Id) || 0) + lesson.horas
+          );
+          teamLastProf01.set(team.id, {
+            id: assigned.prof01Id,
+            nome: assigned.prof01Nome,
+            sigla: assigned.prof01Sigla,
+            plannedId: assigned.prof01Id
+          });
+        }
+        continue;
+      }
+
+      const plannedP01 = resolveProf01ForDate(team, lesson.data, userById);
+      const plannedUser = plannedP01.id ? userById.get(plannedP01.id) : undefined;
+      const mes = lesson.mes;
+      const ano = lesson.data.slice(0, 4);
+      const hrs = lesson.horas;
+
+      let finalP01 = plannedP01;
+      let changeReason = '';
+
+      if (plannedUser) {
+        const willingMonthly = isProfessorWillingToExceedMonthlyCap(plannedUser, materia);
+        const willingAnnual = isProfessorWillingToExceedAnnualCap(plannedUser, materia);
+        const exceedsMonthly = getMonthHours(plannedUser.id, mes) + hrs > CFTP_MONTHLY_HOUR_LIMIT;
+        const exceedsAnnual = getYearHours(plannedUser.id, ano) + hrs > CFTP_ANNUAL_HOUR_LIMIT;
+
+        const mustReplaceForCap =
+          (exceedsMonthly && !willingMonthly) || (exceedsAnnual && !willingAnnual);
+
+        if (mustReplaceForCap) {
+          const reasonLabel =
+            exceedsMonthly && !willingMonthly
+              ? `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês) — Prof. 01 não aceita exceder honorários mensais`
+              : `Limite anual (${CFTP_ANNUAL_HOUR_LIMIT}h/ano) — Prof. 01 não aceita exceder honorários anuais`;
+
+          const rep = pickReplacementProf01(item, plannedUser.id, prevP01?.id);
+
+          let stat = prof01CapReplacementStats.get(plannedUser.id);
+          if (!stat) {
+            stat = {
+              origNome: plannedUser.name,
+              origSigla: getProfessorSiglaDisplay(plannedUser),
+              teamNames: new Set(),
+              months: new Set(),
+              replacements: new Set(),
+              replacedCount: 0,
+              unfilledCount: 0,
+              reasonLabel
+            };
+            prof01CapReplacementStats.set(plannedUser.id, stat);
+          }
+          stat.teamNames.add(team.apelidoEquipe);
+          stat.months.add(mes);
+
+          if (rep) {
+            const repSigla = getProfessorSiglaDisplay(rep);
+            finalP01 = { id: rep.id, nome: rep.name, sigla: repSigla };
+            changeReason = reasonLabel;
+            stat.replacements.add(`${rep.name} (${repSigla})`);
+            stat.replacedCount += 1;
+          } else {
+            // Não forçar o Prof. 01 acima do limite quando ele marcou NÃO; sinaliza claramente para ajuste manual
+            finalP01 = { id: undefined, nome: undefined, sigla: undefined };
+            changeReason = reasonLabel;
+            stat.unfilledCount += 1;
+          }
+        }
+      }
+
+      assigned.prof01Id = finalP01.id;
+      assigned.prof01Nome = finalP01.nome;
+      assigned.prof01Sigla = finalP01.sigla;
+
+      if (
+        prevP01 &&
+        finalP01.nome &&
+        (prevP01.id || prevP01.nome) !== (finalP01.id || finalP01.nome)
+      ) {
+        assigned.mudancas = [
+          ...(assigned.mudancas || []),
+          {
+            posto: '01',
+            anteriorId: prevP01.id,
+            anteriorNome: prevP01.nome,
+            anteriorSigla: prevP01.sigla || '—',
+            novoId: finalP01.id || '',
+            novoNome: finalP01.nome,
+            novoSigla: finalP01.sigla || '—',
+            motivo:
+              changeReason ||
+              (plannedP01.id && prevP01.plannedId && plannedP01.id !== prevP01.plannedId
+                ? 'Troca programada de Professor 01'
+                : 'Retorno do Professor 01 titular')
+          }
+        ];
+      }
+
+      if (finalP01.id || finalP01.nome) {
+        teamLastProf01.set(team.id, {
+          id: finalP01.id,
+          nome: finalP01.nome,
+          sigla: finalP01.sigla,
+          plannedId: plannedP01.id
+        });
+      }
+
+      if (assigned.prof01Id) {
+        markBusy(assigned.prof01Id, lesson.data, lesson.slotKey);
+        const tKey = canonicalTurmaKey(lesson.turma);
+        const dedupKey = `${assigned.prof01Id}|${lesson.data}|${tKey}`;
+        if (!recordedLessonDedup.has(dedupKey)) {
+          recordedLessonDedup.add(dedupKey);
+          addHours(assigned.prof01Id, lesson.data, lesson.horas);
+        }
         cftpAssignedHours.set(
-          item.assigned.prof01Id,
-          (cftpAssignedHours.get(item.assigned.prof01Id) || 0) + item.lesson.horas
+          assigned.prof01Id,
+          (cftpAssignedHours.get(assigned.prof01Id) || 0) + lesson.horas
+        );
+      }
+    }
+
+    for (const stat of prof01CapReplacementStats.values()) {
+      const mesesFmt = Array.from(stat.months)
+        .sort()
+        .map((m) => `${m.slice(5, 7)}/${m.slice(0, 4)}`)
+        .join(', ');
+      const equipesFmt = Array.from(stat.teamNames).join(', ');
+      if (stat.replacedCount > 0) {
+        warnings.push(
+          `Prof. 01 ${stat.origNome} (${stat.origSigla}) marcou NÃO para exceder honorários (${equipesFmt}, mês(es) ${mesesFmt}): foi substituído automaticamente como Prof. 01 em ${stat.replacedCount} aula(s) excedente(s) por ${Array.from(stat.replacements).join(', ')}.`
+        );
+      }
+      if (stat.unfilledCount > 0) {
+        warnings.push(
+          `Atenção: Prof. 01 ${stat.origNome} (${stat.origSigla}) marcou NÃO para exceder honorários (${equipesFmt}, mês(es) ${mesesFmt}), mas não havia outro Prof. 01 disponível em ${stat.unfilledCount} aula(s) excedente(s); o posto 01 dessas aulas ficou em aberto para ajuste manual.`
         );
       }
     }
@@ -1633,6 +1842,8 @@ export const completarEquipesCftp = (params: {
       }
     }
 
+    const unfilledPostsSummary = new Map<string, { teamName: string; posto: string; count: number; months: Set<string> }>();
+
     const pickProfessorForSlot = (
       item: TeamLessonWorkItem,
       posto: '02' | '03' | '04',
@@ -1645,7 +1856,20 @@ export const completarEquipesCftp = (params: {
       const incMap = teamIncumbent.get(team.id)!;
       const incumbent = incMap[posto];
 
-      const baseCandidates = eligibleTeachers.filter((u) => !usedInThisLesson.has(u.id));
+      // Filtro RIGOROSO de honorários: se o professor marcou NÃO em "Disposto a exceder honorários mensais"
+      // (ou anuais), ele JAMAIS será escalado automaticamente acima de 36h/mês (ou 240h/ano).
+      const baseCandidates = eligibleTeachers.filter((u) => {
+        if (usedInThisLesson.has(u.id)) return false;
+        const mAfter = getMonthHours(u.id, mes) + hrs;
+        const yAfter = getYearHours(u.id, ano) + hrs;
+        if (mAfter > CFTP_MONTHLY_HOUR_LIMIT && !isProfessorWillingToExceedMonthlyCap(u, materia)) {
+          return false;
+        }
+        if (yAfter > CFTP_ANNUAL_HOUR_LIMIT && !isProfessorWillingToExceedAnnualCap(u, materia)) {
+          return false;
+        }
+        return true;
+      });
       if (baseCandidates.length === 0) return { prof: null };
 
       const isProf01User = (u: User): boolean => normalizeTeacherLevel(u.teacherLevel) === '01';
@@ -1701,9 +1925,15 @@ export const completarEquipesCftp = (params: {
           const incSlotBlocked = isSlotBlocked(incUser);
           const incMonthAfter = getMonthHours(incUser.id, mes) + hrs;
           const incYearAfter = getYearHours(incUser.id, ano) + hrs;
+          const incWillingMonthly = isProfessorWillingToExceedMonthlyCap(incUser, materia);
+          const incWillingAnnual = isProfessorWillingToExceedAnnualCap(incUser, materia);
           const incAvoid = hasAvoidConflict(incUser.id, Array.from(usedInThisLesson));
           const isNewMonth = incumbent.lastMes !== mes;
           const incAssigned = cftpAssignedHours.get(incUser.id) || 0;
+
+          const hasFairReplacementUnderCap = compatFreeCandidates.some(
+            (c) => c.id !== incUser.id && !shouldPenalizeProf01(c)
+          );
 
           if (incBusy) {
             rotationReason = 'Conflito de horário com outra turma';
@@ -1711,24 +1941,32 @@ export const completarEquipesCftp = (params: {
             rotationReason = `Indisponibilidade no horário (${lesson.horario})`;
           } else if (incAvoid) {
             rotationReason = 'Restrição de preferência da equipe';
-          } else if (incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT) {
+          } else if (incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT && !incWillingMonthly) {
             rotationReason = `Limite mensal (${CFTP_MONTHLY_HOUR_LIMIT}h/mês)`;
-          } else if (incYearAfter > CFTP_ANNUAL_HOUR_LIMIT) {
+          } else if (incYearAfter > CFTP_ANNUAL_HOUR_LIMIT && !incWillingAnnual) {
             rotationReason = `Limite anual (${CFTP_ANNUAL_HOUR_LIMIT}h/ano)`;
+          } else if (
+            incMonthAfter > CFTP_MONTHLY_HOUR_LIMIT &&
+            incWillingMonthly &&
+            hasFairReplacementUnderCap &&
+            incAssigned - minFairHours >= 8
+          ) {
+            rotationReason = 'Equilíbrio justo de aulas entre docentes';
           } else if (shouldPenalizeProf01(incUser)) {
             rotationReason = 'Prioridade para docentes 02/03 neste posto';
           } else if (
             isNewMonth &&
-            incumbent.streak >= 4 &&
-            compatFreeCandidates.some((c) => c.id !== incUser.id && !shouldPenalizeProf01(c)) &&
-            incAssigned - minFairHours >= 12
+            hasFairReplacementUnderCap &&
+            (incWillingMonthly
+              ? incumbent.streak >= 6 && incAssigned - minFairHours >= 16
+              : incumbent.streak >= 4 && incAssigned - minFairHours >= 12)
           ) {
             rotationReason = 'Equilíbrio justo de aulas entre docentes';
           } else {
             return { prof: incUser };
           }
         } else {
-          rotationReason = 'Substituição de docente';
+          rotationReason = 'Limite de honorários / substituição de docente';
         }
       }
 
@@ -1766,13 +2004,20 @@ export const completarEquipesCftp = (params: {
         };
       });
 
+      // Ordem de prioridade (já filtrados os que marcaram NÃO e ultrapassariam 36h/mês ou 240h/ano):
+      // 1) Livre no horário (busy === 0)
+      // 2) Respeitar horários indisponíveis marcados em "Meu Perfil" (slotBlocked === 0)
+      // 3) Compatibilidade de numérica (incompat === 0)
+      // 4) Respeitar "Prefiro não trabalhar com" (avoid === 0)
+      // 5) Priorizar docentes ainda dentro do teto mensal/anual antes de exceder quem marcou SIM
+      // 6) Portaria, não usar Prof. 01 em 02/03/04 sem necessidade, equilíbrio justo de horas
       scored.sort(
         (a, b) =>
           a.busy - b.busy ||
           a.slotBlocked - b.slotBlocked ||
-          a.over36 - b.over36 ||
           a.incompat - b.incompat ||
           a.avoid - b.avoid ||
+          a.over36 - b.over36 ||
           a.over240 - b.over240 ||
           a.notPortaria - b.notPortaria ||
           a.prof01Penalty - b.prof01Penalty ||
@@ -1811,7 +2056,17 @@ export const completarEquipesCftp = (params: {
       for (const posto of postsToFill) {
         const prevInc = incMap[posto];
         const { prof: chosen, motivo } = pickProfessorForSlot(item, posto, usedInLesson);
-        if (!chosen) continue;
+        if (!chosen) {
+          const uKey = `${team.id}|${posto}`;
+          let entry = unfilledPostsSummary.get(uKey);
+          if (!entry) {
+            entry = { teamName: team.apelidoEquipe, posto, count: 0, months: new Set() };
+            unfilledPostsSummary.set(uKey, entry);
+          }
+          entry.count += 1;
+          entry.months.add(lesson.mes);
+          continue;
+        }
 
         usedInLesson.add(chosen.id);
         const chosenSigla = getProfessorSiglaDisplay(chosen);
@@ -1856,6 +2111,16 @@ export const completarEquipesCftp = (params: {
       }
 
       assigned.mudancas = mudancas;
+    }
+
+    for (const uEntry of unfilledPostsSummary.values()) {
+      const mesesFmt = Array.from(uEntry.months)
+        .sort()
+        .map((m) => `${m.slice(5, 7)}/${m.slice(0, 4)}`)
+        .join(', ');
+      warnings.push(
+        `Atenção: na equipe "${uEntry.teamName}" (Posto ${uEntry.posto}), ${uEntry.count} aula(s) em ${mesesFmt} ficaram em aberto porque todos os docentes elegíveis livres atingiram o limite de honorários (opção NÃO exceder). Caso deseje, você pode incluí-los manualmente.`
+      );
     }
 
     for (const team of subjTeams) {
@@ -1906,9 +2171,9 @@ export const completarEquipesCftp = (params: {
   const exceeded = teacherSummaries.filter((s) => s.picoMensalHoras > CFTP_MONTHLY_HOUR_LIMIT);
   if (exceeded.length > 0) {
     warnings.push(
-      `Atenção: devido à quantidade de professores ativos disponíveis para todos os horários, ${exceeded
+      `Observação: os seguintes docentes (que autorizaram exceder honorários mensais) ultrapassaram ${CFTP_MONTHLY_HOUR_LIMIT}h/mês para completar as equipes respeitando as preferências: ${exceeded
         .map((e) => `${e.sigla} (${e.picoMensalHoras}h/mês)`)
-        .join(', ')} ultrapassou o teto ideal de ${CFTP_MONTHLY_HOUR_LIMIT}h/mês.`
+        .join(', ')}.`
     );
   }
 
@@ -1921,3 +2186,215 @@ export const completarEquipesCftp = (params: {
     interiorAllocationsCount
   };
 };
+
+export interface HonorariosExcessAlert {
+  professorId: string;
+  professorNome: string;
+  professorSigla: string;
+  posto: '01' | '02' | '03' | '04';
+  willingMonthly: boolean;
+  willingAnnual: boolean;
+  exceededMonths: Array<{
+    mes: string;
+    horasAntes: number;
+    horasComEquipe: number;
+    aulasExcedentes: number;
+  }>;
+  exceededYears: Array<{
+    ano: string;
+    horasAntes: number;
+    horasComEquipe: number;
+    aulasExcedentes: number;
+  }>;
+}
+
+/**
+ * Calcula a projeção de horas mensais (36h) e anuais (240h) de um ou mais professores
+ * ao serem escalados nas aulas de uma equipe (excluindo a própria equipe se estiver sendo editada).
+ */
+export const detectTeamHonorariosExcessWarnings = (params: {
+  course: AcademyCourse;
+  materia: TeacherSubject;
+  lessons: CftpScheduleLessonItem[];
+  members: Array<{
+    posto: '01' | '02' | '03' | '04';
+    user: User;
+    lessonFilter?: (lesson: CftpScheduleLessonItem) => boolean;
+  }>;
+  allSystemTeams: EquipeProfessoresCursoFormacao[];
+  excludeTeamIds?: string[];
+  teachersPool: User[];
+  horasAulaRecords: GestaoCursosHoraAula[];
+  aulasSessoes: GestaoCursosAulaSessao[];
+}): HonorariosExcessAlert[] => {
+  const {
+    course,
+    materia,
+    lessons,
+    members,
+    allSystemTeams,
+    excludeTeamIds = [],
+    teachersPool,
+    horasAulaRecords,
+    aulasSessoes
+  } = params;
+
+  if (members.length === 0 || lessons.length === 0) return [];
+
+  const excludeSet = new Set(excludeTeamIds.filter(Boolean));
+  const userById = new Map<string, User>();
+  teachersPool.forEach((u) => userById.set(u.id, u));
+  members.forEach((m) => userById.set(m.user.id, m.user));
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const baseMonthly = new Map<string, Map<string, number>>();
+  const baseAnnual = new Map<string, Map<string, number>>();
+  const recordedDedup = new Set<string>();
+
+  const addBase = (pid: string, iso: string, hrs: number) => {
+    if (!pid || !iso || hrs <= 0) return;
+    const mes = iso.slice(0, 7);
+    const ano = iso.slice(0, 4);
+    if (!baseMonthly.has(pid)) baseMonthly.set(pid, new Map());
+    baseMonthly.get(pid)!.set(mes, (baseMonthly.get(pid)!.get(mes) || 0) + hrs);
+    if (!baseAnnual.has(pid)) baseAnnual.set(pid, new Map());
+    baseAnnual.get(pid)!.set(ano, (baseAnnual.get(pid)!.get(ano) || 0) + hrs);
+  };
+
+  for (const rec of horasAulaRecords) {
+    if (!rec.professorId) continue;
+    const hrs = Number(rec.horas || 0);
+    if (hrs <= 0) continue;
+    const iso = normalizeScheduleDateIso(rec.dataAula);
+    if (iso) {
+      addBase(rec.professorId, iso, hrs);
+      recordedDedup.add(`${rec.professorId}|${iso}|${canonicalTurmaKey(rec.turma)}`);
+    } else if (rec.anoFolha && rec.mesFolha) {
+      const mStr = `${rec.anoFolha}-${String(rec.mesFolha).padStart(2, '0')}`;
+      addBase(rec.professorId, `${mStr}-01`, hrs);
+    }
+  }
+
+  for (const s of aulasSessoes) {
+    const iso = normalizeScheduleDateIso(s.dataAula);
+    if (!iso) continue;
+    const tKey = canonicalTurmaKey(s.turmaCodigo);
+    const pidSet = new Set<string>();
+    if (s.abertaPorUserId) pidSet.add(s.abertaPorUserId);
+    if (s.professoresConfirmados) {
+      try {
+        const parsed = JSON.parse(s.professoresConfirmados);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((p: any) => {
+            if (typeof p === 'string' && userById.has(p)) pidSet.add(p);
+            else if (p && typeof p === 'object' && (p.userId || p.id)) pidSet.add(String(p.userId || p.id));
+          });
+        }
+      } catch {
+        const lower = String(s.professoresConfirmados).toLowerCase();
+        teachersPool.forEach((u) => {
+          if (u.name && lower.includes(u.name.toLowerCase())) pidSet.add(u.id);
+        });
+      }
+    }
+    for (const pid of pidSet) {
+      const dKey = `${pid}|${iso}|${tKey}`;
+      if (!recordedDedup.has(dKey)) {
+        recordedDedup.add(dKey);
+        if (!(s.cursoId === course.id && iso >= todayIso)) {
+          addBase(pid, iso, CFTP_LESSON_HOURS);
+        }
+      }
+    }
+  }
+
+  for (const otherTeam of allSystemTeams) {
+    if (excludeSet.has(otherTeam.id)) continue;
+    if (!Array.isArray(otherTeam.escalaAulas) || otherTeam.escalaAulas.length === 0) continue;
+    for (const item of otherTeam.escalaAulas) {
+      const iso = normalizeScheduleDateIso(item.data);
+      if (!iso) continue;
+      const tKey = canonicalTurmaKey(item.turma);
+      const hrs = Number(item.horas || CFTP_LESSON_HOURS);
+      const pids = [item.prof01Id, item.prof02Id, item.prof03Id, item.prof04Id].filter(Boolean) as string[];
+      for (const pid of pids) {
+        const dKey = `${pid}|${iso}|${tKey}`;
+        if (!recordedDedup.has(dKey)) {
+          recordedDedup.add(dKey);
+          addBase(pid, iso, hrs);
+        }
+      }
+    }
+  }
+
+  const curYear = String(new Date().getFullYear());
+  const alerts: HonorariosExcessAlert[] = [];
+
+  for (const m of members) {
+    const u = m.user;
+    const applicableLessons = m.lessonFilter ? lessons.filter(m.lessonFilter) : lessons;
+    if (applicableLessons.length === 0) continue;
+
+    const addByMonth = new Map<string, number>();
+    const addByYear = new Map<string, number>();
+    const localDedup = new Set<string>();
+
+    for (const l of applicableLessons) {
+      const dKey = `${u.id}|${l.data}|${canonicalTurmaKey(l.turma)}`;
+      if (recordedDedup.has(dKey) || localDedup.has(dKey)) continue;
+      localDedup.add(dKey);
+      const mes = l.mes;
+      const ano = l.data.slice(0, 4);
+      addByMonth.set(mes, (addByMonth.get(mes) || 0) + l.horas);
+      addByYear.set(ano, (addByYear.get(ano) || 0) + l.horas);
+    }
+
+    const exceededMonths: HonorariosExcessAlert['exceededMonths'] = [];
+    for (const [mes, added] of Array.from(addByMonth.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const before = baseMonthly.get(u.id)?.get(mes) || 0;
+      const after = before + added;
+      if (after > CFTP_MONTHLY_HOUR_LIMIT) {
+        const excessHours = after - Math.max(before, CFTP_MONTHLY_HOUR_LIMIT);
+        exceededMonths.push({
+          mes,
+          horasAntes: before,
+          horasComEquipe: after,
+          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS))
+        });
+      }
+    }
+
+    const exceededYears: HonorariosExcessAlert['exceededYears'] = [];
+    for (const [ano, added] of Array.from(addByYear.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const tracked = baseAnnual.get(u.id)?.get(ano) || 0;
+      const before =
+        ano === curYear && Number(u.horaAulaTotal || 0) > tracked ? Number(u.horaAulaTotal || 0) : tracked;
+      const after = before + added;
+      if (after > CFTP_ANNUAL_HOUR_LIMIT) {
+        const excessHours = after - Math.max(before, CFTP_ANNUAL_HOUR_LIMIT);
+        exceededYears.push({
+          ano,
+          horasAntes: before,
+          horasComEquipe: after,
+          aulasExcedentes: Math.max(1, Math.ceil(excessHours / CFTP_LESSON_HOURS))
+        });
+      }
+    }
+
+    if (exceededMonths.length > 0 || exceededYears.length > 0) {
+      alerts.push({
+        professorId: u.id,
+        professorNome: u.name,
+        professorSigla: getProfessorSiglaDisplay(u),
+        posto: m.posto,
+        willingMonthly: isProfessorWillingToExceedMonthlyCap(u, materia),
+        willingAnnual: isProfessorWillingToExceedAnnualCap(u, materia),
+        exceededMonths,
+        exceededYears
+      });
+    }
+  }
+
+  return alerts;
+};
+

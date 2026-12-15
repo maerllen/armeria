@@ -384,6 +384,8 @@ type SubjectConfigServer = {
   disponivelCta?: boolean;
   prefiroNaoTrabalharCom?: string[];
   horariosIndisponiveisCftp?: Record<string, string[]>;
+  dispostoExcederHonorariosMensais?: boolean;
+  dispostoExcederHonorariosAnuais?: boolean;
 };
 
 function parseHorariosIndisponiveisMapServer(raw: any): Record<string, string[]> {
@@ -427,6 +429,12 @@ function parseProfessorConfigPorMateriaServer(raw: any): Partial<Record<'MEAF' |
     }
     if (entry.horariosIndisponiveisCftp !== undefined) {
       clean.horariosIndisponiveisCftp = parseHorariosIndisponiveisMapServer(entry.horariosIndisponiveisCftp);
+    }
+    if (entry.dispostoExcederHonorariosMensais !== undefined) {
+      clean.dispostoExcederHonorariosMensais = Boolean(entry.dispostoExcederHonorariosMensais);
+    }
+    if (entry.dispostoExcederHonorariosAnuais !== undefined) {
+      clean.dispostoExcederHonorariosAnuais = Boolean(entry.dispostoExcederHonorariosAnuais);
     }
     out[subj] = clean;
   }
@@ -3062,7 +3070,7 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
     const existingConfigMap = parseProfessorConfigPorMateriaServer(cur.config_por_materia_json);
     const incomingConfigMap = parseProfessorConfigPorMateriaServer(professorConfigPorMateria);
 
-    // Mescla SOMENTE os campos que pertencem ao próprio professor (disponivel*, horariosIndisponiveisCftp e prefiroNaoTrabalharCom se 01), preservando ativo* da Acadepol
+    // Mescla SOMENTE os campos que pertencem ao próprio professor (disponivel*, horariosIndisponiveisCftp, dispostoExcederHonorarios* e prefiroNaoTrabalharCom se 01), preservando ativo* da Acadepol
     for (const subj of ['MEAF', 'TAP', 'DP'] as const) {
       const inc = incomingConfigMap[subj];
       if (!inc) continue;
@@ -3074,6 +3082,12 @@ apiRouter.put('/users/:id/professor-self-preferences', async (req: Request, res:
         ...(inc.disponivelCta !== undefined ? { disponivelCta: Boolean(inc.disponivelCta) } : {}),
         ...(inc.horariosIndisponiveisCftp !== undefined
           ? { horariosIndisponiveisCftp: inc.horariosIndisponiveisCftp }
+          : {}),
+        ...(inc.dispostoExcederHonorariosMensais !== undefined
+          ? { dispostoExcederHonorariosMensais: Boolean(inc.dispostoExcederHonorariosMensais) }
+          : {}),
+        ...(inc.dispostoExcederHonorariosAnuais !== undefined
+          ? { dispostoExcederHonorariosAnuais: Boolean(inc.dispostoExcederHonorariosAnuais) }
           : {}),
         ...(inc.prefiroNaoTrabalharCom !== undefined && curLvl === '01'
           ? { prefiroNaoTrabalharCom: inc.prefiroNaoTrabalharCom.filter((uid) => uid !== String(id)) }

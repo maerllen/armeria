@@ -159,7 +159,9 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
           disponivelItinerante: cfg.disponivelItinerante,
           disponivelCta: cfg.disponivelCta,
           prefiroNaoTrabalharCom: [...cfg.prefiroNaoTrabalharCom],
-          horariosIndisponiveisCftp: clonedSlots
+          horariosIndisponiveisCftp: clonedSlots,
+          dispostoExcederHonorariosMensais: cfg.dispostoExcederHonorariosMensais === true,
+          dispostoExcederHonorariosAnuais: cfg.dispostoExcederHonorariosAnuais === true
         };
       }
       return map;
@@ -184,6 +186,8 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
   const dispCftp = currentSubjPref.disponivelCftp !== false;
   const dispItinerante = currentSubjPref.disponivelItinerante !== false;
   const dispCta = currentSubjPref.disponivelCta !== false;
+  const dispostoExcederMensais = currentSubjPref.dispostoExcederHonorariosMensais === true;
+  const dispostoExcederAnuais = currentSubjPref.dispostoExcederHonorariosAnuais === true;
   const currentAvoidList = Array.isArray(currentSubjPref.prefiroNaoTrabalharCom)
     ? currentSubjPref.prefiroNaoTrabalharCom
     : [];
@@ -270,6 +274,22 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
         [field]: val
       }
     }));
+  };
+
+  const setHonorariosExcessField = (
+    field: 'dispostoExcederHonorariosMensais' | 'dispostoExcederHonorariosAnuais',
+    val: boolean
+  ) => {
+    setSubjectPrefsMap((prev) => {
+      const next: ProfessorSubjectConfigMap = { ...prev };
+      for (const s of myTeacherSubjects) {
+        next[s] = {
+          ...(next[s] || getProfessorSubjectConfig(activeUser, s)),
+          [field]: val
+        };
+      }
+      return next;
+    });
   };
 
   const handleToggleAvoidPeer = (peerId: string) => {
@@ -944,6 +964,79 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                     >
                       Não
                     </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Condições de Limite de Honorários (Todas as Classes: 01, 02, 03 e 04) */}
+              <div className="bg-slate-950 p-4 rounded-xl border border-amber-500/30 space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Limite de Honorários — Horas-Aula Mensais e Anuais (Todas as Classes)</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Ao marcar <strong>Sim</strong> em qualquer uma das opções abaixo, você declara estar ciente de que poderá ter mês (acima de 36h/a) e/ou ano (acima de 240h/a) em que excederá a quantidade paga de horas-aula. Marcando <strong>Não</strong>, o preenchimento automático de equipes no CFTP respeitará rigorosamente o seu limite.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-bold text-slate-100 block">
+                        Disposto a exceder honorários mensais
+                      </span>
+                      <span className="text-[11px] text-slate-400 block mt-0.5">
+                        {dispostoExcederMensais
+                          ? 'Ciente de que poderá exceder o limite mensal pago de 36 horas-aula no mês.'
+                          : 'Não exceder 36 horas-aula mensais na escalação automática do CFTP.'}
+                      </span>
+                    </div>
+                    <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
+                      <button
+                        type="button"
+                        onClick={() => setHonorariosExcessField('dispostoExcederHonorariosMensais', true)}
+                        className={`px-3.5 py-1.5 text-xs font-bold transition ${dispostoExcederMensais ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      >
+                        Sim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHonorariosExcessField('dispostoExcederHonorariosMensais', false)}
+                        className={`px-3.5 py-1.5 text-xs font-bold transition ${!dispostoExcederMensais ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      >
+                        Não
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 flex flex-col justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-bold text-slate-100 block">
+                        Disposto a exceder honorários anuais
+                      </span>
+                      <span className="text-[11px] text-slate-400 block mt-0.5">
+                        {dispostoExcederAnuais
+                          ? 'Ciente de que poderá exceder o limite anual pago de 240 horas-aula no ano.'
+                          : 'Não exceder 240 horas-aula anuais na escalação automática do CFTP.'}
+                      </span>
+                    </div>
+                    <div className="flex items-center rounded-lg overflow-hidden border border-slate-700 self-start">
+                      <button
+                        type="button"
+                        onClick={() => setHonorariosExcessField('dispostoExcederHonorariosAnuais', true)}
+                        className={`px-3.5 py-1.5 text-xs font-bold transition ${dispostoExcederAnuais ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      >
+                        Sim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHonorariosExcessField('dispostoExcederHonorariosAnuais', false)}
+                        className={`px-3.5 py-1.5 text-xs font-bold transition ${!dispostoExcederAnuais ? 'bg-rose-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-slate-200'}`}
+                      >
+                        Não
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

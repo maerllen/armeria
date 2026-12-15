@@ -18,12 +18,16 @@ import {
   getProfessorHorariosIndisponiveisForCourse,
   getUserTeacherSubjects,
   isProfessorEffectivelyActiveForSubject,
+  isProfessorWillingToExceedAnnualCap,
+  isProfessorWillingToExceedMonthlyCap,
   normalizeTeacherLevel
 } from '../types';
 import { storage } from '../services/storage';
 import { printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import {
+  CFTP_ANNUAL_HOUR_LIMIT,
   CFTP_MONTHLY_HOUR_LIMIT,
+  HonorariosExcessAlert,
   Prof01SlotConflictWarning,
   ProfessorEscalaResumo,
   addDaysToIsoDate,
@@ -32,12 +36,15 @@ import {
   canonicalTurmaKey,
   completarEquipesCftp,
   detectProf01UnavailableSlotConflicts,
+  detectTeamHonorariosExcessWarnings,
   detectTurmaScheduleConflicts,
+  extractCftpCourseTimeSlots,
   extractTurmaLessonsFromCourse,
   getEffectiveTeamPeriodosProf01,
   getEffectiveTeamTurmas,
   getProfessorSiglaDisplay,
-  isDateInInteriorPeriods
+  isDateInInteriorPeriods,
+  isProfessorUnavailableAtCftpSlot
 } from '../utils/cftpEquipeScheduler';
 import { getUserLinkedSubjects } from '../utils/cftpLessonPlanResolver';
 import {
@@ -52,6 +59,7 @@ import {
   Edit2,
   Filter,
   Layers,
+  Lock,
   MapPin,
   Plus,
   Printer,
@@ -411,7 +419,51 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       });
   };
 
-  // Available turmas for the selected course, with lesson count & date range & assignment ownership
+  // Time slots defined for the selected course (e.g. 1º Horário: 08:00 às 09:40)
+  const courseTimeSlots = useMemo(
+    () => (selectedCourse ? extractCftpCourseTimeSlots(selectedCourse) : []),
+    [selectedCourse]
+  );
+
+  const courseTimeSlotByKey = useMemo(() => {
+    const map = new Map<string, { ordinalLabel: string; horario: string }>();
+    courseTimeSlots.forEach((s) => {
+      map.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horario });
+    });
+    return map;
+  }, [courseTimeSlots]);
+
+  const formatUserUnavailableCftpSlots = (
+    u: User | undefined,
+    subj: TeacherSubject,
+    course: AcademyCourse | null | undefined
+  ): string[] => {
+    if (!u || !course) return [];
+    const rawKeys = getProfessorHorariosIndisponiveisForCourse(u, subj, course.id);
+    if (rawKeys.length === 0) return [];
+    const slots = course.id === selectedCourse?.id ? courseTimeSlots : extractCftpCourseTimeSlots(course);
+    const byKey = new Map<string, { ordinalLabel: string; horario: string }>();
+    slots.forEach((s) => {
+      byKey.set(s.slotKey, { ordinalLabel: s.ordinalLabel, horario: s.horario });
+    });
+    const formatted: string[] = [];
+    const seen = new Set<string>();
+    for (const key of rawKeys) {
+      const meta = byKey.get(key);
+      const label = meta
+        ? `${meta.ordinalLabel} (${meta.horario})`
+        : key.startsWith('slot_')
+        ? `${key.replace('slot_', '')}º Horário`
+        : key;
+      if (!seen.has(label)) {
+        seen.add(label);
+        formatted.push(label);
+      }
+    }
+    return formatted;
+  };
+
+  // Available turmas for the selected course, with lesson count, completion lock & Prof 01 incompatibility
   const courseTurmasInfo = useMemo(() => {
     if (!selectedCourse) return [];
     const turmas = getDeduplicatedCourseTurmas(selectedCourse);
@@ -421,6 +473,10 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         (eq.materia || '').toUpperCase().trim() === materia &&
         eq.id !== editingTeamId
     );
+    const activeProf01Entries = prof01Slots
+      .map((s) => ({ slot: s, user: s.prof01Id ? userById.get(s.prof01Id) : undefined }))
+      .filter((e): e is { slot: Prof01FormSlot; user: User } => Boolean(e.user));
+
     return turmas.map((turmaLabel) => {
       const tk = canonicalTurmaKey(turmaLabel);
       const lessons = extractTurmaLessonsFromCourse(selectedCourse, [turmaLabel], materia);
@@ -428,16 +484,93 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       const takenByTeam = teamsOfSameCourseSubject.find((eq) =>
         getEffectiveTeamTurmas(eq, designacoesEquipeCftp).some((t) => canonicalTurmaKey(t) === tk)
       );
+
+      // Verifica se a turma já foi completamente preenchida em outra(s) equipe(s)
+      const filledLessonKeys = new Set<string>();
+      for (const eq of teamsOfSameCourseSubject) {
+        const qtd = (eq.qtdProfessores || 3) >= 4 ? 4 : 3;
+        for (const aula of eq.escalaAulas || []) {
+          if (canonicalTurmaKey(aula.turma) !== tk) continue;
+          const allRequiredFilled =
+            Boolean(aula.prof01Id || aula.prof01Nome) &&
+            Boolean(aula.prof02Id || aula.prof02Nome) &&
+            Boolean(aula.prof03Id || aula.prof03Nome) &&
+            (qtd < 4 || Boolean(aula.prof04Id || aula.prof04Nome));
+          if (allRequiredFilled && aula.key) {
+            filledLessonKeys.add(aula.key);
+          }
+        }
+      }
+      const filledLessonsCount = lessons.filter((l) => filledLessonKeys.has(l.key)).length;
+      const isComplete = Boolean(takenByTeam && lessons.length > 0 && filledLessonsCount >= lessons.length);
+
+      // Verifica incompatibilidade da turma com "Períodos / Horários Indisponíveis no CFTP" dos Profs 01 selecionados
+      const prof01IncompatSummaries: Array<{
+        profId: string;
+        profSigla: string;
+        profName: string;
+        slotLabels: string[];
+        conflictCount: number;
+      }> = [];
+
+      if (activeProf01Entries.length > 0 && lessons.length > 0) {
+        const multiSlot = activeProf01Entries.length > 1;
+        for (const { slot, user: p01User } of activeProf01Entries) {
+          const matchedLabels = new Set<string>();
+          let count = 0;
+          for (const l of lessons) {
+            if (multiSlot && slot.dataInicio && slot.dataFim) {
+              if (l.data < slot.dataInicio || l.data > slot.dataFim) continue;
+            }
+            if (isProfessorUnavailableAtCftpSlot(p01User, materia, selectedCourse.id, l.slotKey)) {
+              count += 1;
+              const meta = courseTimeSlotByKey.get(l.slotKey);
+              matchedLabels.add(meta ? meta.ordinalLabel : l.horario);
+            }
+          }
+          if (count > 0) {
+            const existing = prof01IncompatSummaries.find((x) => x.profId === p01User.id);
+            if (existing) {
+              existing.conflictCount += count;
+              matchedLabels.forEach((lbl) => {
+                if (!existing.slotLabels.includes(lbl)) existing.slotLabels.push(lbl);
+              });
+            } else {
+              prof01IncompatSummaries.push({
+                profId: p01User.id,
+                profSigla: getProfessorSiglaDisplay(p01User),
+                profName: p01User.name,
+                slotLabels: Array.from(matchedLabels),
+                conflictCount: count
+              });
+            }
+          }
+        }
+      }
+
       return {
         turmaLabel,
         lessonCount: lessons.length,
         totalHours: lessons.length * 2,
         firstDate: dates[0] || '',
         lastDate: dates[dates.length - 1] || '',
-        takenByTeam
+        takenByTeam,
+        filledLessonsCount,
+        isComplete,
+        prof01IncompatSummaries,
+        hasProf01Incompat: prof01IncompatSummaries.length > 0
       };
     });
-  }, [selectedCourse, materia, equipesProfessoresCftp, designacoesEquipeCftp, editingTeamId]);
+  }, [
+    selectedCourse,
+    materia,
+    equipesProfessoresCftp,
+    designacoesEquipeCftp,
+    editingTeamId,
+    prof01Slots,
+    userById,
+    courseTimeSlotByKey
+  ]);
 
   // Conflicts between selected turmas for the team being created/edited
   const selectedTurmasConflicts = useMemo(
@@ -462,6 +595,55 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
       ),
     [selectedCourse, materia, prof01Slots, selectedTurmasLessons, userById]
   );
+
+  // Projeção de honorários mensais (36h) e anuais (240h) para os Professores 01 selecionados nas turmas escolhidas
+  const prof01HonorariosAlerts = useMemo<HonorariosExcessAlert[]>(() => {
+    if (!selectedCourse || selectedTurmasLessons.length === 0) return [];
+    const validSlots = prof01Slots
+      .map((s) => ({ slot: s, user: s.prof01Id ? userById.get(s.prof01Id) : undefined }))
+      .filter((e): e is { slot: Prof01FormSlot; user: User } => Boolean(e.user));
+    if (validSlots.length === 0) return [];
+
+    const byProf = new Map<string, { user: User; ranges: Array<{ start: string; end: string }> }>();
+    for (const { slot, user } of validSlots) {
+      const entry = byProf.get(user.id) || { user, ranges: [] };
+      entry.ranges.push({ start: slot.dataInicio, end: slot.dataFim });
+      byProf.set(user.id, entry);
+    }
+
+    const multiProf = validSlots.length > 1;
+    const members = Array.from(byProf.values()).map(({ user, ranges }) => ({
+      posto: '01' as const,
+      user,
+      lessonFilter: multiProf
+        ? (l: { data: string }) =>
+            ranges.some((r) => (!r.start || l.data >= r.start) && (!r.end || l.data <= r.end))
+        : undefined
+    }));
+
+    return detectTeamHonorariosExcessWarnings({
+      course: selectedCourse,
+      materia,
+      lessons: selectedTurmasLessons,
+      members,
+      allSystemTeams: equipesProfessoresCftp,
+      excludeTeamIds: editingTeamId ? [editingTeamId] : [],
+      teachersPool,
+      horasAulaRecords,
+      aulasSessoes
+    });
+  }, [
+    selectedCourse,
+    materia,
+    prof01Slots,
+    selectedTurmasLessons,
+    userById,
+    equipesProfessoresCftp,
+    editingTeamId,
+    teachersPool,
+    horasAulaRecords,
+    aulasSessoes
+  ]);
 
   // Compute Prof 01 date coverage & overlaps (same coverage logic as team assignment)
   const prof01CoverageStatus = useMemo(() => {
@@ -538,8 +720,13 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
 
   // Auto-update data1 & data2 (and single Prof 01 slot range) whenever selectedTurmas changes
   const handleToggleTurma = (turmaLabel: string) => {
+    const tk = canonicalTurmaKey(turmaLabel);
+    const alreadySelected = selectedTurmas.some((t) => canonicalTurmaKey(t) === tk);
+    const info = courseTurmasInfo.find((i) => canonicalTurmaKey(i.turmaLabel) === tk);
+    if (!alreadySelected && info?.isComplete) {
+      return;
+    }
     setSelectedTurmas((prev) => {
-      const tk = canonicalTurmaKey(turmaLabel);
       const exists = prev.some((t) => canonicalTurmaKey(t) === tk);
       const next = exists
         ? prev.filter((t) => canonicalTurmaKey(t) !== tk)
@@ -951,7 +1138,62 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
         delete next[team.id];
         return next;
       });
-      onSuccessMessage(`Professores da equipe "${team.apelidoEquipe}" (${team.materia}) salvos com sucesso!`);
+
+      // Verifica se a inclusão manual excedeu limites mensais/anuais de docentes que marcaram NÃO
+      const manualMembersToCheck: Array<{ posto: '02' | '03' | '04'; user: User }> = [];
+      if (p02) manualMembersToCheck.push({ posto: '02', user: p02 });
+      if (p03) manualMembersToCheck.push({ posto: '03', user: p03 });
+      if (draft.qtdProfessores >= 4 && p04) manualMembersToCheck.push({ posto: '04', user: p04 });
+
+      const manualLessons = course
+        ? extractTurmaLessonsFromCourse(course, turmas, team.materia)
+        : [];
+      const manualExcessWarnings =
+        course && manualMembersToCheck.length > 0 && manualLessons.length > 0
+          ? detectTeamHonorariosExcessWarnings({
+              course,
+              materia: team.materia,
+              lessons: manualLessons,
+              members: manualMembersToCheck,
+              allSystemTeams: equipesProfessoresCftp,
+              excludeTeamIds: [team.id],
+              teachersPool,
+              horasAulaRecords,
+              aulasSessoes
+            }).filter(
+              (a) =>
+                (!a.willingMonthly && a.exceededMonths.length > 0) ||
+                (!a.willingAnnual && a.exceededYears.length > 0)
+            )
+          : [];
+
+      if (manualExcessWarnings.length > 0) {
+        const avisoResumo = manualExcessWarnings
+          .map((a) => {
+            const parts: string[] = [];
+            if (!a.willingMonthly && a.exceededMonths.length > 0) {
+              parts.push(
+                `mensal > ${CFTP_MONTHLY_HOUR_LIMIT}h (${a.exceededMonths
+                  .map((m) => `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)}: ${m.horasComEquipe}h`)
+                  .join(', ')})`
+              );
+            }
+            if (!a.willingAnnual && a.exceededYears.length > 0) {
+              parts.push(
+                `anual > ${CFTP_ANNUAL_HOUR_LIMIT}h (${a.exceededYears
+                  .map((y) => `${y.ano}: ${y.horasComEquipe}h`)
+                  .join(', ')})`
+              );
+            }
+            return `Prof. ${a.posto} ${a.professorNome} [${a.professorSigla}] (${parts.join(' / ')})`;
+          })
+          .join('; ');
+        onSuccessMessage(
+          `Professores da equipe "${team.apelidoEquipe}" (${team.materia}) salvos! AVISO (inclusão manual): ${avisoResumo} marcou NÃO para exceder honorários, mas foi incluído manualmente.`
+        );
+      } else {
+        onSuccessMessage(`Professores da equipe "${team.apelidoEquipe}" (${team.materia}) salvos com sucesso!`);
+      }
       onRefresh();
     } catch (err: any) {
       onErrorMessage(err.message || 'Erro ao salvar professores da equipe.');
@@ -1710,6 +1952,15 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                               {blockedSlotsCount} hor. restrito(s)
                                             </span>
                                           )}
+                                          <span
+                                            className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                              isProfessorWillingToExceedMonthlyCap(t, materia)
+                                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                            }`}
+                                          >
+                                            Exceder mês: {isProfessorWillingToExceedMonthlyCap(t, materia) ? 'SIM' : 'NÃO'}
+                                          </span>
                                         </div>
                                       </div>
                                       <div className="text-right shrink-0">
@@ -1773,6 +2024,68 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                         )}
                       </div>
                     </div>
+
+                    {/* Preferências do Professor 01 (Meu Perfil: Horários Indisponíveis no CFTP e Limites de Honorários) */}
+                    {slotUser && (
+                      <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 space-y-1.5 text-[11px]">
+                        {(() => {
+                          const unavailableLabels = formatUserUnavailableCftpSlots(
+                            slotUser,
+                            materia,
+                            selectedCourse
+                          );
+                          const willingM = isProfessorWillingToExceedMonthlyCap(slotUser, materia);
+                          const willingY = isProfessorWillingToExceedAnnualCap(slotUser, materia);
+                          return (
+                            <>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-slate-400 font-semibold flex items-center gap-1">
+                                  <Clock className="w-3 h-3 text-cyan-400" />
+                                  Períodos / Horários Indisponíveis no CFTP:
+                                </span>
+                                {unavailableLabels.length > 0 ? (
+                                  unavailableLabels.map((lbl) => (
+                                    <span
+                                      key={lbl}
+                                      className="px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/40 text-orange-300 font-mono text-[10px] font-bold"
+                                    >
+                                      {lbl}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-emerald-400 text-[10px] font-semibold">
+                                    Nenhuma restrição de horário marcada no perfil
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                <span className="text-slate-400 text-[10px] font-semibold">
+                                  Honorários (Meu Perfil):
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                                    willingM
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                  }`}
+                                >
+                                  Exceder honorários mensais ({CFTP_MONTHLY_HOUR_LIMIT}h): {willingM ? 'SIM' : 'NÃO'}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                                    willingY
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                  }`}
+                                >
+                                  Exceder honorários anuais ({CFTP_ANNUAL_HOUR_LIMIT}h): {willingY ? 'SIM' : 'NÃO'}
+                                </span>
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
 
                     {slotLvl && !canTeacherLevelAssumePost(slotLvl, '01') && (
                       <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1">
@@ -1857,47 +2170,115 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                     (t) => canonicalTurmaKey(t) === canonicalTurmaKey(info.turmaLabel)
                   );
                   const isTaken = Boolean(info.takenByTeam);
+                  const isLockedComplete = info.isComplete && !isSelected;
+                  const isIncompatP01 = info.hasProf01Incompat;
+
                   return (
-                    <button
+                    <div
                       key={info.turmaLabel}
-                      type="button"
-                      onClick={() => handleToggleTurma(info.turmaLabel)}
-                      className={`text-left p-3 rounded-xl border transition space-y-1 ${
-                        isSelected
-                          ? 'bg-amber-500/15 border-amber-400 text-white shadow'
+                      className={`rounded-xl border transition flex flex-col justify-between ${
+                        isLockedComplete
+                          ? 'bg-slate-900/40 border-slate-800/90 text-slate-500'
+                          : isSelected
+                          ? isIncompatP01
+                            ? 'bg-amber-500/15 border-orange-400 text-white shadow ring-1 ring-orange-500/60'
+                            : 'bg-amber-500/15 border-amber-400 text-white shadow'
+                          : isIncompatP01
+                          ? 'bg-orange-950/25 border-orange-500/60 text-orange-100 hover:border-orange-400'
                           : isTaken
                           ? 'bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700'
                           : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-amber-500/40'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-black text-xs flex items-center gap-1.5">
-                          <span
-                            className={`w-4 h-4 rounded border flex items-center justify-center ${
-                              isSelected
-                                ? 'bg-amber-400 border-amber-400 text-slate-950'
-                                : 'border-slate-600 bg-slate-950'
-                            }`}
-                          >
-                            {isSelected && <Check className="w-3 h-3" />}
+                      <button
+                        type="button"
+                        disabled={isLockedComplete}
+                        onClick={() => handleToggleTurma(info.turmaLabel)}
+                        className={`w-full text-left p-3 space-y-1.5 ${
+                          isLockedComplete ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-black text-xs flex items-center gap-1.5">
+                            {isLockedComplete ? (
+                              <span className="w-4 h-4 rounded border border-emerald-500/50 bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                                <Lock className="w-2.5 h-2.5" />
+                              </span>
+                            ) : (
+                              <span
+                                className={`w-4 h-4 rounded border flex items-center justify-center ${
+                                  isSelected
+                                    ? 'bg-amber-400 border-amber-400 text-slate-950'
+                                    : 'border-slate-600 bg-slate-950'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-3 h-3" />}
+                              </span>
+                            )}
+                            <span>Turma {info.turmaLabel}</span>
                           </span>
-                          <span>Turma {info.turmaLabel}</span>
-                        </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
-                          {info.lessonCount} aula(s) • {info.totalHours}h
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 font-mono">
-                        {info.firstDate
-                          ? `${formatBrDate(info.firstDate)} a ${formatBrDate(info.lastDate)}`
-                          : 'Sem aulas de ' + materia + ' no horário'}
-                      </div>
-                      {isTaken && info.takenByTeam && (
-                        <div className="text-[10px] text-sky-300 font-semibold">
-                          Já vinculada à equipe {info.takenByTeam.apelidoEquipe} ({info.takenByTeam.equipe01 || 'Sem P01'})
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
+                            {info.lessonCount} aula(s) • {info.totalHours}h
+                          </span>
+                        </div>
+
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {info.firstDate
+                            ? `${formatBrDate(info.firstDate)} a ${formatBrDate(info.lastDate)}`
+                            : 'Sem aulas de ' + materia + ' no horário'}
+                        </div>
+
+                        {isIncompatP01 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/50 text-orange-300 text-[10px] font-bold">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>
+                                Incompatível c/ P01:{' '}
+                                {info.prof01IncompatSummaries
+                                  .map(
+                                    (s) =>
+                                      `${s.profSigla} (${s.slotLabels.join(', ')} • ${s.conflictCount} aula${
+                                        s.conflictCount > 1 ? 's' : ''
+                                      })`
+                                  )
+                                  .join('; ')}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+
+                        {isLockedComplete && info.takenByTeam ? (
+                          <div className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>
+                              Turma completa ({info.filledLessonsCount}/{info.lessonCount} aulas) — Equipe{' '}
+                              {info.takenByTeam.apelidoEquipe} ({info.takenByTeam.equipe01 || 'Sem P01'})
+                            </span>
+                          </div>
+                        ) : isTaken && info.takenByTeam ? (
+                          <div className="text-[10px] text-sky-300 font-semibold">
+                            Já vinculada à equipe {info.takenByTeam.apelidoEquipe} ({info.takenByTeam.equipe01 || 'Sem P01'})
+                            {info.lessonCount > 0 && ` • ${info.filledLessonsCount}/${info.lessonCount} aulas preenchidas`}
+                          </div>
+                        ) : null}
+                      </button>
+
+                      {isLockedComplete && info.takenByTeam && (
+                        <div className="px-3 pb-2.5 pt-1 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                          <span className="text-[9px] text-slate-400">
+                            Bloqueada para nova equipe
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditTeam(info.takenByTeam!)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-amber-500/20 border border-slate-700 hover:border-amber-500/50 text-amber-300 text-[10px] font-bold transition"
+                          >
+                            <Edit2 className="w-2.5 h-2.5" />
+                            <span>Alterar na Equipe {info.takenByTeam.apelidoEquipe}</span>
+                          </button>
                         </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1971,6 +2352,76 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                 <p className="text-[10px] text-amber-200/80">
                   Este aviso é apenas informativo e não impede a criação ou atualização da equipe.
                 </p>
+              </div>
+            )}
+
+            {/* Aviso de Honorários (Mensais 36h / Anuais 240h) para o Professor 01 selecionado */}
+            {prof01HonorariosAlerts.length > 0 && (
+              <div className="space-y-2">
+                {prof01HonorariosAlerts.map((alert) => {
+                  const refusesMonthly = !alert.willingMonthly && alert.exceededMonths.length > 0;
+                  const refusesAnnual = !alert.willingAnnual && alert.exceededYears.length > 0;
+                  const willBeAutoReplaced = refusesMonthly || refusesAnnual;
+
+                  return (
+                    <div
+                      key={alert.professorId}
+                      className={`rounded-xl p-3.5 text-[11px] space-y-1.5 border ${
+                        willBeAutoReplaced
+                          ? 'bg-cyan-950/60 border-cyan-500/50 text-cyan-100'
+                          : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle
+                          className={`w-4 h-4 shrink-0 ${
+                            willBeAutoReplaced ? 'text-cyan-400' : 'text-emerald-400'
+                          }`}
+                        />
+                        <span>
+                          {willBeAutoReplaced
+                            ? `Substituição automática prevista de Professor 01 (${alert.professorNome} [${alert.professorSigla}])`
+                            : `Professor 01 autorizado a exceder honorários (${alert.professorNome} [${alert.professorSigla}])`}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed">
+                        {willBeAutoReplaced ? (
+                          <>
+                            O docente marcou <strong>NÃO</strong> em{' '}
+                            {refusesMonthly && (
+                              <strong>&quot;Disposto a exceder honorários mensais&quot; ({CFTP_MONTHLY_HOUR_LIMIT}h/mês)</strong>
+                            )}
+                            {refusesMonthly && refusesAnnual ? ' e ' : ''}
+                            {refusesAnnual && (
+                              <strong>&quot;Disposto a exceder honorários anuais&quot; ({CFTP_ANNUAL_HOUR_LIMIT}h/ano)</strong>
+                            )}
+                            . Com as turmas selecionadas, o limite será excedido em:{' '}
+                            <strong className="font-mono">
+                              {[
+                                ...alert.exceededMonths.map(
+                                  (m) =>
+                                    `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)} (${m.horasComEquipe}h • ${m.aulasExcedentes} aula(s) excedente(s))`
+                                ),
+                                ...alert.exceededYears.map(
+                                  (y) =>
+                                    `Ano ${y.ano} (${y.horasComEquipe}h • ${y.aulasExcedentes} aula(s) excedente(s))`
+                                )
+                              ].join('; ')}
+                            </strong>
+                            . Ao clicar em <strong>&quot;Completar equipes&quot;</strong>, outro Professor 01 elegível será colocado automaticamente como Prof. 01 nas aulas excedentes.
+                          </>
+                        ) : (
+                          <>
+                            O docente marcou <strong>SIM</strong> para exceder honorários ({alert.exceededMonths
+                              .map((m) => `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)}: ${m.horasComEquipe}h`)
+                              .concat(alert.exceededYears.map((y) => `Ano ${y.ano}: ${y.horasComEquipe}h`))
+                              .join('; ')}). Ao clicar em <strong>&quot;Completar equipes&quot;</strong>, ele será <strong>mantido como Professor 01 em todas as aulas</strong> das turmas selecionadas sem substituição.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2571,6 +3022,9 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             });
 
                           const chosenUser = value ? userById.get(value) : undefined;
+                          const chosenWillingM = chosenUser
+                            ? isProfessorWillingToExceedMonthlyCap(chosenUser, team.materia)
+                            : false;
 
                           return (
                             <div className="space-y-1">
@@ -2579,11 +3033,21 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   Professor {posto}
                                 </label>
                                 {chosenUser && (
-                                  <div className="flex items-center gap-1">
+                                  <div className="flex flex-wrap items-center gap-1">
                                     <span className="text-[10px] font-mono font-bold text-amber-300">
                                       [{getProfessorSiglaDisplay(chosenUser)}]
                                     </span>
                                     {renderLotacaoBadge(chosenUser.professorLotacao)}
+                                    <span
+                                      className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                        chosenWillingM
+                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                          : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                      }`}
+                                      title="Preferência em Meu Perfil: Disposto a exceder honorários mensais"
+                                    >
+                                      Exceder mês: {chosenWillingM ? 'SIM' : 'NÃO'}
+                                    </span>
                                   </div>
                                 )}
                               </div>
@@ -2596,10 +3060,12 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                 {sortedOpts.map((u) => {
                                   const lvl = normalizeTeacherLevel(u.teacherLevel);
                                   const compat = canTeacherLevelAssumePost(lvl, posto);
+                                  const canExM = isProfessorWillingToExceedMonthlyCap(u, team.materia);
                                   return (
                                     <option key={u.id} value={u.id}>
                                       [{getProfessorSiglaDisplay(u)}] {u.name} • Prof {lvl} •{' '}
-                                      {u.professorLotacao || 'S/Lot'} ({getAnnualHours(u)}h/ano)
+                                      {u.professorLotacao || 'S/Lot'} ({getAnnualHours(u)}h/ano) • Exceder mês:{' '}
+                                      {canExM ? 'SIM' : 'NÃO'}
                                       {!compat ? ` [Numérica > ${posto}]` : ''}
                                     </option>
                                   );
@@ -2608,6 +3074,42 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                             </div>
                           );
                         };
+
+                        // Aviso em tempo real caso inclusão manual de 02/03/04 exceda limite mensal/anual de docente que marcou NÃO
+                        const teamManualLessons = group.course
+                          ? extractTurmaLessonsFromCourse(group.course, teamTurmas, team.materia)
+                          : [];
+                        const manualDraftMembersToWarn: Array<{ posto: '02' | '03' | '04'; user: User }> = [];
+                        if (draft.prof02Id) {
+                          const u2 = userById.get(draft.prof02Id);
+                          if (u2) manualDraftMembersToWarn.push({ posto: '02', user: u2 });
+                        }
+                        if (draft.prof03Id) {
+                          const u3 = userById.get(draft.prof03Id);
+                          if (u3) manualDraftMembersToWarn.push({ posto: '03', user: u3 });
+                        }
+                        if (draft.qtdProfessores === 4 && draft.prof04Id) {
+                          const u4 = userById.get(draft.prof04Id);
+                          if (u4) manualDraftMembersToWarn.push({ posto: '04', user: u4 });
+                        }
+                        const manualRefusalExcessAlerts =
+                          group.course && manualDraftMembersToWarn.length > 0 && teamManualLessons.length > 0
+                            ? detectTeamHonorariosExcessWarnings({
+                                course: group.course,
+                                materia: team.materia,
+                                lessons: teamManualLessons,
+                                members: manualDraftMembersToWarn,
+                                allSystemTeams: equipesProfessoresCftp,
+                                excludeTeamIds: [team.id],
+                                teachersPool,
+                                horasAulaRecords,
+                                aulasSessoes
+                              }).filter(
+                                (a) =>
+                                  (!a.willingMonthly && a.exceededMonths.length > 0) ||
+                                  (!a.willingAnnual && a.exceededYears.length > 0)
+                              )
+                            : [];
 
                         return (
                           <div
@@ -2751,6 +3253,39 @@ export const GerenciarEquipesCftpPanel: React.FC<GerenciarEquipesCftpPanelProps>
                                   updateTeamDraft(team, { prof04Id: val })
                                 )}
                             </div>
+
+                            {manualRefusalExcessAlerts.length > 0 && (
+                              <div className="bg-amber-950/60 border border-amber-500/50 rounded-lg p-2.5 text-[10px] text-amber-100 space-y-1">
+                                <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Aviso de Inclusão Manual — Limite de Honorários (opção NÃO)</span>
+                                </div>
+                                {manualRefusalExcessAlerts.map((a) => (
+                                  <div key={`${a.posto}-${a.professorId}`}>
+                                    <strong>
+                                      Prof. {a.posto} {a.professorNome} [{a.professorSigla}]
+                                    </strong>{' '}
+                                    marcou <strong>NÃO</strong> para exceder honorários, porém esta inclusão manual ultrapassa o limite em:{' '}
+                                    <span className="font-mono text-amber-200">
+                                      {[
+                                        ...(!a.willingMonthly
+                                          ? a.exceededMonths.map(
+                                              (m) =>
+                                                `${m.mes.slice(5, 7)}/${m.mes.slice(0, 4)} (${m.horasComEquipe}h > ${CFTP_MONTHLY_HOUR_LIMIT}h)`
+                                            )
+                                          : []),
+                                        ...(!a.willingAnnual
+                                          ? a.exceededYears.map(
+                                              (y) => `Ano ${y.ano} (${y.horasComEquipe}h > ${CFTP_ANNUAL_HOUR_LIMIT}h)`
+                                            )
+                                          : [])
+                                      ].join('; ')}
+                                    </span>
+                                    . A inclusão manual continua permitida caso confirme ao salvar.
+                                  </div>
+                                ))}
+                              </div>
+                            )}
 
                             <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
                               <span className="text-[10px] text-slate-500">

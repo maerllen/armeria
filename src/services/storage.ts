@@ -1761,6 +1761,8 @@ class StorageService {
           disponivelCta?: boolean;
           prefiroNaoTrabalharCom?: string[];
           horariosIndisponiveisCftp?: Record<string, string[]>;
+          dispostoExcederHonorariosMensais?: boolean;
+          dispostoExcederHonorariosAnuais?: boolean;
         }
       >
     >;

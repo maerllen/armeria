@@ -172,6 +172,8 @@ export interface ProfessorSubjectConfig {
   disponivelCta?: boolean;
   prefiroNaoTrabalharCom?: string[];
   horariosIndisponiveisCftp?: Record<string, string[]>;
+  dispostoExcederHonorariosMensais?: boolean;
+  dispostoExcederHonorariosAnuais?: boolean;
 }
 
 export type ProfessorSubjectConfigMap = Partial<Record<TeacherSubject, ProfessorSubjectConfig>>;
@@ -214,6 +216,19 @@ export function getProfessorSubjectConfig(
       ? user?.professorConfigPorMateria?.[normSubj]
       : undefined;
 
+  const fallbackAnyMonthly =
+    subCfg?.dispostoExcederHonorariosMensais !== undefined
+      ? Boolean(subCfg.dispostoExcederHonorariosMensais)
+      : (['MEAF', 'TAP', 'DP'] as const).some(
+          (s) => user?.professorConfigPorMateria?.[s]?.dispostoExcederHonorariosMensais === true
+        );
+  const fallbackAnyAnnual =
+    subCfg?.dispostoExcederHonorariosAnuais !== undefined
+      ? Boolean(subCfg.dispostoExcederHonorariosAnuais)
+      : (['MEAF', 'TAP', 'DP'] as const).some(
+          (s) => user?.professorConfigPorMateria?.[s]?.dispostoExcederHonorariosAnuais === true
+        );
+
   return {
     ativoCftp: subCfg?.ativoCftp !== undefined ? Boolean(subCfg.ativoCftp) : user?.professorAtivoCftp !== false,
     ativoItinerante:
@@ -237,8 +252,24 @@ export function getProfessorSubjectConfig(
       typeof subCfg.horariosIndisponiveisCftp === 'object' &&
       !Array.isArray(subCfg.horariosIndisponiveisCftp)
         ? subCfg.horariosIndisponiveisCftp
-        : {}
+        : {},
+    dispostoExcederHonorariosMensais: fallbackAnyMonthly,
+    dispostoExcederHonorariosAnuais: fallbackAnyAnnual
   };
+}
+
+export function isProfessorWillingToExceedMonthlyCap(
+  user: User | null | undefined,
+  subject?: TeacherSubject | string | null
+): boolean {
+  return Boolean(getProfessorSubjectConfig(user, subject).dispostoExcederHonorariosMensais);
+}
+
+export function isProfessorWillingToExceedAnnualCap(
+  user: User | null | undefined,
+  subject?: TeacherSubject | string | null
+): boolean {
+  return Boolean(getProfessorSubjectConfig(user, subject).dispostoExcederHonorariosAnuais);
 }
 
 export function isProfessorAvailableForSubject(
