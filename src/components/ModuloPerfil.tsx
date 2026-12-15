@@ -1058,10 +1058,13 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
 
                   <div className="space-y-3">
                     {myPortariaCftpCourses.map((course) => {
-                      const timeSlots = extractCftpCourseTimeSlots(course);
-                      const blockedForCourse = Array.isArray(currentUnavailableSlotsMap[course.id])
-                        ? currentUnavailableSlotsMap[course.id]
-                        : [];
+                      const timeSlots = extractCftpCourseTimeSlots(course, activePrefSubject);
+                      const validSlotKeys = new Set(timeSlots.map((s) => s.slotKey));
+                      const blockedForCourse = (
+                        Array.isArray(currentUnavailableSlotsMap[course.id])
+                          ? currentUnavailableSlotsMap[course.id]
+                          : []
+                      ).filter((sk) => validSlotKeys.has(sk));
 
                       return (
                         <div
@@ -1084,55 +1087,63 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                                 )}
                               </div>
                             </div>
-                            <span
-                              className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
-                                blockedForCourse.length > 0
-                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                              }`}
-                            >
-                              {blockedForCourse.length > 0
-                                ? `${blockedForCourse.length} horário(s) indisponível(is)`
-                                : 'Disponível em todos os horários'}
-                            </span>
+                            {timeSlots.length > 0 && (
+                              <span
+                                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
+                                  blockedForCourse.length > 0
+                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                    : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                }`}
+                              >
+                                {blockedForCourse.length > 0
+                                  ? `${blockedForCourse.length} horário(s) indisponível(is)`
+                                  : 'Disponível em todos os horários'}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                            {timeSlots.map((slot) => {
-                              const isBlocked = blockedForCourse.includes(slot.slotKey);
-                              return (
-                                <button
-                                  key={slot.slotKey}
-                                  type="button"
-                                  onClick={() => handleToggleUnavailableCftpSlot(course.id, slot.slotKey)}
-                                  className={`text-left px-3 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
-                                    isBlocked
-                                      ? 'bg-rose-600/20 border-rose-500 text-rose-100 shadow-sm'
-                                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-cyan-500/50'
-                                  }`}
-                                >
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-bold truncate">{slot.ordinalLabel}</div>
-                                    <div className="text-[10px] font-mono text-slate-400 truncate">
-                                      {slot.horarioLabel}
+                          {timeSlots.length === 0 ? (
+                            <div className="text-[11px] text-slate-400 italic bg-slate-950/60 border border-slate-800/80 rounded-lg px-3 py-2">
+                              Nenhuma aula da matéria <strong className="text-slate-200">{activePrefSubject}</strong> foi encontrada nos horários importados deste CFTP.
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                              {timeSlots.map((slot) => {
+                                const isBlocked = blockedForCourse.includes(slot.slotKey);
+                                return (
+                                  <button
+                                    key={slot.slotKey}
+                                    type="button"
+                                    onClick={() => handleToggleUnavailableCftpSlot(course.id, slot.slotKey)}
+                                    className={`text-left px-3 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
+                                      isBlocked
+                                        ? 'bg-rose-600/20 border-rose-500 text-rose-100 shadow-sm'
+                                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-cyan-500/50'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold truncate">{slot.ordinalLabel}</div>
+                                      <div className="text-[10px] font-mono text-slate-400 truncate">
+                                        {slot.horarioLabel}
+                                      </div>
+                                      <div
+                                        className={`text-[9px] font-bold uppercase mt-0.5 ${
+                                          isBlocked ? 'text-rose-300' : 'text-emerald-400'
+                                        }`}
+                                      >
+                                        {isBlocked ? 'Não posso ministrar' : 'Disponível'}
+                                      </div>
                                     </div>
-                                    <div
-                                      className={`text-[9px] font-bold uppercase mt-0.5 ${
-                                        isBlocked ? 'text-rose-300' : 'text-emerald-400'
-                                      }`}
-                                    >
-                                      {isBlocked ? 'Não posso ministrar' : 'Disponível'}
-                                    </div>
-                                  </div>
-                                  {isBlocked ? (
-                                    <Ban className="w-4 h-4 text-rose-400 shrink-0" />
-                                  ) : (
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-500/60 shrink-0" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
+                                    {isBlocked ? (
+                                      <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+                                    ) : (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-500/60 shrink-0" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

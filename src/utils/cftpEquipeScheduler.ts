@@ -146,14 +146,19 @@ const DEFAULT_CFTP_TIME_SLOTS: Array<{ slotKey: string; horarioLabel: string; or
 
 /**
  * Extracts all distinct lesson time slots (1º, 2º, 3º, 4º, 5º...) defined in a CFTP course schedule.
+ * When `materia` is provided and the course has an imported schedule, returns ONLY the time slots
+ * in which that subject actually has lessons (preserving each slot's course-wide ordinal label).
  * Falls back to the 4 standard CFTP slots when no moduleSchedule has been imported yet.
  */
 export const extractCftpCourseTimeSlots = (
-  course: AcademyCourse | null | undefined
+  course: AcademyCourse | null | undefined,
+  materia?: TeacherSubject
 ): CftpCourseTimeSlotOption[] => {
   const bySlot = new Map<string, { slotKey: string; horarioLabel: string; order: number }>();
+  const subjectSlotKeys = new Set<string>();
+  const hasSchedule = Boolean(course && Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0);
 
-  if (course && Array.isArray(course.moduleSchedule) && course.moduleSchedule.length > 0) {
+  if (hasSchedule && course?.moduleSchedule) {
     for (const row of course.moduleSchedule) {
       const rawHorario = String(row?.horario || '').trim();
       if (!rawHorario) continue;
@@ -169,6 +174,9 @@ export const extractCftpCourseTimeSlots = (
           order: norm.order
         });
       }
+      if (materia && rowMatchesSubject(row, materia)) {
+        subjectSlotKeys.add(norm.slotKey);
+      }
     }
   }
 
@@ -177,13 +185,19 @@ export const extractCftpCourseTimeSlots = (
       ? Array.from(bySlot.values()).sort((a, b) => a.order - b.order || a.slotKey.localeCompare(b.slotKey))
       : DEFAULT_CFTP_TIME_SLOTS;
 
-  return baseList.map((s, idx) => ({
+  const fullSlots: CftpCourseTimeSlotOption[] = baseList.map((s, idx) => ({
     index: idx + 1,
     ordinalLabel: `${idx + 1}º Horário`,
     slotKey: s.slotKey,
     horarioLabel: s.horarioLabel,
     order: s.order
   }));
+
+  if (materia && hasSchedule && bySlot.size > 0) {
+    return fullSlots.filter((s) => subjectSlotKeys.has(s.slotKey));
+  }
+
+  return fullSlots;
 };
 
 export const isProfessorUnavailableAtCftpSlot = (
@@ -304,18 +318,45 @@ export const getProfessorSiglaDisplay = (u?: User | null, fallbackName?: string)
 };
 
 const rowMatchesSubject = (row: CftpModuleScheduleRow, materia: TeacherSubject): boolean => {
-  const sig = String(row.sigla || '').toUpperCase().trim();
+  const sig = normalizeNoAccentUpper(row.sigla || '');
   const disc = normalizeNoAccentUpper(row.disciplina || '');
+  const isDireito =
+    disc.includes('DIREITO PENAL') ||
+    disc.includes('DIREITO PROCESSUAL') ||
+    disc.includes('DIREITO PUBLICO') ||
+    disc.includes('DIREITO PRIVADO');
+
   if (sig) {
-    if (sig === materia) return true;
-    if (materia === 'MEAF' && (sig.includes('MEAF') || sig === 'ARM')) return true;
-    if (materia === 'TAP' && sig.includes('TAP')) return true;
-    if (materia === 'DP' && (sig === 'DP' || sig.includes('DEF'))) return true;
+    if (materia === 'MEAF') {
+      return sig === 'MEAF' || /\bMEAF\b/.test(sig) || sig === 'ARM';
+    }
+    if (materia === 'TAP') {
+      return sig === 'TAP' || /\bTAP\b/.test(sig);
+    }
+    if (materia === 'DP') {
+      return !isDireito && (sig === 'DP' || /\bDP\b/.test(sig) || sig.includes('DEFESA PESSOAL') || sig === 'DEF');
+    }
     return false;
   }
-  if (materia === 'MEAF') return disc.includes('MEAF') || disc.includes('ARMAMENTO') || disc.includes('TIRO') || disc.includes('ARMA');
-  if (materia === 'TAP') return disc.includes('TAP') || disc.includes('ABORDAGEM') || disc.includes('ACOES POLICIAIS') || disc.includes('TATICA');
-  if (materia === 'DP') return disc.includes('DP') || disc.includes('DEFESA PESSOAL');
+  if (materia === 'MEAF') {
+    return (
+      disc.includes('MEAF') ||
+      disc.includes('MANEJO E EMPREGO DE ARMAS') ||
+      disc.includes('ARMAMENTO') ||
+      disc.includes('TIRO')
+    );
+  }
+  if (materia === 'TAP') {
+    return (
+      disc.includes('TAP') ||
+      disc.includes('ABORDAGEM') ||
+      disc.includes('ACOES POLICIAIS') ||
+      disc.includes('TATICA')
+    );
+  }
+  if (materia === 'DP') {
+    return !isDireito && (/\bDP\b/.test(disc) || disc.includes('DEFESA PESSOAL'));
+  }
   return false;
 };
 
