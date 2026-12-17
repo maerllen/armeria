@@ -641,6 +641,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
     : formAllRegularUnits;
 
   const allowedBindingLevelsForForm: Array<{ value: UserOrgBindingLevel; label: string }> = useMemo(() => {
+    if (formDeptStructure === 'COORDENACAO') {
+      const opts: Array<{ value: UserOrgBindingLevel; label: string }> = [
+        { value: 'SEDE_COORDENADORIA', label: 'Sede da Coordenadoria' },
+        { value: 'COORDENACAO', label: 'Coordenação / Coordenadoria' }
+      ];
+      if (formAllRegularUnits.length > 0) {
+        opts.push({ value: 'UNIDADE', label: 'Unidade' });
+      }
+      return opts;
+    }
     const opts: Array<{ value: UserOrgBindingLevel; label: string }> = [
       { value: 'DEPARTAMENTO', label: 'Departamento (Lotação Direta)' }
     ];
@@ -650,12 +660,6 @@ export const UserModule: React.FC<UserModuleProps> = ({
     } else if (formDeptStructure === 'DIVISAO') {
       opts.push({ value: 'DIVISAO', label: 'Divisão' });
       opts.push({ value: 'UNIDADE', label: 'Unidade (vinculada à Divisão)' });
-    } else if (formDeptStructure === 'COORDENACAO') {
-      opts.push({ value: 'SEDE_COORDENADORIA', label: 'Sede da Coordenadoria' });
-      opts.push({ value: 'COORDENACAO', label: 'Coordenação / Coordenadoria' });
-      if (formAllRegularUnits.length > 0) {
-        opts.push({ value: 'UNIDADE', label: 'Unidade' });
-      }
     } else {
       opts.push({ value: 'UNIDADE', label: 'Unidade' });
     }
@@ -784,26 +788,44 @@ export const UserModule: React.FC<UserModuleProps> = ({
       const userRoles = usr.roles && usr.roles.length > 0 ? usr.roles : [usr.role];
       setSelectedRoles(userRoles);
       const resolvedDeptId = isRestrictedRegistrar ? currentUser.departmentId : usr.departmentId;
+      const resolvedDeptObj = departments.find(d => d.id === resolvedDeptId);
+      const resolvedDeptStruct = resolvedDeptObj && isAcadepolDepartmentObj(resolvedDeptObj)
+        ? 'PADRAO'
+        : (resolvedDeptObj?.tipoEstrutura || 'PADRAO');
       const resolvedUnitId = isRestrictedRegistrar ? currentUser.unitId : usr.unitId;
       const resolvedUnitObj = units.find(u => u.id === resolvedUnitId);
+      const resolvedSedeCoord = resolvedDeptStruct === 'COORDENACAO'
+        ? units.find(u => u.departmentId === resolvedDeptId && u.tipoUnidade === 'SEDE_COORDENADORIA')
+        : undefined;
       setDeptId(resolvedDeptId);
-      setUnitId(resolvedUnitId);
       if (!resolvedUnitId || resolvedUnitObj?.tipoUnidade === 'DEPARTAMENTO' || usr.nivelVinculo === 'DEPARTAMENTO') {
-        setNivelVinculo('DEPARTAMENTO');
-        setSelectedSubdivisionId('');
+        if (resolvedDeptStruct === 'COORDENACAO') {
+          setNivelVinculo('SEDE_COORDENADORIA');
+          setUnitId(resolvedSedeCoord?.id || resolvedUnitId || '');
+          setSelectedSubdivisionId(resolvedSedeCoord?.id || '');
+        } else {
+          setUnitId(resolvedUnitId);
+          setNivelVinculo('DEPARTAMENTO');
+          setSelectedSubdivisionId('');
+        }
       } else if (resolvedUnitObj?.tipoUnidade === 'REGIONAL') {
+        setUnitId(resolvedUnitId);
         setNivelVinculo('REGIONAL');
         setSelectedSubdivisionId(resolvedUnitObj.id);
       } else if (resolvedUnitObj?.tipoUnidade === 'DIVISAO') {
+        setUnitId(resolvedUnitId);
         setNivelVinculo('DIVISAO');
         setSelectedSubdivisionId(resolvedUnitObj.id);
       } else if (resolvedUnitObj?.tipoUnidade === 'SEDE_COORDENADORIA') {
+        setUnitId(resolvedUnitId);
         setNivelVinculo('SEDE_COORDENADORIA');
         setSelectedSubdivisionId(resolvedUnitObj.id);
       } else if (resolvedUnitObj?.tipoUnidade === 'COORDENACAO') {
+        setUnitId(resolvedUnitId);
         setNivelVinculo('COORDENACAO');
         setSelectedSubdivisionId(resolvedUnitObj.parentUnitId || '');
       } else {
+        setUnitId(resolvedUnitId);
         setNivelVinculo(usr.nivelVinculo || 'UNIDADE');
         setSelectedSubdivisionId(resolvedUnitObj?.parentUnitId || '');
       }
@@ -865,10 +887,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
         setNivelVinculo(currentUser.nivelVinculo || curUnitObj?.tipoUnidade || 'UNIDADE');
         setSelectedSubdivisionId(curUnitObj?.parentUnitId || '');
       } else if (isDeptCardSelected) {
-        const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
-        setNivelVinculo('DEPARTAMENTO');
-        setUnitId(sede?.id || '');
-        setSelectedSubdivisionId('');
+        if (initialDeptStruct === 'COORDENACAO') {
+          const sedeCoord = initialUnits.find(u => u.tipoUnidade === 'SEDE_COORDENADORIA');
+          setNivelVinculo('SEDE_COORDENADORIA');
+          setUnitId(sedeCoord?.id || '');
+          setSelectedSubdivisionId(sedeCoord?.id || '');
+        } else {
+          const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
+          setNivelVinculo('DEPARTAMENTO');
+          setUnitId(sede?.id || '');
+          setSelectedSubdivisionId('');
+        }
       } else if (activeSelectedUnit) {
         setUnitId(activeSelectedUnit.id);
         setNivelVinculo(activeSelectedUnit.tipoUnidade || 'UNIDADE');
@@ -885,9 +914,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
           setUnitId(firstSedeCoord.id);
           setSelectedSubdivisionId(firstSedeCoord.id);
         } else {
-          const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
-          setNivelVinculo('DEPARTAMENTO');
-          setUnitId(sede?.id || '');
+          setNivelVinculo('SEDE_COORDENADORIA');
+          setUnitId('');
           setSelectedSubdivisionId('');
         }
       } else if (initialDeptStruct === 'REGIONAL' || initialDeptStruct === 'DIVISAO') {
@@ -1029,17 +1057,26 @@ export const UserModule: React.FC<UserModuleProps> = ({
     try {
       const targetDeptId = isRestrictedRegistrar ? currentUser.departmentId : (deptId || currentUser.departmentId);
       const targetDeptObj = departments.find(d => d.id === targetDeptId);
+      const targetDeptStruct = targetDeptObj && isAcadepolDepartmentObj(targetDeptObj)
+        ? 'PADRAO'
+        : (targetDeptObj?.tipoEstrutura || 'PADRAO');
       const targetDeptSedeNode = units.find(u => u.departmentId === targetDeptId && u.tipoUnidade === 'DEPARTAMENTO');
+      const targetDeptSedeCoord = units.find(u => u.departmentId === targetDeptId && u.tipoUnidade === 'SEDE_COORDENADORIA');
 
-      const targetNivelVinculo: UserOrgBindingLevel = isRestrictedRegistrar
+      let targetNivelVinculo: UserOrgBindingLevel = isRestrictedRegistrar
         ? (currentUser.nivelVinculo || (units.find(u => u.id === currentUser.unitId)?.tipoUnidade || 'UNIDADE'))
         : nivelVinculo;
 
-      const targetUnitId = isRestrictedRegistrar
+      let targetUnitId = isRestrictedRegistrar
         ? currentUser.unitId
         : targetNivelVinculo === 'DEPARTAMENTO'
         ? (targetDeptSedeNode?.id || '')
         : unitId;
+
+      if (!isRestrictedRegistrar && targetDeptStruct === 'COORDENACAO' && targetNivelVinculo === 'DEPARTAMENTO') {
+        targetNivelVinculo = 'SEDE_COORDENADORIA';
+        targetUnitId = targetDeptSedeCoord?.id || targetUnitId;
+      }
 
       if (!isRestrictedRegistrar && targetNivelVinculo !== 'DEPARTAMENTO' && !targetUnitId) {
         setErrorMsg(`Selecione a ${getUnitOrgTypeLabel(targetNivelVinculo)} para vincular o policial.`);
@@ -1584,14 +1621,25 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   const visibleDeptIdsSet = useMemo(() => new Set(visibleDepts.map(d => d.id)), [visibleDepts]);
 
+  const sedeCoordByDeptId = useMemo(() => {
+    const map = new Map<string, Unit>();
+    for (const u of visibleUnits) {
+      if (u.tipoUnidade === 'SEDE_COORDENADORIA' && !map.has(u.departmentId)) {
+        map.set(u.departmentId, u);
+      }
+    }
+    return map;
+  }, [visibleUnits]);
+
   const usersCountByUnit = useMemo(() => {
     const map = new Map<string, { total: number; activeAccess: number }>();
     for (const u of users) {
       let key = '__SEM_UNIDADE__';
       if (u.unitId && visibleUnitIdsSet.has(u.unitId)) {
         key = u.unitId;
-      } else if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO')) {
-        key = `__DEPT__:${u.departmentId}`;
+      } else if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO' || u.nivelVinculo === 'SEDE_COORDENADORIA')) {
+        const sedeCoord = sedeCoordByDeptId.get(u.departmentId);
+        key = sedeCoord ? sedeCoord.id : `__DEPT__:${u.departmentId}`;
       }
       const curr = map.get(key) || { total: 0, activeAccess: 0 };
       curr.total += 1;
@@ -1599,7 +1647,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       map.set(key, curr);
     }
     return map;
-  }, [users, visibleUnitIdsSet, visibleDeptIdsSet]);
+  }, [users, visibleUnitIdsSet, visibleDeptIdsSet, sedeCoordByDeptId]);
 
   const deptDirectCards = useMemo(() => {
     const uTerm = unitSearchTerm.trim().toLowerCase();
@@ -1662,7 +1710,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (selectedUnitId === '__SEM_UNIDADE__') {
       return users.filter(u => {
         if (u.unitId && visibleUnitIdsSet.has(u.unitId)) return false;
-        if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO')) return false;
+        if (u.departmentId && visibleDeptIdsSet.has(u.departmentId) && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO' || u.nivelVinculo === 'SEDE_COORDENADORIA')) return false;
         return true;
       });
     }
@@ -1670,8 +1718,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
       const dId = selectedUnitId.replace('__DEPT__:', '');
       return users.filter(u => u.departmentId === dId && (!u.unitId || !visibleUnitIdsSet.has(u.unitId)));
     }
-    return users.filter(u => u.unitId === selectedUnitId);
-  }, [selectedUnitId, users, visibleUnitIdsSet, visibleDeptIdsSet]);
+    const selObj = visibleUnits.find(v => v.id === selectedUnitId);
+    const isCanonicalSedeCoord =
+      selObj?.tipoUnidade === 'SEDE_COORDENADORIA' &&
+      sedeCoordByDeptId.get(selObj.departmentId)?.id === selectedUnitId;
+    return users.filter(u => {
+      if (u.unitId === selectedUnitId) return true;
+      if (
+        isCanonicalSedeCoord &&
+        selObj &&
+        u.departmentId === selObj.departmentId &&
+        (!u.unitId || !visibleUnitIdsSet.has(u.unitId)) &&
+        (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO' || u.nivelVinculo === 'SEDE_COORDENADORIA')
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [selectedUnitId, users, visibleUnitIdsSet, visibleDeptIdsSet, visibleUnits, sedeCoordByDeptId]);
 
   const availableCargoFilterOptions = useMemo(() => {
     const set = new Set<string>(cargosList);
@@ -3686,22 +3750,21 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             if (nextStruct === 'COORDENACAO') {
                               const firstCoord = depUnits.find(u => u.tipoUnidade === 'COORDENACAO');
                               const firstSedeCoord = depUnits.find(u => u.tipoUnidade === 'SEDE_COORDENADORIA');
-                              if (firstCoord) {
-                                setNivelVinculo('COORDENACAO');
-                                setUnitId(firstCoord.id);
-                                setSelectedSubdivisionId(firstCoord.parentUnitId || '');
-                                pruneCatHabilitacoesByUnit(firstCoord.id, firstCoord, nextDeptObj);
-                              } else if (firstSedeCoord) {
+                              if (firstSedeCoord) {
                                 setNivelVinculo('SEDE_COORDENADORIA');
                                 setUnitId(firstSedeCoord.id);
                                 setSelectedSubdivisionId(firstSedeCoord.id);
                                 pruneCatHabilitacoesByUnit(firstSedeCoord.id, firstSedeCoord, nextDeptObj);
+                              } else if (firstCoord) {
+                                setNivelVinculo('COORDENACAO');
+                                setUnitId(firstCoord.id);
+                                setSelectedSubdivisionId(firstCoord.parentUnitId || '');
+                                pruneCatHabilitacoesByUnit(firstCoord.id, firstCoord, nextDeptObj);
                               } else {
-                                const sede = depUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
-                                setNivelVinculo('DEPARTAMENTO');
-                                setUnitId(sede?.id || '');
+                                setNivelVinculo('SEDE_COORDENADORIA');
+                                setUnitId('');
                                 setSelectedSubdivisionId('');
-                                pruneCatHabilitacoesByUnit(sede?.id || '', sede || null, nextDeptObj);
+                                pruneCatHabilitacoesByUnit('', null, nextDeptObj);
                               }
                             } else if (nextStruct === 'REGIONAL' || nextStruct === 'DIVISAO') {
                               const firstSub = depUnits.find(u => u.tipoUnidade === nextStruct);

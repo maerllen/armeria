@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getPool, dbConfig, ensureOrgHierarchySchema } from './mysql';
+import { getPool, dbConfig, ensureOrgHierarchySchema, unifySedeDepartamentoParaSedeCoordenadoria } from './mysql';
 import { registerWhatsappRoutes } from './whatsappRoutes';
 import { registerDesempenhoRoutes } from './desempenhoRoutes';
 import { registerRelatoriosArmasApiRoutes } from './relatoriosArmasApi';
@@ -612,6 +612,61 @@ function sanitizeUserBindingLevelServer(
   return unitId ? 'UNIDADE' : 'DEPARTAMENTO';
 }
 
+async function resolveUnifiedCoordDeptSedeForUserServer(
+  pool: any,
+  departmentId: string | null | undefined,
+  unitId: string | null | undefined,
+  nivelVinculo: 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'UNIDADE'
+): Promise<{
+  unitId: string | null;
+  nivelVinculo: 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'UNIDADE';
+}> {
+  const cleanDeptId = String(departmentId || '').trim();
+  const cleanUnitId = unitId ? String(unitId).trim() : null;
+  if (!cleanDeptId) {
+    return { unitId: cleanUnitId, nivelVinculo };
+  }
+  try {
+    const [dRows]: any = await pool.query(
+      `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS
+       FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
+      [cleanDeptId]
+    );
+    if (!dRows || dRows.length === 0) {
+      return { unitId: cleanUnitId, nivelVinculo };
+    }
+    const dStruct = sanitizeDeptStructureServer(
+      dRows[0].TIPO_ESTRUTURA_DEPARTAMENTOS,
+      dRows[0].NOME_DEPARTAMENTOS,
+      dRows[0].CODIGO_DEPARTAMENTOS,
+      dRows[0].ID_DEPARTAMENTOS
+    );
+    if (dStruct !== 'COORDENACAO') {
+      return { unitId: cleanUnitId, nivelVinculo };
+    }
+
+    // Em departamentos do tipo COORDENACAO, a Sede do Departamento e a Sede da Coordenadoria são uma só
+    if (nivelVinculo === 'DEPARTAMENTO' || (!cleanUnitId && nivelVinculo === 'SEDE_COORDENADORIA')) {
+      const [sedeRows]: any = await pool.query(
+        `SELECT ID_UNIDADES FROM UNIDADES
+         WHERE DEPARTAMENTO_ID_UNIDADES = ?
+           AND UPPER(TRIM(COALESCE(TIPO_UNIDADE, ''))) = 'SEDE_COORDENADORIA'
+         ORDER BY DATA_CRIACAO_UNIDADES ASC, ID_UNIDADES ASC
+         LIMIT 1`,
+        [cleanDeptId]
+      );
+      if (sedeRows && sedeRows.length > 0) {
+        return {
+          unitId: String(sedeRows[0].ID_UNIDADES),
+          nivelVinculo: 'SEDE_COORDENADORIA'
+        };
+      }
+      return { unitId: cleanUnitId, nivelVinculo: 'SEDE_COORDENADORIA' };
+    }
+  } catch {}
+  return { unitId: cleanUnitId, nivelVinculo };
+}
+
 async function canUnitIdHaveAircraftServer(pool: any, unitId?: string | null): Promise<boolean> {
   const cleanId = String(unitId || '').trim();
   if (!cleanId) return false;
@@ -1151,6 +1206,19 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       [cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanPossuiCanil, cleanLogo, id]
     );
 
+    if (cleanTipoEstrutura === 'COORDENACAO') {
+      const upperDeptName = cleanName.toUpperCase();
+      const upperDeptCode = cleanCode.toUpperCase();
+      const isCoeDept =
+        id === 'dept-coe' ||
+        upperDeptCode === 'COE' ||
+        upperDeptCode === 'DOE-COE' ||
+        upperDeptName.includes('(COE)') ||
+        upperDeptName.includes('OPERACOES ESTRATEGICAS') ||
+        upperDeptName.includes('OPERAÇÕES ESTRATÉGICAS');
+      await unifySedeDepartamentoParaSedeCoordenadoria(pool, id, { isCoe: isCoeDept });
+    }
+
     await insertAuditLog('Unidade', 'Editar', `Atualizado departamento: ${cleanName}`, actor, req.ip);
     return res.json({
       id,
@@ -1309,7 +1377,10 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
     const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
     const deptHasCanil = Boolean(dept.POSSUI_CANIL_DEPARTAMENTOS);
 
-    const cleanTipo = sanitizeUnitOrgTypeServer(tipoUnidade);
+    let cleanTipo = sanitizeUnitOrgTypeServer(tipoUnidade);
+    if (deptStructure === 'COORDENACAO' && cleanTipo === 'DEPARTAMENTO') {
+      cleanTipo = 'SEDE_COORDENADORIA';
+    }
     let cleanParentId: string | null = parentUnitId ? String(parentUnitId).trim() : null;
 
     if (cleanTipo === 'SEDE_COORDENADORIA') {
@@ -1415,6 +1486,22 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       ]
     );
 
+    if (cleanTipo === 'SEDE_COORDENADORIA') {
+      const upperDeptName = String(dept.NOME_DEPARTAMENTOS || '').toUpperCase();
+      const upperDeptCode = String(dept.CODIGO_DEPARTAMENTOS || '').toUpperCase();
+      const isCoeDept =
+        cleanDeptId === 'dept-coe' ||
+        upperDeptCode === 'COE' ||
+        upperDeptCode === 'DOE-COE' ||
+        upperDeptName.includes('(COE)') ||
+        upperDeptName.includes('OPERACOES ESTRATEGICAS') ||
+        upperDeptName.includes('OPERAÇÕES ESTRATÉGICAS');
+      await unifySedeDepartamentoParaSedeCoordenadoria(pool, cleanDeptId, {
+        isCoe: isCoeDept,
+        preferredSedeId: id
+      });
+    }
+
     await insertAuditLog('Unidade', 'Criar', `Criado (${cleanTipo}): ${cleanName}`, actor, req.ip);
     return res.json({
       id,
@@ -1489,9 +1576,12 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
     const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
     const deptHasCanil = Boolean(dept.POSSUI_CANIL_DEPARTAMENTOS);
 
-    const cleanTipo = sanitizeUnitOrgTypeServer(
+    let cleanTipo = sanitizeUnitOrgTypeServer(
       tipoUnidade !== undefined ? tipoUnidade : existing.TIPO_UNIDADE
     );
+    if (deptStructure === 'COORDENACAO' && cleanTipo === 'DEPARTAMENTO') {
+      cleanTipo = 'SEDE_COORDENADORIA';
+    }
     let cleanParentId: string | null =
       parentUnitId !== undefined
         ? parentUnitId
@@ -1613,6 +1703,22 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         id
       ]
     );
+
+    if (cleanTipo === 'SEDE_COORDENADORIA') {
+      const upperDeptName = String(dept.NOME_DEPARTAMENTOS || '').toUpperCase();
+      const upperDeptCode = String(dept.CODIGO_DEPARTAMENTOS || '').toUpperCase();
+      const isCoeDept =
+        cleanDeptId === 'dept-coe' ||
+        upperDeptCode === 'COE' ||
+        upperDeptCode === 'DOE-COE' ||
+        upperDeptName.includes('(COE)') ||
+        upperDeptName.includes('OPERACOES ESTRATEGICAS') ||
+        upperDeptName.includes('OPERAÇÕES ESTRATÉGICAS');
+      await unifySedeDepartamentoParaSedeCoordenadoria(pool, cleanDeptId, {
+        isCoe: isCoeDept,
+        preferredSedeId: id
+      });
+    }
 
     await insertAuditLog('Unidade', 'Editar', `Atualizado (${cleanTipo}): ${cleanName}`, actor, req.ip);
     return res.json({
@@ -1975,8 +2081,16 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       }
     }
 
-    const cleanNivelVinculo = sanitizeUserBindingLevelServer(nivelVinculo, unitId);
     await ensureOrgHierarchySchema(pool);
+    const rawNivelVinculo = sanitizeUserBindingLevelServer(nivelVinculo, unitId);
+    const unifiedBinding = await resolveUnifiedCoordDeptSedeForUserServer(
+      pool,
+      departmentId || null,
+      unitId || null,
+      rawNivelVinculo
+    );
+    const cleanUnitIdForInsert = unifiedBinding.unitId;
+    const cleanNivelVinculo = unifiedBinding.nivelVinculo;
     const id = `usr-${Date.now()}`;
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
@@ -2003,7 +2117,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           role,
           rolesJson,
           departmentId || null,
-          unitId || null,
+          cleanUnitIdForInsert || null,
           cleanNivelVinculo,
           userScope,
           canMoveAmmunition ? 1 : 0,
@@ -2619,14 +2733,26 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
         ? 'RMBH'
         : null;
 
-    const nextUnitIdValue =
+    const nextDeptIdForBinding =
+      updates.departmentId !== undefined
+        ? (String(updates.departmentId || '').trim() || null)
+        : (rows[0].department_id || null);
+    const rawNextUnitIdValue =
       updates.unitId !== undefined
         ? (String(updates.unitId || '').trim() || null)
         : (rows[0].unit_id || null);
-    const nextNivelVinculoValue =
+    const rawNextNivelVinculoValue =
       updates.nivelVinculo !== undefined
-        ? sanitizeUserBindingLevelServer(updates.nivelVinculo, nextUnitIdValue)
-        : sanitizeUserBindingLevelServer(rows[0].nivel_vinculo, nextUnitIdValue);
+        ? sanitizeUserBindingLevelServer(updates.nivelVinculo, rawNextUnitIdValue)
+        : sanitizeUserBindingLevelServer(rows[0].nivel_vinculo, rawNextUnitIdValue);
+    const unifiedUpdateBinding = await resolveUnifiedCoordDeptSedeForUserServer(
+      pool,
+      nextDeptIdForBinding,
+      rawNextUnitIdValue,
+      rawNextNivelVinculoValue
+    );
+    const nextUnitIdValue = unifiedUpdateBinding.unitId;
+    const nextNivelVinculoValue = unifiedUpdateBinding.nivelVinculo;
 
     try {
       await pool.query(

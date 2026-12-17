@@ -1457,7 +1457,11 @@ class StorageService {
     if (this.hasDepartmentScope(actor)) {
       return this.state.units.filter(u => u.departmentId === actor.departmentId);
     }
-    if (!actor.unitId && actor.nivelVinculo === 'DEPARTAMENTO' && actor.departmentId) {
+    if (
+      !actor.unitId &&
+      (actor.nivelVinculo === 'DEPARTAMENTO' || actor.nivelVinculo === 'SEDE_COORDENADORIA') &&
+      actor.departmentId
+    ) {
       return this.state.units.filter(u => u.departmentId === actor.departmentId);
     }
     return this.state.units.filter(u => u.id === actor.unitId || (actor.unitId && u.parentUnitId === actor.unitId));
@@ -1542,8 +1546,16 @@ class StorageService {
       list = this.state.users.filter(u =>
         this.belongsToDepartment(u.unitId, u.departmentId, actor.departmentId, deptUnits)
       );
-    } else if (!actor.unitId && actor.nivelVinculo === 'DEPARTAMENTO' && actor.departmentId) {
-      list = this.state.users.filter(u => u.departmentId === actor.departmentId && (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO'));
+    } else if (
+      !actor.unitId &&
+      (actor.nivelVinculo === 'DEPARTAMENTO' || actor.nivelVinculo === 'SEDE_COORDENADORIA') &&
+      actor.departmentId
+    ) {
+      list = this.state.users.filter(
+        u =>
+          u.departmentId === actor.departmentId &&
+          (!u.unitId || u.nivelVinculo === 'DEPARTAMENTO' || u.nivelVinculo === 'SEDE_COORDENADORIA')
+      );
     } else {
       const childIds = new Set(
         (this.state.units || []).filter(u => actor.unitId && u.parentUnitId === actor.unitId).map(u => u.id)

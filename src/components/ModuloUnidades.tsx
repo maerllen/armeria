@@ -990,7 +990,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             const isAcadepol = isAcadepolDepartmentObj(dept, dept.id);
             const allDeptNodes = visibleUnits.filter((u) => u.departmentId === dept.id);
 
-            const sedeNode = allDeptNodes.find((u) => u.tipoUnidade === 'DEPARTAMENTO') || null;
+            const sedeNode =
+              deptStructure === 'COORDENACAO'
+                ? null
+                : allDeptNodes.find((u) => u.tipoUnidade === 'DEPARTAMENTO') || null;
             const subdivisions = allDeptNodes.filter(
               (u) =>
                 u.tipoUnidade === 'REGIONAL' ||
@@ -1001,6 +1004,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             const sedesCoordenadoria = subdivisions.filter(
               (u) => u.tipoUnidade === 'SEDE_COORDENADORIA'
             );
+            const sedeCoordIdsSet = new Set(sedesCoordenadoria.map((s) => s.id));
             const coordNodes = subdivisions.filter((u) => u.tipoUnidade === 'COORDENACAO');
             const regularUnits = allDeptNodes.filter(
               (u) => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE'
@@ -1014,13 +1018,23 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
               dept.name.toLowerCase().includes(term) ||
               dept.code.toLowerCase().includes(term);
 
-            const deptDirectUsersCount = allUsersCache.filter(
-              (u) =>
-                u.departmentId === dept.id &&
-                (u.nivelVinculo === 'DEPARTAMENTO' ||
-                  !u.unitId ||
-                  (sedeNode && u.unitId === sedeNode.id))
-            ).length;
+            const deptDirectUsersCount =
+              deptStructure === 'COORDENACAO'
+                ? allUsersCache.filter(
+                    (u) =>
+                      u.departmentId === dept.id &&
+                      (u.nivelVinculo === 'SEDE_COORDENADORIA' ||
+                        u.nivelVinculo === 'DEPARTAMENTO' ||
+                        !u.unitId ||
+                        (u.unitId && sedeCoordIdsSet.has(u.unitId)))
+                  ).length
+                : allUsersCache.filter(
+                    (u) =>
+                      u.departmentId === dept.id &&
+                      (u.nivelVinculo === 'DEPARTAMENTO' ||
+                        !u.unitId ||
+                        (sedeNode && u.unitId === sedeNode.id))
+                  ).length;
 
             const isExpanded = term !== '' || expandedDeptIds.includes(dept.id);
 
@@ -1104,7 +1118,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         )}
                         {deptDirectUsersCount > 0 && (
                           <span className="text-slate-400">
-                            Policiais no Depto: <strong className="text-slate-200">{deptDirectUsersCount}</strong>
+                            {deptStructure === 'COORDENACAO'
+                              ? 'Policiais na Sede da Coordenadoria:'
+                              : 'Policiais no Depto:'}{' '}
+                            <strong className="text-slate-200">{deptDirectUsersCount}</strong>
                           </span>
                         )}
                       </div>
@@ -1650,42 +1667,67 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                                         </div>
                                       </div>
 
-                                      {!isPolicial && (
+                                      {(!isPolicial || canManageViaturas) && (
                                         <div
-                                          className="flex items-center gap-1.5 shrink-0"
+                                          className="flex flex-wrap items-center gap-1.5 shrink-0"
                                           onClick={(e) => e.stopPropagation()}
                                         >
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleOpenUnitModal({
-                                                presetDeptId: dept.id,
-                                                presetType: 'COORDENACAO',
-                                                presetParentId: sede.id
-                                              })
-                                            }
-                                            className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition"
-                                          >
-                                            <Plus className="w-3.5 h-3.5" />
-                                            <span>Coordenação</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleOpenUnitModal({ unit: sede })}
-                                            className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
-                                            title="Editar Sede da Coordenadoria"
-                                          >
-                                            <Edit2 className="w-3.5 h-3.5" />
-                                          </button>
-                                          {isGeral && (
+                                          {canManageViaturas && (
                                             <button
                                               type="button"
-                                              onClick={() => handleDeleteUnit(sede)}
-                                              className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
-                                              title="Excluir Sede da Coordenadoria"
+                                              onClick={() =>
+                                                setSelectedUnitIdForViaturas((prev) =>
+                                                  prev === sede.id ? null : sede.id
+                                                )
+                                              }
+                                              className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg border transition ${
+                                                isSelectedSede
+                                                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50'
+                                                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-cyan-500/40 hover:text-cyan-300'
+                                              }`}
                                             >
-                                              <Trash2 className="w-3.5 h-3.5" />
+                                              {isSelectedSede
+                                                ? '✓ Frota da Sede Aberta'
+                                                : sedeHasAircraft
+                                                  ? 'Viaturas e Aeronaves da Sede'
+                                                  : 'Gerenciar Viaturas da Sede'}
                                             </button>
+                                          )}
+                                          {!isPolicial && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleOpenUnitModal({
+                                                    presetDeptId: dept.id,
+                                                    presetType: 'COORDENACAO',
+                                                    presetParentId: sede.id
+                                                  })
+                                                }
+                                                className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition"
+                                              >
+                                                <Plus className="w-3.5 h-3.5" />
+                                                <span>Coordenação</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenUnitModal({ unit: sede })}
+                                                className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
+                                                title="Editar Sede da Coordenadoria"
+                                              >
+                                                <Edit2 className="w-3.5 h-3.5" />
+                                              </button>
+                                              {isGeral && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDeleteUnit(sede)}
+                                                  className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
+                                                  title="Excluir Sede da Coordenadoria"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              )}
+                                            </>
                                           )}
                                         </div>
                                       )}

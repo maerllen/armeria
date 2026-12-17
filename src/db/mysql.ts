@@ -3410,19 +3410,24 @@ export async function ensureOrgHierarchySchema(
         "ALTER TABLE `USUARIOS` ADD COLUMN `NIVEL_VINCULO_USUARIOS` VARCHAR(32) NOT NULL DEFAULT 'UNIDADE' AFTER `UNIDADE_ID_USUARIOS`"
       );
 
-      // 4. Migração idempotente da COE -> Departamento do tipo COORDENACAO com Coordenadorias COC, CORE, CAP, CAT
+      // 4. Migração especial para COE (Coordenadoria de Operações Estratégicas) e
+      //    unificação da Sede do Departamento -> Sede da Coordenadoria em todos os
+      //    departamentos com característica de Coordenação
       const [coeDeptRows]: any = await conn.query(
         `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS
          FROM DEPARTAMENTOS
          WHERE ID_DEPARTAMENTOS = 'dept-coe'
             OR UPPER(TRIM(COALESCE(CODIGO_DEPARTAMENTOS, ''))) IN ('COE', 'DOE-COE')
             OR UPPER(NOME_DEPARTAMENTOS) LIKE '%(COE)%'
+            OR UPPER(NOME_DEPARTAMENTOS) LIKE '%OPERACOES ESTRATEGICAS%'
+            OR UPPER(NOME_DEPARTAMENTOS) LIKE '%OPERAÇÕES ESTRATÉGICAS%'
          ORDER BY (ID_DEPARTAMENTOS = 'dept-coe') DESC
          LIMIT 1`
       );
 
+      let coeDeptId: string | null = null;
       if (coeDeptRows && coeDeptRows.length > 0) {
-        const coeDeptId = String(coeDeptRows[0].ID_DEPARTAMENTOS);
+        coeDeptId = String(coeDeptRows[0].ID_DEPARTAMENTOS);
 
         await conn.query(
           `UPDATE DEPARTAMENTOS
@@ -3437,7 +3442,7 @@ export async function ensureOrgHierarchySchema(
         );
 
         const [coeUnits]: any = await conn.query(
-          `SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES
+          `SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, TIPO_UNIDADE
            FROM UNIDADES
            WHERE DEPARTAMENTO_ID_UNIDADES = ?
               OR UPPER(TRIM(NOME_UNIDADES)) IN ('COC', 'CORE', 'CAP', 'CAT')`,
@@ -3445,7 +3450,6 @@ export async function ensureOrgHierarchySchema(
         );
 
         const coordIds: string[] = [];
-        const sedeDeptUnitIds: string[] = [];
 
         for (const u of coeUnits || []) {
           const uId = String(u.ID_UNIDADES);
@@ -3508,17 +3512,6 @@ export async function ensureOrgHierarchySchema(
                WHERE ID_UNIDADES = ?`,
               [coeDeptId, matchedCoordSigla, hasAircraft, hasCanil, uId]
             );
-          } else if (uId === 'unit-coe-insp' || uNameNorm === 'COE' || uNameNorm === 'INSPETORIA COE') {
-            sedeDeptUnitIds.push(uId);
-            await conn.query(
-              `UPDATE UNIDADES
-               SET DEPARTAMENTO_ID_UNIDADES = ?,
-                   TIPO_UNIDADE = 'DEPARTAMENTO',
-                   PARENT_UNIDADE_ID = NULL,
-                   SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), 'COE')
-               WHERE ID_UNIDADES = ?`,
-              [coeDeptId, uId]
-            );
           }
         }
 
@@ -3532,17 +3525,19 @@ export async function ensureOrgHierarchySchema(
             [coeDeptId, ...coordIds]
           );
         }
+      }
 
-        if (sedeDeptUnitIds.length > 0) {
-          const ph = sedeDeptUnitIds.map(() => '?').join(', ');
-          await conn.query(
-            `UPDATE USUARIOS
-             SET DEPARTAMENTO_ID_USUARIOS = ?,
-                 NIVEL_VINCULO_USUARIOS = 'DEPARTAMENTO'
-             WHERE UNIDADE_ID_USUARIOS IN (${ph})`,
-            [coeDeptId, ...sedeDeptUnitIds]
-          );
-        }
+      // 4b. Unificar Sede do Departamento + Sede da Coordenadoria em todos os departamentos COORDENACAO (incluindo COE)
+      const [coordDepts]: any = await conn.query(
+        `SELECT ID_DEPARTAMENTOS
+         FROM DEPARTAMENTOS
+         WHERE UPPER(TRIM(COALESCE(TIPO_ESTRUTURA_DEPARTAMENTOS, ''))) = 'COORDENACAO'`
+      );
+      for (const cd of coordDepts || []) {
+        const dId = String(cd.ID_DEPARTAMENTOS);
+        await unifySedeDepartamentoParaSedeCoordenadoria(conn, dId, {
+          isCoe: coeDeptId !== null && dId === coeDeptId
+        });
       }
 
       // 5. Garantir que ACADEMIA DE POLICIA permaneça como está (PADRAO)
@@ -3555,13 +3550,15 @@ export async function ensureOrgHierarchySchema(
             OR UPPER(COALESCE(CODIGO_DEPARTAMENTOS, '')) LIKE '%ACADEPOL%'`
       );
 
-      // 6. Usuários sem unidade vinculada mas com departamento vinculado recebem nível DEPARTAMENTO
+      // 6. Usuários sem unidade vinculada mas com departamento vinculado (fora de departamentos COORDENACAO já unificados) recebem nível DEPARTAMENTO
       await conn.query(
-        `UPDATE USUARIOS
-         SET NIVEL_VINCULO_USUARIOS = 'DEPARTAMENTO'
-         WHERE (UNIDADE_ID_USUARIOS IS NULL OR TRIM(UNIDADE_ID_USUARIOS) = '')
-           AND DEPARTAMENTO_ID_USUARIOS IS NOT NULL
-           AND TRIM(DEPARTAMENTO_ID_USUARIOS) <> ''`
+        `UPDATE USUARIOS u
+         LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_USUARIOS
+         SET u.NIVEL_VINCULO_USUARIOS = 'DEPARTAMENTO'
+         WHERE (u.UNIDADE_ID_USUARIOS IS NULL OR TRIM(u.UNIDADE_ID_USUARIOS) = '')
+           AND u.DEPARTAMENTO_ID_USUARIOS IS NOT NULL
+           AND TRIM(u.DEPARTAMENTO_ID_USUARIOS) <> ''
+           AND UPPER(TRIM(COALESCE(d.TIPO_ESTRUTURA_DEPARTAMENTOS, 'PADRAO'))) <> 'COORDENACAO'`
       );
     } finally {
       if (!existingConn) {
@@ -3581,3 +3578,293 @@ export async function ensureOrgHierarchySchema(
   });
   return orgHierarchyPromise;
 }
+
+/**
+ * Transfere todas as referências de uma unidade (sourceUnitId) para outra (targetUnitId)
+ * em todas as tabelas do banco de dados de forma segura e idempotente.
+ */
+export async function mergeUnitRecordsInDb(
+  conn: any,
+  sourceUnitId: string,
+  targetUnitId: string,
+  targetDeptId?: string
+): Promise<void> {
+  if (!sourceUnitId || !targetUnitId || sourceUnitId === targetUnitId) return;
+
+  const safeUpdate = async (sql: string, params: any[]) => {
+    try {
+      await conn.query(sql, params);
+    } catch (e: any) {
+      // Ignora apenas tabela ou coluna inexistente em bases legadas
+      if (e?.code !== 'ER_NO_SUCH_TABLE' && e?.code !== 'ER_BAD_FIELD_ERROR') {
+        console.warn('[mergeUnitRecordsInDb] aviso ao migrar referência:', e?.message || e);
+      }
+    }
+  };
+
+  // Preserva logo, aeronaves e canil se a unidade destino ainda não tiver
+  await safeUpdate(
+    `UPDATE UNIDADES dst
+     JOIN UNIDADES src ON src.ID_UNIDADES = ?
+     SET dst.LOGO_URL_UNIDADES = COALESCE(NULLIF(TRIM(dst.LOGO_URL_UNIDADES), ''), src.LOGO_URL_UNIDADES),
+         dst.POSSUI_AERONAVES_UNIDADES = GREATEST(COALESCE(dst.POSSUI_AERONAVES_UNIDADES, 0), COALESCE(src.POSSUI_AERONAVES_UNIDADES, 0)),
+         dst.POSSUI_CANIL_UNIDADES = GREATEST(COALESCE(dst.POSSUI_CANIL_UNIDADES, 0), COALESCE(src.POSSUI_CANIL_UNIDADES, 0))
+     WHERE dst.ID_UNIDADES = ?`,
+    [sourceUnitId, targetUnitId]
+  );
+
+  // Subunidades filhas apontando para a unidade origem
+  await safeUpdate(
+    `UPDATE UNIDADES SET PARENT_UNIDADE_ID = ? WHERE PARENT_UNIDADE_ID = ?`,
+    [targetUnitId, sourceUnitId]
+  );
+
+  // Usuários vinculados à unidade origem
+  if (targetDeptId) {
+    await safeUpdate(
+      `UPDATE USUARIOS
+       SET UNIDADE_ID_USUARIOS = ?,
+           DEPARTAMENTO_ID_USUARIOS = ?,
+           NIVEL_VINCULO_USUARIOS = 'SEDE_COORDENADORIA'
+       WHERE UNIDADE_ID_USUARIOS = ?`,
+      [targetUnitId, targetDeptId, sourceUnitId]
+    );
+  } else {
+    await safeUpdate(
+      `UPDATE USUARIOS
+       SET UNIDADE_ID_USUARIOS = ?,
+           NIVEL_VINCULO_USUARIOS = 'SEDE_COORDENADORIA'
+       WHERE UNIDADE_ID_USUARIOS = ?`,
+      [targetUnitId, sourceUnitId]
+    );
+  }
+
+  // Tabelas com UNIQUE composto por UNIDADE_ID (usa UPDATE IGNORE + limpeza de duplicados exatos)
+  const uniqueTables: Array<{ table: string; col: string }> = [
+    { table: 'VIATURAS_UNIDADE', col: 'UNIDADE_ID' },
+    { table: 'EQUIPES_UNIDADE', col: 'UNIDADE_ID' },
+    { table: 'AERONAVES_UNIDADE', col: 'UNIDADE_ID' }
+  ];
+  for (const { table, col } of uniqueTables) {
+    await safeUpdate(
+      `UPDATE IGNORE \`${table}\` SET \`${col}\` = ? WHERE \`${col}\` = ?`,
+      [targetUnitId, sourceUnitId]
+    );
+    await safeUpdate(
+      `DELETE FROM \`${table}\` WHERE \`${col}\` = ?`,
+      [sourceUnitId]
+    );
+  }
+
+  // Todas as demais tabelas com referência a UNIDADE_ID
+  const standardTables: Array<[string, string]> = [
+    ['COFRES', 'UNIDADE_ID_COFRES'],
+    ['ARMAS', 'UNIDADE_ID_ARMAS'],
+    ['ESTOQUE_MUNICOES', 'UNIDADE_ID_ESTOQUE_MUNICOES'],
+    ['MOVIMENTACOES_MUNICOES', 'UNIDADE_ID_MOVIMENTACOES_MUNICOES'],
+    ['MOVIMENTACOES_ARMAS', 'UNIDADE_ID_MOVIMENTACOES_ARMAS'],
+    ['TRANSFERENCIAS_ARMAS', 'ORIGEM_UNIDADE_ID_TRANSFERENCIAS_ARMAS'],
+    ['TRANSFERENCIAS_ARMAS', 'DESTINO_UNIDADE_ID_TRANSFERENCIAS_ARMAS'],
+    ['TRANSFERENCIAS_MUNICOES', 'ORIGEM_UNIDADE_ID_TRANSFERENCIAS_MUNICOES'],
+    ['TRANSFERENCIAS_MUNICOES', 'DESTINO_UNIDADE_ID_TRANSFERENCIAS_MUNICOES'],
+    ['CAIXAS_ARMAS', 'UNIDADE_ID_CAIXAS_ARMAS'],
+    ['CURSOS_ACADEMIA', 'UNIDADE_ID_CURSOS_ACADEMIA'],
+    ['TURMAS_CURSO', 'UNIDADE_ID_TURMAS_CURSO'],
+    ['PLANOS_AULA', 'UNIDADE_ID_PLANOS_AULA'],
+    ['MATERIAIS', 'UNIDADE_ID_MATERIAIS'],
+    ['CAUTELAS_MATERIAIS', 'UNIDADE_ID_CAUTELAS_MATERIAIS'],
+    ['TRANSFERENCIAS_MATERIAIS', 'ORIGEM_UNIDADE_ID_TRANSFERENCIAS_MATERIAIS'],
+    ['TRANSFERENCIAS_MATERIAIS', 'DESTINO_UNIDADE_ID_TRANSFERENCIAS_MATERIAIS'],
+    ['EXPLOSIVOS', 'UNIDADE_ID_EXPLOSIVOS'],
+    ['MOVIMENTACOES_EXPLOSIVOS', 'UNIDADE_ID_MOVIMENTACOES_EXPLOSIVOS'],
+    ['TRANSFERENCIAS_EXPLOSIVOS', 'ORIGEM_UNIDADE_ID_TRANSFERENCIAS_EXPLOSIVOS'],
+    ['TRANSFERENCIAS_EXPLOSIVOS', 'DESTINO_UNIDADE_ID_TRANSFERENCIAS_EXPLOSIVOS'],
+    ['ACAUTELAR_ARMAS', 'UNIDADE_ID_ACAUTELAR_ARMAS'],
+    ['ACAUTELAR_MUNICOES', 'UNIDADE_ID_ACAUTELAR_MUNICOES'],
+    ['CANIL', 'UNIDADE_ID_CANIL'],
+    ['CACHORRO', 'UNIDADE_ID_CACHORRO'],
+    ['PRODUTO_VET', 'UNIDADE_ID_PRODUTO_VET'],
+    ['MOV_VET', 'UNIDADE_ID_MOV_VET'],
+    ['EQUIPES_UNIDADE_MEMBROS', 'UNIDADE_ID'],
+    ['RELATORIOS_TREINAMENTO', 'UNIDADE_ID'],
+    ['RELATORIOS_TREINAMENTO_K9', 'UNIDADE_ID'],
+    ['RELATORIOS_OPERACOES_CANIL', 'UNIDADE_ID'],
+    ['RELATORIOS_TREINAMENTO_POLICIAL', 'UNIDADE_ID'],
+    ['RELATORIOS_OPERACOES_POLICIAL', 'UNIDADE_ID'],
+    ['RELATORIOS_OPERACOES_CAT', 'UNIDADE_ID'],
+    ['DESEMPENHO_MARCADORES', 'UNIDADE_ID'],
+    ['DESEMPENHO_ATIVIDADES', 'UNIDADE_ID'],
+    ['DESEMPENHO_GRUPOS', 'UNIDADE_ID'],
+    ['DESEMPENHO_GRUPOS_USUARIOS', 'USUARIO_UNIDADE_ID'],
+    ['DESEMPENHO_RESULTADOS', 'USUARIO_UNIDADE_ID'],
+    ['GESTAO_CURSOS_CAIXAS', 'UNIDADE_ID'],
+    ['GESTAO_CURSOS_REMESSAS', 'UNIDADE_ID']
+  ];
+
+  for (const [table, col] of standardTables) {
+    await safeUpdate(
+      `UPDATE \`${table}\` SET \`${col}\` = ? WHERE \`${col}\` = ?`,
+      [targetUnitId, sourceUnitId]
+    );
+  }
+}
+
+/**
+ * Unifica a Sede do Departamento (TIPO_UNIDADE = 'DEPARTAMENTO' / unit-coe-insp)
+ * com a Sede da Coordenadoria (TIPO_UNIDADE = 'SEDE_COORDENADORIA') em um
+ * departamento com característica de Coordenação, migrando todos os dados
+ * (usuários, armas, cofres, viaturas, relatórios, materiais etc.) e vinculando
+ * as Coordenações sem pai à Sede da Coordenadoria canônica.
+ */
+export async function unifySedeDepartamentoParaSedeCoordenadoria(
+  conn: any,
+  deptId: string,
+  opts?: { isCoe?: boolean; preferredSedeId?: string | null }
+): Promise<string | null> {
+  if (!deptId) return null;
+  const isCoe = Boolean(opts?.isCoe);
+  const preferredSedeId = opts?.preferredSedeId ? String(opts.preferredSedeId).trim() : null;
+
+  const [deptUnits]: any = await conn.query(
+    `SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, TIPO_UNIDADE, DATA_CRIACAO_UNIDADES
+     FROM UNIDADES
+     WHERE DEPARTAMENTO_ID_UNIDADES = ?
+     ORDER BY DATA_CRIACAO_UNIDADES ASC, ID_UNIDADES ASC`,
+    [deptId]
+  );
+
+  const unitsList: any[] = deptUnits || [];
+  const existingSedesCoord: any[] = [];
+  const legacyDeptSedes: any[] = [];
+
+  for (const u of unitsList) {
+    const uId = String(u.ID_UNIDADES);
+    const uTipo = String(u.TIPO_UNIDADE || 'UNIDADE').toUpperCase().trim();
+    const uNameNorm = String(u.NOME_UNIDADES || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+
+    if (uTipo === 'SEDE_COORDENADORIA') {
+      existingSedesCoord.push(u);
+    } else if (
+      uTipo === 'DEPARTAMENTO' ||
+      (isCoe &&
+        uTipo !== 'COORDENACAO' &&
+        (uId === 'unit-coe-insp' ||
+          uNameNorm === 'COE' ||
+          uNameNorm === 'INSPETORIA COE' ||
+          uNameNorm === 'SEDE COE' ||
+          uNameNorm === 'SEDE DO DEPARTAMENTO COE'))
+    ) {
+      legacyDeptSedes.push(u);
+    }
+  }
+
+  let canonicalId: string | null = null;
+
+  if (preferredSedeId && existingSedesCoord.some((s) => String(s.ID_UNIDADES) === preferredSedeId)) {
+    canonicalId = preferredSedeId;
+  } else if (existingSedesCoord.length > 0) {
+    canonicalId = String(existingSedesCoord[0].ID_UNIDADES);
+  } else if (legacyDeptSedes.length > 0) {
+    const primaryLegacy = legacyDeptSedes[0];
+    canonicalId = String(primaryLegacy.ID_UNIDADES);
+    const legNameNorm = String(primaryLegacy.NOME_UNIDADES || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+    const shouldRenameCoe =
+      isCoe &&
+      (!legNameNorm ||
+        legNameNorm === 'COE' ||
+        legNameNorm === 'INSPETORIA COE' ||
+        legNameNorm === 'SEDE DO DEPARTAMENTO' ||
+        legNameNorm === 'SEDE DO DEPARTAMENTO COE');
+
+    await conn.query(
+      `UPDATE UNIDADES
+       SET DEPARTAMENTO_ID_UNIDADES = ?,
+           TIPO_UNIDADE = 'SEDE_COORDENADORIA',
+           PARENT_UNIDADE_ID = NULL,
+           NOME_UNIDADES = CASE WHEN ? = 1 THEN 'Sede da Coordenadoria de Operações Estratégicas' ELSE NOME_UNIDADES END,
+           SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), ?)
+       WHERE ID_UNIDADES = ?`,
+      [deptId, shouldRenameCoe ? 1 : 0, isCoe ? 'COE' : null, canonicalId]
+    );
+  } else if (isCoe) {
+    // Se for COE e ainda não existir nenhuma Sede, cria a Sede da Coordenadoria unificada
+    const [checkUnitCoeInsp]: any = await conn.query(
+      `SELECT ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = 'unit-coe-insp' LIMIT 1`
+    );
+    canonicalId =
+      checkUnitCoeInsp && checkUnitCoeInsp.length > 0
+        ? `sede-coord-${deptId}`
+        : 'unit-coe-insp';
+    await conn.query(
+      `INSERT IGNORE INTO UNIDADES (
+        ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
+        NOME_UNIDADES, SIGLA_UNIDADES, POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, DATA_CRIACAO_UNIDADES
+      ) VALUES (?, ?, NULL, 'SEDE_COORDENADORIA', 'Sede da Coordenadoria de Operações Estratégicas', 'COE', 0, 0, NOW())`,
+      [canonicalId, deptId]
+    );
+  }
+
+  if (!canonicalId) return null;
+
+  // Mescla todas as antigas "Sede do Departamento" (TIPO_UNIDADE = 'DEPARTAMENTO') na Sede da Coordenadoria canônica
+  for (const legacy of legacyDeptSedes) {
+    const legacyId = String(legacy.ID_UNIDADES);
+    if (legacyId === canonicalId) continue;
+    await mergeUnitRecordsInDb(conn, legacyId, canonicalId, deptId);
+    await conn.query('DELETE FROM UNIDADES WHERE ID_UNIDADES = ?', [legacyId]);
+  }
+
+  // Migra todos os usuários vinculados à Sede do Departamento ou diretamente ao departamento (sem unidade) para a Sede da Coordenadoria
+  await conn.query(
+    `UPDATE USUARIOS
+     SET DEPARTAMENTO_ID_USUARIOS = ?,
+         UNIDADE_ID_USUARIOS = ?,
+         NIVEL_VINCULO_USUARIOS = 'SEDE_COORDENADORIA'
+     WHERE DEPARTAMENTO_ID_USUARIOS = ?
+       AND (
+         UNIDADE_ID_USUARIOS = ?
+         OR UNIDADE_ID_USUARIOS IS NULL
+         OR TRIM(UNIDADE_ID_USUARIOS) = ''
+         OR (
+           UPPER(TRIM(COALESCE(NIVEL_VINCULO_USUARIOS, ''))) = 'DEPARTAMENTO'
+           AND UNIDADE_ID_USUARIOS NOT IN (
+             SELECT ID_UNIDADES FROM UNIDADES
+             WHERE DEPARTAMENTO_ID_UNIDADES = ?
+               AND UPPER(COALESCE(TIPO_UNIDADE, 'UNIDADE')) IN ('COORDENACAO', 'REGIONAL', 'DIVISAO', 'UNIDADE')
+           )
+         )
+       )`,
+    [deptId, canonicalId, deptId, canonicalId, deptId]
+  );
+
+  // Vincula todas as Coordenações deste departamento que ainda não têm Sede da Coordenadoria válida à Sede canônica
+  await conn.query(
+    `UPDATE UNIDADES
+     SET PARENT_UNIDADE_ID = ?
+     WHERE DEPARTAMENTO_ID_UNIDADES = ?
+       AND UPPER(COALESCE(TIPO_UNIDADE, '')) = 'COORDENACAO'
+       AND (
+         PARENT_UNIDADE_ID IS NULL
+         OR TRIM(PARENT_UNIDADE_ID) = ''
+         OR PARENT_UNIDADE_ID NOT IN (
+           SELECT s.ID_UNIDADES FROM (
+             SELECT ID_UNIDADES FROM UNIDADES
+             WHERE DEPARTAMENTO_ID_UNIDADES = ?
+               AND UPPER(COALESCE(TIPO_UNIDADE, '')) = 'SEDE_COORDENADORIA'
+           ) s
+         )
+       )`,
+    [canonicalId, deptId, deptId]
+  );
+
+  return canonicalId;
+}
+
