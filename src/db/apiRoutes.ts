@@ -687,17 +687,7 @@ async function canUnitIdHaveAircraftServer(pool: any, unitId?: string | null): P
       return true;
     }
     if (!row.POSSUI_AERONAVES_DEPARTAMENTOS) return false;
-    const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
-    if (
-      tipo === 'REGIONAL' ||
-      tipo === 'DIVISAO' ||
-      tipo === 'SEDE_COORDENADORIA' ||
-      tipo === 'COORDENACAO' ||
-      tipo === 'DEPARTAMENTO'
-    ) {
-      return Boolean(row.POSSUI_AERONAVES_UNIDADES);
-    }
-    return true;
+    return Boolean(row.POSSUI_AERONAVES_UNIDADES);
   } catch {
     return false;
   }
@@ -727,19 +717,7 @@ async function canUnitIdHaveCanilServer(pool: any, unitId?: string | null): Prom
       return true;
     }
     if (!row.POSSUI_CANIL_DEPARTAMENTOS) return false;
-    const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
-    if (
-      tipo === 'REGIONAL' ||
-      tipo === 'DIVISAO' ||
-      tipo === 'SEDE_COORDENADORIA' ||
-      tipo === 'COORDENACAO' ||
-      tipo === 'DEPARTAMENTO'
-    ) {
-      return Boolean(row.POSSUI_CANIL_UNIDADES);
-    }
-    return row.POSSUI_CANIL_UNIDADES !== undefined && row.POSSUI_CANIL_UNIDADES !== null
-      ? Boolean(row.POSSUI_CANIL_UNIDADES)
-      : true;
+    return Boolean(row.POSSUI_CANIL_UNIDADES);
   } catch {
     return false;
   }
@@ -1089,9 +1067,8 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
     const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
     const cleanEstado = sanitizeUfServer(estado);
     const cleanTipoEstrutura = sanitizeDeptStructureServer(tipoEstrutura, cleanName, cleanCode, null);
-    const isAcadepol = isAcadepolDepartmentServer(cleanName, cleanCode, null);
-    const cleanPossuiAeronaves = isAcadepol ? 0 : possuiAeronaves ? 1 : 0;
-    const cleanPossuiCanil = isAcadepol ? 0 : possuiCanil ? 1 : 0;
+    const cleanPossuiAeronaves = possuiAeronaves ? 1 : 0;
+    const cleanPossuiCanil = possuiCanil ? 1 : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
 
     const id = `dept-${Date.now()}`;
@@ -1170,19 +1147,16 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       cleanCode,
       id
     );
-    const isAcadepol = isAcadepolDepartmentServer(cleanName, cleanCode, id);
-    const cleanPossuiAeronaves = isAcadepol
-      ? 0
-      : possuiAeronaves !== undefined
+    const cleanPossuiAeronaves =
+      possuiAeronaves !== undefined
         ? possuiAeronaves
           ? 1
           : 0
         : existing.POSSUI_AERONAVES_DEPARTAMENTOS
           ? 1
           : 0;
-    const cleanPossuiCanil = isAcadepol
-      ? 0
-      : possuiCanil !== undefined
+    const cleanPossuiCanil =
+      possuiCanil !== undefined
         ? possuiCanil
           ? 1
           : 0
@@ -1448,21 +1422,15 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
     const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
     const cleanEstado = sanitizeUfServer(estado);
     const cleanPossuiAeronaves =
-      deptHasAircraft &&
-      (cleanTipo === 'UNIDADE' ? true : Boolean(possuiAeronaves))
+      isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
         ? 1
-        : isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
+        : deptHasAircraft && Boolean(possuiAeronaves)
           ? 1
           : 0;
     const cleanPossuiCanil =
       isCocUnitNameServer(cleanName) || isCocUnitNameServer(cleanSigla)
         ? 1
-        : deptHasCanil &&
-          (cleanTipo === 'UNIDADE'
-            ? possuiCanil !== undefined
-              ? Boolean(possuiCanil)
-              : true
-            : Boolean(possuiCanil))
+        : deptHasCanil && Boolean(possuiCanil)
           ? 1
           : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
@@ -1761,7 +1729,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
     const cleanPossuiAeronaves =
       isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
         ? 1
-        : deptHasAircraft && (cleanTipo === 'UNIDADE' ? true : requestedHasAircraft)
+        : deptHasAircraft && requestedHasAircraft
           ? 1
           : 0;
     const requestedHasCanil =
@@ -2105,12 +2073,24 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     const finalCanAdministerCanilMeds = hasOperadorCaninoRole && Boolean(canAdministerCanilMeds);
     const finalCanViewAllCanilReports = hasOperadorCaninoRole && Boolean(canViewAllCanilReports);
 
+    const pool = getPool();
+
     // Validação estrita: O usuário cadastrador só pode liberar acesso aos perfis e permissões que possui
+    // (exceto Operador Canino, que Administrador/Armeiro pode conceder para policiais de unidades com Canil)
     if (actor) {
       const actorRoles = parseUserRoles(actor.roles, actor.role);
       const isActorGeral = actorRoles.includes('Geral') || actor.role === 'Geral';
+      const isActorAdminOrArmeiro =
+        actorRoles.includes('Administrador') ||
+        actorRoles.includes('Armeiro') ||
+        actor.role === 'Administrador' ||
+        actor.role === 'Armeiro';
       if (!isActorGeral) {
+        const targetUnitHasCanilForCreate = unitId ? await canUnitIdHaveCanilServer(pool, unitId) : false;
         for (const r of userRoles) {
+          if (r === 'operador_canino' && isActorAdminOrArmeiro && targetUnitHasCanilForCreate) {
+            continue;
+          }
           if (r !== 'Policial' && !actorRoles.includes(r)) {
             const label = r === 'operador_canino' ? 'Operador Canino' : r;
             return res.status(403).json({
@@ -2133,7 +2113,6 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       }
     }
 
-    const pool = getPool();
     await ensureUsuariosCatColumns(pool);
     const [existing]: any = await pool.query('SELECT ID_USUARIOS FROM USUARIOS WHERE MASP_USUARIOS = ?', [cleanMasp]);
     if (existing && existing.length > 0) {
@@ -2711,13 +2690,26 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
     const userScope = updates.managementScope !== undefined ? (updates.managementScope === 'department' ? 'department' : 'unit') : null;
 
     // Validação estrita: O usuário editor só pode conceder perfis e permissões que ele próprio possui
+    // (exceto Operador Canino, que Administrador/Armeiro pode conceder para policiais de unidades com Canil)
     if (actor) {
       const actorRoles = parseUserRoles(actor.roles, actor.role);
       const isActorGeral = actorRoles.includes('Geral') || actor.role === 'Geral';
+      const isActorAdminOrArmeiro =
+        actorRoles.includes('Administrador') ||
+        actorRoles.includes('Armeiro') ||
+        actor.role === 'Administrador' ||
+        actor.role === 'Armeiro';
       if (!isActorGeral) {
         if (updatedRoles !== undefined) {
           const existingRoles = parseUserRoles(rows[0].roles_json, rows[0].role);
+          const candidateUnitId = updates.unitId !== undefined ? updates.unitId : rows[0].unit_id;
+          const targetUnitHasCanilForUpdate = candidateUnitId
+            ? await canUnitIdHaveCanilServer(pool, candidateUnitId)
+            : false;
           for (const r of updatedRoles) {
+            if (r === 'operador_canino' && isActorAdminOrArmeiro && targetUnitHasCanilForUpdate) {
+              continue;
+            }
             if (r !== 'Policial' && !actorRoles.includes(r) && !existingRoles.includes(r)) {
               const label = r === 'operador_canino' ? 'Operador Canino' : r;
               return res.status(403).json({
@@ -17771,8 +17763,24 @@ apiRouter.get('/cachorros', async (req: Request, res: Response) => {
 const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
   const tipoVinculo = dog.tipoVinculo || 'SISTEMA';
   if (tipoVinculo !== 'SISTEMA') {
+    let extKennelUnitId = String(dog.unitId || '').trim();
+    let extKennelDeptId = String(dog.departmentId || '').trim();
+    if (dog.canilFisicoId) {
+      try {
+        const [kRows]: any = await pool.query(
+          'SELECT UNIDADE_ID_CANIL, DEPARTAMENTO_ID_CANIL FROM CANIS_FISICOS WHERE ID_CANIL = ? LIMIT 1',
+          [String(dog.canilFisicoId).trim()]
+        );
+        if (kRows && kRows.length > 0) {
+          if (kRows[0].UNIDADE_ID_CANIL) extKennelUnitId = String(kRows[0].UNIDADE_ID_CANIL).trim();
+          if (kRows[0].DEPARTAMENTO_ID_CANIL) extKennelDeptId = String(kRows[0].DEPARTAMENTO_ID_CANIL).trim();
+        }
+      } catch (_) {}
+    }
     return {
       ok: true as const,
+      resolvedUnitId: extKennelUnitId || null,
+      resolvedDepartmentId: extKennelDeptId || null,
       c1: { id: null, nome: null, masp: null, cargo: null },
       c2: { id: null, nome: null, masp: null, cargo: null }
     };
@@ -17798,8 +17806,49 @@ const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
 
   const findUser = (uid: string) => (userRows || []).find((u: any) => u.id === uid);
   const actorRoleLower = String(dog.actor?.activeRole || dog.actor?.role || '').toLowerCase();
-  const isActorGlobalOrAdmin = actorRoleLower === 'geral' || actorRoleLower === 'administrador';
-  const expectedUnitId = String(dog.unitId || (!isActorGlobalOrAdmin ? dog.actor?.unitId : '') || '').trim();
+  const isActorGlobalAdminOrArmeiro =
+    actorRoleLower === 'geral' ||
+    actorRoleLower === 'administrador' ||
+    actorRoleLower === 'administrativo' ||
+    actorRoleLower === 'armeiro';
+
+  let kennelUnitId = '';
+  let kennelDeptId = '';
+  if (dog.canilFisicoId) {
+    try {
+      const [kRows]: any = await pool.query(
+        'SELECT UNIDADE_ID_CANIL, DEPARTAMENTO_ID_CANIL FROM CANIS_FISICOS WHERE ID_CANIL = ? LIMIT 1',
+        [String(dog.canilFisicoId).trim()]
+      );
+      if (kRows && kRows.length > 0) {
+        kennelUnitId = String(kRows[0].UNIDADE_ID_CANIL || '').trim();
+        kennelDeptId = String(kRows[0].DEPARTAMENTO_ID_CANIL || '').trim();
+      }
+    } catch (_) {}
+  }
+
+  const expectedUnitId = String(
+    kennelUnitId || dog.unitId || (!isActorGlobalAdminOrArmeiro ? dog.actor?.unitId : '') || ''
+  ).trim();
+
+  let expectedUnitIsLegacyCoc = false;
+  let expectedUnitDeptId = kennelDeptId || String(dog.departmentId || '').trim();
+  if (expectedUnitId) {
+    try {
+      const [uInfoRows]: any = await pool.query(
+        'SELECT NOME_UNIDADES, SIGLA_UNIDADES, DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [expectedUnitId]
+      );
+      if (uInfoRows && uInfoRows.length > 0) {
+        expectedUnitIsLegacyCoc =
+          isCocUnitNameServer(uInfoRows[0].NOME_UNIDADES) ||
+          isCocUnitNameServer(uInfoRows[0].SIGLA_UNIDADES);
+        if (!expectedUnitDeptId && uInfoRows[0].DEPARTAMENTO_ID_UNIDADES) {
+          expectedUnitDeptId = String(uInfoRows[0].DEPARTAMENTO_ID_UNIDADES).trim();
+        }
+      }
+    } catch (_) {}
+  }
 
   const checkHandler = async (u: any, label: string) => {
     if (!u) return `${label} não encontrado no sistema.`;
@@ -17811,12 +17860,34 @@ const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
       } catch (_) {}
     }
     const isCanino = u.role === 'operador_canino' || parsedRoles.includes('operador_canino');
-    const handlerUnitHasCanil = await canUnitIdHaveCanilServer(pool, u.unitId);
-    if (!isCanino && !handlerUnitHasCanil) {
-      return `${label} (${u.name}) deve possuir perfil Operador Canino ou pertencer a uma unidade com Canil.`;
+    if (!isCanino) {
+      return `${label} (${u.name}) deve possuir o perfil Operador Canino.`;
     }
-    if (expectedUnitId && u.unitId && u.unitId !== expectedUnitId) {
-      return `${label} (${u.name}) deve pertencer à mesma unidade do cão cadastrado.`;
+    if (expectedUnitId && String(u.unitId || '').trim() !== expectedUnitId) {
+      let equivalentLegacyCocMatch = false;
+      if (expectedUnitIsLegacyCoc && u.unitId) {
+        try {
+          const [huRows]: any = await pool.query(
+            'SELECT NOME_UNIDADES, SIGLA_UNIDADES, DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+            [u.unitId]
+          );
+          if (huRows && huRows.length > 0) {
+            const handlerUnitIsCoc =
+              isCocUnitNameServer(huRows[0].NOME_UNIDADES) ||
+              isCocUnitNameServer(huRows[0].SIGLA_UNIDADES);
+            if (
+              handlerUnitIsCoc &&
+              (!expectedUnitDeptId ||
+                String(huRows[0].DEPARTAMENTO_ID_UNIDADES || '').trim() === expectedUnitDeptId)
+            ) {
+              equivalentLegacyCocMatch = true;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!equivalentLegacyCocMatch) {
+        return `${label} (${u.name}) deve estar vinculado à unidade do canil.`;
+      }
     }
     return null;
   };
@@ -17834,6 +17905,8 @@ const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
 
   return {
     ok: true as const,
+    resolvedUnitId: expectedUnitId || null,
+    resolvedDepartmentId: expectedUnitDeptId || null,
     c1: { id: u1.id, nome: u1.name, masp: u1.masp || null, cargo: u1.cargo || null },
     c2: u2
       ? { id: u2.id, nome: u2.name, masp: u2.masp || null, cargo: u2.cargo || null }
@@ -17924,6 +17997,8 @@ async function verifyCanManageCachorros(pool: any, actorId: string): Promise<{ a
   const allowed =
     normalized.includes('geral') ||
     normalized.includes('administrador') ||
+    normalized.includes('administrativo') ||
+    normalized.includes('armeiro') ||
     Boolean(u.canManageCanilAndAnimals);
   return { allowed };
 }
@@ -17996,8 +18071,8 @@ apiRouter.post('/cachorros', async (req: Request, res: Response) => {
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoDoc || null) : null,
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoTel || null) : null,
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoOrgao || null) : null,
-      dog.departmentId || null,
-      dog.unitId || null,
+      resolved.resolvedDepartmentId || dog.departmentId || null,
+      resolved.resolvedUnitId || dog.unitId || null,
       fotoSanitized.value,
       dog.observacoes || null
     ]);
@@ -18099,8 +18174,8 @@ apiRouter.put('/cachorros/:id', async (req: Request, res: Response) => {
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoDoc || null) : null,
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoTel || null) : null,
       dog.tipoVinculo === 'EXTERNO' ? (dog.responsavelExternoOrgao || null) : null,
-      dog.departmentId || null,
-      dog.unitId || null,
+      resolved.resolvedDepartmentId || dog.departmentId || null,
+      resolved.resolvedUnitId || dog.unitId || null,
       hasFotoField ? 1 : 0,
       sanitizedFotoValue,
       dog.observacoes?.trim() || null,
@@ -31549,8 +31624,13 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         if (uRows[0].DEPARTAMENTO_ID_UNIDADES) targetDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES);
       }
     }
-    if (!isCatUnitNameServer(targetUnitName)) {
-      return res.status(403).json({ error: 'Este relatório de operações é exclusivo da unidade Coordenação Aerotática.' });
+    const unitCanHaveAircraft =
+      (await canUnitIdHaveAircraftServer(pool, targetUnitId)) ||
+      isCatUnitNameServer(targetUnitName);
+    if (!unitCanHaveAircraft) {
+      return res.status(403).json({
+        error: 'Este relatório de operações é exclusivo de unidades habilitadas com aeronaves.'
+      });
     }
 
     const comEmpregoAeronave = Boolean(body.comEmpregoAeronave);

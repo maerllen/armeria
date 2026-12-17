@@ -13,6 +13,7 @@ import {
   UnidadeParticipanteTreinamento,
   DisparoRealArmaItem,
   isCatUnitName,
+  canOrgNodeHaveAircraft,
   getEquivalentUnitIds,
   matchesUnitOrAlias,
   formatCoeLabelForReports,
@@ -270,7 +271,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     () => getEquivalentUnitIds(effectiveUnitId, units),
     [effectiveUnitId, units]
   );
-  const isCatUnit = isCatUnitName(activeUnitName) || isCatUnitName(effectiveUnitObj?.sigla);
+  const effectiveDeptObj = useMemo(
+    () => departments.find(d => d.id === (effectiveUnitObj?.departmentId || effectiveDeptId)) || null,
+    [departments, effectiveUnitObj?.departmentId, effectiveDeptId]
+  );
+  const isCatUnit =
+    canOrgNodeHaveAircraft(effectiveUnitObj, effectiveDeptObj) ||
+    isCatUnitName(activeUnitName) ||
+    isCatUnitName(effectiveUnitObj?.sigla);
   const canViewUnitReports =
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 

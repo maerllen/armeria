@@ -791,48 +791,27 @@ export function getUnitDisplayName(unit?: Unit | null): string {
 /**
  * Determina se uma Regional, Divisão, Sede da Coordenadoria, Coordenação ou Unidade pode cadastrar aeronaves:
  * - Compatibilidade retroativa: unidade/coordenação CAT sempre permite.
- * - Para Regional, Divisão, Sede da Coordenadoria ou Coordenação: o Departamento deve possuir aeronaves E a própria estrutura deve marcar que possui aeronaves.
- * - Para Unidade: o Departamento deve informar que possui unidade contendo aeronaves.
+ * - O Departamento / Coordenadoria / Academia de Polícia deve informar que possui unidade contendo aeronaves (possuiAeronaves = true).
+ * - A própria unidade/estrutura deve estar marcada com possuiAeronaves = true.
  */
 export function canOrgNodeHaveAircraft(unit?: Unit | null, department?: Department | null): boolean {
   if (!unit) return false;
   if (isCatUnitName(unit.name) || isCatUnitName(unit.sigla)) return true;
   if (!department?.possuiAeronaves) return false;
-  const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
-  if (
-    tipo === 'REGIONAL' ||
-    tipo === 'DIVISAO' ||
-    tipo === 'SEDE_COORDENADORIA' ||
-    tipo === 'COORDENACAO' ||
-    tipo === 'DEPARTAMENTO'
-  ) {
-    return Boolean(unit.possuiAeronaves);
-  }
-  return true;
+  return Boolean(unit.possuiAeronaves);
 }
 
 /**
  * Determina se uma Regional, Divisão, Sede da Coordenadoria, Coordenação ou Unidade possui Canil (módulo Canil + relatórios/aba Animais padrão COC):
  * - Compatibilidade retroativa: unidade/coordenação COC / Coordenação Com Cães sempre possui canil.
- * - O Departamento deve informar que possui unidade contendo canil (possuiCanil = true).
- * - Para Regional, Divisão, Sede da Coordenadoria, Coordenação ou Departamento: a própria estrutura deve marcar que possui canil.
- * - Para Unidade: usa o valor explícito possuiCanil (ou true quando legado sem definição sob departamento com canil).
+ * - O Departamento / Coordenadoria / Academia de Polícia deve informar que possui unidade contendo canil (possuiCanil = true).
+ * - A própria unidade/estrutura deve estar marcada com possuiCanil = true.
  */
 export function canOrgNodeHaveCanil(unit?: Unit | null, department?: Department | null): boolean {
   if (!unit) return false;
   if (isCocUnitName(unit.name) || isCocUnitName(unit.sigla)) return true;
   if (!department?.possuiCanil) return false;
-  const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
-  if (
-    tipo === 'REGIONAL' ||
-    tipo === 'DIVISAO' ||
-    tipo === 'SEDE_COORDENADORIA' ||
-    tipo === 'COORDENACAO' ||
-    tipo === 'DEPARTAMENTO'
-  ) {
-    return Boolean(unit.possuiCanil);
-  }
-  return unit.possuiCanil !== undefined ? Boolean(unit.possuiCanil) : true;
+  return Boolean(unit.possuiCanil);
 }
 
 /**
@@ -3493,12 +3472,22 @@ export const getAllowedModulesForUser = (
       (userUnit && Array.isArray(departments)
         ? departments.find(d => d.id === userUnit.departmentId)
         : undefined);
+    const isArmeiroOrAdminRole =
+      role === 'Administrador' ||
+      (role as string) === 'Administrativo' ||
+      role === 'Armeiro';
+    const deptHasAnyCanilUnit =
+      Boolean(resolvedUserDept?.id) &&
+      Array.isArray(units) &&
+      units.some(
+        u =>
+          u.departmentId === resolvedUserDept?.id &&
+          canOrgNodeHaveCanil(u, resolvedUserDept)
+      );
     const hasUnitCanilAccess =
       canOrgNodeHaveCanil(userUnit, resolvedUserDept) ||
-      (user.managementScope === 'department' &&
-        Boolean(resolvedUserDept?.possuiCanil) &&
-        Array.isArray(units) &&
-        units.some(u => u.departmentId === resolvedUserDept?.id && canOrgNodeHaveCanil(u, resolvedUserDept)));
+      ((isArmeiroOrAdminRole || user.managementScope === 'department') &&
+        (deptHasAnyCanilUnit || Boolean(resolvedUserDept?.possuiCanil)));
     if (hasUnitCanilAccess && !merged.includes('veterinario')) {
       const relIdx = merged.indexOf('relatorio');
       if (relIdx >= 0) {

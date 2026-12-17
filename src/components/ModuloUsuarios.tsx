@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -567,15 +567,6 @@ export const UserModule: React.FC<UserModuleProps> = ({
     printDocumentInPage(html, title);
   };
 
-  // Regra de autorização hierárquica solicitada:
-  // "o usuario que tem permição para cadastrar novos usuarios só poderão liberar acesso a perfis que possui"
-  const canGrantRole = (roleToGrant: UserRole): boolean => {
-    if (roleToGrant === 'Policial') return true;
-    if (isGeral) return true;
-    if (roleToGrant === 'Geral') return false;
-    return currentUserRoles.includes(roleToGrant);
-  };
-
   // Privilégio de manuseio com armas e munições
   const currentUserCanHandleWeapons = isGeral || currentUser.role === 'Armeiro' || Boolean(currentUser.canMoveWeapons);
   const currentUserCanHandleAmmo = isGeral || currentUser.role === 'Armeiro' || Boolean(currentUser.canMoveAmmunition);
@@ -609,16 +600,6 @@ export const UserModule: React.FC<UserModuleProps> = ({
     'INVESTIGADOR',
     'ESCRIVÃO'
   ];
-
-  const allSystemRoles: UserRole[] = isGeral
-    ? ['Geral', 'Administrador', 'Armeiro', 'Policial', 'Explosivista', 'operador_canino']
-    : ['Administrador', 'Armeiro', 'Policial', 'Explosivista', 'operador_canino'];
-
-  // Para novos usuários: mostra apenas os perfis que o usuário pode conceder.
-  // Para edição: inclui também perfis preexistentes do policial para preservação visual.
-  const rolesList: UserRole[] = allSystemRoles.filter(r =>
-    canGrantRole(r) || (editingUser && (editingUser.roles?.includes(r) || editingUser.role === r))
-  );
 
   // Hierarquia organizacional no formulário (Departamento -> Regional/Divisão/Coordenação -> Unidade)
   const formTargetDeptId = isRestrictedRegistrar ? currentUser.departmentId : (deptId || currentUser.departmentId);
@@ -673,7 +654,31 @@ export const UserModule: React.FC<UserModuleProps> = ({
     : (unitId || '');
   const formEffectiveUnit = units.find(u => u.id === formEffectiveUnitId);
   const isFormUnitCat = canOrgNodeHaveAircraft(formEffectiveUnit, formTargetDept);
+  const isFormUnitCanil = canOrgNodeHaveCanil(formEffectiveUnit, formTargetDept);
   const isFormUnitCore = isCoreUnitName(formEffectiveUnit?.name) || isCoreUnitName(formEffectiveUnit?.sigla);
+
+  // Regra de autorização hierárquica:
+  // O usuário cadastrador libera apenas perfis que possui, exceto Policial (sempre permitido) e
+  // Operador Canino quando Administrador ou Armeiro cadastra/edita usuário em unidade com Canil.
+  const canGrantRole = (roleToGrant: UserRole): boolean => {
+    if (roleToGrant === 'Policial') return true;
+    if (isGeral) return true;
+    if (roleToGrant === 'Geral') return false;
+    if (roleToGrant === 'operador_canino' && (isAdministrador || isArmeiro) && isFormUnitCanil) {
+      return true;
+    }
+    return currentUserRoles.includes(roleToGrant);
+  };
+
+  const allSystemRoles: UserRole[] = isGeral
+    ? ['Geral', 'Administrador', 'Armeiro', 'Policial', 'Explosivista', 'operador_canino']
+    : ['Administrador', 'Armeiro', 'Policial', 'Explosivista', 'operador_canino'];
+
+  // Para novos usuários: mostra apenas os perfis que o usuário pode conceder.
+  // Para edição: inclui também perfis preexistentes do policial para preservação visual.
+  const rolesList: UserRole[] = allSystemRoles.filter(r =>
+    canGrantRole(r) || (editingUser && (editingUser.roles?.includes(r) || editingUser.role === r))
+  );
   const allAeronaves = storage.getAeronaves();
   const allEquipesUnidade = storage.getEquipesUnidade();
   const allSystemUsersUnfiltered = useMemo(() => {

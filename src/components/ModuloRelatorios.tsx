@@ -285,12 +285,26 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   // Botões de Unidade: COC (lógica integral dos relatórios do Canil) + 1 botão para cada unidade acessível
   // Inclui também unidades externas onde o policial foi inserido em uma equipe (módulo Usuários)
   const reportUnitButtons = useMemo<ReportUnitButton[]>(() => {
-    const accessibleRaw = isGeral
+    const baseAccessible = isGeral
       ? allUnits
       : isDeptScoped
       ? allUnits.filter(u => u.departmentId === currentUser.departmentId)
       : allUnits.filter(u => u.id === currentUser.unitId);
 
+    const accessibleMap = new Map<string, Unit>();
+    for (const u of baseAccessible) {
+      accessibleMap.set(u.id, u);
+    }
+
+    if (!isGeral && (isArmeiroRole || isAdministradorRole) && currentUser.departmentId) {
+      for (const u of allUnits) {
+        if (u.departmentId === currentUser.departmentId && isCocUnitRecord(u, allDepartments)) {
+          accessibleMap.set(u.id, u);
+        }
+      }
+    }
+
+    const accessibleRaw = Array.from(accessibleMap.values());
     const accessibleIds = new Set(accessibleRaw.map(u => u.id));
 
     const externalTeamUnitIds = new Set<string>();

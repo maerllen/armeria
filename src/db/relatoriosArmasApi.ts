@@ -649,19 +649,8 @@ async function resolveUnitSelectionForUser(
   }
 
   const isLegacyCoc = isCocUnitName(matchedName) || isCocUnitName(matchUnit.SIGLA_UNIDADES);
-  const unitTipo = String(matchUnit.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
   const unitHasCanilFlag =
-    isLegacyCoc ||
-    (deptHasCanil &&
-      (unitTipo === 'REGIONAL' ||
-      unitTipo === 'DIVISAO' ||
-      unitTipo === 'SEDE_COORDENADORIA' ||
-      unitTipo === 'COORDENACAO' ||
-      unitTipo === 'DEPARTAMENTO'
-        ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)
-        : matchUnit.POSSUI_CANIL_UNIDADES !== undefined && matchUnit.POSSUI_CANIL_UNIDADES !== null
-          ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)
-          : true));
+    isLegacyCoc || (deptHasCanil && Boolean(matchUnit.POSSUI_CANIL_UNIDADES));
 
   return {
     ok: true,

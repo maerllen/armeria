@@ -228,8 +228,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     }
 
     const finalTipo: DepartmentStructureType = deptFormIsAcadepol ? 'PADRAO' : deptTipoEstrutura;
-    const finalPossuiAeronaves = deptFormIsAcadepol ? false : deptPossuiAeronaves;
-    const finalPossuiCanil = deptFormIsAcadepol ? false : deptPossuiCanil;
+    const finalPossuiAeronaves = deptPossuiAeronaves;
+    const finalPossuiCanil = deptPossuiCanil;
 
     try {
       if (editingDept) {
@@ -344,7 +344,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitCidade(initialDept?.cidade || '');
       setUnitEstado(initialDept?.estado || 'MG');
       setUnitPossuiAeronaves(false);
-      setUnitPossuiCanil(initialType === 'UNIDADE' ? Boolean(initialDept?.possuiCanil) : false);
+      setUnitPossuiCanil(false);
       setSelectedDeptId(initialDeptId);
       setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
@@ -521,11 +521,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       sigla: unitSigla.trim(),
       cidade: unitModalType === 'UNIDADE' ? unitCidade.trim() : undefined,
       estado: unitModalType === 'UNIDADE' ? unitEstado.trim().toUpperCase() : undefined,
-      possuiAeronaves: targetDept?.possuiAeronaves
-        ? isSubdivisionWithOptionalFlags
-          ? unitPossuiAeronaves
-          : true
-        : false,
+      possuiAeronaves: targetDept?.possuiAeronaves ? unitPossuiAeronaves : false,
       possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false,
       ...(parsedOrdem !== undefined ? { ordemExibicao: parsedOrdem } : {})
     };
@@ -2177,50 +2173,50 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                       ))}
                     </div>
                   </div>
-
-                  {/* Possui unidade contendo aeronaves */}
-                  <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                        <Plane className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Possui unidade contendo aeronaves?</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Se marcado como Sim, permitirá habilitar e cadastrar aeronaves nas estruturas vinculadas; caso contrário, apenas viaturas policiais.
-                      </p>
-                    </div>
-                    <select
-                      value={deptPossuiAeronaves ? 'sim' : 'nao'}
-                      onChange={(e) => setDeptPossuiAeronaves(e.target.value === 'sim')}
-                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
-                    >
-                      <option value="nao">Não</option>
-                      <option value="sim">Sim</option>
-                    </select>
-                  </div>
-
-                  {/* Possui unidade contendo canil */}
-                  <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                        <Dog className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Possui unidade contendo canil?</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Se marcado como Sim, permitirá habilitar Canil nas estruturas vinculadas, liberando o módulo Canil e os relatórios/aba Animais padrão COC para os integrantes da respectiva unidade.
-                      </p>
-                    </div>
-                    <select
-                      value={deptPossuiCanil ? 'sim' : 'nao'}
-                      onChange={(e) => setDeptPossuiCanil(e.target.value === 'sim')}
-                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
-                    >
-                      <option value="nao">Não</option>
-                      <option value="sim">Sim</option>
-                    </select>
-                  </div>
                 </>
               )}
+
+              {/* Possui unidade contendo aeronaves (disponível para todos os Departamentos, Coordenadorias e Academias de Polícia) */}
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Plane className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Possui unidade contendo aeronaves?</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Se marcado como Sim, permitirá habilitar e cadastrar aeronaves nas unidades/estruturas vinculadas; caso contrário, apenas viaturas policiais.
+                  </p>
+                </div>
+                <select
+                  value={deptPossuiAeronaves ? 'sim' : 'nao'}
+                  onChange={(e) => setDeptPossuiAeronaves(e.target.value === 'sim')}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
+                >
+                  <option value="nao">Não</option>
+                  <option value="sim">Sim</option>
+                </select>
+              </div>
+
+              {/* Possui unidade contendo canil (disponível para todos os Departamentos, Coordenadorias e Academias de Polícia) */}
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Dog className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Possui unidade contendo canil?</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Se marcado como Sim, permitirá habilitar Canil nas unidades/estruturas vinculadas, liberando o módulo Canil e os relatórios/aba Animais padrão COC para os integrantes da respectiva unidade.
+                  </p>
+                </div>
+                <select
+                  value={deptPossuiCanil ? 'sim' : 'nao'}
+                  onChange={(e) => setDeptPossuiCanil(e.target.value === 'sim')}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
+                >
+                  <option value="nao">Não</option>
+                  <option value="sim">Sim</option>
+                </select>
+              </div>
 
               {/* Logo do Departamento */}
               <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
@@ -2314,6 +2310,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     setShowInlineSedeForm(false);
                     const nextDept = deptById.get(nextDeptId);
                     const nextStruct = getEffectiveDeptStructure(nextDept);
+                    if (!nextDept?.possuiAeronaves) {
+                      setUnitPossuiAeronaves(false);
+                    }
+                    if (!nextDept?.possuiCanil) {
+                      setUnitPossuiCanil(false);
+                    }
                     if (!editingUnit) {
                       if (nextStruct === 'COORDENACAO') {
                         const nextType: UnitOrgType =
@@ -2742,37 +2744,40 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </div>
               )}
 
-              {/* Pergunta sobre Aeronaves (Regional / Divisão / Sede da Coordenadoria / Coordenação quando dept possui aeronaves) */}
-              {(unitModalType === 'REGIONAL' ||
-                unitModalType === 'DIVISAO' ||
-                unitModalType === 'SEDE_COORDENADORIA' ||
-                unitModalType === 'COORDENACAO') &&
-                modalSelectedDept?.possuiAeronaves && (
-                  <div className="p-3 bg-sky-500/10 border border-sky-500/30 rounded-xl flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
-                        <Plane className="w-3.5 h-3.5 text-sky-400" />
-                        <span>
-                          Esta {getUnitOrgTypeLabel(unitModalType)} possui aeronaves?
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 mt-0.5">
-                        Se Sim, permitirá cadastrar aeronaves e viaturas. Caso contrário, somente viaturas policiais.
-                      </p>
+              {/* Pergunta sobre Aeronaves (todas as unidades/estruturas, liberada somente se o Departamento / Coordenadoria / Academia possuir aeronaves) */}
+              {modalSelectedDept?.possuiAeronaves ? (
+                <div className="p-3 bg-sky-500/10 border border-sky-500/30 rounded-xl flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
+                      <Plane className="w-3.5 h-3.5 text-sky-400" />
+                      <span>
+                        Esta {getUnitOrgTypeLabel(unitModalType)} possui aeronaves?
+                      </span>
                     </div>
-                    <select
-                      value={unitPossuiAeronaves ? 'sim' : 'nao'}
-                      onChange={(e) => setUnitPossuiAeronaves(e.target.value === 'sim')}
-                      className="bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-sky-200 shrink-0"
-                    >
-                      <option value="nao">Não</option>
-                      <option value="sim">Sim</option>
-                    </select>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Se Sim, permitirá cadastrar aeronaves, habilitações de tripulação/pilotos em Usuários e relatórios aerotáticos. Caso contrário, somente viaturas policiais.
+                    </p>
                   </div>
-                )}
+                  <select
+                    value={unitPossuiAeronaves ? 'sim' : 'nao'}
+                    onChange={(e) => setUnitPossuiAeronaves(e.target.value === 'sim')}
+                    className="bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-sky-200 shrink-0"
+                  >
+                    <option value="nao">Não</option>
+                    <option value="sim">Sim</option>
+                  </select>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl border bg-slate-950/60 border-slate-800 text-slate-400 text-[11px] flex items-center gap-2">
+                  <Car className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <span>
+                    A opção de <strong>Aeronaves</strong> só é liberada quando o Departamento, Coordenadoria ou Academia de Polícia estiver configurado com &ldquo;Possui unidade contendo aeronaves = Sim&rdquo;.
+                  </span>
+                </div>
+              )}
 
-              {/* Pergunta sobre Canil (Regional / Divisão / Coordenação / Unidade quando dept possui canil) */}
-              {modalSelectedDept?.possuiCanil && !modalSelectedDeptIsAcadepol && (
+              {/* Pergunta sobre Canil (todas as unidades/estruturas, liberada somente se o Departamento / Coordenadoria / Academia possuir canil) */}
+              {modalSelectedDept?.possuiCanil ? (
                 <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
@@ -2782,7 +2787,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-300 mt-0.5">
-                      Se Sim, os integrantes desta estrutura terão acesso ao módulo Canil (dados da própria unidade) e aos relatórios/aba Animais no padrão COC.
+                      Se Sim, os integrantes desta unidade terão acesso ao módulo Canil (dados da própria unidade), perfil Operador Canino em Usuários e relatórios/aba Animais no padrão COC.
                     </p>
                   </div>
                   <select
@@ -2794,32 +2799,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     <option value="sim">Sim</option>
                   </select>
                 </div>
-              )}
-
-              {/* Informação sobre aeronaves para Unidade */}
-              {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (
-                <div
-                  className={`p-3 rounded-xl border text-[11px] flex items-center gap-2 ${
-                    modalSelectedDept?.possuiAeronaves
-                      ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
-                      : 'bg-slate-950/60 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  {modalSelectedDept?.possuiAeronaves ? (
-                    <>
-                      <Plane className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span>
-                        Este departamento possui aeronaves: a unidade permitirá cadastro de <strong>viaturas e aeronaves</strong>.
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Car className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <span>
-                        Departamento sem aeronaves: esta unidade permitirá cadastro <strong>somente de viaturas policiais</strong>.
-                      </span>
-                    </>
-                  )}
+              ) : (
+                <div className="p-3 rounded-xl border bg-slate-950/60 border-slate-800 text-slate-400 text-[11px] flex items-center gap-2">
+                  <Dog className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>
+                    A opção de <strong>Canil</strong> só é liberada quando o Departamento, Coordenadoria ou Academia de Polícia estiver configurado com &ldquo;Possui unidade contendo canil = Sim&rdquo;.
+                  </span>
                 </div>
               )}
 
