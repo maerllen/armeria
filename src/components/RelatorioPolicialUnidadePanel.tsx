@@ -13,6 +13,9 @@ import {
   UnidadeParticipanteTreinamento,
   DisparoRealArmaItem,
   isCatUnitName,
+  getEquivalentUnitIds,
+  matchesUnitOrAlias,
+  formatCoeLabelForReports,
   formatTipoAtendimentoEstruturadoResumo,
   getSystemLogo
 } from '../types';
@@ -259,7 +262,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveDeptId = activeDeptId || currentUser.departmentId || '';
   const effectiveRole = currentUser.activeRole || currentUser.role;
-  const isCatUnit = isCatUnitName(activeUnitName);
+  const effectiveUnitObj = useMemo(
+    () => units.find(u => u.id === effectiveUnitId),
+    [units, effectiveUnitId]
+  );
+  const equivalentUnitIds = useMemo(
+    () => getEquivalentUnitIds(effectiveUnitId, units),
+    [effectiveUnitId, units]
+  );
+  const isCatUnit = isCatUnitName(activeUnitName) || isCatUnitName(effectiveUnitObj?.sigla);
   const canViewUnitReports =
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 
@@ -657,36 +668,45 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     [filteredMyCatOpReports, filteredMyOpReports]
   );
 
-  // Relatórios da Unidade (escopo da unidade selecionada — visível para Armeiro, Administrador e Geral)
+  // Relatórios da Unidade (escopo da unidade selecionada — inclui histórico de unidades/siglas equivalentes)
   const unitScopedTrainReports = useMemo(() => {
     if (!canViewUnitReports) return [];
     return allReports.filter(rel => {
       if (!effectiveUnitId) return true;
-      if (rel.unitId) return rel.unitId === effectiveUnitId;
+      if (rel.unitId || rel.unitName) {
+        if (matchesUnitOrAlias(rel.unitId, rel.unitName, effectiveUnitId, units)) return true;
+        if (rel.unitId) return false;
+      }
       const creator = allUsers.find(u => u.id === rel.operadorId);
-      return creator?.unitId === effectiveUnitId;
+      return Boolean(creator?.unitId && equivalentUnitIds.has(creator.unitId));
     });
-  }, [canViewUnitReports, allReports, effectiveUnitId, allUsers]);
+  }, [canViewUnitReports, allReports, effectiveUnitId, equivalentUnitIds, units, allUsers]);
 
   const unitScopedOpReports = useMemo(() => {
     if (!canViewUnitReports) return [];
     return allOpReports.filter(rel => {
       if (!effectiveUnitId) return true;
-      if (rel.unitId) return rel.unitId === effectiveUnitId;
+      if (rel.unitId || rel.unitName) {
+        if (matchesUnitOrAlias(rel.unitId, rel.unitName, effectiveUnitId, units)) return true;
+        if (rel.unitId) return false;
+      }
       const creator = allUsers.find(u => u.id === rel.criadorId);
-      return creator?.unitId === effectiveUnitId;
+      return Boolean(creator?.unitId && equivalentUnitIds.has(creator.unitId));
     });
-  }, [canViewUnitReports, allOpReports, effectiveUnitId, allUsers]);
+  }, [canViewUnitReports, allOpReports, effectiveUnitId, equivalentUnitIds, units, allUsers]);
 
   const unitScopedCatOpReports = useMemo(() => {
     if (!canViewUnitReports || !isCatUnit) return [];
     return allCatOpReports.filter(rel => {
       if (!effectiveUnitId) return true;
-      if (rel.unitId) return rel.unitId === effectiveUnitId;
+      if (rel.unitId || rel.unitName) {
+        if (matchesUnitOrAlias(rel.unitId, rel.unitName, effectiveUnitId, units)) return true;
+        if (rel.unitId) return false;
+      }
       const creator = allUsers.find(u => u.id === rel.criadorId);
-      return creator?.unitId === effectiveUnitId;
+      return Boolean(creator?.unitId && equivalentUnitIds.has(creator.unitId));
     });
-  }, [canViewUnitReports, isCatUnit, allCatOpReports, effectiveUnitId, allUsers]);
+  }, [canViewUnitReports, isCatUnit, allCatOpReports, effectiveUnitId, equivalentUnitIds, units, allUsers]);
 
   const totalUnitOpsCount = unitScopedOpReports.length + unitScopedCatOpReports.length;
   const totalUnitReportsCount = unitScopedTrainReports.length + totalUnitOpsCount;
@@ -694,7 +714,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const unitOperatorsForFilter = useMemo(() => {
     const map = new Map<string, { id: string; name: string; masp: string }>();
     for (const u of allUsers) {
-      if (effectiveUnitId && u.unitId !== effectiveUnitId) continue;
+      if (effectiveUnitId && (!u.unitId || !equivalentUnitIds.has(u.unitId))) continue;
       if (u.id && !map.has(u.id)) {
         map.set(u.id, { id: u.id, name: u.name, masp: u.masp || '' });
       }
@@ -5338,7 +5358,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                         {viewModalOpReport.tipoAtendimento !== 'Emergencial' &&
                           (viewModalOpReport.departamentosApoio || []).length > 0 && (
                             <span className="block text-[11px] text-slate-300 mt-1">
-                              Apoio: {viewModalOpReport.departamentosApoio.join(', ')}
+                              Apoio: {viewModalOpReport.departamentosApoio.map(d => formatCoeLabelForReports(d)).join(', ')}
                             </span>
                           )}
                         {viewModalOpReport.tipoAtendimento === 'Operação extraordinária' &&
@@ -5818,7 +5838,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     {coeTrips.map(t => (
                                       <div key={`coe-t-${t.userId}`} className="text-[11px] text-slate-200">
                                         <strong>
-                                          Operador Aerotático (COE{t.unitName ? ` — ${t.unitName}` : ''}):
+                                          Operador Aerotático (Coordenação de Operações Estratégicas{t.unitName ? ` — ${formatCoeLabelForReports(t.unitName)}` : ''}):
                                         </strong>{' '}
                                         {t.name} {t.masp ? `• MASP: ${formatMasp(t.masp)}` : ''}
                                         {vantPilotIds.has(t.userId) && (
@@ -5973,8 +5993,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   {e.foraDoSistema
                                     ? 'Policial de fora do sistema'
                                     : e.ehDaCoe
-                                    ? `COE${e.unitName ? ` / ${e.unitName}` : ''}`
-                                    : `${e.departmentName || 'Outro Depto'}${e.unitName ? ` / ${e.unitName}` : ''}`}
+                                    ? `Coordenação de Operações Estratégicas${e.unitName ? ` / ${formatCoeLabelForReports(e.unitName)}` : ''}`
+                                    : `${formatCoeLabelForReports(e.departmentName || 'Outro Depto')}${e.unitName ? ` / ${formatCoeLabelForReports(e.unitName)}` : ''}`}
                                 </>
                               )}
                             </div>

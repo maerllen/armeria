@@ -20,7 +20,10 @@ import {
   RelatorioOperacaoCat,
   getSystemLogo,
   getUserCatHabilitacoes,
-  userHasCatFuncaoForAeronave
+  userHasCatFuncaoForAeronave,
+  isCoeDepartmentName,
+  getEquivalentUnitIds,
+  formatCoeLabelForReports
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
@@ -226,9 +229,9 @@ export const formatDronePilotOriginLabel = (s: EquipeSoloOperacaoCat): string =>
   if (s.origemDrone === 'VIATURA') {
     return s.viaturaPlaca ? `Componente da viatura (${s.viaturaPlaca})` : 'Componente da viatura de apoio';
   }
-  if (s.origemDrone === 'CAT') return 'Integrante da CAT';
+  if (s.origemDrone === 'CAT') return 'Integrante da Coordenação Aerotática';
   if (s.origemDrone === 'COE') {
-    return `COE${s.unitName ? ` — ${s.unitName}` : ''}`;
+    return `Coordenação de Operações Estratégicas${s.unitName ? ` — ${formatCoeLabelForReports(s.unitName)}` : ''}`;
   }
   if (s.origemDrone === 'EXTERNO') return 'Policial externo';
   return 'Piloto de aeronave não tripulada';
@@ -370,8 +373,8 @@ export function printRelatorioOperacaoCat(
           ),
           ...coeTripulantesList.map(
             t =>
-              `<div style="margin:2px 0;"><strong>Operador Aerotático (COE${
-                t.unitName ? ` — ${escapeHtmlText(t.unitName)}` : ''
+              `<div style="margin:2px 0;"><strong>Operador Aerotático (Coordenação de Operações Estratégicas${
+                t.unitName ? ` — ${escapeHtmlText(formatCoeLabelForReports(t.unitName))}` : ''
               }):</strong> ${escapeHtmlText(t.name)}${
                 t.masp ? ` • MASP: ${escapeHtmlText(formatMasp(t.masp))}` : ''
               }${formatVantSuffix(t.userId)}</div>`
@@ -541,9 +544,9 @@ export function printRelatorioOperacaoCat(
               )} — <em>Policial de fora do sistema</em></li>`;
             }
             const origem = e.ehDaCoe
-              ? `COE${e.unitName ? ` / ${escapeHtmlText(e.unitName)}` : ''}`
-              : `${escapeHtmlText(e.departmentName || 'Departamento')}${
-                  e.unitName ? ` / ${escapeHtmlText(e.unitName)}` : ''
+              ? `Coordenação de Operações Estratégicas${e.unitName ? ` / ${escapeHtmlText(formatCoeLabelForReports(e.unitName))}` : ''}`
+              : `${escapeHtmlText(formatCoeLabelForReports(e.departmentName || 'Departamento'))}${
+                  e.unitName ? ` / ${escapeHtmlText(formatCoeLabelForReports(e.unitName))}` : ''
                 }`;
             return `<li><strong>${escapeHtmlText(e.name)}</strong>${
               e.cargo ? ` (${escapeHtmlText(e.cargo)})` : ''
@@ -929,24 +932,27 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extraUfDraft]);
 
+  const equivalentCatUnitIds = useMemo(
+    () => getEquivalentUnitIds(effectiveUnitId, units),
+    [effectiveUnitId, units]
+  );
+
   // Lookup lists
   const coeDepartmentId = useMemo(() => {
-    const byCodeOrName = departments.find(d => {
-      const code = normalizeText((d as { code?: string }).code);
-      const name = normalizeText(d.name);
-      return code === 'coe' || name === 'coe' || name.includes('coordenacao de operacoes especiais') || name.startsWith('coe ') || name.includes('(coe)');
-    });
+    const byCodeOrName = departments.find(d =>
+      isCoeDepartmentName((d as { code?: string }).code, d.name)
+    );
     if (byCodeOrName) return byCodeOrName.id;
-    // Fallback: departamento ao qual a própria unidade CAT pertence
+    // Fallback: departamento ao qual a própria unidade Coordenação Aerotática pertence
     const ownUnit = units.find(u => u.id === effectiveUnitId);
     return ownUnit?.departmentId || effectiveDeptId || '';
   }, [departments, units, effectiveUnitId, effectiveDeptId]);
 
   const coeOtherUnits = useMemo(() => {
     return units
-      .filter(u => u.id !== effectiveUnitId && coeDepartmentId && u.departmentId === coeDepartmentId)
+      .filter(u => !equivalentCatUnitIds.has(u.id) && coeDepartmentId && u.departmentId === coeDepartmentId)
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [units, effectiveUnitId, coeDepartmentId]);
+  }, [units, equivalentCatUnitIds, coeDepartmentId]);
 
   const coeAllUnitsIds = useMemo(() => {
     const set = new Set<string>();
@@ -960,9 +966,9 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
   const catUnitUsers = useMemo(() => {
     return allUsers
-      .filter(u => u?.id && (!effectiveUnitId || u.unitId === effectiveUnitId))
+      .filter(u => u?.id && (!effectiveUnitId || (u.unitId && equivalentCatUnitIds.has(u.unitId))))
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
-  }, [allUsers, effectiveUnitId]);
+  }, [allUsers, effectiveUnitId, equivalentCatUnitIds]);
 
   const catAeronaves = useMemo(() => {
     return storage
@@ -1069,8 +1075,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
   // Departamentos de apoio disponíveis (excluindo os já selecionados)
   const availableDeptsApoio = useMemo(() => {
-    const selected = new Set(departamentosApoio);
-    return DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !selected.has(d));
+    const selected = new Set(departamentosApoio.map(d => formatCoeLabelForReports(d)));
+    return DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !selected.has(formatCoeLabelForReports(d)));
   }, [departamentosApoio]);
 
   // Usuários disponíveis da unidade COE selecionada para Piloto de Drone
@@ -1591,11 +1597,11 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
   const handleAddDroneFromCoe = () => {
     if (!droneCoeUnitDraft || !droneCoeUserDraft) {
-      setFeedback({ type: 'error', message: 'Selecione a unidade da COE e o policial piloto de drone.' });
+      setFeedback({ type: 'error', message: 'Selecione a unidade da Coordenação de Operações Estratégicas e o policial piloto de drone.' });
       return;
     }
     if (equipeSolo.some(s => s.userId === droneCoeUserDraft)) {
-      setFeedback({ type: 'error', message: 'Este policial da COE já foi adicionado como piloto de drone.' });
+      setFeedback({ type: 'error', message: 'Este policial da Coordenação de Operações Estratégicas já foi adicionado como piloto de drone.' });
       return;
     }
     const u = allUsers.find(usr => usr.id === droneCoeUserDraft);
@@ -2040,7 +2046,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     if (comEmpregoAeronave && teveTripulanteOutraUnidade && tripulantesOutraUnidade.length === 0) {
       setFeedback({
         type: 'error',
-        message: 'Adicione ao menos um tripulante de outra unidade (COE) ou marque "Não".'
+        message: 'Adicione ao menos um tripulante de outra unidade (Coordenação de Operações Estratégicas) ou marque "Não".'
       });
       return;
     }
@@ -2796,7 +2802,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                     key={d}
                     className="inline-flex items-center space-x-1.5 bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                   >
-                    <span>{d}</span>
+                    <span>{formatCoeLabelForReports(d)}</span>
                     <button
                       type="button"
                       onClick={() => setDepartamentosApoio(prev => prev.filter(x => x !== d))}
@@ -3277,11 +3283,11 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                 );
               })()}
 
-              {/* Tripulante operacional de outra unidade do Departamento COE */}
+              {/* Tripulante operacional de outra unidade da Coordenação de Operações Estratégicas */}
               <div className="space-y-3 pt-2 border-t border-slate-800/80">
                 <div className="sm:w-96">
                   <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Teve tripulante operacional de outra unidade (Departamento COE)?
+                    Teve tripulante operacional de outra unidade (Coordenação de Operações Estratégicas)?
                   </label>
                   <select
                     value={teveTripulanteOutraUnidade ? 'SIM' : 'NAO'}
@@ -3306,7 +3312,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                       <div>
                         <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          Unidade do Departamento COE
+                          Unidade da Coordenação de Operações Estratégicas
                         </label>
                         <select
                           value={coeUnitDraft}
@@ -3316,7 +3322,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                           }}
                           className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
                         >
-                          <option value="">Selecione a unidade da COE...</option>
+                          <option value="">Selecione a unidade da Coordenação de Operações Estratégicas...</option>
                           {coeOtherUnits.map(un => (
                             <option key={un.id} value={un.id}>
                               {un.name}
@@ -3535,7 +3541,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                   <div className="space-y-3 pt-2 border-t border-slate-800/80">
                     <div className="sm:w-96">
                       <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        O policial é da COE? *
+                        O policial é da Coordenação de Operações Estratégicas? *
                       </label>
                       <select
                         value={droneEhDaCoe ? 'SIM' : 'NAO'}
@@ -3553,17 +3559,17 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                         }}
                         className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
                       >
-                        <option value="SIM">Sim — Vinculado ao Departamento COE</option>
+                        <option value="SIM">Sim — Vinculado à Coordenação de Operações Estratégicas</option>
                         <option value="NAO">Não — Informar manualmente ou Desconhecido</option>
                       </select>
                     </div>
 
-                    {/* É da COE: Unidade COE + Usuário da unidade selecionada */}
+                    {/* É da Coordenação de Operações Estratégicas: Unidade + Usuário da unidade selecionada */}
                     {droneEhDaCoe ? (
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                         <div>
                           <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                            Unidade vinculada à COE *
+                            Unidade vinculada à Coordenação de Operações Estratégicas *
                           </label>
                           <select
                             value={droneCoeUnitDraft}
@@ -3573,7 +3579,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                             }}
                             className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
                           >
-                            <option value="">Selecione a unidade da COE...</option>
+                            <option value="">Selecione a unidade da Coordenação de Operações Estratégicas...</option>
                             {coeOtherUnits.map(un => (
                               <option key={un.id} value={un.id}>
                                 {un.name}
@@ -3584,7 +3590,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
                         <div>
                           <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                            Policial da Unidade Selecionada (COE) *
+                            Policial da Unidade Selecionada (Coordenação de Operações Estratégicas) *
                           </label>
                           <select
                             value={droneCoeUserDraft}
@@ -3977,7 +3983,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                   <div className="space-y-3">
                     <div className="sm:w-64">
                       <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        Da COE?
+                        Da Coordenação de Operações Estratégicas?
                       </label>
                       <select
                         value={embEhDaCoeDraft ? 'SIM' : 'NAO'}
@@ -3989,7 +3995,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                         }}
                         className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
                       >
-                        <option value="SIM">Sim (Policial da COE)</option>
+                        <option value="SIM">Sim (Policial da Coordenação de Operações Estratégicas)</option>
                         <option value="NAO">Não (Outro Departamento / Unidade)</option>
                       </select>
                     </div>
@@ -3998,14 +4004,14 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                         <div className="sm:col-span-2">
                           <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                            Policial da COE
+                            Policial da Coordenação de Operações Estratégicas
                           </label>
                           <select
                             value={embUserIdDraft}
                             onChange={e => setEmbUserIdDraft(e.target.value)}
                             className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
                           >
-                            <option value="">Selecione o policial da COE...</option>
+                            <option value="">Selecione o policial da Coordenação de Operações Estratégicas...</option>
                             {embCoeUsers.map(u => {
                               const uName = units.find(un => un.id === u.unitId)?.name;
                               return (
@@ -4158,8 +4164,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                                 {e.foraDoSistema
                                   ? 'Policial de fora do sistema'
                                   : e.ehDaCoe
-                                  ? `COE${e.unitName ? ` • ${e.unitName}` : ''}`
-                                  : `${e.departmentName || 'Outro Depto'}${e.unitName ? ` • ${e.unitName}` : ''}`}
+                                  ? `Coordenação de Operações Estratégicas${e.unitName ? ` • ${formatCoeLabelForReports(e.unitName)}` : ''}`
+                                  : `${formatCoeLabelForReports(e.departmentName || 'Outro Depto')}${e.unitName ? ` • ${formatCoeLabelForReports(e.unitName)}` : ''}`}
                               </span>
                             </>
                           )}

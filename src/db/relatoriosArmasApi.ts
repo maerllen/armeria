@@ -399,6 +399,83 @@ function stripInteractiveUnitPrefix(raw: string): string {
     .trim();
 }
 
+type ServerCanonicalSpecialUnitKey = 'COC' | 'CAT' | 'CORE' | 'CAP' | 'COE';
+
+function normalizeSpecialUnitServer(value?: string | null): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getCanonicalSpecialUnitKeyServer(name?: string | null, sigla?: string | null): ServerCanonicalSpecialUnitKey | null {
+  const norm = normalizeSpecialUnitServer(`${name || ''} ${sigla || ''}`);
+  if (!norm) return null;
+  if (
+    norm === 'COC' ||
+    /\bCOC\b/.test(norm) ||
+    norm.includes('COORDENACAO COM CAES') ||
+    norm.includes('OPERACOES COM CAES') ||
+    norm.includes('COM CAES') ||
+    norm.includes('CANIL') ||
+    /\bK9\b/.test(norm)
+  ) {
+    return 'COC';
+  }
+  if (
+    norm === 'CAT' ||
+    /\bCAT\b/.test(norm) ||
+    norm.includes('COORDENACAO AEROTATICA') ||
+    norm.includes('AEROTATICA')
+  ) {
+    return 'CAT';
+  }
+  if (
+    norm === 'CORE' ||
+    /\bCORE\b/.test(norm) ||
+    norm.includes('COORDENACAO DE RECURSOS ESPECIAIS') ||
+    norm.includes('RECURSOS ESPECIAIS')
+  ) {
+    return 'CORE';
+  }
+  if (
+    norm === 'CAP' ||
+    /\bCAP\b/.test(norm) ||
+    norm.includes('COORDENACAO DE APOIO POLICIAL') ||
+    norm.includes('APOIO POLICIAL')
+  ) {
+    return 'CAP';
+  }
+  if (
+    norm === 'COE' ||
+    /\bCOE\b/.test(norm) ||
+    norm.includes('COORDENACAO DE OPERACOES ESTRATEGICAS') ||
+    norm.includes('OPERACOES ESTRATEGICAS') ||
+    norm.includes('COORDENACAO DE OPERACOES ESPECIAIS')
+  ) {
+    return 'COE';
+  }
+  return null;
+}
+
+function formatCoeLabelForReportsServer(label?: string | null): string {
+  const raw = String(label || '').trim();
+  if (!raw) return raw;
+  const norm = normalizeSpecialUnitServer(raw);
+  if (
+    norm === 'COE' ||
+    norm === 'DEPARTAMENTO COE' ||
+    norm === 'COORDENACAO DE OPERACOES ESPECIAIS' ||
+    norm === 'COORDENACAO DE OPERACOES ESPECIAIS (COE)' ||
+    norm === 'COE - COORDENACAO DE OPERACOES ESPECIAIS'
+  ) {
+    return 'Coordenação de Operações Estratégicas';
+  }
+  return raw.replace(/\bCOE\b/gi, 'Coordenação de Operações Estratégicas');
+}
+
 async function resolveUnitSelectionForUser(
   pool: any,
   user: ResolvedWhatsappUser,
@@ -408,6 +485,11 @@ async function resolveUnitSelectionForUser(
 ): Promise<{ ok: true; selection: ResolvedUnitSelection } | { ok: false; status: number; codigo: string; mensagem: string }> {
   const candidate = stripInteractiveUnitPrefix(unidadeCodigoRaw || unidadeRaw);
   const candidateAlt = stripInteractiveUnitPrefix(unidadeRaw || unidadeCodigoRaw);
+  const candidateCanonicalKey =
+    getCanonicalSpecialUnitKeyServer(unidadeCodigoRaw) ||
+    getCanonicalSpecialUnitKeyServer(unidadeRaw) ||
+    getCanonicalSpecialUnitKeyServer(candidate) ||
+    getCanonicalSpecialUnitKeyServer(candidateAlt);
 
   const isTodos =
     candidate === 'TODOS' ||
@@ -435,32 +517,50 @@ async function resolveUnitSelectionForUser(
       selection: {
         isTodos: true,
         displayName: user.isGlobal ? 'Todas as Unidades' : 'Todas as Unidades Permitidas',
-        departmentName: issuerLayout.departmentName || 'POLÍCIA CIVIL DE MINAS GERAIS',
+        departmentName: formatCoeLabelForReportsServer(issuerLayout.departmentName || 'POLÍCIA CIVIL DE MINAS GERAIS'),
         fileSlug: 'TODOS',
         unitIds: user.isGlobal ? [] : user.permittedUnits.map(u => u.id),
         logoDataUri: issuerLayout.logoDataUri,
-        issuerUnitName: issuerLayout.issuerUnitName
+        issuerUnitName: formatCoeLabelForReportsServer(issuerLayout.issuerUnitName)
       }
     };
   }
 
-  const [allUnitRows]: any = await pool.query(
-    'SELECT ID_UNIDADES, NOME_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
-  );
+  let allUnitRows: any[] = [];
+  try {
+    const [rows]: any = await pool.query(
+      'SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
+    );
+    allUnitRows = rows || [];
+  } catch {
+    const [rows]: any = await pool.query(
+      'SELECT ID_UNIDADES, NOME_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
+    );
+    allUnitRows = rows || [];
+  }
 
-  const matchUnit = (allUnitRows || []).find((row: any) => {
+  let matchUnit = allUnitRows.find((row: any) => {
     const idNorm = normalizeKey(row.ID_UNIDADES);
     const nameNorm = normalizeKey(row.NOME_UNIDADES);
+    const siglaNorm = normalizeKey(row.SIGLA_UNIDADES || '');
     return (
       idNorm === candidate ||
       nameNorm === candidate ||
+      (siglaNorm && siglaNorm === candidate) ||
       idNorm === candidateAlt ||
       nameNorm === candidateAlt ||
+      (siglaNorm && siglaNorm === candidateAlt) ||
       nameNorm.startsWith(`${candidate} `) ||
       nameNorm.startsWith(`${candidate}-`) ||
       nameNorm.includes(`(${candidate})`)
     );
   });
+
+  if (!matchUnit && candidateCanonicalKey) {
+    matchUnit = allUnitRows.find(
+      (row: any) => getCanonicalSpecialUnitKeyServer(row.NOME_UNIDADES, row.SIGLA_UNIDADES) === candidateCanonicalKey
+    );
+  }
 
   if (!matchUnit) {
     return {
@@ -473,8 +573,29 @@ async function resolveUnitSelectionForUser(
 
   const matchedId = String(matchUnit.ID_UNIDADES);
   const matchedName = String(matchUnit.NOME_UNIDADES);
+  const matchedCanonicalKey = getCanonicalSpecialUnitKeyServer(matchedName, matchUnit.SIGLA_UNIDADES);
+
+  // Coleta também eventuais unidades equivalentes (ex.: registro legado 'COC' e renomeado 'Coordenação Com Cães')
+  const equivalentUnitIds = new Set<string>([matchedId]);
+  if (matchedCanonicalKey && matchedCanonicalKey !== 'COE') {
+    for (const row of allUnitRows) {
+      const rId = String(row.ID_UNIDADES || '').trim();
+      if (!rId) continue;
+      if (getCanonicalSpecialUnitKeyServer(row.NOME_UNIDADES, row.SIGLA_UNIDADES) === matchedCanonicalKey) {
+        equivalentUnitIds.add(rId);
+      }
+    }
+  }
+
   const isPermitted =
-    user.isGlobal || user.permittedUnits.some((u: PermittedUnit) => u.id === matchedId);
+    user.isGlobal ||
+    user.permittedUnits.some((u: PermittedUnit) => {
+      if (equivalentUnitIds.has(u.id)) return true;
+      if (matchedCanonicalKey && matchedCanonicalKey !== 'COE') {
+        return getCanonicalSpecialUnitKeyServer(u.name) === matchedCanonicalKey;
+      }
+      return false;
+    });
 
   if (!isPermitted) {
     return {
@@ -507,12 +628,12 @@ async function resolveUnitSelectionForUser(
     ok: true,
     selection: {
       isTodos: false,
-      displayName: matchedName,
-      departmentName,
+      displayName: formatCoeLabelForReportsServer(matchedName),
+      departmentName: formatCoeLabelForReportsServer(departmentName),
       fileSlug: sanitizeFileSlug(unidadeCodigoRaw || matchedName),
-      unitIds: [matchedId],
+      unitIds: Array.from(equivalentUnitIds),
       logoDataUri,
-      issuerUnitName: issuerLayout.issuerUnitName
+      issuerUnitName: formatCoeLabelForReportsServer(issuerLayout.issuerUnitName)
     }
   };
 }
@@ -3461,11 +3582,11 @@ export function registerRelatoriosArmasApiRoutes(apiRouter: Router, deps: Relato
           sucesso: false,
           status: 'erro',
           codigo: 'UNIDADE_K9_APENAS_COC',
-          mensagem: 'A Ficha do K9 está disponível exclusivamente para a unidade COC (Canil).'
+          mensagem: 'A Ficha do K9 está disponível exclusivamente para a unidade Coordenação Com Cães (Canil).'
         });
       }
 
-      const unitId = selection.unitIds[0] || '';
+      const unitIdsForK9 = selection.unitIds;
       const nomeAnimalFiltro = String(
         body.nome_animal || body.animal_nome || body.k9_nome || ''
       ).trim();
@@ -3476,7 +3597,7 @@ export function registerRelatoriosArmasApiRoutes(apiRouter: Router, deps: Relato
       let rawDogs =
         mode === 'condutor'
           ? await queryK9AnimalsRaw(pool, { condutorUserId: user.id })
-          : await queryK9AnimalsRaw(pool, { unitId });
+          : await queryK9AnimalsRaw(pool, { unitIds: unitIdsForK9 });
 
       let selectedDogSlug = '';
       if (mode === 'condutor' && (nomeAnimalFiltro || animalIdFiltro)) {
@@ -3570,7 +3691,7 @@ export function registerRelatoriosArmasApiRoutes(apiRouter: Router, deps: Relato
         tipoRelatorio: tipoRelatorioDb,
         unidadeSolicitada: selection.displayName,
         unidadeCodigo: selection.fileSlug,
-        unidadeIdResolvida: unitId || null,
+        unidadeIdResolvida: unitIdsForK9[0] || null,
         telefoneUsuario: telefoneDigits,
         usuario: user,
         status: 'concluido',
@@ -4617,7 +4738,7 @@ async function querySinopseOperacionalByUnitAndPeriod(
         r.TEVE_OBITO,
         r.QTD_OBITOS,
         r.DATA_CRIACAO,
-        COALESCE(u.NOME_UNIDADES, r.UNIDADE_NOME, 'CAT') AS UNIDADE_FINAL
+        COALESCE(u.NOME_UNIDADES, r.UNIDADE_NOME, 'Coordenação Aerotática') AS UNIDADE_FINAL
       FROM RELATORIOS_OPERACOES_CAT r
       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = r.UNIDADE_ID
       WHERE 1=1${unitClauseSql}${df.sql}
@@ -4648,7 +4769,7 @@ async function querySinopseOperacionalByUnitAndPeriod(
 
         return {
           id: String(r.ID_REL_OP_CAT || ''),
-          unidadeNome: String(r.UNIDADE_FINAL || 'CAT'),
+          unidadeNome: formatCoeLabelForReportsServer(String(r.UNIDADE_FINAL || 'Coordenação Aerotática')),
           dataOperacao: String(r.DATA_OPERACAO || ''),
           horarioDecolagem: String(r.HORARIO_DECOLAGEM || ''),
           horarioVooOperacao: String(r.HORARIO_VOO_OPERACAO || ''),
@@ -4660,7 +4781,7 @@ async function querySinopseOperacionalByUnitAndPeriod(
             uf: String(m?.uf || '')
           })),
           apoioOutroDepartamento: Boolean(Number(r.APOIO_OUTRO_DEPARTAMENTO || 0)),
-          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => String(d || '')).filter(Boolean),
+          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => formatCoeLabelForReportsServer(String(d || ''))).filter(Boolean),
           comEmpregoAeronave: Boolean(Number(r.COM_EMPREGO_AERONAVE ?? 1)),
           tipoVoo,
           aeronaves: safeParseJsonArray(r.AERONAVES_JSON).map((a: any) => ({
@@ -4763,7 +4884,7 @@ async function querySinopseOperacionalByUnitAndPeriod(
           })),
           tipoAtendimento: String(r.TIPO_ATENDIMENTO || ''),
           acionamentoVia,
-          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => String(d || '')).filter(Boolean),
+          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => formatCoeLabelForReportsServer(String(d || ''))).filter(Boolean),
           viaturas: safeParseJsonArray(r.VIATURAS_JSON).map((v: any) => ({
             placa: String(v?.placa || ''),
             descricao: String(v?.descricao || '')
@@ -4804,7 +4925,7 @@ async function querySinopseOperacionalByUnitAndPeriod(
         r.DETALHAMENTO,
         r.CRIADOR_NOME,
         r.DATA_CRIACAO,
-        COALESCE(u.NOME_UNIDADES, 'COC') AS UNIDADE_FINAL
+        COALESCE(u.NOME_UNIDADES, 'Coordenação Com Cães') AS UNIDADE_FINAL
       FROM RELATORIOS_OPERACOES_CANIL r
       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = r.UNIDADE_ID
       WHERE 1=1${unitClauseSql}${df.sql}
@@ -4825,14 +4946,14 @@ async function querySinopseOperacionalByUnitAndPeriod(
 
         return {
           id: String(r.ID_REL_OPERACAO || ''),
-          unidadeNome: String(r.UNIDADE_FINAL || 'COC'),
+          unidadeNome: formatCoeLabelForReportsServer(String(r.UNIDADE_FINAL || 'Coordenação Com Cães')),
           dataOperacao: String(r.DATA_OPERACAO || ''),
           horaOperacao: String(r.HORA_OPERACAO || ''),
           estadoOperacao: String(r.ESTADO_OPERACAO || 'MG'),
           comarca: String(r.COMARCA || ''),
           solicitacaoTexto,
           apoioOutroDepartamento: Boolean(Number(r.APOIO_OUTRO_DEPARTAMENTO || 0)),
-          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => String(d || '')).filter(Boolean),
+          departamentosApoio: safeParseJsonArray(r.DEPARTAMENTOS_APOIO_JSON).map((d: any) => formatCoeLabelForReportsServer(String(d || ''))).filter(Boolean),
           viaturas: safeParseJsonArray(r.VIATURAS_JSON).map((v: any) => ({
             placa: String(v?.placa || ''),
             descricao: String(v?.descricao || '')
@@ -5017,7 +5138,7 @@ async function querySinopseTreinamentoByUnitAndPeriod(
         r.DISPARO_REAL,
         r.DISPAROS_REAIS_JSON,
         r.DATA_CRIACAO,
-        COALESCE(u.NOME_UNIDADES, 'COC') AS UNIDADE_FINAL
+        COALESCE(u.NOME_UNIDADES, 'Coordenação Com Cães') AS UNIDADE_FINAL
       FROM RELATORIOS_TREINAMENTO_CANIL r
       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = r.UNIDADE_ID
       WHERE 1=1${unitClauseSql}${df.sql}
@@ -5051,7 +5172,7 @@ async function querySinopseTreinamentoByUnitAndPeriod(
 
         return {
           id: String(r.ID_REL_TREINAMENTO || ''),
-          unidadeNome: String(r.UNIDADE_FINAL || 'COC'),
+          unidadeNome: formatCoeLabelForReportsServer(String(r.UNIDADE_FINAL || 'Coordenação Com Cães')),
           dataTreinamento: String(r.DATA_TREINAMENTO || ''),
           horaTreinamento: String(r.HORA_TREINAMENTO || '').slice(0, 5),
           condutorNome: String(r.CONDUTOR_NOME || ''),
@@ -5121,8 +5242,7 @@ function resolveDesempenhoCategoria(
 }
 
 function isCocUnitName(name?: string | null): boolean {
-  const s = String(name || '');
-  return /\bcoc\b/i.test(s) || /opera[çc][õo]es\s+com\s+c[ãa]es/i.test(s) || /\bcanil\b|\bk9\b/i.test(s);
+  return getCanonicalSpecialUnitKeyServer(name) === 'COC';
 }
 
 function formatK9BaiaLabel(nome?: string | null, ident?: string | null): string {
@@ -5571,7 +5691,7 @@ interface RawK9DogRow {
 
 async function queryK9AnimalsRaw(
   pool: any,
-  filter: { condutorUserId?: string; unitId?: string }
+  filter: { condutorUserId?: string; unitId?: string; unitIds?: string[] }
 ): Promise<RawK9DogRow[]> {
   const where: string[] = ['1=1'];
   const params: any[] = [];
@@ -5581,6 +5701,10 @@ async function queryK9AnimalsRaw(
       "(c.TIPO_VINCULO_CACHORRO = 'SISTEMA' AND (c.USUARIO_INTERNO_ID_CACHORRO = ? OR c.USUARIO_INTERNO_2_ID_CACHORRO = ?))"
     );
     params.push(filter.condutorUserId, filter.condutorUserId);
+  } else if (filter.unitIds && filter.unitIds.length > 0) {
+    const placeholders = filter.unitIds.map(() => '?').join(', ');
+    where.push(`(c.UNIDADE_ID_CACHORRO IN (${placeholders}) OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')`);
+    params.push(...filter.unitIds);
   } else if (filter.unitId) {
     where.push("(c.UNIDADE_ID_CACHORRO = ? OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')");
     params.push(filter.unitId);

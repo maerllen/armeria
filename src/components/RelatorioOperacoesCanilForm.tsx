@@ -10,7 +10,8 @@ import {
   OperadorOperacaoCanil,
   ViaturaUnidade,
   ViaturaOperacaoCanil,
-  RelatorioOperacaoCanil
+  RelatorioOperacaoCanil,
+  formatCoeLabelForReports
 } from '../types';
 import { normalizeCitySearch } from '../data/municipiosMG';
 import {
@@ -1188,7 +1189,9 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                         ? 'Selecione o departamento da Polícia Civil de Minas Gerais apoiado...'
                         : '+ Adicionar outro departamento da PCMG...'}
                     </option>
-                    {DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !departamentosApoio.includes(d)).map(dept => (
+                    {DEPARTAMENTOS_APOIO_OPERACAO.filter(
+                      d => !departamentosApoio.some(sel => formatCoeLabelForReports(sel) === formatCoeLabelForReports(d))
+                    ).map(dept => (
                       <option key={dept} value={dept}>
                         {dept}
                       </option>
@@ -1204,7 +1207,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                         className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold"
                       >
                         <Building className="w-3 h-3 text-cyan-400 shrink-0" />
-                        <span>{dept}</span>
+                        <span>{formatCoeLabelForReports(dept)}</span>
                         <button
                           type="button"
                           onClick={() => handleRemoveDepartamentoApoio(dept)}

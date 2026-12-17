@@ -11,7 +11,10 @@ import {
   getSystemLogo,
   getAllowedModulesForUser,
   isUserExplosivista,
-  formatCaliberDisplay
+  formatCaliberDisplay,
+  isCocUnitName,
+  getEquivalentUnitIds,
+  formatCoeLabelForReports
 } from '../types';
 import { storage } from '../services/storage';
 import { formatTimestamp } from '../utils/masks';
@@ -100,18 +103,8 @@ interface ReportUnitButton {
 }
 
 const isCocUnitRecord = (unit?: Unit | null): boolean => {
-  if (!unit?.name) return false;
-  const norm = unit.name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .trim();
-  return (
-    norm === 'COC' ||
-    /\bCOC\b/.test(norm) ||
-    norm.includes('OPERACOES COM CAES') ||
-    norm.includes('CANIL')
-  );
+  if (!unit) return false;
+  return isCocUnitName(unit.name) || isCocUnitName(unit.sigla);
 };
 
 export const ReportModule: React.FC<ReportModuleProps> = ({
@@ -272,10 +265,10 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     vaultId ? allVaults.find(v => v.id === vaultId) : undefined;
 
   const getUnitName = (unitId?: string | null) =>
-    (unitId && allUnits.find(u => u.id === unitId)?.name) || unitId || '-';
+    formatCoeLabelForReports((unitId && allUnits.find(u => u.id === unitId)?.name) || unitId || '-');
 
   const getDeptName = (deptId?: string | null) =>
-    (deptId && allDepartments.find(d => d.id === deptId)?.name) || deptId || '-';
+    formatCoeLabelForReports((deptId && allDepartments.find(d => d.id === deptId)?.name) || deptId || '-');
 
   // Botões de Unidade: COC (lógica integral dos relatórios do Canil) + 1 botão para cada unidade acessível
   // Inclui também unidades externas onde o policial foi inserido em uma equipe (módulo Usuários)
@@ -326,7 +319,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     if (canSeeCocButton && !hasCocInAccessible) {
       mapped.unshift({
         id: VIRTUAL_COC_BUTTON_ID,
-        name: 'COC',
+        name: 'Coordenação Com Cães',
         departmentId: currentUser.departmentId || '',
         departmentName: currentUser.departmentId ? getDeptName(currentUser.departmentId) : 'Setor Canil K9',
         isCoc: true,
@@ -434,6 +427,12 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         : []
     );
 
+    const userEquivUnitIds = getEquivalentUnitIds(currentUser.unitId, allUnits);
+    const targetEquivUnitIds =
+      unitFilterId && unitFilterId !== 'ALL'
+        ? getEquivalentUnitIds(unitFilterId, allUnits)
+        : null;
+
     const isAllowedDeptUnit = (
       rawDeptId?: string | null,
       rawUnitId?: string | null,
@@ -454,7 +453,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
             (effectiveUnitId ? deptUnitIds.has(effectiveUnitId) : false);
           if (!sameDept) return false;
         } else {
-          if (effectiveUnitId !== currentUser.unitId) return false;
+          if (!effectiveUnitId || !userEquivUnitIds.has(effectiveUnitId)) return false;
         }
       }
 
@@ -466,9 +465,9 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         if (!matchSelDept) return false;
       }
 
-      // Specific Unit vs All Units Gate
-      if (unitFilterId && unitFilterId !== 'ALL') {
-        if (effectiveUnitId !== unitFilterId) return false;
+      // Specific Unit vs All Units Gate (considera unidade atual e eventuais registros históricos de sigla equivalente)
+      if (targetEquivUnitIds && targetEquivUnitIds.size > 0) {
+        if (!effectiveUnitId || !targetEquivUnitIds.has(effectiveUnitId)) return false;
       }
 
       return true;
@@ -2464,7 +2463,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       return {
         sectorName: `${activeUnitDisplayName} • Lógica Integral do Canil K9`,
         description:
-          'Unidade COC com lógica integral dos relatórios do Canil: criação e edição ao longo do dia de Relatório de Treinamento e Relatório de Operações, acompanhamento em Meus Relatórios e consulta filtrada em Relatórios da Unidade.'
+          `${activeUnitDisplayName} com lógica integral dos relatórios do Canil: criação e edição ao longo do dia de Relatório de Treinamento e Relatório de Operações, acompanhamento em Meus Relatórios e consulta filtrada em Relatórios da Unidade.`
       };
     }
     if (isPolicialUnitReportView) {
@@ -2620,7 +2619,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                 {!btn.isCoc && (
                   <Building2 className="w-4 h-4 shrink-0" />
                 )}
-                <span>{btn.isCoc ? 'COC' : btn.name}</span>
+                <span>{formatCoeLabelForReports(btn.name)}</span>
                 {btn.isExternalTeamUnit && (
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${

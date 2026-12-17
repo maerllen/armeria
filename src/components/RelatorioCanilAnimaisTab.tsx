@@ -8,7 +8,8 @@ import {
   Unit,
   Department,
   getSystemLogo,
-  DEFAULT_SYSTEM_LOGO
+  DEFAULT_SYSTEM_LOGO,
+  formatCoeLabelForReports
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
@@ -666,13 +667,13 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
           <div style="display:flex;align-items:center;gap:10px;">
             ${logoUrl ? `<img src="${escapeHtmlText(logoUrl)}" alt="Brasão COC" style="height:46px;max-width:58px;object-fit:contain;" />` : ''}
             <div>
-              <div style="font-size:13px;font-weight:900;color:#0f172a;text-transform:uppercase;">Polícia Civil de Minas Gerais — ${escapeHtmlText(unitObj?.name || 'COC / Canil K9')}</div>
+              <div style="font-size:13px;font-weight:900;color:#0f172a;text-transform:uppercase;">Polícia Civil de Minas Gerais — ${escapeHtmlText(unitObj?.name || 'Coordenação Com Cães')}</div>
               <div style="font-size:11px;font-weight:700;color:#334155;">Ficha de Desempenho e Tópicos de Treinamento K9</div>
             </div>
           </div>
           <div style="text-align:right;font-size:10px;color:#475569;">
             <div><strong>Emissão:</strong> ${escapeHtmlText(formatDateBr(todayIso))}</div>
-            <div>${escapeHtmlText(deptObj?.name || 'COE')}${unitObj?.name ? ` — ${escapeHtmlText(unitObj.name)}` : ''}</div>
+            <div>${escapeHtmlText(formatCoeLabelForReports(deptObj?.name || 'Coordenação de Operações Estratégicas'))}${unitObj?.name ? ` — ${escapeHtmlText(unitObj.name)}` : ''}</div>
           </div>
         </div>
 
@@ -888,7 +889,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
 
     const title = buildStandardDocumentTitle(
       dogsToPrint.length === 1 ? `K9_${dogsToPrint[0].nome}` : `K9_Graficos_${dogsToPrint.length}_Animais`,
-      'COC'
+      'Coordenação Com Cães'
     );
 
     const html = `
@@ -980,7 +981,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
       dog.tipoVinculo === 'SISTEMA'
         ? dog.usuarioInternoNome
           ? `${dog.usuarioInternoNome}${dog.usuarioInternoMasp ? ` (${formatMasp(dog.usuarioInternoMasp)})` : ''}`
-          : 'COC / PCMG'
+          : `${unitObj?.name || 'Coordenação Com Cães'} / PCMG`
         : dog.responsavelExternoNome || 'Vínculo Externo';
 
     const condutor2Short =
@@ -1010,7 +1011,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
     // QR Code real escaneável com dados funcionais do semovente K9
     const qrPayload = [
       'PCMG - IDENTIDADE FUNCIONAL K9',
-      `UNIDADE: ${unitObj?.name || 'COC'} / ${deptObj?.name || 'COE'}`,
+      `UNIDADE: ${unitObj?.name || 'Coordenação Com Cães'} / ${formatCoeLabelForReports(deptObj?.name || 'Coordenação de Operações Estratégicas')}`,
       `NOME: ${dog.nome}`,
       `RACA: ${dog.raca || 'N/I'} (${dog.sexo || 'N/I'})`,
       `PELAGEM: ${dog.pelagem || 'N/I'}`,
@@ -1728,7 +1729,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
             <div class="ff-block">
               <div class="ff-lbl">Cargo / Função</div>
               <div class="ff-val cargo-red">CÃO POLICIAL K9</div>
-              <div class="ff-val sub-cargo">${escapeHtmlText(dog.especialidade || unitObj?.name || 'COC • COE')}</div>
+              <div class="ff-val sub-cargo">${escapeHtmlText(dog.especialidade || unitObj?.name || 'Coordenação Com Cães')}</div>
             </div>
 
             <div class="ff-block">
@@ -1766,7 +1767,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
 
           <div class="back-left">
             <div class="back-clause">
-              O SEMOVENTE K9 INTEGRA O EFETIVO OPERACIONAL DA POLÍCIA CIVIL DE MINAS GERAIS (${escapeHtmlText((unitObj?.name || 'COC').toUpperCase())}), COM FRANCO ACESSO A LOCAIS DE OPERAÇÃO E FISCALIZAÇÃO POLICIAL QUANDO CONDUZIDO POR POLICIAL CIVIL.
+              O SEMOVENTE K9 INTEGRA O EFETIVO OPERACIONAL DA POLÍCIA CIVIL DE MINAS GERAIS (${escapeHtmlText((unitObj?.name || 'Coordenação Com Cães').toUpperCase())}), COM FRANCO ACESSO A LOCAIS DE OPERAÇÃO E FISCALIZAÇÃO POLICIAL QUANDO CONDUZIDO POR POLICIAL CIVIL.
             </div>
 
             <div class="back-meta">

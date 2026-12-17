@@ -39,6 +39,8 @@ import {
   Material,
   TipoMaterial,
   isCoeUnitName,
+  getEquivalentUnitIds,
+  formatCoeLabelForReports,
   getSystemLogo
 } from '../types';
 import { storage } from '../services/storage';
@@ -856,21 +858,29 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     return set;
   }, [estadoOperacao, municipioOperacao, outrosMunicipios]);
 
-  const isCoreUnit = isCoeUnitName(activeUnitName);
+  const activeUnitObj = useMemo(
+    () => units.find(u => u.id === effectiveUnitId),
+    [units, effectiveUnitId]
+  );
+  const equivalentUnitIds = useMemo(
+    () => getEquivalentUnitIds(effectiveUnitId, units),
+    [effectiveUnitId, units]
+  );
+  const isCoreUnit = isCoeUnitName(activeUnitName) || isCoeUnitName(activeUnitObj?.sigla);
 
   // Equipes cadastradas na unidade ativa (módulo Usuários)
   const unitEquipes = useMemo(() => {
     if (!effectiveUnitId) return [];
     return storage
       .getEquipesUnidade()
-      .filter(eq => eq.unitId === effectiveUnitId)
+      .filter(eq => equivalentUnitIds.has(eq.unitId))
       .sort((a, b) => {
         const ordA = Number(a.ordemExibicao ?? 0);
         const ordB = Number(b.ordemExibicao ?? 0);
         if (ordA !== ordB) return ordA - ordB;
         return a.nome.localeCompare(b.nome, 'pt-BR');
       });
-  }, [effectiveUnitId, dataVersion]);
+  }, [effectiveUnitId, equivalentUnitIds, dataVersion]);
 
   // Na unidade CORE, omitir as equipes "PLANTÃO" e "ADM" da seleção de Equipes Empregadas
   const selectableUnitEquipes = useMemo(() => {
@@ -1069,8 +1079,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
   // Available support departments (excluding already selected)
   const availableDeptsApoio = useMemo(() => {
-    const selected = new Set(departamentosApoio);
-    return DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !selected.has(d));
+    const selected = new Set(departamentosApoio.map(d => formatCoeLabelForReports(d)));
+    return DEPARTAMENTOS_APOIO_OPERACAO.filter(d => !selected.has(formatCoeLabelForReports(d)));
   }, [departamentosApoio]);
 
   // Mapa de armas de fogo depositadas/acauteladas para os policiais relacionados na equipe/operação

@@ -19,7 +19,10 @@ import {
   OperadorOperacaoCanil,
   ViaturaOperacaoCanil,
   DisparoRealArmaItem,
-  getSystemLogo
+  getSystemLogo,
+  isCoeDepartmentName,
+  getEquivalentUnitIds,
+  formatCoeLabelForReports
 } from '../types';
 import {
   DisparoRealTreinamentoSection,
@@ -140,7 +143,7 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
     effectiveRole === 'Armeiro' ||
     Boolean(currentUser.canViewAllCanilReports);
 
-  // Permissão para gerenciar (inserir/editar/excluir) tópicos K9: Administrador vinculado à COE ou Geral
+  // Permissão para gerenciar (inserir/editar/excluir) tópicos K9: Administrador vinculado à Coordenação de Operações Estratégicas ou Geral
   const canManageTopicosTreinamento = useMemo(() => {
     if (isGeral) return true;
     const assignedRoles = [effectiveRole, currentUser.role, ...(currentUser.roles || [])].map(r =>
@@ -149,34 +152,15 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
     const isAdmin = assignedRoles.includes('administrador');
     if (!isAdmin) return false;
 
-    const norm = (val?: string) =>
-      String(val || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim();
-    const isCoeText = (code?: string, name?: string) => {
-      const c = norm(code);
-      const n = norm(name);
-      return (
-        c === 'coe' ||
-        n === 'coe' ||
-        n.includes('coordenacao de operacoes especiais') ||
-        n.startsWith('coe ') ||
-        n.includes('(coe)') ||
-        n.includes(' coe') ||
-        c.includes('coe')
-      );
-    };
-
     const userUnit = units.find(u => u.id === currentUser.unitId);
     const userDept =
       departments.find(d => d.id === currentUser.departmentId) ||
       (userUnit ? departments.find(d => d.id === userUnit.departmentId) : undefined);
 
     return (
-      isCoeText(userUnit?.code, userUnit?.name) ||
-      isCoeText(userDept?.code, userDept?.name)
+      isCoeDepartmentName(userUnit?.code, userUnit?.name) ||
+      isCoeDepartmentName(userUnit?.sigla) ||
+      isCoeDepartmentName(userDept?.code, userDept?.name)
     );
   }, [isGeral, effectiveRole, currentUser, units, departments]);
 
@@ -1027,19 +1011,23 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const unitScopedReports = useMemo(() => {
     if (!currentUser || !canVerRelatoriosTodasEquipes) return [];
     const targetUnitId = canVerRelatoriosTodasEquipes ? unidadeFilterUnitId : currentUser.unitId;
+    const targetEquivIds = targetUnitId ? getEquivalentUnitIds(targetUnitId, units) : null;
     return relatoriosTreinamento.filter(r => {
       const reportUnitId = r.unitId || '';
-      if (!targetUnitId) return true;
-      if (reportUnitId) return reportUnitId === targetUnitId;
+      if (!targetEquivIds || targetEquivIds.size === 0) return true;
+      if (reportUnitId) return targetEquivIds.has(reportUnitId);
       const condutorUser =
         selectableUsersForTreino.find(u => u.id === r.condutorId) ||
         (r.condutorId === currentUser.id ? currentUser : undefined);
-      if (condutorUser?.unitId) return condutorUser.unitId === targetUnitId;
+      if (condutorUser?.unitId) return targetEquivIds.has(condutorUser.unitId);
       const condutorDogs = getRelatorioCondutorDogs(r);
-      if (condutorDogs.some(cd => cachorros.find(d => d.id === cd.id)?.unitId === targetUnitId)) return true;
+      if (condutorDogs.some(cd => {
+        const dUnit = cachorros.find(d => d.id === cd.id)?.unitId;
+        return Boolean(dUnit && targetEquivIds.has(dUnit));
+      })) return true;
       return false;
     });
-  }, [relatoriosTreinamento, currentUser, canVerRelatoriosTodasEquipes, unidadeFilterUnitId, selectableUsersForTreino, cachorros]);
+  }, [relatoriosTreinamento, currentUser, canVerRelatoriosTodasEquipes, unidadeFilterUnitId, units, selectableUsersForTreino, cachorros]);
 
   const unitOfficersForFilter = useMemo(() => {
     const map = new Map<string, { id: string; name: string; masp: string }>();
@@ -1054,8 +1042,10 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
       }
     }
     const targetUnitId = canVerRelatoriosTodasEquipes ? unidadeFilterUnitId : currentUser?.unitId;
+    const targetEquivIds = targetUnitId ? getEquivalentUnitIds(targetUnitId, units) : null;
+    const userEquivIds = currentUser?.unitId ? getEquivalentUnitIds(currentUser.unitId, units) : null;
     for (const opRel of relatoriosOperacoes) {
-      if (targetUnitId && opRel.unitId && opRel.unitId !== targetUnitId) continue;
+      if (targetEquivIds && targetEquivIds.size > 0 && opRel.unitId && !targetEquivIds.has(opRel.unitId)) continue;
       if (opRel.criadorId && !map.has(opRel.criadorId)) {
         map.set(opRel.criadorId, { id: opRel.criadorId, name: opRel.criadorNome, masp: opRel.criadorMasp || '' });
       }
@@ -1066,12 +1056,12 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
       }
     }
     for (const u of allUsers) {
-      if ((!currentUser?.unitId || canVerRelatoriosTodasEquipes || u.unitId === currentUser.unitId) && !map.has(u.id)) {
+      if ((!userEquivIds || canVerRelatoriosTodasEquipes || (u.unitId && userEquivIds.has(u.unitId))) && !map.has(u.id)) {
         map.set(u.id, { id: u.id, name: u.name, masp: u.masp || '' });
       }
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [unitScopedReports, relatoriosOperacoes, unidadeFilterUnitId, allUsers, currentUser, canVerRelatoriosTodasEquipes]);
+  }, [unitScopedReports, relatoriosOperacoes, unidadeFilterUnitId, units, allUsers, currentUser, canVerRelatoriosTodasEquipes]);
 
   useEffect(() => {
     if (!unidadeFilterEstado) return;
@@ -1497,17 +1487,21 @@ ${infoTableHtml}
   const unitScopedOperacoes = useMemo(() => {
     if (!currentUser || !canVerRelatoriosTodasEquipes) return [];
     const targetUnitId = canVerRelatoriosTodasEquipes ? unidadeFilterUnitId : currentUser.unitId;
+    const targetEquivIds = targetUnitId ? getEquivalentUnitIds(targetUnitId, units) : null;
     return relatoriosOperacoes.filter(r => {
-      if (!targetUnitId) return true;
-      if (r.unitId) return r.unitId === targetUnitId;
+      if (!targetEquivIds || targetEquivIds.size === 0) return true;
+      if (r.unitId) return targetEquivIds.has(r.unitId);
       const creatorUser = allUsersLookupForOperacoes.find(u => u.id === r.criadorId);
-      if (creatorUser?.unitId) return creatorUser.unitId === targetUnitId;
-      if ((r.operadores || []).some(op => allUsersLookupForOperacoes.find(u => u.id === op.userId)?.unitId === targetUnitId)) {
+      if (creatorUser?.unitId) return targetEquivIds.has(creatorUser.unitId);
+      if ((r.operadores || []).some(op => {
+        const opUnit = allUsersLookupForOperacoes.find(u => u.id === op.userId)?.unitId;
+        return Boolean(opUnit && targetEquivIds.has(opUnit));
+      })) {
         return true;
       }
       return false;
     });
-  }, [relatoriosOperacoes, currentUser, canVerRelatoriosTodasEquipes, unidadeFilterUnitId, allUsersLookupForOperacoes]);
+  }, [relatoriosOperacoes, currentUser, canVerRelatoriosTodasEquipes, unidadeFilterUnitId, units, allUsersLookupForOperacoes]);
 
   const filteredUnidadeOperacoes = useMemo(() => {
     const comarcaQ = normalizeCitySearch(unidadeFilterComarca);
@@ -1645,11 +1639,12 @@ ${infoTableHtml}
     const unitName =
       units.find(u => u.id === rel.unitId)?.name ||
       units.find(u => u.id === currentUser?.unitId)?.name ||
-      'COC • Canil K9';
-    const deptName =
+      'Coordenação Com Cães';
+    const deptName = formatCoeLabelForReports(
       departments.find(d => d.id === rel.departmentId)?.name ||
       departments.find(d => d.id === currentUser?.departmentId)?.name ||
-      'Polícia Civil de Minas Gerais';
+      'Polícia Civil de Minas Gerais'
+    );
 
     const docTitle = buildStandardDocumentTitle(
       'Relatório de Operação Canil K9',
@@ -1831,7 +1826,7 @@ ${infoTableHtml}
   const handlePrintRelatorioUnidadeOperacoesConsolidado = () => {
     const unitName =
       units.find(u => u.id === (canVerRelatoriosTodasEquipes && unidadeFilterUnitId ? unidadeFilterUnitId : currentUser?.unitId))?.name ||
-      'COC • Canil K9';
+      'Coordenação Com Cães';
     const docTitle = buildStandardDocumentTitle('Relatório de Operações da Unidade Canil K9', unitName, currentUser?.name || '');
 
     const rowsHtml =
@@ -1941,11 +1936,11 @@ ${infoTableHtml}
     const issuerDeptObj = departments.find(
       d => d.id === (issuerUnitObj?.departmentId || currentUser?.departmentId || unidadeFilterDeptId)
     );
-    const unitName = issuerUnitObj?.name || 'COC • Canil K9';
-    const deptName = issuerDeptObj?.name || 'Polícia Civil de Minas Gerais';
+    const unitName = issuerUnitObj?.name || 'Coordenação Com Cães';
+    const deptName = formatCoeLabelForReports(issuerDeptObj?.name || 'Polícia Civil de Minas Gerais');
     const logoUrl = getSystemLogo(issuerUnitObj, issuerDeptObj);
     const docTitle = buildStandardDocumentTitle(
-      'Histórico de Relatórios da Unidade — Canil K9 (COC)',
+      `Histórico de Relatórios da Unidade — ${unitName}`,
       unitName,
       currentUser?.name || ''
     );
@@ -2137,7 +2132,7 @@ ${infoTableHtml}
     <div class="header-left">
       <img src="${escapeHtmlText(logoUrl)}" alt="Brasão" />
       <div>
-        <h1>Polícia Civil de Minas Gerais — Histórico de Relatórios da Unidade (COC / Canil K9)</h1>
+        <h1>Polícia Civil de Minas Gerais — Histórico de Relatórios da Unidade (${escapeHtmlText(unitName)})</h1>
         <p>${escapeHtmlText(deptName)} • Unidade: <strong>${escapeHtmlText(unitName)}</strong></p>
       </div>
     </div>
@@ -3030,7 +3025,7 @@ ${infoTableHtml}
                         });
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-500/40 text-amber-300 font-bold text-[11px] flex items-center space-x-1.5 transition"
-                      title="Inserir, editar ou excluir tópicos de treinamento K9 (Administrador COE)"
+                      title="Inserir, editar ou excluir tópicos de treinamento K9 (Administrador da Coordenação de Operações Estratégicas)"
                     >
                       <Settings className="w-3.5 h-3.5" />
                       <span>Gerenciar Tópicos</span>

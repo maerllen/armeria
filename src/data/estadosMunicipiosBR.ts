@@ -36,7 +36,7 @@ export const ESTADOS_BR: readonly EstadoBR[] = [
 ];
 
 export const DEPARTAMENTOS_APOIO_OPERACAO: readonly string[] = [
-  'COE',
+  'Coordenação de Operações Estratégicas',
   '1º Belo Horizonte',
   '2º Contagem',
   '3º Vespasiano',

@@ -3138,7 +3138,7 @@ export async function generateSystemSinopseOperacionalPdf(params: {
   const doc = await PDFDocument.create();
   doc.setTitle(
     isCocOnly
-      ? `Histórico de Relatórios da Unidade — Canil K9 (COC)`
+      ? `Histórico de Relatórios da Unidade — ${params.unidadeLabel || 'Coordenação Com Cães'}`
       : `Histórico de Relatórios da Unidade — ${params.unidadeLabel}`
   );
   doc.setAuthor('Sistema ARMARIA - Polícia Civil de Minas Gerais');
@@ -3212,7 +3212,7 @@ export async function generateSystemSinopseOperacionalPdf(params: {
     const rightBlockW = 240;
     const titleMaxW = contentWidth - (textX - marginX) - rightBlockW - 10;
     const mainTitle = isCocOnly
-      ? 'POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE RELATORIOS DA UNIDADE (COC / CANIL K9)'
+      ? `POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE RELATORIOS DA UNIDADE (${(params.unidadeLabel || 'COORDENACAO COM CAES').toUpperCase()})`
       : 'POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE RELATORIOS DA UNIDADE';
 
     page.drawText(fitTextToWidth(mainTitle, fontBold, 10.6, titleMaxW), {
@@ -3577,7 +3577,9 @@ export async function generateSystemSinopseOperacionalPdf(params: {
       };
     });
 
-    const catTitle = `Relatorios de Operacoes CAT (${params.catOps.length})${
+    const catUnitDisplay =
+      params.catOps[0]?.unidadeNome || params.unidadeLabel || 'Coordenação Aerotática';
+    const catTitle = `Relatorios de Operacoes - ${catUnitDisplay} (${params.catOps.length})${
       totalCatFlightHours ? ` - Total Horas de Voo: ${totalCatFlightHours}` : ''
     }`;
     drawTableRows(catTitle, catCols, catRows);
@@ -3711,9 +3713,11 @@ export async function generateSystemSinopseOperacionalPdf(params: {
       };
     });
 
+    const canilUnitDisplay =
+      params.canilOps[0]?.unidadeNome || params.unidadeLabel || 'Coordenação Com Cães';
     const canilTitle = isCocOnly
-      ? `Relatorios de Operacoes K9 (${params.canilOps.length})`
-      : `Relatorios de Operacoes K9 / COC (${params.canilOps.length})`;
+      ? `Relatorios de Operacoes K9 - ${canilUnitDisplay} (${params.canilOps.length})`
+      : `Relatorios de Operacoes K9 / ${canilUnitDisplay} (${params.canilOps.length})`;
     drawTableRows(canilTitle, canilCols, canilRows);
   }
 
@@ -3790,7 +3794,7 @@ export async function generateSystemSinopseTreinamentoPdf(params: {
   const doc = await PDFDocument.create();
   doc.setTitle(
     isCocOnly
-      ? `Histórico de Treinamentos da Unidade — Canil K9 (COC)`
+      ? `Histórico de Treinamentos da Unidade — ${params.unidadeLabel || 'Coordenação Com Cães'}`
       : `Histórico de Treinamentos da Unidade — ${params.unidadeLabel}`
   );
   doc.setAuthor('Sistema ARMARIA - Polícia Civil de Minas Gerais');
@@ -3857,7 +3861,7 @@ export async function generateSystemSinopseTreinamentoPdf(params: {
     const rightBlockW = 240;
     const titleMaxW = contentWidth - (textX - marginX) - rightBlockW - 10;
     const mainTitle = isCocOnly
-      ? 'POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE TREINAMENTOS DA UNIDADE (COC / CANIL K9)'
+      ? `POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE TREINAMENTOS DA UNIDADE (${(params.unidadeLabel || 'COORDENACAO COM CAES').toUpperCase()})`
       : 'POLICIA CIVIL DE MINAS GERAIS - HISTORICO DE TREINAMENTOS DA UNIDADE';
 
     page.drawText(fitTextToWidth(mainTitle, fontBold, 10.6, titleMaxW), {
@@ -4265,9 +4269,11 @@ export async function generateSystemSinopseTreinamentoPdf(params: {
       };
     });
 
+    const canilUnitDisplay =
+      params.canilTrains[0]?.unidadeNome || params.unidadeLabel || 'Coordenação Com Cães';
     const canilTitle = isCocOnly
-      ? `Relatorios de Treinamento K9 (${params.canilTrains.length})`
-      : `Relatorios de Treinamento K9 / COC (${params.canilTrains.length})`;
+      ? `Relatorios de Treinamento K9 - ${canilUnitDisplay} (${params.canilTrains.length})`
+      : `Relatorios de Treinamento K9 / ${canilUnitDisplay} (${params.canilTrains.length})`;
     drawTableRows(canilTitle, canilCols, canilRows);
   }
 

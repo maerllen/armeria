@@ -179,10 +179,19 @@ function truncateText(val: string, max: number): string {
 
 function shortenUnitName(name: string): string {
   const clean = String(name || '').trim();
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (norm.includes('COORDENACAO COM CAES') || norm.includes('OPERACOES COM CAES')) return 'Coord. Com Cães';
+  if (norm.includes('COORDENACAO AEROTATICA')) return 'Coord. Aerotática';
+  if (norm.includes('COORDENACAO DE RECURSOS ESPECIAIS')) return 'Coord. Rec. Espec.';
+  if (norm.includes('COORDENACAO DE APOIO POLICIAL')) return 'Coord. Apoio Pol.';
+  if (norm.includes('COORDENACAO DE OPERACOES ESTRATEGICAS')) return 'Coord. Op. Estrat.';
   const known = ['CORE', 'CAT', 'CAC', 'CAP', 'COC', 'COE', 'DEPOL', 'DECC', 'DHPP', 'DRACO', 'DEIC', 'DENARC'];
-  const upper = clean.toUpperCase();
   for (const sigla of known) {
-    if (upper === sigla || upper.startsWith(`${sigla} `) || upper.startsWith(`${sigla}-`) || upper.includes(`(${sigla})`)) {
+    if (norm === sigla || norm.startsWith(`${sigla} `) || norm.startsWith(`${sigla}-`) || norm.includes(`(${sigla})`)) {
       return sigla;
     }
   }

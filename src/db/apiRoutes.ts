@@ -94,9 +94,15 @@ function isCatUnitNameServer(name?: string | null): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
+    .replace(/\s+/g, ' ')
     .trim();
   if (!norm) return false;
-  return norm === 'CAT' || /\bCAT\b/.test(norm);
+  return (
+    norm === 'CAT' ||
+    /\bCAT\b/.test(norm) ||
+    norm.includes('COORDENACAO AEROTATICA') ||
+    norm.includes('AEROTATICA')
+  );
 }
 
 function sanitizeCatFuncaoServer(raw: any): 'Piloto' | 'Copiloto' | 'Operador Aerotático' | null {
@@ -18396,6 +18402,8 @@ function isCoeLabel(code?: any, name?: any): boolean {
   return (
     c === 'coe' ||
     n === 'coe' ||
+    n.includes('coordenacao de operacoes estrategicas') ||
+    n.includes('operacoes estrategicas') ||
     n.includes('coordenacao de operacoes especiais') ||
     n.startsWith('coe ') ||
     n.includes('(coe)') ||
@@ -18441,7 +18449,7 @@ async function verifyAdminCoeOrGeral(pool: any, actorId: string): Promise<{ allo
   }
   return {
     allowed: false,
-    error: 'Apenas usuários com perfil Administrador vinculados à unidade/departamento COE podem gerenciar os tópicos de treinamento.'
+    error: 'Apenas usuários com perfil Administrador vinculados à Coordenação de Operações Estratégicas podem gerenciar os tópicos de treinamento.'
   };
 }
 
@@ -31132,7 +31140,7 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
       }
     }
     if (!isCatUnitNameServer(targetUnitName)) {
-      return res.status(403).json({ error: 'Este relatório de operações é exclusivo da unidade CAT.' });
+      return res.status(403).json({ error: 'Este relatório de operações é exclusivo da unidade Coordenação Aerotática.' });
     }
 
     const comEmpregoAeronave = Boolean(body.comEmpregoAeronave);

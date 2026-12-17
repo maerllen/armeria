@@ -499,45 +499,164 @@ export function userHasCatFuncaoForAeronave(
   return match.aeronaveIds.includes(aeronaveId);
 }
 
-export function isCatUnitName(name?: string | null): boolean {
-  const norm = String(name || '')
+export type SpecialUnitCanonicalKey = 'COC' | 'CAT' | 'CORE' | 'CAP' | 'COE';
+
+function normalizeSpecialUnitText(value?: string | null): string {
+  return String(value || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
+    .replace(/\s+/g, ' ')
     .trim();
-  if (!norm) return false;
-  return norm === 'CAT' || /\bCAT\b/.test(norm);
 }
 
-export function isCoeUnitName(name?: string | null): boolean {
-  const norm = String(name || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .trim();
+export function isCocUnitName(name?: string | null): boolean {
+  const norm = normalizeSpecialUnitText(name);
   if (!norm) return false;
   return (
-    norm === 'COE' ||
-    /\bCOE\b/.test(norm) ||
-    norm === 'CORE' ||
-    /\bCORE\b/.test(norm) ||
-    norm.includes('OPERACOES ESPECIAIS') ||
-    norm.includes('RECURSOS ESPECIAIS')
+    norm === 'COC' ||
+    /\bCOC\b/.test(norm) ||
+    norm.includes('COORDENACAO COM CAES') ||
+    norm.includes('OPERACOES COM CAES') ||
+    norm.includes('COM CAES') ||
+    norm.includes('CANIL')
+  );
+}
+
+export function isCatUnitName(name?: string | null): boolean {
+  const norm = normalizeSpecialUnitText(name);
+  if (!norm) return false;
+  return (
+    norm === 'CAT' ||
+    /\bCAT\b/.test(norm) ||
+    norm.includes('COORDENACAO AEROTATICA') ||
+    norm.includes('AEROTATICA')
   );
 }
 
 export function isCoreUnitName(name?: string | null): boolean {
-  const norm = String(name || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .trim();
+  const norm = normalizeSpecialUnitText(name);
   if (!norm) return false;
   return (
     norm === 'CORE' ||
     /\bCORE\b/.test(norm) ||
+    norm.includes('COORDENACAO DE RECURSOS ESPECIAIS') ||
     norm.includes('RECURSOS ESPECIAIS')
   );
+}
+
+export function isCapUnitName(name?: string | null): boolean {
+  const norm = normalizeSpecialUnitText(name);
+  if (!norm) return false;
+  return (
+    norm === 'CAP' ||
+    /\bCAP\b/.test(norm) ||
+    norm.includes('COORDENACAO DE APOIO POLICIAL') ||
+    norm.includes('APOIO POLICIAL')
+  );
+}
+
+export function isCoeDepartmentName(codeOrName?: string | null, name?: string | null): boolean {
+  const check = (val?: string | null): boolean => {
+    const norm = normalizeSpecialUnitText(val);
+    if (!norm) return false;
+    return (
+      norm === 'COE' ||
+      /\bCOE\b/.test(norm) ||
+      norm.includes('COORDENACAO DE OPERACOES ESTRATEGICAS') ||
+      norm.includes('OPERACOES ESTRATEGICAS') ||
+      norm.includes('COORDENACAO DE OPERACOES ESPECIAIS') ||
+      norm.includes('OPERACOES ESPECIAIS')
+    );
+  };
+  return check(codeOrName) || check(name);
+}
+
+export function isCoeUnitName(name?: string | null): boolean {
+  return isCoeDepartmentName(name) || isCoreUnitName(name);
+}
+
+export function getCanonicalSpecialUnitKey(
+  name?: string | null,
+  sigla?: string | null
+): SpecialUnitCanonicalKey | null {
+  const combined = `${name || ''} ${sigla || ''}`.trim();
+  if (!combined) return null;
+  if (isCocUnitName(combined)) return 'COC';
+  if (isCatUnitName(combined)) return 'CAT';
+  if (isCoreUnitName(combined)) return 'CORE';
+  if (isCapUnitName(combined)) return 'CAP';
+  if (isCoeDepartmentName(combined)) return 'COE';
+  return null;
+}
+
+export function getEquivalentUnitIds(
+  targetUnitId: string | null | undefined,
+  allUnits: Array<Pick<Unit, 'id' | 'name' | 'sigla' | 'departmentId'>>
+): Set<string> {
+  const ids = new Set<string>();
+  const cleanId = String(targetUnitId || '').trim();
+  if (!cleanId) return ids;
+  ids.add(cleanId);
+
+  const targetUnit = allUnits.find(u => u.id === cleanId);
+  if (!targetUnit) return ids;
+
+  const targetKey = getCanonicalSpecialUnitKey(targetUnit.name, targetUnit.sigla);
+  if (!targetKey || targetKey === 'COE') return ids;
+
+  for (const u of allUnits) {
+    if (!u.id || u.id === cleanId) continue;
+    const uKey = getCanonicalSpecialUnitKey(u.name, u.sigla);
+    if (uKey === targetKey) {
+      ids.add(u.id);
+    }
+  }
+  return ids;
+}
+
+export function matchesUnitOrAlias(
+  recordUnitId: string | null | undefined,
+  recordUnitName: string | null | undefined,
+  targetUnitId: string | null | undefined,
+  allUnits: Array<Pick<Unit, 'id' | 'name' | 'sigla' | 'departmentId'>>
+): boolean {
+  const cleanTarget = String(targetUnitId || '').trim();
+  if (!cleanTarget) return true;
+  const equivIds = getEquivalentUnitIds(cleanTarget, allUnits);
+  const cleanRecId = String(recordUnitId || '').trim();
+  if (cleanRecId && equivIds.has(cleanRecId)) return true;
+
+  const targetUnit = allUnits.find(u => u.id === cleanTarget);
+  const targetKey = targetUnit ? getCanonicalSpecialUnitKey(targetUnit.name, targetUnit.sigla) : null;
+  if (!targetKey || targetKey === 'COE') return false;
+
+  if (cleanRecId) {
+    const recUnit = allUnits.find(u => u.id === cleanRecId);
+    if (recUnit && getCanonicalSpecialUnitKey(recUnit.name, recUnit.sigla) === targetKey) {
+      return true;
+    }
+  }
+  if (recordUnitName && getCanonicalSpecialUnitKey(recordUnitName) === targetKey) {
+    return true;
+  }
+  return false;
+}
+
+export function formatCoeLabelForReports(label?: string | null): string {
+  const raw = String(label || '').trim();
+  if (!raw) return raw;
+  const norm = normalizeSpecialUnitText(raw);
+  if (
+    norm === 'COE' ||
+    norm === 'DEPARTAMENTO COE' ||
+    norm === 'COORDENACAO DE OPERACOES ESPECIAIS' ||
+    norm === 'COORDENACAO DE OPERACOES ESPECIAIS (COE)' ||
+    norm === 'COE - COORDENACAO DE OPERACOES ESPECIAIS'
+  ) {
+    return 'Coordenação de Operações Estratégicas';
+  }
+  return raw.replace(/\bCOE\b/gi, 'Coordenação de Operações Estratégicas');
 }
 
 export interface EquipeUnidadeMembro {
