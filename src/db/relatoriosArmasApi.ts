@@ -653,7 +653,11 @@ async function resolveUnitSelectionForUser(
   const unitHasCanilFlag =
     isLegacyCoc ||
     (deptHasCanil &&
-      (unitTipo === 'REGIONAL' || unitTipo === 'DIVISAO' || unitTipo === 'COORDENACAO' || unitTipo === 'DEPARTAMENTO'
+      (unitTipo === 'REGIONAL' ||
+      unitTipo === 'DIVISAO' ||
+      unitTipo === 'SEDE_COORDENADORIA' ||
+      unitTipo === 'COORDENACAO' ||
+      unitTipo === 'DEPARTAMENTO'
         ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)
         : matchUnit.POSSUI_CANIL_UNIDADES !== undefined && matchUnit.POSSUI_CANIL_UNIDADES !== null
           ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)

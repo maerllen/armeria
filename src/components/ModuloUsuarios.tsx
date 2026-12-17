@@ -630,6 +630,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     : (formTargetDept?.tipoEstrutura || 'PADRAO');
   const formRegionais = availableUnitsForForm.filter(u => u.tipoUnidade === 'REGIONAL');
   const formDivisoes = availableUnitsForForm.filter(u => u.tipoUnidade === 'DIVISAO');
+  const formSedesCoordenadoria = availableUnitsForForm.filter(u => u.tipoUnidade === 'SEDE_COORDENADORIA');
   const formCoordenacoes = availableUnitsForForm.filter(u => u.tipoUnidade === 'COORDENACAO');
   const formAllRegularUnits = availableUnitsForForm.filter(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE');
   const formSubdivisions = formDeptStructure === 'REGIONAL' ? formRegionais : formDeptStructure === 'DIVISAO' ? formDivisoes : [];
@@ -650,6 +651,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       opts.push({ value: 'DIVISAO', label: 'Divisão' });
       opts.push({ value: 'UNIDADE', label: 'Unidade (vinculada à Divisão)' });
     } else if (formDeptStructure === 'COORDENACAO') {
+      opts.push({ value: 'SEDE_COORDENADORIA', label: 'Sede da Coordenadoria' });
       opts.push({ value: 'COORDENACAO', label: 'Coordenação / Coordenadoria' });
       if (formAllRegularUnits.length > 0) {
         opts.push({ value: 'UNIDADE', label: 'Unidade' });
@@ -795,9 +797,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
       } else if (resolvedUnitObj?.tipoUnidade === 'DIVISAO') {
         setNivelVinculo('DIVISAO');
         setSelectedSubdivisionId(resolvedUnitObj.id);
+      } else if (resolvedUnitObj?.tipoUnidade === 'SEDE_COORDENADORIA') {
+        setNivelVinculo('SEDE_COORDENADORIA');
+        setSelectedSubdivisionId(resolvedUnitObj.id);
       } else if (resolvedUnitObj?.tipoUnidade === 'COORDENACAO') {
         setNivelVinculo('COORDENACAO');
-        setSelectedSubdivisionId('');
+        setSelectedSubdivisionId(resolvedUnitObj.parentUnitId || '');
       } else {
         setNivelVinculo(usr.nivelVinculo || 'UNIDADE');
         setSelectedSubdivisionId(resolvedUnitObj?.parentUnitId || '');
@@ -870,15 +875,21 @@ export const UserModule: React.FC<UserModuleProps> = ({
         setSelectedSubdivisionId(activeSelectedUnit.parentUnitId || '');
       } else if (initialDeptStruct === 'COORDENACAO') {
         const firstCoord = initialUnits.find(u => u.tipoUnidade === 'COORDENACAO');
+        const firstSedeCoord = initialUnits.find(u => u.tipoUnidade === 'SEDE_COORDENADORIA');
         if (firstCoord) {
           setNivelVinculo('COORDENACAO');
           setUnitId(firstCoord.id);
+          setSelectedSubdivisionId(firstCoord.parentUnitId || '');
+        } else if (firstSedeCoord) {
+          setNivelVinculo('SEDE_COORDENADORIA');
+          setUnitId(firstSedeCoord.id);
+          setSelectedSubdivisionId(firstSedeCoord.id);
         } else {
           const sede = initialUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
           setNivelVinculo('DEPARTAMENTO');
           setUnitId(sede?.id || '');
+          setSelectedSubdivisionId('');
         }
-        setSelectedSubdivisionId('');
       } else if (initialDeptStruct === 'REGIONAL' || initialDeptStruct === 'DIVISAO') {
         const firstSub = initialUnits.find(u => u.tipoUnidade === initialDeptStruct);
         const firstChild = firstSub ? initialUnits.find(u => u.parentUnitId === firstSub.id) : initialUnits.find(u => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE');
@@ -3674,11 +3685,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             const depUnits = units.filter(u => u.departmentId === nextDeptId);
                             if (nextStruct === 'COORDENACAO') {
                               const firstCoord = depUnits.find(u => u.tipoUnidade === 'COORDENACAO');
+                              const firstSedeCoord = depUnits.find(u => u.tipoUnidade === 'SEDE_COORDENADORIA');
                               if (firstCoord) {
                                 setNivelVinculo('COORDENACAO');
                                 setUnitId(firstCoord.id);
-                                setSelectedSubdivisionId('');
+                                setSelectedSubdivisionId(firstCoord.parentUnitId || '');
                                 pruneCatHabilitacoesByUnit(firstCoord.id, firstCoord, nextDeptObj);
+                              } else if (firstSedeCoord) {
+                                setNivelVinculo('SEDE_COORDENADORIA');
+                                setUnitId(firstSedeCoord.id);
+                                setSelectedSubdivisionId(firstSedeCoord.id);
+                                pruneCatHabilitacoesByUnit(firstSedeCoord.id, firstSedeCoord, nextDeptObj);
                               } else {
                                 const sede = depUnits.find(u => u.tipoUnidade === 'DEPARTAMENTO');
                                 setNivelVinculo('DEPARTAMENTO');
@@ -3753,9 +3770,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               setSelectedSubdivisionId(first?.id || '');
                               setUnitId(first?.id || '');
                               pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
+                            } else if (nextLevel === 'SEDE_COORDENADORIA') {
+                              const first = formSedesCoordenadoria[0];
+                              setSelectedSubdivisionId(first?.id || '');
+                              setUnitId(first?.id || '');
+                              pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
                             } else if (nextLevel === 'COORDENACAO') {
                               const first = formCoordenacoes[0];
-                              setSelectedSubdivisionId('');
+                              setSelectedSubdivisionId(first?.parentUnitId || '');
                               setUnitId(first?.id || '');
                               pruneCatHabilitacoesByUnit(first?.id || '', first || null, formTargetDept);
                             } else {
@@ -3789,7 +3811,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             Policial vinculado diretamente ao departamento <strong>{formTargetDept?.name || 'selecionado'}</strong>.
                           </span>
                         </div>
-                      ) : nivelVinculo === 'REGIONAL' || nivelVinculo === 'DIVISAO' || nivelVinculo === 'COORDENACAO' ? (
+                      ) : nivelVinculo === 'REGIONAL' ||
+                        nivelVinculo === 'DIVISAO' ||
+                        nivelVinculo === 'SEDE_COORDENADORIA' ||
+                        nivelVinculo === 'COORDENACAO' ? (
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
                             {getUnitOrgTypeLabel(nivelVinculo)}
@@ -3805,7 +3830,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
                           >
                             <option value="">Selecione...</option>
-                            {(nivelVinculo === 'REGIONAL' ? formRegionais : nivelVinculo === 'DIVISAO' ? formDivisoes : formCoordenacoes).map((u) => (
+                            {(nivelVinculo === 'REGIONAL'
+                              ? formRegionais
+                              : nivelVinculo === 'DIVISAO'
+                                ? formDivisoes
+                                : nivelVinculo === 'SEDE_COORDENADORIA'
+                                  ? formSedesCoordenadoria
+                                  : formCoordenacoes
+                            ).map((u) => (
                               <option key={u.id} value={u.id}>
                                 {getUnitDisplayName(u)}
                               </option>

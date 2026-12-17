@@ -691,8 +691,8 @@ export interface EquipeUnidade {
 export const DEFAULT_SYSTEM_LOGO = '/assets/aistudio/Distintivo_da_Pol_cia_Civil_de_Minas_Gerais_15bab05c.png';
 
 export type DepartmentStructureType = 'PADRAO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO';
-export type UnitOrgType = 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'DEPARTAMENTO';
-export type UserOrgBindingLevel = 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'UNIDADE';
+export type UnitOrgType = 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'DEPARTAMENTO';
+export type UserOrgBindingLevel = 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'UNIDADE';
 
 export const BRAZILIAN_STATES = [
   'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO',
@@ -747,6 +747,8 @@ export function getUnitOrgTypeLabel(tipo?: UnitOrgType | string | null): string 
       return 'Regional';
     case 'DIVISAO':
       return 'Divisão';
+    case 'SEDE_COORDENADORIA':
+      return 'Sede da Coordenadoria';
     case 'COORDENACAO':
       return 'Coordenação';
     case 'DEPARTAMENTO':
@@ -767,9 +769,9 @@ export function getUnitDisplayName(unit?: Unit | null): string {
 }
 
 /**
- * Determina se uma Regional, Divisão, Coordenação ou Unidade pode cadastrar aeronaves:
+ * Determina se uma Regional, Divisão, Sede da Coordenadoria, Coordenação ou Unidade pode cadastrar aeronaves:
  * - Compatibilidade retroativa: unidade/coordenação CAT sempre permite.
- * - Para Regional, Divisão ou Coordenação: o Departamento deve possuir aeronaves E a própria subdivisão deve marcar que possui aeronaves.
+ * - Para Regional, Divisão, Sede da Coordenadoria ou Coordenação: o Departamento deve possuir aeronaves E a própria estrutura deve marcar que possui aeronaves.
  * - Para Unidade: o Departamento deve informar que possui unidade contendo aeronaves.
  */
 export function canOrgNodeHaveAircraft(unit?: Unit | null, department?: Department | null): boolean {
@@ -777,17 +779,23 @@ export function canOrgNodeHaveAircraft(unit?: Unit | null, department?: Departme
   if (isCatUnitName(unit.name) || isCatUnitName(unit.sigla)) return true;
   if (!department?.possuiAeronaves) return false;
   const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
-  if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+  if (
+    tipo === 'REGIONAL' ||
+    tipo === 'DIVISAO' ||
+    tipo === 'SEDE_COORDENADORIA' ||
+    tipo === 'COORDENACAO' ||
+    tipo === 'DEPARTAMENTO'
+  ) {
     return Boolean(unit.possuiAeronaves);
   }
   return true;
 }
 
 /**
- * Determina se uma Regional, Divisão, Coordenação ou Unidade possui Canil (módulo Canil + relatórios/aba Animais padrão COC):
+ * Determina se uma Regional, Divisão, Sede da Coordenadoria, Coordenação ou Unidade possui Canil (módulo Canil + relatórios/aba Animais padrão COC):
  * - Compatibilidade retroativa: unidade/coordenação COC / Coordenação Com Cães sempre possui canil.
  * - O Departamento deve informar que possui unidade contendo canil (possuiCanil = true).
- * - Para Regional, Divisão, Coordenação ou Departamento: a própria subdivisão deve marcar que possui canil.
+ * - Para Regional, Divisão, Sede da Coordenadoria, Coordenação ou Departamento: a própria estrutura deve marcar que possui canil.
  * - Para Unidade: usa o valor explícito possuiCanil (ou true quando legado sem definição sob departamento com canil).
  */
 export function canOrgNodeHaveCanil(unit?: Unit | null, department?: Department | null): boolean {
@@ -795,7 +803,13 @@ export function canOrgNodeHaveCanil(unit?: Unit | null, department?: Department 
   if (isCocUnitName(unit.name) || isCocUnitName(unit.sigla)) return true;
   if (!department?.possuiCanil) return false;
   const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
-  if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+  if (
+    tipo === 'REGIONAL' ||
+    tipo === 'DIVISAO' ||
+    tipo === 'SEDE_COORDENADORIA' ||
+    tipo === 'COORDENACAO' ||
+    tipo === 'DEPARTAMENTO'
+  ) {
     return Boolean(unit.possuiCanil);
   }
   return unit.possuiCanil !== undefined ? Boolean(unit.possuiCanil) : true;

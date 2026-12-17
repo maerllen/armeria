@@ -577,12 +577,15 @@ function sanitizeDeptStructureServer(
   return 'PADRAO';
 }
 
-function sanitizeUnitOrgTypeServer(raw?: any): 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'DEPARTAMENTO' {
+function sanitizeUnitOrgTypeServer(
+  raw?: any
+): 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'DEPARTAMENTO' {
   const s = String(raw || '').trim().toUpperCase();
   if (
     s === 'UNIDADE' ||
     s === 'REGIONAL' ||
     s === 'DIVISAO' ||
+    s === 'SEDE_COORDENADORIA' ||
     s === 'COORDENACAO' ||
     s === 'DEPARTAMENTO'
   ) {
@@ -594,12 +597,13 @@ function sanitizeUnitOrgTypeServer(raw?: any): 'UNIDADE' | 'REGIONAL' | 'DIVISAO
 function sanitizeUserBindingLevelServer(
   raw?: any,
   unitId?: string | null
-): 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'COORDENACAO' | 'UNIDADE' {
+): 'DEPARTAMENTO' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'UNIDADE' {
   const s = String(raw || '').trim().toUpperCase();
   if (
     s === 'DEPARTAMENTO' ||
     s === 'REGIONAL' ||
     s === 'DIVISAO' ||
+    s === 'SEDE_COORDENADORIA' ||
     s === 'COORDENACAO' ||
     s === 'UNIDADE'
   ) {
@@ -629,7 +633,13 @@ async function canUnitIdHaveAircraftServer(pool: any, unitId?: string | null): P
     }
     if (!row.POSSUI_AERONAVES_DEPARTAMENTOS) return false;
     const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
-    if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+    if (
+      tipo === 'REGIONAL' ||
+      tipo === 'DIVISAO' ||
+      tipo === 'SEDE_COORDENADORIA' ||
+      tipo === 'COORDENACAO' ||
+      tipo === 'DEPARTAMENTO'
+    ) {
       return Boolean(row.POSSUI_AERONAVES_UNIDADES);
     }
     return true;
@@ -663,7 +673,13 @@ async function canUnitIdHaveCanilServer(pool: any, unitId?: string | null): Prom
     }
     if (!row.POSSUI_CANIL_DEPARTAMENTOS) return false;
     const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
-    if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+    if (
+      tipo === 'REGIONAL' ||
+      tipo === 'DIVISAO' ||
+      tipo === 'SEDE_COORDENADORIA' ||
+      tipo === 'COORDENACAO' ||
+      tipo === 'DEPARTAMENTO'
+    ) {
       return Boolean(row.POSSUI_CANIL_UNIDADES);
     }
     return row.POSSUI_CANIL_UNIDADES !== undefined && row.POSSUI_CANIL_UNIDADES !== null
@@ -1296,8 +1312,40 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
     const cleanTipo = sanitizeUnitOrgTypeServer(tipoUnidade);
     let cleanParentId: string | null = parentUnitId ? String(parentUnitId).trim() : null;
 
-    if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'COORDENACAO' || cleanTipo === 'DEPARTAMENTO') {
+    if (cleanTipo === 'SEDE_COORDENADORIA') {
+      if (deptStructure !== 'COORDENACAO') {
+        return res.status(400).json({
+          error: 'A Sede da Coordenadoria só pode pertencer a um departamento com característica de Coordenação.'
+        });
+      }
       cleanParentId = null;
+    } else if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'DEPARTAMENTO') {
+      cleanParentId = null;
+    } else if (cleanTipo === 'COORDENACAO') {
+      if (deptStructure !== 'COORDENACAO') {
+        return res.status(400).json({
+          error: 'Uma Coordenação só pode pertencer a um departamento com característica de Coordenação.'
+        });
+      }
+      if (!cleanParentId) {
+        return res.status(400).json({
+          error: 'Para cadastrar uma Coordenação, selecione a Sede da Coordenadoria à qual ela pertence.'
+        });
+      }
+      const [parentRows]: any = await pool.query(
+        'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, TIPO_UNIDADE FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [cleanParentId]
+      );
+      if (
+        !parentRows ||
+        parentRows.length === 0 ||
+        String(parentRows[0].DEPARTAMENTO_ID_UNIDADES) !== cleanDeptId ||
+        String(parentRows[0].TIPO_UNIDADE).toUpperCase() !== 'SEDE_COORDENADORIA'
+      ) {
+        return res.status(400).json({
+          error: 'Sede da Coordenadoria selecionada é inválida para este departamento.'
+        });
+      }
     } else if (deptStructure === 'REGIONAL' || deptStructure === 'DIVISAO') {
       if (!cleanParentId) {
         const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';
@@ -1455,8 +1503,40 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Uma unidade não pode ser vinculada a si mesma.' });
     }
 
-    if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'COORDENACAO' || cleanTipo === 'DEPARTAMENTO') {
+    if (cleanTipo === 'SEDE_COORDENADORIA') {
+      if (deptStructure !== 'COORDENACAO') {
+        return res.status(400).json({
+          error: 'A Sede da Coordenadoria só pode pertencer a um departamento com característica de Coordenação.'
+        });
+      }
       cleanParentId = null;
+    } else if (cleanTipo === 'REGIONAL' || cleanTipo === 'DIVISAO' || cleanTipo === 'DEPARTAMENTO') {
+      cleanParentId = null;
+    } else if (cleanTipo === 'COORDENACAO') {
+      if (deptStructure !== 'COORDENACAO') {
+        return res.status(400).json({
+          error: 'Uma Coordenação só pode pertencer a um departamento com característica de Coordenação.'
+        });
+      }
+      if (!cleanParentId) {
+        return res.status(400).json({
+          error: 'Selecione a Sede da Coordenadoria à qual esta Coordenação pertence.'
+        });
+      }
+      const [parentRows]: any = await pool.query(
+        'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, TIPO_UNIDADE FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [cleanParentId]
+      );
+      if (
+        !parentRows ||
+        parentRows.length === 0 ||
+        String(parentRows[0].DEPARTAMENTO_ID_UNIDADES) !== cleanDeptId ||
+        String(parentRows[0].TIPO_UNIDADE).toUpperCase() !== 'SEDE_COORDENADORIA'
+      ) {
+        return res.status(400).json({
+          error: 'Sede da Coordenadoria selecionada é inválida para este departamento.'
+        });
+      }
     } else if (deptStructure === 'REGIONAL' || deptStructure === 'DIVISAO') {
       if (!cleanParentId) {
         const expectedLabel = deptStructure === 'REGIONAL' ? 'Regional' : 'Divisão';

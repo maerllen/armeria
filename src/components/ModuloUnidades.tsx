@@ -79,7 +79,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [deptPossuiCanil, setDeptPossuiCanil] = useState(false);
   const [deptLogoUrl, setDeptLogoUrl] = useState('');
 
-  // Org node (Regional / Divisão / Coordenação / Unidade) form states
+  // Org node (Regional / Divisão / Sede da Coordenadoria / Coordenação / Unidade) form states
   const [unitModalType, setUnitModalType] = useState<UnitOrgType>('UNIDADE');
   const [unitName, setUnitName] = useState('');
   const [unitSigla, setUnitSigla] = useState('');
@@ -90,6 +90,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
+  const [showInlineSedeForm, setShowInlineSedeForm] = useState(false);
+  const [inlineSedeName, setInlineSedeName] = useState('');
+  const [inlineSedeSigla, setInlineSedeSigla] = useState('');
+  const [savingInlineSede, setSavingInlineSede] = useState(false);
+  const [recentlyCreatedSedes, setRecentlyCreatedSedes] = useState<Unit[]>([]);
 
   // Viatura form & node selection states
   const [viaturaPlaca, setViaturaPlaca] = useState('');
@@ -261,7 +266,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     setDeleteTarget({ type: 'unit', item: unit, name: `${label} "${unit.name}"` });
   };
 
-  // Handlers for Regional / Divisão / Coordenação / Unidade modal
+  // Handlers for Regional / Divisão / Sede da Coordenadoria / Coordenação / Unidade modal
   const handleOpenUnitModal = (opts?: {
     unit?: Unit;
     presetDeptId?: string;
@@ -269,6 +274,9 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     presetParentId?: string;
   }) => {
     setErrorMsg('');
+    setShowInlineSedeForm(false);
+    setInlineSedeName('');
+    setInlineSedeSigla('');
     const unit = opts?.unit;
     if (unit) {
       setEditingUnit(unit);
@@ -303,6 +311,15 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           (u) => u.departmentId === initialDeptId && u.tipoUnidade === initialDeptStructure
         );
         initialParentId = firstSub?.id || '';
+      } else if (
+        !initialParentId &&
+        initialType === 'COORDENACAO' &&
+        initialDeptStructure === 'COORDENACAO'
+      ) {
+        const firstSede = units.find(
+          (u) => u.departmentId === initialDeptId && u.tipoUnidade === 'SEDE_COORDENADORIA'
+        );
+        initialParentId = firstSede?.id || '';
       }
 
       setEditingUnit(null);
@@ -320,6 +337,53 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     setShowUnitModal(true);
   };
 
+  const handleCreateInlineSede = async () => {
+    setErrorMsg('');
+    if (!selectedDeptId) {
+      setErrorMsg('Selecione um departamento com característica de Coordenação.');
+      return;
+    }
+    const targetDept = deptById.get(selectedDeptId);
+    if (getEffectiveDeptStructure(targetDept) !== 'COORDENACAO') {
+      setErrorMsg('A Sede da Coordenadoria deve pertencer a um departamento com característica de Coordenação.');
+      return;
+    }
+    if (!inlineSedeName.trim()) {
+      setErrorMsg('Informe o nome completo da Sede da Coordenadoria.');
+      return;
+    }
+    if (!inlineSedeSigla.trim()) {
+      setErrorMsg('Informe a sigla da Sede da Coordenadoria.');
+      return;
+    }
+
+    setSavingInlineSede(true);
+    try {
+      const created = await storage.addUnit({
+        name: inlineSedeName.trim(),
+        departmentId: selectedDeptId,
+        tipoUnidade: 'SEDE_COORDENADORIA',
+        parentUnitId: null,
+        sigla: inlineSedeSigla.trim(),
+        possuiAeronaves: false,
+        possuiCanil: false
+      });
+      setRecentlyCreatedSedes((prev) =>
+        prev.some((s) => s.id === created.id) ? prev : [...prev, created]
+      );
+      setSelectedParentUnitId(created.id);
+      setInlineSedeName('');
+      setInlineSedeSigla('');
+      setShowInlineSedeForm(false);
+      setSuccessMsg(`Sede da Coordenadoria "${created.name}" criada e vinculada.`);
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao criar Sede da Coordenadoria.');
+    } finally {
+      setSavingInlineSede(false);
+    }
+  };
+
   const handleSaveUnit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -333,19 +397,37 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     const targetDept = deptById.get(selectedDeptId);
     const targetDeptStructure = getEffectiveDeptStructure(targetDept);
     const isAcadepol = isAcadepolDepartmentObj(targetDept, selectedDeptId);
-    const isSubdivision =
+    const isTopLevelSubdivision =
       unitModalType === 'REGIONAL' ||
       unitModalType === 'DIVISAO' ||
-      unitModalType === 'COORDENACAO';
+      unitModalType === 'SEDE_COORDENADORIA';
+    const isSubdivisionWithOptionalFlags =
+      isTopLevelSubdivision || unitModalType === 'COORDENACAO';
 
     if (!unitName.trim()) {
       setErrorMsg('Informe o nome completo.');
       return;
     }
 
-    if (isSubdivision && !unitSigla.trim()) {
+    if (isSubdivisionWithOptionalFlags && !unitSigla.trim()) {
       setErrorMsg(`Informe a sigla da ${getUnitOrgTypeLabel(unitModalType).toLowerCase()}.`);
       return;
+    }
+
+    if (unitModalType === 'SEDE_COORDENADORIA' && targetDeptStructure !== 'COORDENACAO') {
+      setErrorMsg('A Sede da Coordenadoria deve pertencer a um departamento com característica de Coordenação.');
+      return;
+    }
+
+    if (unitModalType === 'COORDENACAO') {
+      if (targetDeptStructure !== 'COORDENACAO') {
+        setErrorMsg('A Coordenação deve pertencer a um departamento com característica de Coordenação.');
+        return;
+      }
+      if (!selectedParentUnitId) {
+        setErrorMsg('Selecione ou crie a Sede da Coordenadoria à qual esta Coordenação pertence.');
+        return;
+      }
     }
 
     if (unitModalType === 'UNIDADE' && !isAcadepol) {
@@ -369,12 +451,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
 
     const payloadExtra = {
       tipoUnidade: unitModalType,
-      parentUnitId: isSubdivision ? null : selectedParentUnitId || null,
+      parentUnitId: isTopLevelSubdivision ? null : selectedParentUnitId || null,
       sigla: unitSigla.trim(),
       cidade: unitModalType === 'UNIDADE' ? unitCidade.trim() : undefined,
       estado: unitModalType === 'UNIDADE' ? unitEstado.trim().toUpperCase() : undefined,
       possuiAeronaves: targetDept?.possuiAeronaves
-        ? isSubdivision
+        ? isSubdivisionWithOptionalFlags
           ? unitPossuiAeronaves
           : true
         : false,
@@ -402,6 +484,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         setSuccessMsg(`${label} cadastrada com sucesso.`);
       }
       setShowUnitModal(false);
+      setShowInlineSedeForm(false);
       onRefresh();
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao salvar registro.');
@@ -810,13 +893,25 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const modalSelectedDeptIsAcadepol = isAcadepolDepartmentObj(modalSelectedDept, selectedDeptId);
   const modalAvailableParents = useMemo(() => {
     if (!selectedDeptId) return [];
+    if (modalSelectedDeptStructure === 'COORDENACAO') {
+      const base = units.filter(
+        (u) => u.departmentId === selectedDeptId && u.tipoUnidade === 'SEDE_COORDENADORIA'
+      );
+      const extras = recentlyCreatedSedes.filter(
+        (s) =>
+          s.departmentId === selectedDeptId &&
+          s.tipoUnidade === 'SEDE_COORDENADORIA' &&
+          !base.some((b) => b.id === s.id)
+      );
+      return [...base, ...extras];
+    }
     if (modalSelectedDeptStructure !== 'REGIONAL' && modalSelectedDeptStructure !== 'DIVISAO') {
       return [];
     }
     return units.filter(
       (u) => u.departmentId === selectedDeptId && u.tipoUnidade === modalSelectedDeptStructure
     );
-  }, [units, selectedDeptId, modalSelectedDeptStructure]);
+  }, [units, recentlyCreatedSedes, selectedDeptId, modalSelectedDeptStructure]);
 
   return (
     <div className="space-y-6">
@@ -900,8 +995,13 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
               (u) =>
                 u.tipoUnidade === 'REGIONAL' ||
                 u.tipoUnidade === 'DIVISAO' ||
+                u.tipoUnidade === 'SEDE_COORDENADORIA' ||
                 u.tipoUnidade === 'COORDENACAO'
             );
+            const sedesCoordenadoria = subdivisions.filter(
+              (u) => u.tipoUnidade === 'SEDE_COORDENADORIA'
+            );
+            const coordNodes = subdivisions.filter((u) => u.tipoUnidade === 'COORDENACAO');
             const regularUnits = allDeptNodes.filter(
               (u) => !u.tipoUnidade || u.tipoUnidade === 'UNIDADE'
             );
@@ -926,7 +1026,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
 
             const summaryText =
               deptStructure === 'COORDENACAO'
-                ? `${subdivisions.filter((s) => s.tipoUnidade === 'COORDENACAO').length} coordenadoria(s)`
+                ? `${sedesCoordenadoria.length} sede(s) da coordenadoria • ${coordNodes.length} coordenação(ões)`
                 : deptStructure === 'REGIONAL'
                   ? `${subdivisions.filter((s) => s.tipoUnidade === 'REGIONAL').length} regional(is) • ${regularUnits.length} unidade(s)`
                   : deptStructure === 'DIVISAO'
@@ -1177,19 +1277,34 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                           )}
 
                           {deptStructure === 'COORDENACAO' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenUnitModal({
-                                  presetDeptId: dept.id,
-                                  presetType: 'COORDENACAO'
-                                })
-                              }
-                              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Nova Coordenadoria</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'SEDE_COORDENADORIA'
+                                  })
+                                }
+                                className="bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Sede da Coordenadoria</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenUnitModal({
+                                    presetDeptId: dept.id,
+                                    presetType: 'COORDENACAO'
+                                  })
+                                }
+                                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Nova Coordenação</span>
+                              </button>
+                            </>
                           )}
 
                           {deptStructure === 'PADRAO' && (
@@ -1411,31 +1526,201 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                       );
                     })()}
 
-                    {/* STRUCTURE VIEW 2: COORDENACAO (e.g., COE -> COC, CORE, CAP, CAT) */}
+                    {/* STRUCTURE VIEW 2: COORDENACAO (Dept -> Sede da Coordenadoria -> Coordenações) */}
                     {deptStructure === 'COORDENACAO' && (() => {
-                      const coordList = subdivisions.filter(
-                        (s) => s.tipoUnidade === 'COORDENACAO' && matchesTerm(s)
+                      const sedeIdSet = new Set(sedesCoordenadoria.map((s) => s.id));
+                      const orphanCoords = coordNodes.filter(
+                        (c) => (!c.parentUnitId || !sedeIdSet.has(c.parentUnitId)) && matchesTerm(c)
                       );
                       const extraUnits = regularUnits.filter(matchesTerm);
 
                       return (
                         <div className="space-y-4">
-                          {coordList.length === 0 && extraUnits.length === 0 ? (
+                          {sedesCoordenadoria.length === 0 && orphanCoords.length === 0 && extraUnits.length === 0 ? (
                             <p className="text-xs text-slate-500 italic py-2">
-                              Nenhuma coordenadoria vinculada a este departamento. Clique em &ldquo;Nova Coordenadoria&rdquo; para cadastrar.
+                              Nenhuma Sede da Coordenadoria ou Coordenação cadastrada neste departamento. Clique em &ldquo;Nova Sede da Coordenadoria&rdquo; ou &ldquo;Nova Coordenação&rdquo; para iniciar.
                             </p>
                           ) : (
                             <>
-                              {coordList.length > 0 && (
-                                <div className="space-y-2.5">
-                                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                                    Coordenadorias vinculadas ({coordList.length})
+                              {sedesCoordenadoria.map((sede) => {
+                                const childCoords = coordNodes.filter(
+                                  (c) => c.parentUnitId === sede.id && matchesTerm(c)
+                                );
+                                if (term && !matchesTerm(sede) && childCoords.length === 0) return null;
+
+                                const sedeUserCount = allUsersCache.filter((u) => u.unitId === sede.id).length;
+                                const sedeWeaponCount = allWeaponsCache.filter((w) => w.unitId === sede.id).length;
+                                const sedeViaturaCount = allViaturasCache.filter((v) => v.unitId === sede.id).length;
+                                const sedeHasAircraft = canOrgNodeHaveAircraft(sede, dept);
+                                const sedeHasCanil = canOrgNodeHaveCanil(sede, dept);
+                                const sedeAeronaveCount = sedeHasAircraft
+                                  ? allAeronavesCache.filter((a) => a.unitId === sede.id).length
+                                  : 0;
+                                const sedeLogo = getSystemLogo(sede, dept);
+                                const isSelectedSede = selectedUnitIdForViaturas === sede.id;
+
+                                return (
+                                  <div
+                                    key={sede.id}
+                                    className={`rounded-2xl border overflow-hidden transition ${
+                                      isSelectedSede
+                                        ? 'border-cyan-400 bg-slate-900/80 ring-1 ring-cyan-400/30'
+                                        : 'border-slate-800 bg-slate-900/60'
+                                    }`}
+                                  >
+                                    {/* Sede da Coordenadoria Header */}
+                                    <div
+                                      onClick={() => {
+                                        if (!canManageViaturas) return;
+                                        setSelectedUnitIdForViaturas((prev) =>
+                                          prev === sede.id ? null : sede.id
+                                        );
+                                      }}
+                                      className={`px-4 py-3.5 bg-slate-800/50 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 ${
+                                        canManageViaturas ? 'cursor-pointer hover:bg-slate-800/80' : ''
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-3 min-w-0">
+                                        <img
+                                          src={sedeLogo}
+                                          alt={`Logo ${sede.name}`}
+                                          className="w-10 h-10 object-contain rounded-xl bg-slate-950 p-1 border border-indigo-500/30 shrink-0"
+                                          onError={(e) => {
+                                            if (e.currentTarget.src !== window.location.origin + DEFAULT_SYSTEM_LOGO) {
+                                              e.currentTarget.src = DEFAULT_SYSTEM_LOGO;
+                                            }
+                                          }}
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="flex items-center flex-wrap gap-1.5">
+                                            <span className="text-[10px] font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded">
+                                              Sede da Coordenadoria
+                                            </span>
+                                            {sede.sigla && (
+                                              <span className="text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded">
+                                                {sede.sigla}
+                                              </span>
+                                            )}
+                                            <h3 className="text-sm font-bold text-slate-100">
+                                              {sede.name}
+                                            </h3>
+                                            {sedeHasAircraft && (
+                                              <span className="text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                                <Plane className="w-3 h-3" />
+                                                <span>Possui Aeronaves</span>
+                                              </span>
+                                            )}
+                                            {sedeHasCanil && (
+                                              <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                                <Dog className="w-3 h-3" />
+                                                <span>Possui Canil</span>
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 mt-1">
+                                            <span>
+                                              Coordenações: <strong className="text-slate-200">{childCoords.length}</strong>
+                                            </span>
+                                            <span>
+                                              Policiais: <strong className="text-slate-200">{sedeUserCount}</strong>
+                                            </span>
+                                            <span>
+                                              Armas: <strong className="text-amber-400">{sedeWeaponCount}</strong>
+                                            </span>
+                                            <span>
+                                              Viaturas: <strong className="text-cyan-400">{sedeViaturaCount}</strong>
+                                            </span>
+                                            {sedeHasAircraft && (
+                                              <span>
+                                                Aeronaves: <strong className="text-sky-400">{sedeAeronaveCount}</strong>
+                                              </span>
+                                            )}
+                                            {canManageViaturas && (
+                                              <span className={isSelectedSede ? 'text-cyan-300 font-bold' : 'text-slate-500'}>
+                                                {isSelectedSede
+                                                  ? sedeHasAircraft
+                                                    ? '✓ Viaturas e Aeronaves abaixo'
+                                                    : '✓ Viaturas abaixo'
+                                                  : sedeHasAircraft
+                                                    ? '• Clique para gerenciar viaturas/aeronaves'
+                                                    : '• Clique para gerenciar viaturas'}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      {!isPolicial && (
+                                        <div
+                                          className="flex items-center gap-1.5 shrink-0"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleOpenUnitModal({
+                                                presetDeptId: dept.id,
+                                                presetType: 'COORDENACAO',
+                                                presetParentId: sede.id
+                                              })
+                                            }
+                                            className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition"
+                                          >
+                                            <Plus className="w-3.5 h-3.5" />
+                                            <span>Coordenação</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenUnitModal({ unit: sede })}
+                                            className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
+                                            title="Editar Sede da Coordenadoria"
+                                          >
+                                            <Edit2 className="w-3.5 h-3.5" />
+                                          </button>
+                                          {isGeral && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteUnit(sede)}
+                                              className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition"
+                                              title="Excluir Sede da Coordenadoria"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {/* Child Coordenações inside this Sede da Coordenadoria */}
+                                    <div className="p-4">
+                                      {childCoords.length === 0 ? (
+                                        <p className="text-xs text-slate-500 italic">
+                                          Nenhuma coordenação vinculada a esta sede da coordenadoria.
+                                        </p>
+                                      ) : (
+                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                          {childCoords.map((coord) => renderOrgNodeCard(coord, dept, sede))}
+                                        </div>
+                                      )}
+                                    </div>
                                   </div>
-                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                    {coordList.map((coord) => renderOrgNodeCard(coord, dept, null))}
+                                );
+                              })}
+
+                              {orphanCoords.length > 0 && (
+                                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
+                                  <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                                    <GitBranch className="w-4 h-4 shrink-0" />
+                                    <span>
+                                      Coordenações ainda sem vínculo a uma Sede da Coordenadoria (edite para vincular ou criar uma Sede da Coordenadoria):
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                    {orphanCoords.map((coord) => renderOrgNodeCard(coord, dept, null))}
                                   </div>
                                 </div>
                               )}
+
                               {extraUnits.length > 0 && (
                                 <div className="space-y-2.5">
                                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
@@ -1751,7 +2036,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         [
                           { id: 'REGIONAL', label: 'Regional', desc: 'Regionais → Unidades' },
                           { id: 'DIVISAO', label: 'Divisão', desc: 'Divisões → Unidades' },
-                          { id: 'COORDENACAO', label: 'Coordenação', desc: 'Coordenadorias' }
+                          { id: 'COORDENACAO', label: 'Coordenação', desc: 'Sede → Coordenações' }
                         ] as const
                       ).map((opt) => (
                         <button
@@ -1884,7 +2169,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         </div>
       )}
 
-      {/* Modal Regional / Divisão / Coordenação / Unidade */}
+      {/* Modal Regional / Divisão / Sede da Coordenadoria / Coordenação / Unidade */}
       {showUnitModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl my-auto">
@@ -1904,12 +2189,26 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   onChange={(e) => {
                     const nextDeptId = e.target.value;
                     setSelectedDeptId(nextDeptId);
+                    setShowInlineSedeForm(false);
                     const nextDept = deptById.get(nextDeptId);
                     const nextStruct = getEffectiveDeptStructure(nextDept);
                     if (!editingUnit) {
                       if (nextStruct === 'COORDENACAO') {
-                        setUnitModalType('COORDENACAO');
-                        setSelectedParentUnitId('');
+                        const nextType: UnitOrgType =
+                          unitModalType === 'SEDE_COORDENADORIA'
+                            ? 'SEDE_COORDENADORIA'
+                            : 'COORDENACAO';
+                        setUnitModalType(nextType);
+                        if (nextType === 'COORDENACAO') {
+                          const firstSede = units.find(
+                            (u) =>
+                              u.departmentId === nextDeptId &&
+                              u.tipoUnidade === 'SEDE_COORDENADORIA'
+                          );
+                          setSelectedParentUnitId(firstSede?.id || '');
+                        } else {
+                          setSelectedParentUnitId('');
+                        }
                       } else if (nextStruct === 'REGIONAL' || nextStruct === 'DIVISAO') {
                         if (unitModalType !== nextStruct && unitModalType !== 'UNIDADE') {
                           setUnitModalType(nextStruct);
@@ -1923,7 +2222,16 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         setSelectedParentUnitId('');
                       }
                     } else {
-                      setSelectedParentUnitId('');
+                      if (nextStruct === 'COORDENACAO' && unitModalType === 'COORDENACAO') {
+                        const firstSede = units.find(
+                          (u) =>
+                            u.departmentId === nextDeptId &&
+                            u.tipoUnidade === 'SEDE_COORDENADORIA'
+                        );
+                        setSelectedParentUnitId(firstSede?.id || '');
+                      } else {
+                        setSelectedParentUnitId('');
+                      }
                     }
                   }}
                   disabled={!isGeral}
@@ -1934,7 +2242,13 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   }`}
                   required
                 >
-                  {visibleDepts.map((d) => (
+                  {(editingUnit &&
+                  (unitModalType === 'SEDE_COORDENADORIA' || unitModalType === 'COORDENACAO')
+                    ? visibleDepts.filter(
+                        (d) => getEffectiveDeptStructure(d) === 'COORDENACAO' || d.id === selectedDeptId
+                      )
+                    : visibleDepts
+                  ).map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name} ({d.code})
                     </option>
@@ -1984,6 +2298,47 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   </div>
                 )}
 
+              {/* Tipo de cadastro (quando criando em dept COORDENACAO) */}
+              {!editingUnit && modalSelectedDeptStructure === 'COORDENACAO' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    O que deseja cadastrar?
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnitModalType('SEDE_COORDENADORIA');
+                        setSelectedParentUnitId('');
+                        setShowInlineSedeForm(false);
+                      }}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-bold transition ${
+                        unitModalType === 'SEDE_COORDENADORIA'
+                          ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      Sede da Coordenadoria
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnitModalType('COORDENACAO');
+                        const firstP = modalAvailableParents[0]?.id || '';
+                        setSelectedParentUnitId(firstP);
+                      }}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-bold transition ${
+                        unitModalType === 'COORDENACAO'
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      Coordenação (vinculada à Sede da Coordenadoria)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Regional ou Divisão pai (quando Unidade em dept REGIONAL / DIVISAO) */}
               {unitModalType === 'UNIDADE' &&
                 (modalSelectedDeptStructure === 'REGIONAL' ||
@@ -2019,6 +2374,124 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   </div>
                 )}
 
+              {/* Sede da Coordenadoria pai (quando criando ou editando Coordenação em dept COORDENACAO) */}
+              {unitModalType === 'COORDENACAO' && modalSelectedDeptStructure === 'COORDENACAO' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                      Sede da Coordenadoria Pertencente *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg('');
+                        setShowInlineSedeForm((prev) => !prev);
+                      }}
+                      className="text-[11px] font-bold text-indigo-300 hover:text-indigo-200 bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{showInlineSedeForm ? 'Fechar Cadastro da Sede' : 'Criar Sede da Coordenadoria'}</span>
+                    </button>
+                  </div>
+
+                  {modalAvailableParents.length === 0 ? (
+                    <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex flex-col gap-2">
+                      <span>
+                        Nenhuma Sede da Coordenadoria cadastrada neste departamento ainda. Crie a Sede da Coordenadoria abaixo para vincular esta Coordenação.
+                      </span>
+                      {!showInlineSedeForm && (
+                        <button
+                          type="button"
+                          onClick={() => setShowInlineSedeForm(true)}
+                          className="self-start bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-[11px] px-3 py-1.5 rounded-lg flex items-center gap-1 transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Criar Sede da Coordenadoria Agora</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedParentUnitId}
+                      onChange={(e) => setSelectedParentUnitId(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                      required
+                    >
+                      <option value="">Selecione a Sede da Coordenadoria...</option>
+                      {modalAvailableParents.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.sigla ? `${p.name} (${p.sigla})` : p.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {showInlineSedeForm && (
+                    <div className="p-3.5 bg-indigo-950/40 border border-indigo-500/40 rounded-xl space-y-3">
+                      <div>
+                        <div className="text-xs font-bold text-indigo-200">
+                          Nova Sede da Coordenadoria
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Pertencerá ao departamento{' '}
+                          <strong className="text-slate-200">
+                            {modalSelectedDept?.name} ({modalSelectedDept?.code})
+                          </strong>{' '}
+                          e será selecionada automaticamente para esta Coordenação.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                            Nome da Sede *
+                          </label>
+                          <input
+                            type="text"
+                            value={inlineSedeName}
+                            onChange={(e) => setInlineSedeName(e.target.value)}
+                            placeholder="Ex: Sede da Coordenadoria de Operações Estratégicas"
+                            className="w-full bg-slate-950 border border-indigo-500/40 rounded-lg px-3 py-1.5 text-xs text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                            Sigla *
+                          </label>
+                          <input
+                            type="text"
+                            value={inlineSedeSigla}
+                            onChange={(e) => setInlineSedeSigla(e.target.value)}
+                            placeholder="Ex: SEDE COE"
+                            className="w-full bg-slate-950 border border-indigo-500/40 rounded-lg px-3 py-1.5 text-xs text-slate-100 font-mono"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowInlineSedeForm(false);
+                            setInlineSedeName('');
+                            setInlineSedeSigla('');
+                          }}
+                          className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-slate-200"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCreateInlineSede}
+                          disabled={savingInlineSede}
+                          className="bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-lg transition"
+                        >
+                          {savingInlineSede ? 'Salvando...' : 'Criar Sede e Vincular'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Nome completo */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
@@ -2033,16 +2506,18 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                       ? 'Ex: 1ª Delegacia Regional de Polícia Civil'
                       : unitModalType === 'DIVISAO'
                         ? 'Ex: Divisão Especializada de Investigação'
-                        : unitModalType === 'COORDENACAO'
-                          ? 'Ex: Coordenadoria Aerotática'
-                          : 'Ex: 1ª Delegacia de Polícia Civil'
+                        : unitModalType === 'SEDE_COORDENADORIA'
+                          ? 'Ex: Sede da Coordenadoria de Operações Estratégicas'
+                          : unitModalType === 'COORDENACAO'
+                            ? 'Ex: Coordenação Aerotática'
+                            : 'Ex: 1ª Delegacia de Polícia Civil'
                   }
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
                   required
                 />
               </div>
 
-              {/* Sigla (para Regional, Divisão, Coordenação e Unidades fora da Academia) */}
+              {/* Sigla (para Regional, Divisão, Sede da Coordenadoria, Coordenação e Unidades fora da Academia) */}
               {(unitModalType !== 'UNIDADE' || !modalSelectedDeptIsAcadepol) && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
@@ -2062,9 +2537,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                         ? 'Ex: 1ª DRPC'
                         : unitModalType === 'DIVISAO'
                           ? 'Ex: DEIC (pode ser a mesma sigla do departamento)'
-                          : unitModalType === 'COORDENACAO'
-                            ? 'Ex: CAT, CORE, COC, CAP'
-                            : 'Ex: 1ª DP'
+                          : unitModalType === 'SEDE_COORDENADORIA'
+                            ? 'Ex: SEDE COE'
+                            : unitModalType === 'COORDENACAO'
+                              ? 'Ex: CAT, CORE, COC, CAP'
+                              : 'Ex: 1ª DP'
                     }
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono"
                     required={
@@ -2124,9 +2601,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </div>
               )}
 
-              {/* Pergunta sobre Aeronaves (Regional / Divisão / Coordenação quando dept possui aeronaves) */}
+              {/* Pergunta sobre Aeronaves (Regional / Divisão / Sede da Coordenadoria / Coordenação quando dept possui aeronaves) */}
               {(unitModalType === 'REGIONAL' ||
                 unitModalType === 'DIVISAO' ||
+                unitModalType === 'SEDE_COORDENADORIA' ||
                 unitModalType === 'COORDENACAO') &&
                 modalSelectedDept?.possuiAeronaves && (
                   <div className="p-3 bg-sky-500/10 border border-sky-500/30 rounded-xl flex items-center justify-between gap-3">

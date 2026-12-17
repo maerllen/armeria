@@ -3502,7 +3502,6 @@ export async function ensureOrgHierarchySchema(
               `UPDATE UNIDADES
                SET DEPARTAMENTO_ID_UNIDADES = ?,
                    TIPO_UNIDADE = 'COORDENACAO',
-                   PARENT_UNIDADE_ID = NULL,
                    SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), ?),
                    POSSUI_AERONAVES_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_AERONAVES_UNIDADES END,
                    POSSUI_CANIL_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_CANIL_UNIDADES END
