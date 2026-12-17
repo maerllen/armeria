@@ -270,6 +270,8 @@ interface ResolvedUnitSelection {
   unitIds: string[];
   logoDataUri: string | null;
   issuerUnitName: string | null;
+  hasCanil?: boolean;
+  isLegacyCoc?: boolean;
 }
 
 async function resolveIssuerUnitLayout(
@@ -529,14 +531,21 @@ async function resolveUnitSelectionForUser(
   let allUnitRows: any[] = [];
   try {
     const [rows]: any = await pool.query(
-      'SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
+      'SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, TIPO_UNIDADE, POSSUI_CANIL_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
     );
     allUnitRows = rows || [];
   } catch {
-    const [rows]: any = await pool.query(
-      'SELECT ID_UNIDADES, NOME_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
-    );
-    allUnitRows = rows || [];
+    try {
+      const [rows]: any = await pool.query(
+        'SELECT ID_UNIDADES, NOME_UNIDADES, SIGLA_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
+      );
+      allUnitRows = rows || [];
+    } catch {
+      const [rows]: any = await pool.query(
+        'SELECT ID_UNIDADES, NOME_UNIDADES, DEPARTAMENTO_ID_UNIDADES, LOGO_URL_UNIDADES FROM UNIDADES ORDER BY NOME_UNIDADES ASC'
+      );
+      allUnitRows = rows || [];
+    }
   }
 
   let matchUnit = allUnitRows.find((row: any) => {
@@ -609,10 +618,11 @@ async function resolveUnitSelectionForUser(
   // Layout (brasão/departamento/unidade emissora) segue prioritariamente a unidade cadastrada do usuário emissor
   let logoDataUri: string | null = issuerLayout.logoDataUri || matchUnit.LOGO_URL_UNIDADES || null;
   let departmentName = issuerLayout.departmentName || 'POLÍCIA CIVIL DE MINAS GERAIS';
-  if ((!issuerLayout.departmentName || !logoDataUri) && matchUnit.DEPARTAMENTO_ID_UNIDADES) {
+  let deptHasCanil = false;
+  if (matchUnit.DEPARTAMENTO_ID_UNIDADES) {
     try {
       const [dRows]: any = await pool.query(
-        'SELECT NOME_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
+        'SELECT NOME_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
         [matchUnit.DEPARTAMENTO_ID_UNIDADES]
       );
       if (!issuerLayout.departmentName && dRows?.[0]?.NOME_DEPARTAMENTOS) {
@@ -621,8 +631,33 @@ async function resolveUnitSelectionForUser(
       if (!logoDataUri && dRows?.[0]?.LOGO_URL_DEPARTAMENTOS) {
         logoDataUri = dRows[0].LOGO_URL_DEPARTAMENTOS;
       }
-    } catch {}
+      deptHasCanil = Boolean(dRows?.[0]?.POSSUI_CANIL_DEPARTAMENTOS);
+    } catch {
+      try {
+        const [dRows]: any = await pool.query(
+          'SELECT NOME_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
+          [matchUnit.DEPARTAMENTO_ID_UNIDADES]
+        );
+        if (!issuerLayout.departmentName && dRows?.[0]?.NOME_DEPARTAMENTOS) {
+          departmentName = String(dRows[0].NOME_DEPARTAMENTOS);
+        }
+        if (!logoDataUri && dRows?.[0]?.LOGO_URL_DEPARTAMENTOS) {
+          logoDataUri = dRows[0].LOGO_URL_DEPARTAMENTOS;
+        }
+      } catch {}
+    }
   }
+
+  const isLegacyCoc = isCocUnitName(matchedName) || isCocUnitName(matchUnit.SIGLA_UNIDADES);
+  const unitTipo = String(matchUnit.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
+  const unitHasCanilFlag =
+    isLegacyCoc ||
+    (deptHasCanil &&
+      (unitTipo === 'REGIONAL' || unitTipo === 'DIVISAO' || unitTipo === 'COORDENACAO' || unitTipo === 'DEPARTAMENTO'
+        ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)
+        : matchUnit.POSSUI_CANIL_UNIDADES !== undefined && matchUnit.POSSUI_CANIL_UNIDADES !== null
+          ? Boolean(matchUnit.POSSUI_CANIL_UNIDADES)
+          : true));
 
   return {
     ok: true,
@@ -633,7 +668,9 @@ async function resolveUnitSelectionForUser(
       fileSlug: sanitizeFileSlug(unidadeCodigoRaw || matchedName),
       unitIds: Array.from(equivalentUnitIds),
       logoDataUri,
-      issuerUnitName: formatCoeLabelForReportsServer(issuerLayout.issuerUnitName)
+      issuerUnitName: formatCoeLabelForReportsServer(issuerLayout.issuerUnitName),
+      hasCanil: unitHasCanilFlag,
+      isLegacyCoc
     }
   };
 }
@@ -3577,12 +3614,12 @@ export function registerRelatoriosArmasApiRoutes(apiRouter: Router, deps: Relato
       }
 
       const { selection } = unitResolution;
-      if (selection.isTodos || !isCocUnitName(selection.displayName)) {
+      if (selection.isTodos || (!selection.hasCanil && !isCocUnitName(selection.displayName))) {
         return res.status(400).json({
           sucesso: false,
           status: 'erro',
           codigo: 'UNIDADE_K9_APENAS_COC',
-          mensagem: 'A Ficha do K9 está disponível exclusivamente para a unidade Coordenação Com Cães (Canil).'
+          mensagem: 'A Ficha do K9 está disponível exclusivamente para unidades com Canil habilitado.'
         });
       }
 
@@ -3597,7 +3634,10 @@ export function registerRelatoriosArmasApiRoutes(apiRouter: Router, deps: Relato
       let rawDogs =
         mode === 'condutor'
           ? await queryK9AnimalsRaw(pool, { condutorUserId: user.id })
-          : await queryK9AnimalsRaw(pool, { unitIds: unitIdsForK9 });
+          : await queryK9AnimalsRaw(pool, {
+              unitIds: unitIdsForK9,
+              includeEmptyUnitFallback: Boolean(selection.isLegacyCoc)
+            });
 
       let selectedDogSlug = '';
       if (mode === 'condutor' && (nomeAnimalFiltro || animalIdFiltro)) {
@@ -5691,7 +5731,7 @@ interface RawK9DogRow {
 
 async function queryK9AnimalsRaw(
   pool: any,
-  filter: { condutorUserId?: string; unitId?: string; unitIds?: string[] }
+  filter: { condutorUserId?: string; unitId?: string; unitIds?: string[]; includeEmptyUnitFallback?: boolean }
 ): Promise<RawK9DogRow[]> {
   const where: string[] = ['1=1'];
   const params: any[] = [];
@@ -5703,10 +5743,18 @@ async function queryK9AnimalsRaw(
     params.push(filter.condutorUserId, filter.condutorUserId);
   } else if (filter.unitIds && filter.unitIds.length > 0) {
     const placeholders = filter.unitIds.map(() => '?').join(', ');
-    where.push(`(c.UNIDADE_ID_CACHORRO IN (${placeholders}) OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')`);
+    if (filter.includeEmptyUnitFallback) {
+      where.push(`(c.UNIDADE_ID_CACHORRO IN (${placeholders}) OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')`);
+    } else {
+      where.push(`c.UNIDADE_ID_CACHORRO IN (${placeholders})`);
+    }
     params.push(...filter.unitIds);
   } else if (filter.unitId) {
-    where.push("(c.UNIDADE_ID_CACHORRO = ? OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')");
+    if (filter.includeEmptyUnitFallback) {
+      where.push("(c.UNIDADE_ID_CACHORRO = ? OR c.UNIDADE_ID_CACHORRO IS NULL OR c.UNIDADE_ID_CACHORRO = '')");
+    } else {
+      where.push('c.UNIDADE_ID_CACHORRO = ?');
+    }
     params.push(filter.unitId);
   }
 

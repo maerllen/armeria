@@ -52,6 +52,7 @@ interface RelatorioCanilAnimaisTabProps {
   activeTopicos: string[];
   units: Unit[];
   departments: Department[];
+  activeUnitId?: string;
   onNotifySuccess: (msg: string) => void;
   onNotifyError: (msg: string) => void;
   onDataChanged: () => void;
@@ -126,30 +127,35 @@ function resolveCocUnitAndLogo(
   units: Unit[],
   departments: Department[],
   dog: Cachorro,
-  currentUser: User
+  currentUser: User,
+  activeUnitId?: string
 ): { unitObj: Unit | null; deptObj: Department | null; logoUrl: string } {
-  // Layout do relatório/ficha segue a unidade cadastrada do usuário emissor
+  // Layout do relatório/ficha segue prioritariamente a unidade ativa do painel Canil (ou unidade do usuário/cão)
+  const activeUnit = activeUnitId ? units.find(u => u.id === activeUnitId) || null : null;
+  const dogUnit = dog.unitId ? units.find(u => u.id === dog.unitId) || null : null;
   const issuerUnit = currentUser?.unitId ? units.find(u => u.id === currentUser.unitId) || null : null;
 
   const cocMatches = units.filter(
     u =>
       /\bcoc\b/i.test(u.name || '') ||
+      /coordena[çc][ãa]o\s+com\s+c[ãa]es/i.test(u.name || '') ||
       /opera[çc][õo]es\s+com\s+c[ãa]es/i.test(u.name || '')
   );
   const canilMatches = units.filter(u => /canil|\bk9\b/i.test(u.name || ''));
 
   const layoutUnit =
+    activeUnit ||
+    dogUnit ||
     issuerUnit ||
     cocMatches.find(u => Boolean(u.logoUrl && u.logoUrl.trim())) ||
     cocMatches[0] ||
     canilMatches.find(u => Boolean(u.logoUrl && u.logoUrl.trim())) ||
     canilMatches[0] ||
-    units.find(u => u.id === dog.unitId) ||
     null;
 
   const deptObj =
     departments.find(
-      d => d.id === (layoutUnit?.departmentId || currentUser?.departmentId || dog.departmentId)
+      d => d.id === (layoutUnit?.departmentId || dog.departmentId || currentUser?.departmentId)
     ) || null;
 
   const rawLogo = getSystemLogo(layoutUnit, deptObj);
@@ -318,6 +324,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
   activeTopicos,
   units,
   departments,
+  activeUnitId,
   onNotifySuccess,
   onNotifyError,
   onDataChanged
@@ -589,7 +596,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
 
   const buildSingleAnimalPrintPageHtml = (dog: Cachorro, dogDetalhes?: DetalhesCompletosCachorro | null) => {
     const stats = computeDogTrainingStats(dog, relatoriosTreinamento, activeTopicos);
-    const { unitObj, deptObj, logoUrl } = resolveCocUnitAndLogo(units, departments, dog, currentUser);
+    const { unitObj, deptObj, logoUrl } = resolveCocUnitAndLogo(units, departments, dog, currentUser, activeUnitId);
     const safeFoto = getSafeImageUrl(dog.fotoUrl);
     const baiaBoxText = formatBaiaBoxLabel(dog);
     const condutoresText =
@@ -929,7 +936,7 @@ export const RelatorioCanilAnimaisTab: React.FC<RelatorioCanilAnimaisTabProps> =
     dog: Cachorro,
     dogDetalhes?: DetalhesCompletosCachorro | null
   ): Promise<string> => {
-    const { unitObj, deptObj, logoUrl: cocLogoUrl } = resolveCocUnitAndLogo(units, departments, dog, currentUser);
+    const { unitObj, deptObj, logoUrl: cocLogoUrl } = resolveCocUnitAndLogo(units, departments, dog, currentUser, activeUnitId);
     const cocBadgeUrl = cocLogoUrl || getSafeImageUrl(deptObj?.logoUrl || DEFAULT_SYSTEM_LOGO) || '';
     const mgCoatOfArmsSvg = `<svg class="front-emblem" viewBox="0 0 64 68" xmlns="http://www.w3.org/2000/svg" aria-label="Brasão de Minas Gerais">
       <g fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-linecap="round">

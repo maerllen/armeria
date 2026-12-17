@@ -21,6 +21,7 @@ import {
   DisparoRealArmaItem,
   getSystemLogo,
   isCoeDepartmentName,
+  isCocUnitName,
   getEquivalentUnitIds,
   formatCoeLabelForReports
 } from '../types';
@@ -164,11 +165,36 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
     );
   }, [isGeral, effectiveRole, currentUser, units, departments]);
 
-  // Storage collections
-  const cachorros = useMemo(() => storage.getCachorros(), [dataVersion, localVersion]);
+  // Unidade ativa do painel Canil (prioriza defaultUnitId selecionado no módulo Relatórios)
+  const activeCanilUnitId = defaultUnitId || currentUser.unitId || '';
+  const activeCanilUnit = useMemo(
+    () => units.find(u => u.id === activeCanilUnitId) || null,
+    [units, activeCanilUnitId]
+  );
+  const activeCanilDeptId = activeCanilUnit?.departmentId || currentUser.departmentId || '';
+  const activeCanilEquivUnitIds = useMemo(
+    () => getEquivalentUnitIds(activeCanilUnitId, units),
+    [activeCanilUnitId, units]
+  );
+  const isActiveCanilUnitLegacyCoc = useMemo(
+    () => isCocUnitName(activeCanilUnit?.name) || isCocUnitName(activeCanilUnit?.sigla),
+    [activeCanilUnit]
+  );
+  const matchesActiveCanilUnit = (itemUnitId?: string | null) => {
+    if (!activeCanilUnitId) return true;
+    const clean = String(itemUnitId || '').trim();
+    if (!clean) return isActiveCanilUnitLegacyCoc;
+    return activeCanilEquivUnitIds.has(clean);
+  };
+
+  // Storage collections (isolados rigorosamente pela unidade ativa com Canil)
+  const cachorros = useMemo(
+    () => storage.getCachorros().filter(c => matchesActiveCanilUnit(c.unitId)),
+    [dataVersion, localVersion, activeCanilUnitId, activeCanilEquivUnitIds, isActiveCanilUnitLegacyCoc]
+  );
   const relatoriosTreinamento = useMemo(
-    () => storage.getRelatoriosTreinamentoCanil(),
-    [dataVersion, localVersion]
+    () => storage.getRelatoriosTreinamentoCanil().filter(r => matchesActiveCanilUnit(r.unitId)),
+    [dataVersion, localVersion, activeCanilUnitId, activeCanilEquivUnitIds, isActiveCanilUnitLegacyCoc]
   );
   const topicosConfig = useMemo(
     () => storage.getTopicosTreinamentoCanil(),
@@ -181,12 +207,12 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
     return TOPICOS_TREINAMENTO_CANIL;
   }, [topicosConfig]);
   const movimentacoesVeterinarias = useMemo(
-    () => storage.getMovimentacoesVeterinarias(),
-    [dataVersion, localVersion]
+    () => storage.getMovimentacoesVeterinarias().filter(m => matchesActiveCanilUnit(m.unitId)),
+    [dataVersion, localVersion, activeCanilUnitId, activeCanilEquivUnitIds, isActiveCanilUnitLegacyCoc]
   );
   const relatoriosOperacoes = useMemo(
-    () => storage.getRelatoriosOperacoesCanil(),
-    [dataVersion, localVersion]
+    () => storage.getRelatoriosOperacoesCanil().filter(r => matchesActiveCanilUnit(r.unitId)),
+    [dataVersion, localVersion, activeCanilUnitId, activeCanilEquivUnitIds, isActiveCanilUnitLegacyCoc]
   );
   const viaturas = useMemo(
     () => storage.getViaturas(),
@@ -918,8 +944,8 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
         topicosTreinamento: normalizedTopicos,
         disparoReal: treinoForm.disparoReal,
         disparosReais: disparoValidation.normalized,
-        departmentId: currentUser.departmentId || primaryDogRecord?.departmentId || '',
-        unitId: currentUser.unitId || defaultUnitId || primaryDogRecord?.unitId || ''
+        departmentId: activeCanilDeptId || currentUser.departmentId || primaryDogRecord?.departmentId || '',
+        unitId: activeCanilUnitId || primaryDogRecord?.unitId || ''
       });
     }
     setIsSubmitting(false);
@@ -1638,10 +1664,12 @@ ${infoTableHtml}
   const handlePrintRelatorioOperacao = (rel: RelatorioOperacaoCanil) => {
     const unitName =
       units.find(u => u.id === rel.unitId)?.name ||
+      activeCanilUnit?.name ||
       units.find(u => u.id === currentUser?.unitId)?.name ||
       'Coordenação Com Cães';
     const deptName = formatCoeLabelForReports(
       departments.find(d => d.id === rel.departmentId)?.name ||
+      departments.find(d => d.id === activeCanilDeptId)?.name ||
       departments.find(d => d.id === currentUser?.departmentId)?.name ||
       'Polícia Civil de Minas Gerais'
     );
@@ -1825,7 +1853,8 @@ ${infoTableHtml}
 
   const handlePrintRelatorioUnidadeOperacoesConsolidado = () => {
     const unitName =
-      units.find(u => u.id === (canVerRelatoriosTodasEquipes && unidadeFilterUnitId ? unidadeFilterUnitId : currentUser?.unitId))?.name ||
+      units.find(u => u.id === (canVerRelatoriosTodasEquipes && unidadeFilterUnitId ? unidadeFilterUnitId : activeCanilUnitId))?.name ||
+      activeCanilUnit?.name ||
       'Coordenação Com Cães';
     const docTitle = buildStandardDocumentTitle('Relatório de Operações da Unidade Canil K9', unitName, currentUser?.name || '');
 
@@ -1931,10 +1960,11 @@ ${infoTableHtml}
     }
 
     const issuerUnitObj =
+      activeCanilUnit ||
       units.find(u => u.id === currentUser?.unitId) ||
       units.find(u => u.id === unidadeFilterUnitId);
     const issuerDeptObj = departments.find(
-      d => d.id === (issuerUnitObj?.departmentId || currentUser?.departmentId || unidadeFilterDeptId)
+      d => d.id === (issuerUnitObj?.departmentId || activeCanilDeptId || currentUser?.departmentId || unidadeFilterDeptId)
     );
     const unitName = issuerUnitObj?.name || 'Coordenação Com Cães';
     const deptName = formatCoeLabelForReports(issuerDeptObj?.name || 'Polícia Civil de Minas Gerais');
@@ -2190,8 +2220,8 @@ ${infoTableHtml}
         criadorNome: currentUser.name,
         criadorMasp: currentUser.masp || '',
         criadorCargo: currentUser.cargo || '',
-        departmentId: currentUser.departmentId || '',
-        unitId: currentUser.unitId || defaultUnitId || ''
+        departmentId: activeCanilDeptId || currentUser.departmentId || '',
+        unitId: activeCanilUnitId || ''
       });
     }
     setIsSubmitting(false);
@@ -2392,6 +2422,7 @@ ${infoTableHtml}
           activeTopicos={activeTopicosList}
           units={units}
           departments={departments}
+          activeUnitId={activeCanilUnitId}
           onNotifySuccess={notifySuccess}
           onNotifyError={notifyError}
           onDataChanged={triggerRefresh}
@@ -2408,7 +2439,7 @@ ${infoTableHtml}
           units={units}
           cachorros={cachorros}
           viaturas={viaturas}
-          defaultUnitId={defaultUnitId}
+          defaultUnitId={activeCanilUnitId}
           operacoesHojeEditaveis={operacoesHojeEditaveis}
           editingReport={editingOperacaoReport}
           isSubmitting={isSubmitting}

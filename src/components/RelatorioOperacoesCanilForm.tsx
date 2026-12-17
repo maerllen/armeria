@@ -103,7 +103,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const isGeral = effectiveRole === 'Geral';
   const isAdminProfile = effectiveRole === 'Administrador' || userRolesList.includes('Administrador');
   const canManageViaturas = isGeral || isAdminProfile;
-  const effectiveUnitId = currentUser.unitId || defaultUnitId || '';
+  const effectiveUnitId = defaultUnitId || currentUser.unitId || '';
 
   const toDogItem = (d: Cachorro): ParticipanteTreinamentoCachorro => ({
     id: d.id,
@@ -371,7 +371,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setDepartamentosApoio(prev => prev.filter(d => d !== deptName));
   };
 
-  // Eligible operators: same unit + Operador Canino profile (for Geral, all Operador Canino)
+  // Eligible operators: members of the active Canil unit (and Operador Canino when Geral without unit filter)
   const eligibleOperators = useMemo(() => {
     const selectedIds = new Set(operadores.map(o => o.userId));
     const q = normalizeCitySearch(operatorSearch);
@@ -381,11 +381,9 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         const userRoles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
         const hasOpCaninoProfile =
           u.role === 'operador_canino' || userRoles.includes('operador_canino');
-        if (!hasOpCaninoProfile) return false;
-        if (!isGeral && currentUser.unitId && u.unitId && u.unitId !== currentUser.unitId) {
-          return false;
-        }
-        if (!isGeral && currentUser.unitId && !u.unitId) {
+        if (effectiveUnitId) {
+          if (u.unitId !== effectiveUnitId) return false;
+        } else if (!hasOpCaninoProfile) {
           return false;
         }
         if (!q) return true;
@@ -396,11 +394,11 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         );
       })
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
-  }, [allUsers, operadores, operatorSearch, isGeral, currentUser.unitId]);
+  }, [allUsers, operadores, operatorSearch, effectiveUnitId]);
 
-  // Viaturas visíveis para o usuário: todas as viaturas da unidade em que está vinculado
+  // Viaturas visíveis para o usuário: todas as viaturas da unidade ativa do Canil
   const unitViaturas = useMemo(() => {
-    const scopeUnitId = currentUser.unitId || defaultUnitId || '';
+    const scopeUnitId = effectiveUnitId;
     return (viaturas || [])
       .filter(v => {
         if (!v || !v.id) return false;
@@ -408,7 +406,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         return isGeral;
       })
       .sort((a, b) => (a.placa || '').localeCompare(b.placa || '', 'pt-BR'));
-  }, [viaturas, currentUser.unitId, defaultUnitId, isGeral]);
+  }, [viaturas, effectiveUnitId, isGeral]);
 
   // Viaturas filtradas por placa ou descrição para seleção (excluindo já selecionadas)
   const filteredAvailableViaturas = useMemo(() => {
@@ -429,8 +427,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
 
   // Viaturas gerenciáveis no modal do Administrador (estritamente da unidade vinculada; Geral pode escolher)
   const manageableUnitId = isGeral
-    ? viaturaTargetUnitId || currentUser.unitId || defaultUnitId || ''
-    : currentUser.unitId || '';
+    ? viaturaTargetUnitId || effectiveUnitId
+    : effectiveUnitId;
 
   const manageableUnitName = useMemo(() => {
     if (!manageableUnitId) return 'Unidade não vinculada';
@@ -462,7 +460,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setViaturaPlacaInput('');
     setViaturaOcupacaoInput(5);
     setConfirmDeleteViaturaId(null);
-    setViaturaTargetUnitId(currentUser.unitId || defaultUnitId || units[0]?.id || '');
+    setViaturaTargetUnitId(effectiveUnitId || units[0]?.id || '');
     setShowViaturaModal(true);
   };
 

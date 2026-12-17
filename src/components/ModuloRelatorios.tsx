@@ -13,6 +13,7 @@ import {
   isUserExplosivista,
   formatCaliberDisplay,
   isCocUnitName,
+  canOrgNodeHaveCanil,
   getEquivalentUnitIds,
   formatCoeLabelForReports
 } from '../types';
@@ -102,9 +103,10 @@ interface ReportUnitButton {
   isExternalTeamUnit?: boolean;
 }
 
-const isCocUnitRecord = (unit?: Unit | null): boolean => {
+const isCocUnitRecord = (unit?: Unit | null, depts?: Department[]): boolean => {
   if (!unit) return false;
-  return isCocUnitName(unit.name) || isCocUnitName(unit.sigla);
+  const dept = Array.isArray(depts) ? depts.find(d => d.id === unit.departmentId) || null : null;
+  return canOrgNodeHaveCanil(unit, dept) || isCocUnitName(unit.name) || isCocUnitName(unit.sigla);
 };
 
 export const ReportModule: React.FC<ReportModuleProps> = ({
@@ -128,7 +130,15 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   const isExplosivistaRole =
     effectiveRole === 'Explosivista' ||
     (effectiveRole === 'Policial' && isUserExplosivista(currentUser));
-  const allowedModules = useMemo(() => getAllowedModulesForUser(currentUser), [currentUser]);
+  const allowedModules = useMemo(() => {
+    const fullUnits = storage.getAllUnits();
+    const fullDepts = storage.getAllDepartments();
+    return getAllowedModulesForUser(
+      currentUser,
+      fullUnits.length > 0 ? fullUnits : units,
+      fullDepts.length > 0 ? fullDepts : departments
+    );
+  }, [currentUser, units, departments]);
   const hasCanilAccess = allowedModules.includes('veterinario');
   const isCanilOnly =
     isOperadorCanino ||
@@ -294,7 +304,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       name: u.name,
       departmentId: u.departmentId || '',
       departmentName: getDeptName(u.departmentId),
-      isCoc: isCocUnitRecord(u),
+      isCoc: isCocUnitRecord(u, allDepartments),
       realUnitId: u.id,
       isExternalTeamUnit: false
     }));
@@ -307,7 +317,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         name: u.name,
         departmentId: u.departmentId || '',
         departmentName: getDeptName(u.departmentId),
-        isCoc: isCocUnitRecord(u),
+        isCoc: isCocUnitRecord(u, allDepartments),
         realUnitId: u.id,
         isExternalTeamUnit: true
       });
@@ -2696,6 +2706,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         />
       ) : isCanilTrainingView ? (
         <RelatorioTreinamentoCanilPanel
+          key={activeUnitButton?.id || 'canil-panel'}
           currentUser={currentUser}
           departments={allDepartments}
           units={allUnits}

@@ -105,6 +105,25 @@ function isCatUnitNameServer(name?: string | null): boolean {
   );
 }
 
+function isCocUnitNameServer(name?: string | null): boolean {
+  const norm = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+  return (
+    norm === 'COC' ||
+    /\bCOC\b/.test(norm) ||
+    norm.includes('COORDENACAO COM CAES') ||
+    norm.includes('OPERACOES COM CAES') ||
+    norm.includes('COM CAES') ||
+    norm.includes('CANIL') ||
+    /\bK9\b/.test(norm)
+  );
+}
+
 function sanitizeCatFuncaoServer(raw: any): 'Piloto' | 'Copiloto' | 'Operador Aerotático' | null {
   const str = String(raw || '').trim();
   if (!str) return null;
@@ -623,6 +642,38 @@ async function isUnitIdCatServer(pool: any, unitId?: string | null): Promise<boo
   return canUnitIdHaveAircraftServer(pool, unitId);
 }
 
+async function canUnitIdHaveCanilServer(pool: any, unitId?: string | null): Promise<boolean> {
+  const cleanId = String(unitId || '').trim();
+  if (!cleanId) return false;
+  try {
+    await ensureOrgHierarchySchema(pool);
+    const [rows]: any = await pool.query(
+      `SELECT u.NOME_UNIDADES, u.SIGLA_UNIDADES, u.TIPO_UNIDADE, u.POSSUI_CANIL_UNIDADES,
+              d.POSSUI_CANIL_DEPARTAMENTOS
+       FROM UNIDADES u
+       LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_UNIDADES
+       WHERE u.ID_UNIDADES = ?
+       LIMIT 1`,
+      [cleanId]
+    );
+    if (!rows || rows.length === 0) return false;
+    const row = rows[0];
+    if (isCocUnitNameServer(row.NOME_UNIDADES) || isCocUnitNameServer(row.SIGLA_UNIDADES)) {
+      return true;
+    }
+    if (!row.POSSUI_CANIL_DEPARTAMENTOS) return false;
+    const tipo = String(row.TIPO_UNIDADE || 'UNIDADE').toUpperCase();
+    if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+      return Boolean(row.POSSUI_CANIL_UNIDADES);
+    }
+    return row.POSSUI_CANIL_UNIDADES !== undefined && row.POSSUI_CANIL_UNIDADES !== null
+      ? Boolean(row.POSSUI_CANIL_UNIDADES)
+      : true;
+  } catch {
+    return false;
+  }
+}
+
 // -------------------------------------------------------------
 // AUTH & USER SESSIONS
 // -------------------------------------------------------------
@@ -922,6 +973,7 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
         ESTADO_DEPARTAMENTOS as estado,
         TIPO_ESTRUTURA_DEPARTAMENTOS as tipoEstrutura,
         POSSUI_AERONAVES_DEPARTAMENTOS as possuiAeronaves,
+        POSSUI_CANIL_DEPARTAMENTOS as possuiCanil,
         LOGO_URL_DEPARTAMENTOS as logoUrl,
         DATA_CRIACAO_DEPARTAMENTOS as createdAt
       FROM DEPARTAMENTOS
@@ -935,6 +987,7 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
       estado: r.estado || '',
       tipoEstrutura: sanitizeDeptStructureServer(r.tipoEstrutura, r.name, r.code, r.id),
       possuiAeronaves: Boolean(r.possuiAeronaves),
+      possuiCanil: Boolean(r.possuiCanil),
       logoUrl: r.logoUrl || undefined,
       createdAt: r.createdAt
     }));
@@ -946,7 +999,7 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
 
 apiRouter.post('/departments', async (req: Request, res: Response) => {
   try {
-    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, actor } = req.body || {};
+    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil, actor } = req.body || {};
     const cleanName = String(name || '').trim().slice(0, 255);
     const cleanCode = String(code || '').trim().slice(0, 64);
     if (!cleanName) {
@@ -965,11 +1018,9 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
     const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
     const cleanEstado = sanitizeUfServer(estado);
     const cleanTipoEstrutura = sanitizeDeptStructureServer(tipoEstrutura, cleanName, cleanCode, null);
-    const cleanPossuiAeronaves = isAcadepolDepartmentServer(cleanName, cleanCode, null)
-      ? 0
-      : possuiAeronaves
-        ? 1
-        : 0;
+    const isAcadepol = isAcadepolDepartmentServer(cleanName, cleanCode, null);
+    const cleanPossuiAeronaves = isAcadepol ? 0 : possuiAeronaves ? 1 : 0;
+    const cleanPossuiCanil = isAcadepol ? 0 : possuiCanil ? 1 : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
 
     const id = `dept-${Date.now()}`;
@@ -977,9 +1028,9 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
       `INSERT INTO DEPARTAMENTOS (
         ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
         CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS,
-        POSSUI_AERONAVES_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-      [id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanLogo]
+        POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanPossuiCanil, cleanLogo]
     );
 
     await insertAuditLog(
@@ -997,6 +1048,7 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
       estado: cleanEstado || '',
       tipoEstrutura: cleanTipoEstrutura,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      possuiCanil: Boolean(cleanPossuiCanil),
       logoUrl: cleanLogo || undefined,
       createdAt: new Date().toISOString()
     });
@@ -1008,7 +1060,7 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
 apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, actor } = req.body || {};
+    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil, actor } = req.body || {};
     const cleanName = String(name || '').trim().slice(0, 255);
     const cleanCode = String(code || '').trim().slice(0, 64);
     if (!cleanName) {
@@ -1026,7 +1078,7 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
 
     const [existingRows]: any = await pool.query(
       `SELECT ID_DEPARTAMENTOS, CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS,
-              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS
        FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
       [id]
     );
@@ -1047,13 +1099,23 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       cleanCode,
       id
     );
-    const cleanPossuiAeronaves = isAcadepolDepartmentServer(cleanName, cleanCode, id)
+    const isAcadepol = isAcadepolDepartmentServer(cleanName, cleanCode, id);
+    const cleanPossuiAeronaves = isAcadepol
       ? 0
       : possuiAeronaves !== undefined
         ? possuiAeronaves
           ? 1
           : 0
         : existing.POSSUI_AERONAVES_DEPARTAMENTOS
+          ? 1
+          : 0;
+    const cleanPossuiCanil = isAcadepol
+      ? 0
+      : possuiCanil !== undefined
+        ? possuiCanil
+          ? 1
+          : 0
+        : existing.POSSUI_CANIL_DEPARTAMENTOS
           ? 1
           : 0;
     const cleanLogo =
@@ -1067,9 +1129,10 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
            ESTADO_DEPARTAMENTOS = ?,
            TIPO_ESTRUTURA_DEPARTAMENTOS = ?,
            POSSUI_AERONAVES_DEPARTAMENTOS = ?,
+           POSSUI_CANIL_DEPARTAMENTOS = ?,
            LOGO_URL_DEPARTAMENTOS = ?
        WHERE ID_DEPARTAMENTOS = ?`,
-      [cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanLogo, id]
+      [cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanPossuiCanil, cleanLogo, id]
     );
 
     await insertAuditLog('Unidade', 'Editar', `Atualizado departamento: ${cleanName}`, actor, req.ip);
@@ -1081,6 +1144,7 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       estado: cleanEstado || '',
       tipoEstrutura: cleanTipoEstrutura,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      possuiCanil: Boolean(cleanPossuiCanil),
       logoUrl: cleanLogo || undefined
     });
   } catch (err: any) {
@@ -1156,6 +1220,7 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
         CIDADE_UNIDADES as cidade,
         ESTADO_UNIDADES as estado,
         POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
+        POSSUI_CANIL_UNIDADES as possuiCanil,
         LOGO_URL_UNIDADES as logoUrl,
         DATA_CRIACAO_UNIDADES as createdAt
       FROM UNIDADES
@@ -1171,6 +1236,7 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
       cidade: r.cidade || '',
       estado: r.estado || '',
       possuiAeronaves: Boolean(r.possuiAeronaves),
+      possuiCanil: Boolean(r.possuiCanil),
       logoUrl: r.logoUrl || undefined,
       createdAt: r.createdAt
     }));
@@ -1191,6 +1257,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       cidade,
       estado,
       possuiAeronaves,
+      possuiCanil,
       logoUrl,
       actor
     } = req.body || {};
@@ -1209,7 +1276,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
 
     const [deptRows]: any = await pool.query(
       `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
-              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS
        FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
       [cleanDeptId]
     );
@@ -1224,6 +1291,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       dept.ID_DEPARTAMENTOS
     );
     const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
+    const deptHasCanil = Boolean(dept.POSSUI_CANIL_DEPARTAMENTOS);
 
     const cleanTipo = sanitizeUnitOrgTypeServer(tipoUnidade);
     let cleanParentId: string | null = parentUnitId ? String(parentUnitId).trim() : null;
@@ -1264,6 +1332,17 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         : isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
           ? 1
           : 0;
+    const cleanPossuiCanil =
+      isCocUnitNameServer(cleanName) || isCocUnitNameServer(cleanSigla)
+        ? 1
+        : deptHasCanil &&
+          (cleanTipo === 'UNIDADE'
+            ? possuiCanil !== undefined
+              ? Boolean(possuiCanil)
+              : true
+            : Boolean(possuiCanil))
+          ? 1
+          : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
 
     const id = `unit-${Date.now()}`;
@@ -1271,8 +1350,8 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       `INSERT INTO UNIDADES (
         ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
         NOME_UNIDADES, SIGLA_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
-        POSSUI_AERONAVES_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         cleanDeptId,
@@ -1283,6 +1362,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         cleanCidade,
         cleanEstado,
         cleanPossuiAeronaves,
+        cleanPossuiCanil,
         cleanLogo
       ]
     );
@@ -1298,6 +1378,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       cidade: cleanCidade || '',
       estado: cleanEstado || '',
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      possuiCanil: Boolean(cleanPossuiCanil),
       logoUrl: cleanLogo || undefined,
       createdAt: new Date().toISOString()
     });
@@ -1318,6 +1399,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       cidade,
       estado,
       possuiAeronaves,
+      possuiCanil,
       logoUrl,
       actor
     } = req.body || {};
@@ -1342,7 +1424,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
     const cleanDeptId = String(departmentId || existing.DEPARTAMENTO_ID_UNIDADES || '').trim();
     const [deptRows]: any = await pool.query(
       `SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
-              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS
+              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS
        FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
       [cleanDeptId]
     );
@@ -1357,6 +1439,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       dept.ID_DEPARTAMENTOS
     );
     const deptHasAircraft = Boolean(dept.POSSUI_AERONAVES_DEPARTAMENTOS);
+    const deptHasCanil = Boolean(dept.POSSUI_CANIL_DEPARTAMENTOS);
 
     const cleanTipo = sanitizeUnitOrgTypeServer(
       tipoUnidade !== undefined ? tipoUnidade : existing.TIPO_UNIDADE
@@ -1412,6 +1495,14 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         : deptHasAircraft && (cleanTipo === 'UNIDADE' ? true : requestedHasAircraft)
           ? 1
           : 0;
+    const requestedHasCanil =
+      possuiCanil !== undefined ? Boolean(possuiCanil) : Boolean(existing.POSSUI_CANIL_UNIDADES);
+    const cleanPossuiCanil =
+      isCocUnitNameServer(cleanName) || isCocUnitNameServer(cleanSigla)
+        ? 1
+        : deptHasCanil && requestedHasCanil
+          ? 1
+          : 0;
     const cleanLogo =
       logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_UNIDADES || null;
 
@@ -1425,6 +1516,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
            CIDADE_UNIDADES = ?,
            ESTADO_UNIDADES = ?,
            POSSUI_AERONAVES_UNIDADES = ?,
+           POSSUI_CANIL_UNIDADES = ?,
            LOGO_URL_UNIDADES = ?
        WHERE ID_UNIDADES = ?`,
       [
@@ -1436,6 +1528,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         cleanCidade,
         cleanEstado,
         cleanPossuiAeronaves,
+        cleanPossuiCanil,
         cleanLogo,
         id
       ]
@@ -1452,6 +1545,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       cidade: cleanCidade || '',
       estado: cleanEstado || '',
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
+      possuiCanil: Boolean(cleanPossuiCanil),
       logoUrl: cleanLogo || undefined
     });
   } catch (err: any) {
@@ -17391,7 +17485,11 @@ const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
   );
 
   const findUser = (uid: string) => (userRows || []).find((u: any) => u.id === uid);
-  const checkHandler = (u: any, label: string) => {
+  const actorRoleLower = String(dog.actor?.activeRole || dog.actor?.role || '').toLowerCase();
+  const isActorGlobalOrAdmin = actorRoleLower === 'geral' || actorRoleLower === 'administrador';
+  const expectedUnitId = String(dog.unitId || (!isActorGlobalOrAdmin ? dog.actor?.unitId : '') || '').trim();
+
+  const checkHandler = async (u: any, label: string) => {
     if (!u) return `${label} não encontrado no sistema.`;
     let parsedRoles: string[] = [u.role];
     if (u.rolesJson) {
@@ -17401,24 +17499,24 @@ const validateAndResolveDogHandlers = async (pool: any, dog: any) => {
       } catch (_) {}
     }
     const isCanino = u.role === 'operador_canino' || parsedRoles.includes('operador_canino');
-    if (!isCanino) {
-      return `${label} (${u.name}) deve possuir o perfil Operador Canino.`;
+    const handlerUnitHasCanil = await canUnitIdHaveCanilServer(pool, u.unitId);
+    if (!isCanino && !handlerUnitHasCanil) {
+      return `${label} (${u.name}) deve possuir perfil Operador Canino ou pertencer a uma unidade com Canil.`;
     }
-    const actorUnitId = dog.actor?.unitId ? String(dog.actor.unitId) : '';
-    if (actorUnitId && u.unitId !== actorUnitId) {
-      return `${label} (${u.name}) deve pertencer à mesma unidade do usuário que está cadastrando o cão.`;
+    if (expectedUnitId && u.unitId && u.unitId !== expectedUnitId) {
+      return `${label} (${u.name}) deve pertencer à mesma unidade do cão cadastrado.`;
     }
     return null;
   };
 
   const u1 = findUser(c1Id);
-  const err1 = checkHandler(u1, '1º Condutor');
+  const err1 = await checkHandler(u1, '1º Condutor');
   if (err1) return { ok: false as const, error: err1 };
 
   let u2: any = null;
   if (c2Id) {
     u2 = findUser(c2Id);
-    const err2 = checkHandler(u2, '2º Condutor');
+    const err2 = await checkHandler(u2, '2º Condutor');
     if (err2) return { ok: false as const, error: err2 };
   }
 

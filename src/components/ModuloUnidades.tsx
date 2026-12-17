@@ -14,7 +14,8 @@ import {
   isAcadepolDepartmentObj,
   getDeptStructureLabel,
   getUnitOrgTypeLabel,
-  canOrgNodeHaveAircraft
+  canOrgNodeHaveAircraft,
+  canOrgNodeHaveCanil
 } from '../types';
 import { storage } from '../services/storage';
 import { formatPlacaViatura, isValidPlacaViatura } from '../utils/masks';
@@ -30,6 +31,7 @@ import {
   X as CloseIcon,
   Car,
   Plane,
+  Dog,
   MapPin,
   Layers,
   GitBranch
@@ -74,6 +76,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [deptEstado, setDeptEstado] = useState('MG');
   const [deptTipoEstrutura, setDeptTipoEstrutura] = useState<DepartmentStructureType>('REGIONAL');
   const [deptPossuiAeronaves, setDeptPossuiAeronaves] = useState(false);
+  const [deptPossuiCanil, setDeptPossuiCanil] = useState(false);
   const [deptLogoUrl, setDeptLogoUrl] = useState('');
 
   // Org node (Regional / Divisão / Coordenação / Unidade) form states
@@ -83,6 +86,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [unitCidade, setUnitCidade] = useState('');
   const [unitEstado, setUnitEstado] = useState('MG');
   const [unitPossuiAeronaves, setUnitPossuiAeronaves] = useState(false);
+  const [unitPossuiCanil, setUnitPossuiCanil] = useState(false);
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
@@ -182,6 +186,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptEstado(dept.estado || 'MG');
       setDeptTipoEstrutura(getEffectiveDeptStructure(dept));
       setDeptPossuiAeronaves(Boolean(dept.possuiAeronaves));
+      setDeptPossuiCanil(Boolean(dept.possuiCanil));
       setDeptLogoUrl(dept.logoUrl || '');
     } else {
       setEditingDept(null);
@@ -191,6 +196,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptEstado('MG');
       setDeptTipoEstrutura('REGIONAL');
       setDeptPossuiAeronaves(false);
+      setDeptPossuiCanil(false);
       setDeptLogoUrl('');
     }
     setShowDeptModal(true);
@@ -208,6 +214,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
 
     const finalTipo: DepartmentStructureType = deptFormIsAcadepol ? 'PADRAO' : deptTipoEstrutura;
     const finalPossuiAeronaves = deptFormIsAcadepol ? false : deptPossuiAeronaves;
+    const finalPossuiCanil = deptFormIsAcadepol ? false : deptPossuiCanil;
 
     try {
       if (editingDept) {
@@ -220,7 +227,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             cidade: deptCidade.trim(),
             estado: deptEstado.trim().toUpperCase(),
             tipoEstrutura: finalTipo,
-            possuiAeronaves: finalPossuiAeronaves
+            possuiAeronaves: finalPossuiAeronaves,
+            possuiCanil: finalPossuiCanil
           }
         );
         setSuccessMsg('Departamento atualizado com sucesso.');
@@ -232,7 +240,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           cidade: deptCidade.trim(),
           estado: deptEstado.trim().toUpperCase(),
           tipoEstrutura: finalTipo,
-          possuiAeronaves: finalPossuiAeronaves
+          possuiAeronaves: finalPossuiAeronaves,
+          possuiCanil: finalPossuiCanil
         });
         setSuccessMsg('Novo departamento cadastrado com sucesso.');
       }
@@ -269,6 +278,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitCidade(unit.cidade || '');
       setUnitEstado(unit.estado || 'MG');
       setUnitPossuiAeronaves(Boolean(unit.possuiAeronaves));
+      setUnitPossuiCanil(Boolean(unit.possuiCanil));
       setSelectedDeptId(unit.departmentId);
       setSelectedParentUnitId(unit.parentUnitId || '');
       setUnitLogoUrl(unit.logoUrl || '');
@@ -302,6 +312,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitCidade(initialDept?.cidade || '');
       setUnitEstado(initialDept?.estado || 'MG');
       setUnitPossuiAeronaves(false);
+      setUnitPossuiCanil(initialType === 'UNIDADE' ? Boolean(initialDept?.possuiCanil) : false);
       setSelectedDeptId(initialDeptId);
       setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
@@ -366,7 +377,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         ? isSubdivision
           ? unitPossuiAeronaves
           : true
-        : false
+        : false,
+      possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false
     };
 
     try {
@@ -632,6 +644,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     const nodeWeaponCount = allWeaponsCache.filter((w) => w.unitId === node.id).length;
     const nodeViaturaCount = allViaturasCache.filter((v) => v.unitId === node.id).length;
     const nodeHasAircraft = canOrgNodeHaveAircraft(node, dept);
+    const nodeHasCanil = canOrgNodeHaveCanil(node, dept);
     const nodeAeronaveCount = nodeHasAircraft
       ? allAeronavesCache.filter((a) => a.unitId === node.id).length
       : 0;
@@ -681,6 +694,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     <span className="text-[10px] font-semibold bg-sky-500/15 text-sky-300 px-1.5 py-0.5 rounded border border-sky-500/30 inline-flex items-center gap-0.5">
                       <Plane className="w-2.5 h-2.5" />
                       <span>Aeronaves</span>
+                    </span>
+                  )}
+                  {nodeHasCanil && (
+                    <span className="text-[10px] font-semibold bg-amber-500/15 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/30 inline-flex items-center gap-0.5">
+                      <Dog className="w-2.5 h-2.5" />
+                      <span>Canil</span>
                     </span>
                   )}
                 </div>
@@ -959,6 +978,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                             <span>Possui Aeronaves</span>
                           </span>
                         )}
+                        {dept.possuiCanil && (
+                          <span className="text-[10px] bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 font-semibold inline-flex items-center gap-1">
+                            <Dog className="w-3 h-3" />
+                            <span>Possui Canil</span>
+                          </span>
+                        )}
                         {dept.logoUrl && dept.logoUrl.trim() ? (
                           <span className="text-[10px] bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 font-medium">
                             Logo Própria
@@ -1213,6 +1238,7 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                               const subWeaponCount = allWeaponsCache.filter((w) => w.unitId === sub.id).length;
                               const subViaturaCount = allViaturasCache.filter((v) => v.unitId === sub.id).length;
                               const subHasAircraft = canOrgNodeHaveAircraft(sub, dept);
+                              const subHasCanil = canOrgNodeHaveCanil(sub, dept);
                               const subAeronaveCount = subHasAircraft
                                 ? allAeronavesCache.filter((a) => a.unitId === sub.id).length
                                 : 0;
@@ -1268,6 +1294,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                                             <span className="text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
                                               <Plane className="w-3 h-3" />
                                               <span>Possui Aeronaves</span>
+                                            </span>
+                                          )}
+                                          {subHasCanil && (
+                                            <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                              <Dog className="w-3 h-3" />
+                                              <span>Possui Canil</span>
                                             </span>
                                           )}
                                         </div>
@@ -1759,6 +1791,27 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                       <option value="sim">Sim</option>
                     </select>
                   </div>
+
+                  {/* Possui unidade contendo canil */}
+                  <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                        <Dog className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Possui unidade contendo canil?</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Se marcado como Sim, permitirá habilitar Canil nas estruturas vinculadas, liberando o módulo Canil e os relatórios/aba Animais padrão COC para os integrantes da respectiva unidade.
+                      </p>
+                    </div>
+                    <select
+                      value={deptPossuiCanil ? 'sim' : 'nao'}
+                      onChange={(e) => setDeptPossuiCanil(e.target.value === 'sim')}
+                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
+                    >
+                      <option value="nao">Não</option>
+                      <option value="sim">Sim</option>
+                    </select>
+                  </div>
                 </>
               )}
 
@@ -2098,6 +2151,31 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     </select>
                   </div>
                 )}
+
+              {/* Pergunta sobre Canil (Regional / Divisão / Coordenação / Unidade quando dept possui canil) */}
+              {modalSelectedDept?.possuiCanil && !modalSelectedDeptIsAcadepol && (
+                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <Dog className="w-3.5 h-3.5 text-amber-400" />
+                      <span>
+                        Esta {getUnitOrgTypeLabel(unitModalType)} possui canil?
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Se Sim, os integrantes desta estrutura terão acesso ao módulo Canil (dados da própria unidade) e aos relatórios/aba Animais no padrão COC.
+                    </p>
+                  </div>
+                  <select
+                    value={unitPossuiCanil ? 'sim' : 'nao'}
+                    onChange={(e) => setUnitPossuiCanil(e.target.value === 'sim')}
+                    className="bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-amber-200 shrink-0"
+                  >
+                    <option value="nao">Não</option>
+                    <option value="sim">Sim</option>
+                  </select>
+                </div>
+              )}
 
               {/* Informação sobre aeronaves para Unidade */}
               {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (

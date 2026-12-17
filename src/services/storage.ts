@@ -1363,6 +1363,7 @@ class StorageService {
     estado?: string;
     tipoEstrutura?: Department['tipoEstrutura'];
     possuiAeronaves?: boolean;
+    possuiCanil?: boolean;
   }): Promise<Department> {
     const res = await fetch('/api/departments', {
       method: 'POST',
@@ -1385,6 +1386,7 @@ class StorageService {
       estado?: string;
       tipoEstrutura?: Department['tipoEstrutura'];
       possuiAeronaves?: boolean;
+      possuiCanil?: boolean;
     }
   ): Promise<Department> {
     const res = await fetch(`/api/departments/${id}`, {
@@ -1471,6 +1473,7 @@ class StorageService {
     cidade?: string;
     estado?: string;
     possuiAeronaves?: boolean;
+    possuiCanil?: boolean;
   }): Promise<Unit> {
     const res = await fetch('/api/units', {
       method: 'POST',
@@ -1495,6 +1498,7 @@ class StorageService {
       cidade?: string;
       estado?: string;
       possuiAeronaves?: boolean;
+      possuiCanil?: boolean;
     }
   ): Promise<Unit> {
     const res = await fetch(`/api/units/${id}`, {

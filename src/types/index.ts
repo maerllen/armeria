@@ -709,6 +709,7 @@ export interface Department {
   estado?: string;
   tipoEstrutura?: DepartmentStructureType;
   possuiAeronaves?: boolean;
+  possuiCanil?: boolean;
   createdAt: string;
 }
 
@@ -723,6 +724,7 @@ export interface Unit {
   cidade?: string;
   estado?: string;
   possuiAeronaves?: boolean;
+  possuiCanil?: boolean;
   createdAt: string;
 }
 
@@ -779,6 +781,24 @@ export function canOrgNodeHaveAircraft(unit?: Unit | null, department?: Departme
     return Boolean(unit.possuiAeronaves);
   }
   return true;
+}
+
+/**
+ * Determina se uma Regional, Divisão, Coordenação ou Unidade possui Canil (módulo Canil + relatórios/aba Animais padrão COC):
+ * - Compatibilidade retroativa: unidade/coordenação COC / Coordenação Com Cães sempre possui canil.
+ * - O Departamento deve informar que possui unidade contendo canil (possuiCanil = true).
+ * - Para Regional, Divisão, Coordenação ou Departamento: a própria subdivisão deve marcar que possui canil.
+ * - Para Unidade: usa o valor explícito possuiCanil (ou true quando legado sem definição sob departamento com canil).
+ */
+export function canOrgNodeHaveCanil(unit?: Unit | null, department?: Department | null): boolean {
+  if (!unit) return false;
+  if (isCocUnitName(unit.name) || isCocUnitName(unit.sigla)) return true;
+  if (!department?.possuiCanil) return false;
+  const tipo = String(unit.tipoUnidade || 'UNIDADE').toUpperCase();
+  if (tipo === 'REGIONAL' || tipo === 'DIVISAO' || tipo === 'COORDENACAO' || tipo === 'DEPARTAMENTO') {
+    return Boolean(unit.possuiCanil);
+  }
+  return unit.possuiCanil !== undefined ? Boolean(unit.possuiCanil) : true;
 }
 
 /**
@@ -3432,6 +3452,26 @@ export const getAllowedModulesForUser = (
     }
     if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
       merged.push('permutas-aulas');
+    }
+    const userUnit = Array.isArray(units) ? units.find(u => u.id === user.unitId) : undefined;
+    const resolvedUserDept =
+      userDept ||
+      (userUnit && Array.isArray(departments)
+        ? departments.find(d => d.id === userUnit.departmentId)
+        : undefined);
+    const hasUnitCanilAccess =
+      canOrgNodeHaveCanil(userUnit, resolvedUserDept) ||
+      (user.managementScope === 'department' &&
+        Boolean(resolvedUserDept?.possuiCanil) &&
+        Array.isArray(units) &&
+        units.some(u => u.departmentId === resolvedUserDept?.id && canOrgNodeHaveCanil(u, resolvedUserDept)));
+    if (hasUnitCanilAccess && !merged.includes('veterinario')) {
+      const relIdx = merged.indexOf('relatorio');
+      if (relIdx >= 0) {
+        merged.splice(relIdx, 0, 'veterinario');
+      } else {
+        merged.push('veterinario');
+      }
     }
     if (canAccessQrCodeModule(user, departments) && !merged.includes('qr-code')) {
       const manualIdx = merged.indexOf('manual');

@@ -73,6 +73,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`ESTADO_DEPARTAMENTOS\` VARCHAR(2) DEFAULT NULL,
         \`TIPO_ESTRUTURA_DEPARTAMENTOS\` VARCHAR(32) NOT NULL DEFAULT 'PADRAO',
         \`POSSUI_AERONAVES_DEPARTAMENTOS\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`POSSUI_CANIL_DEPARTAMENTOS\` TINYINT(1) NOT NULL DEFAULT 0,
         \`LOGO_URL_DEPARTAMENTOS\` LONGTEXT DEFAULT NULL,
         \`DATA_CRIACAO_DEPARTAMENTOS\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_DEPARTAMENTOS\`)
@@ -91,6 +92,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`CIDADE_UNIDADES\` VARCHAR(120) DEFAULT NULL,
         \`ESTADO_UNIDADES\` VARCHAR(2) DEFAULT NULL,
         \`POSSUI_AERONAVES_UNIDADES\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`POSSUI_CANIL_UNIDADES\` TINYINT(1) NOT NULL DEFAULT 0,
         \`LOGO_URL_UNIDADES\` LONGTEXT DEFAULT NULL,
         \`DATA_CRIACAO_UNIDADES\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (\`ID_UNIDADES\`),
@@ -3349,6 +3351,11 @@ export async function ensureOrgHierarchySchema(
         'POSSUI_AERONAVES_DEPARTAMENTOS',
         'ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `POSSUI_AERONAVES_DEPARTAMENTOS` TINYINT(1) NOT NULL DEFAULT 0 AFTER `TIPO_ESTRUTURA_DEPARTAMENTOS`'
       );
+      await addColIfMissing(
+        'DEPARTAMENTOS',
+        'POSSUI_CANIL_DEPARTAMENTOS',
+        'ALTER TABLE `DEPARTAMENTOS` ADD COLUMN `POSSUI_CANIL_DEPARTAMENTOS` TINYINT(1) NOT NULL DEFAULT 0 AFTER `POSSUI_AERONAVES_DEPARTAMENTOS`'
+      );
 
       // 2. UNIDADES
       await addColIfMissing(
@@ -3380,6 +3387,11 @@ export async function ensureOrgHierarchySchema(
         'UNIDADES',
         'POSSUI_AERONAVES_UNIDADES',
         'ALTER TABLE `UNIDADES` ADD COLUMN `POSSUI_AERONAVES_UNIDADES` TINYINT(1) NOT NULL DEFAULT 0 AFTER `ESTADO_UNIDADES`'
+      );
+      await addColIfMissing(
+        'UNIDADES',
+        'POSSUI_CANIL_UNIDADES',
+        'ALTER TABLE `UNIDADES` ADD COLUMN `POSSUI_CANIL_UNIDADES` TINYINT(1) NOT NULL DEFAULT 0 AFTER `POSSUI_AERONAVES_UNIDADES`'
       );
 
       try {
@@ -3416,6 +3428,7 @@ export async function ensureOrgHierarchySchema(
           `UPDATE DEPARTAMENTOS
            SET TIPO_ESTRUTURA_DEPARTAMENTOS = 'COORDENACAO',
                POSSUI_AERONAVES_DEPARTAMENTOS = 1,
+               POSSUI_CANIL_DEPARTAMENTOS = 1,
                CODIGO_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(CODIGO_DEPARTAMENTOS), ''), 'COE'),
                CIDADE_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(CIDADE_DEPARTAMENTOS), ''), 'Belo Horizonte'),
                ESTADO_DEPARTAMENTOS = COALESCE(NULLIF(TRIM(ESTADO_DEPARTAMENTOS), ''), 'MG')
@@ -3441,25 +3454,60 @@ export async function ensureOrgHierarchySchema(
             .replace(/[\u0300-\u036f]/g, '')
             .toUpperCase()
             .trim();
+          const uSiglaNorm = String(u.SIGLA_UNIDADES || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase()
+            .trim();
 
           let matchedCoordSigla: string | null = null;
-          if (uNameNorm === 'COC' || /\bCOC\b/.test(uNameNorm)) matchedCoordSigla = 'COC';
-          else if (uNameNorm === 'CORE' || /\bCORE\b/.test(uNameNorm)) matchedCoordSigla = 'CORE';
-          else if (uNameNorm === 'CAP' || /\bCAP\b/.test(uNameNorm)) matchedCoordSigla = 'CAP';
-          else if (uNameNorm === 'CAT' || /\bCAT\b/.test(uNameNorm)) matchedCoordSigla = 'CAT';
+          if (
+            uNameNorm === 'COC' ||
+            /\bCOC\b/.test(uNameNorm) ||
+            uSiglaNorm === 'COC' ||
+            uNameNorm.includes('COORDENACAO COM CAES') ||
+            uNameNorm.includes('OPERACOES COM CAES') ||
+            uNameNorm.includes('COM CAES') ||
+            uNameNorm.includes('CANIL')
+          ) {
+            matchedCoordSigla = 'COC';
+          } else if (
+            uNameNorm === 'CORE' ||
+            /\bCORE\b/.test(uNameNorm) ||
+            uSiglaNorm === 'CORE' ||
+            uNameNorm.includes('RECURSOS ESPECIAIS')
+          ) {
+            matchedCoordSigla = 'CORE';
+          } else if (
+            uNameNorm === 'CAP' ||
+            /\bCAP\b/.test(uNameNorm) ||
+            uSiglaNorm === 'CAP' ||
+            uNameNorm.includes('APOIO POLICIAL')
+          ) {
+            matchedCoordSigla = 'CAP';
+          } else if (
+            uNameNorm === 'CAT' ||
+            /\bCAT\b/.test(uNameNorm) ||
+            uSiglaNorm === 'CAT' ||
+            uNameNorm.includes('AEROTATICA')
+          ) {
+            matchedCoordSigla = 'CAT';
+          }
 
           if (matchedCoordSigla) {
             coordIds.push(uId);
             const hasAircraft = matchedCoordSigla === 'CAT' ? 1 : 0;
+            const hasCanil = matchedCoordSigla === 'COC' ? 1 : 0;
             await conn.query(
               `UPDATE UNIDADES
                SET DEPARTAMENTO_ID_UNIDADES = ?,
                    TIPO_UNIDADE = 'COORDENACAO',
                    PARENT_UNIDADE_ID = NULL,
                    SIGLA_UNIDADES = COALESCE(NULLIF(TRIM(SIGLA_UNIDADES), ''), ?),
-                   POSSUI_AERONAVES_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_AERONAVES_UNIDADES END
+                   POSSUI_AERONAVES_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_AERONAVES_UNIDADES END,
+                   POSSUI_CANIL_UNIDADES = CASE WHEN ? = 1 THEN 1 ELSE POSSUI_CANIL_UNIDADES END
                WHERE ID_UNIDADES = ?`,
-              [coeDeptId, matchedCoordSigla, hasAircraft, uId]
+              [coeDeptId, matchedCoordSigla, hasAircraft, hasCanil, uId]
             );
           } else if (uId === 'unit-coe-insp' || uNameNorm === 'COE' || uNameNorm === 'INSPETORIA COE') {
             sedeDeptUnitIds.push(uId);

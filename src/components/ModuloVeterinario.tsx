@@ -12,7 +12,11 @@ import {
   TipoProdutoVet,
   FormaFarmaceuticaVet,
   RegimeConsumoVet,
-  TipoMovimentacaoVet
+  TipoMovimentacaoVet,
+  canOrgNodeHaveCanil,
+  isCocUnitName,
+  getEquivalentUnitIds,
+  getUnitDisplayName
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
@@ -143,11 +147,87 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
   const canMinistrarMedicamentos = isGeral || isAdmin || Boolean(currentUser?.canAdministerCanilMeds);
   const showFarmaciaTab = isGeral || isAdmin || (canCadastrarMedicamentos && canMinistrarMedicamentos);
 
-  // Data from storage
-  const canis = storage.getCanisFisicos();
-  const cachorros = storage.getCachorros();
-  const produtos = storage.getProdutosVeterinarios();
-  const movimentacoes = storage.getMovimentacoesVeterinarias();
+  // Unidades e Departamentos completos para escopo por unidade com Canil
+  const allUnitsList = useMemo(() => {
+    const raw = storage.getAllUnits();
+    return raw.length > 0 ? raw : units;
+  }, [units]);
+
+  const allDepartmentsList = useMemo(() => {
+    const raw = storage.getAllDepartments();
+    return raw.length > 0 ? raw : departments;
+  }, [departments]);
+
+  const deptById = useMemo(() => {
+    const map = new Map<string, Department>();
+    allDepartmentsList.forEach(d => map.set(d.id, d));
+    return map;
+  }, [allDepartmentsList]);
+
+  const canilEnabledUnits = useMemo(() => {
+    const allWithCanil = allUnitsList.filter(u =>
+      canOrgNodeHaveCanil(u, deptById.get(u.departmentId) || null)
+    );
+    if (isGeral) return allWithCanil;
+    if (isAdmin) {
+      const deptCanilUnits = allWithCanil.filter(u => u.departmentId === currentUser?.departmentId);
+      if (deptCanilUnits.length > 0) return deptCanilUnits;
+    }
+    const ownUnit = allUnitsList.find(u => u.id === currentUser?.unitId);
+    return ownUnit ? [ownUnit] : allWithCanil.slice(0, 1);
+  }, [allUnitsList, deptById, isGeral, isAdmin, currentUser?.departmentId, currentUser?.unitId]);
+
+  const canSelectMultipleCanilUnits = (isGeral || isAdmin) && canilEnabledUnits.length > 1;
+  const [selectedCanilUnitId, setSelectedCanilUnitId] = useState<string>('');
+
+  const activeCanilUnitId = useMemo(() => {
+    if (canSelectMultipleCanilUnits) {
+      if (selectedCanilUnitId && canilEnabledUnits.some(u => u.id === selectedCanilUnitId)) {
+        return selectedCanilUnitId;
+      }
+      if (currentUser?.unitId && canilEnabledUnits.some(u => u.id === currentUser.unitId)) {
+        return currentUser.unitId;
+      }
+      return canilEnabledUnits[0]?.id || currentUser?.unitId || '';
+    }
+    return currentUser?.unitId || canilEnabledUnits[0]?.id || '';
+  }, [canSelectMultipleCanilUnits, selectedCanilUnitId, canilEnabledUnits, currentUser?.unitId]);
+
+  const activeCanilUnit = useMemo(
+    () => allUnitsList.find(u => u.id === activeCanilUnitId) || null,
+    [allUnitsList, activeCanilUnitId]
+  );
+
+  const activeCanilDeptId =
+    activeCanilUnit?.departmentId || currentUser?.departmentId || allDepartmentsList[0]?.id || '';
+
+  const activeCanilEquivUnitIds = useMemo(
+    () => getEquivalentUnitIds(activeCanilUnitId, allUnitsList),
+    [activeCanilUnitId, allUnitsList]
+  );
+
+  const isActiveUnitLegacyCoc = useMemo(
+    () => isCocUnitName(activeCanilUnit?.name) || isCocUnitName(activeCanilUnit?.sigla),
+    [activeCanilUnit]
+  );
+
+  const matchesActiveCanilUnit = (itemUnitId?: string | null) => {
+    if (!activeCanilUnitId) return true;
+    const clean = String(itemUnitId || '').trim();
+    if (!clean) return isActiveUnitLegacyCoc;
+    return activeCanilEquivUnitIds.has(clean);
+  };
+
+  // Data from storage (isolados rigorosamente pela unidade ativa do Canil)
+  const rawCanis = storage.getCanisFisicos();
+  const rawCachorros = storage.getCachorros();
+  const rawProdutos = storage.getProdutosVeterinarios();
+  const rawMovimentacoes = storage.getMovimentacoesVeterinarias();
+
+  const canis = rawCanis.filter(k => matchesActiveCanilUnit(k.unitId));
+  const cachorros = rawCachorros.filter(c => matchesActiveCanilUnit(c.unitId));
+  const produtos = rawProdutos.filter(p => matchesActiveCanilUnit(p.unitId));
+  const movimentacoes = rawMovimentacoes.filter(m => matchesActiveCanilUnit(m.unitId));
 
   // Common filters & search
   const [searchTerm, setSearchTerm] = useState('');
@@ -304,9 +384,9 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
       nome: '',
       identificacao: '',
       capacidade: 1,
-      localizacao: 'Sede DOE - Canil Central',
-      departmentId: currentUser?.departmentId || departments[0]?.id || '',
-      unitId: currentUser?.unitId || units[0]?.id || '',
+      localizacao: activeCanilUnit ? `Canil - ${activeCanilUnit.name}` : 'Canil da Unidade',
+      departmentId: activeCanilDeptId,
+      unitId: activeCanilUnitId || units[0]?.id || '',
       status: 'Ativo',
       observacoes: ''
     });
@@ -380,7 +460,10 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
   const eligibleDogHandlers = useMemo(() => {
     const rawLookup = storage.getAllUsersForLookup();
     const base = rawLookup.length > 0 ? rawLookup : allUsers;
-    const targetUnitId = currentUser?.unitId || '';
+    const activeUnitHasCanil = canOrgNodeHaveCanil(
+      activeCanilUnit,
+      activeCanilUnit ? deptById.get(activeCanilUnit.departmentId) || null : null
+    );
     return base
       .filter(u => {
         if (!u) return false;
@@ -388,12 +471,19 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
           u.role === 'operador_canino' ||
           u.activeRole === 'operador_canino' ||
           (Array.isArray(u.roles) && u.roles.includes('operador_canino'));
-        if (!isCanino) return false;
-        if (targetUnitId && u.unitId !== targetUnitId) return false;
+        const userUnitObj = allUnitsList.find(un => un.id === u.unitId) || null;
+        const userUnitHasCanil = canOrgNodeHaveCanil(
+          userUnitObj,
+          userUnitObj ? deptById.get(userUnitObj.departmentId) || null : null
+        );
+        if (!isCanino && !userUnitHasCanil && !activeUnitHasCanil) return false;
+        if (activeCanilUnitId) {
+          if (!u.unitId || !activeCanilEquivUnitIds.has(u.unitId)) return false;
+        }
         return true;
       })
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
-  }, [allUsers, currentUser]);
+  }, [allUsers, activeCanilUnit, activeCanilUnitId, activeCanilEquivUnitIds, allUnitsList, deptById]);
 
   const formatDogHandlersLabel = (dog?: Cachorro | null) => {
     if (!dog) return '';
@@ -432,8 +522,8 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
       responsavelExternoDoc: '',
       responsavelExternoTel: '',
       responsavelExternoOrgao: '',
-      departmentId: currentUser?.departmentId || departments[0]?.id || '',
-      unitId: currentUser?.unitId || units[0]?.id || '',
+      departmentId: activeCanilDeptId,
+      unitId: activeCanilUnitId || units[0]?.id || '',
       fotoUrl: '',
       observacoes: ''
     });
@@ -499,13 +589,13 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
       }
       internalUser1 = eligibleDogHandlers.find(u => u.id === dogForm.usuarioInternoId);
       if (!internalUser1) {
-        notifyError('O 1º condutor deve ser um Operador Canino da mesma unidade.');
+        notifyError('O 1º condutor deve ser um integrante vinculado à mesma unidade do canil.');
         return;
       }
       if (dogForm.usuarioInterno2Id) {
         internalUser2 = eligibleDogHandlers.find(u => u.id === dogForm.usuarioInterno2Id);
         if (!internalUser2) {
-          notifyError('O 2º condutor deve ser um Operador Canino da mesma unidade.');
+          notifyError('O 2º condutor deve ser um integrante vinculado à mesma unidade do canil.');
           return;
         }
       }
@@ -580,8 +670,8 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
       regimeConsumo: 'Consumo Diário',
       intervaloHoras: 12,
       dosagemPadrao: tipo === 'REMEDIO' ? '1 comprimido' : '300g por refeição',
-      departmentId: currentUser?.departmentId || departments[0]?.id || '',
-      unitId: currentUser?.unitId || units[0]?.id || '',
+      departmentId: activeCanilDeptId,
+      unitId: activeCanilUnitId || units[0]?.id || '',
       observacoes: ''
     });
     setShowProdModal(true);
@@ -742,8 +832,8 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
       responsavelAplicacaoId: applierUser?.id,
       responsavelAplicacaoNome: applierUser?.name,
       responsavelAplicacaoMasp: applierUser?.masp,
-      departmentId: prod.departmentId || currentUser?.departmentId,
-      unitId: prod.unitId || currentUser?.unitId,
+      departmentId: prod.departmentId || activeCanilDeptId,
+      unitId: prod.unitId || activeCanilUnitId || currentUser?.unitId,
       observacoes: adminForm.observacoes
     });
     setIsSubmitting(false);
@@ -870,15 +960,34 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
                 <Dog className="w-8 h-8" />
               </div>
               <div>
-                <h1 className="text-2xl font-black text-slate-100 tracking-wide font-mono flex items-center space-x-2">
+                <h1 className="text-2xl font-black text-slate-100 tracking-wide font-mono flex flex-wrap items-center gap-2">
                   <span>CANIL</span>
                   <span className="text-xs bg-amber-500 text-slate-950 font-sans font-bold px-2 py-0.5 rounded-full uppercase">
-                    POLÍCIA CIVIL
+                    {activeCanilUnit ? getUnitDisplayName(activeCanilUnit) : 'POLÍCIA CIVIL'}
                   </span>
                 </h1>
                 <p className="text-xs text-slate-400 mt-1">
                   Gestão integrada de cães policiais, canis físicos, farmácia veterinária, rações e administração terapêutica.
                 </p>
+                {canSelectMultipleCanilUnits && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                      <Building className="w-3.5 h-3.5" />
+                      <span>Unidade do Canil:</span>
+                    </label>
+                    <select
+                      value={activeCanilUnitId}
+                      onChange={e => setSelectedCanilUnitId(e.target.value)}
+                      className="bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-100 focus:outline-none focus:border-amber-400"
+                    >
+                      {canilEnabledUnits.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {getUnitDisplayName(u)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
           </div>
