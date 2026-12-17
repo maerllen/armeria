@@ -1478,6 +1478,7 @@ class StorageService {
     estado?: string;
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
+    ordemExibicao?: number;
   }): Promise<Unit> {
     const res = await fetch('/api/units', {
       method: 'POST',
@@ -1503,6 +1504,7 @@ class StorageService {
       estado?: string;
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
+      ordemExibicao?: number;
     }
   ): Promise<Unit> {
     const res = await fetch(`/api/units/${id}`, {
@@ -1514,6 +1516,18 @@ class StorageService {
     if (!res.ok) throw new Error(unit.error || 'Erro ao atualizar unidade.');
     await this.refreshFromServer();
     return unit;
+  }
+
+  public async reorderUnits(orderedUnitIds: string[], departmentId?: string): Promise<boolean> {
+    const res = await fetch('/api/units/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderedUnitIds, departmentId, actor: this.state.currentUser })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao salvar ordem das unidades.');
+    await this.refreshFromServer();
+    return true;
   }
 
   public async deleteUnit(id: string): Promise<boolean> {

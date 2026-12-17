@@ -15,7 +15,8 @@ import {
   getDeptStructureLabel,
   getUnitOrgTypeLabel,
   canOrgNodeHaveAircraft,
-  canOrgNodeHaveCanil
+  canOrgNodeHaveCanil,
+  compareUnitsByDisplayOrder
 } from '../types';
 import { storage } from '../services/storage';
 import { formatPlacaViatura, isValidPlacaViatura } from '../utils/masks';
@@ -34,7 +35,10 @@ import {
   Dog,
   MapPin,
   Layers,
-  GitBranch
+  GitBranch,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
@@ -90,11 +94,17 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
+  const [unitOrdemExibicao, setUnitOrdemExibicao] = useState('');
   const [showInlineSedeForm, setShowInlineSedeForm] = useState(false);
   const [inlineSedeName, setInlineSedeName] = useState('');
   const [inlineSedeSigla, setInlineSedeSigla] = useState('');
   const [savingInlineSede, setSavingInlineSede] = useState(false);
   const [recentlyCreatedSedes, setRecentlyCreatedSedes] = useState<Unit[]>([]);
+
+  // Unit display order modal states
+  const [reorderDept, setReorderDept] = useState<Department | null>(null);
+  const [reorderList, setReorderList] = useState<Unit[]>([]);
+  const [savingReorder, setSavingReorder] = useState(false);
 
   // Viatura form & node selection states
   const [viaturaPlaca, setViaturaPlaca] = useState('');
@@ -290,6 +300,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setSelectedDeptId(unit.departmentId);
       setSelectedParentUnitId(unit.parentUnitId || '');
       setUnitLogoUrl(unit.logoUrl || '');
+      setUnitOrdemExibicao(
+        unit.ordemExibicao !== undefined && unit.ordemExibicao !== null
+          ? String(unit.ordemExibicao)
+          : ''
+      );
     } else {
       const initialDeptId =
         opts?.presetDeptId ||
@@ -333,8 +348,54 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setSelectedDeptId(initialDeptId);
       setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
+      setUnitOrdemExibicao('');
     }
     setShowUnitModal(true);
+  };
+
+  const handleOpenReorderModal = (dept: Department) => {
+    setErrorMsg('');
+    const deptStructure = getEffectiveDeptStructure(dept);
+    const list = visibleUnits
+      .filter((u) => {
+        if (u.departmentId !== dept.id) return false;
+        if (deptStructure === 'COORDENACAO' && u.tipoUnidade === 'DEPARTAMENTO') return false;
+        return true;
+      })
+      .sort((a, b) => compareUnitsByDisplayOrder(a, b, departments));
+    setReorderDept(dept);
+    setReorderList(list);
+  };
+
+  const handleMoveReorderItem = (index: number, delta: -1 | 1) => {
+    setReorderList((prev) => {
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleSaveReorder = async () => {
+    if (!reorderDept || reorderList.length === 0) return;
+    setSavingReorder(true);
+    setErrorMsg('');
+    try {
+      await storage.reorderUnits(
+        reorderList.map((u) => u.id),
+        reorderDept.id
+      );
+      setSuccessMsg(`Ordem de visualização das unidades de "${reorderDept.name}" salva com sucesso.`);
+      setReorderDept(null);
+      setReorderList([]);
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao salvar ordem das unidades.');
+    } finally {
+      setSavingReorder(false);
+    }
   };
 
   const handleCreateInlineSede = async () => {
@@ -449,6 +510,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       }
     }
 
+    const parsedOrdem =
+      unitOrdemExibicao.trim() !== '' && Number.isFinite(Number(unitOrdemExibicao))
+        ? Math.max(0, Math.floor(Number(unitOrdemExibicao)))
+        : undefined;
+
     const payloadExtra = {
       tipoUnidade: unitModalType,
       parentUnitId: isTopLevelSubdivision ? null : selectedParentUnitId || null,
@@ -460,7 +526,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           ? unitPossuiAeronaves
           : true
         : false,
-      possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false
+      possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false,
+      ...(parsedOrdem !== undefined ? { ordemExibicao: parsedOrdem } : {})
     };
 
     try {
@@ -988,7 +1055,9 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           filteredDepts.map((dept) => {
             const deptStructure = getEffectiveDeptStructure(dept);
             const isAcadepol = isAcadepolDepartmentObj(dept, dept.id);
-            const allDeptNodes = visibleUnits.filter((u) => u.departmentId === dept.id);
+            const allDeptNodes = visibleUnits
+              .filter((u) => u.departmentId === dept.id)
+              .sort((a, b) => compareUnitsByDisplayOrder(a, b, departments));
 
             const sedeNode =
               deptStructure === 'COORDENACAO'
@@ -1215,6 +1284,17 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
 
                       {!isPolicial && (
                         <div className="flex flex-wrap items-center gap-2">
+                          {allDeptNodes.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReorderModal(dept)}
+                              title="Definir a ordem de exibição das unidades em Unidades e Relatórios por Unidade"
+                              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/80 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition"
+                            >
+                              <ArrowUpDown className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Ordenar Unidades</span>
+                            </button>
+                          )}
                           {deptStructure === 'REGIONAL' && (
                             <>
                               <button
@@ -2595,6 +2675,25 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </div>
               )}
 
+              {/* Ordem de Exibição */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                  Ordem de Exibição (Opcional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={unitOrdemExibicao}
+                  onChange={(e) => setUnitOrdemExibicao(e.target.value)}
+                  placeholder="Automática (ou informe 1, 2, 3...)"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-mono"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Define a sequência em que esta unidade aparece em Unidades e em Relatórios por Unidade.
+                </p>
+              </div>
+
               {/* Cidade e Estado (para Unidades fora da Academia) */}
               {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -3035,6 +3134,119 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Ordenar Unidades do Departamento */}
+      {reorderDept && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                  <ArrowUpDown className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-100 truncate">
+                    Ordenar Unidades — {reorderDept.code || reorderDept.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    A ordem abaixo será aplicada em Unidades e em Relatórios por Unidade
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (savingReorder) return;
+                  setReorderDept(null);
+                  setReorderList([]);
+                }}
+                className="text-slate-400 hover:text-slate-200 p-1 rounded-lg hover:bg-slate-800 transition"
+              >
+                <CloseIcon className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-2">
+              {reorderList.length === 0 ? (
+                <p className="text-xs text-slate-500 italic text-center py-6">
+                  Nenhuma unidade encontrada neste departamento.
+                </p>
+              ) : (
+                reorderList.map((u, idx) => (
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between gap-3 bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 text-amber-400 font-mono font-bold text-xs flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {u.sigla && (
+                            <span className="text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                              {u.sigla}
+                            </span>
+                          )}
+                          <span className="text-xs font-bold text-slate-100 truncate">
+                            {u.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-400">
+                          {getUnitOrgTypeLabel(u.tipoUnidade)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleMoveReorderItem(idx, -1)}
+                        disabled={idx === 0 || savingReorder}
+                        title="Mover para cima"
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-200 border border-slate-700 transition"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMoveReorderItem(idx, 1)}
+                        disabled={idx === reorderList.length - 1 || savingReorder}
+                        title="Mover para baixo"
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-200 border border-slate-700 transition"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-800 flex items-center justify-end gap-3 bg-slate-900/90">
+              <button
+                type="button"
+                disabled={savingReorder}
+                onClick={() => {
+                  setReorderDept(null);
+                  setReorderList([]);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-slate-200 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingReorder || reorderList.length === 0}
+                onClick={handleSaveReorder}
+                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-5 py-2 rounded-xl disabled:opacity-50 transition"
+              >
+                {savingReorder ? 'Salvando...' : 'Salvar Ordem'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -15,7 +15,8 @@ import {
   isCocUnitName,
   canOrgNodeHaveCanil,
   getEquivalentUnitIds,
-  formatCoeLabelForReports
+  formatCoeLabelForReports,
+  compareUnitsByDisplayOrder
 } from '../types';
 import { storage } from '../services/storage';
 import { formatTimestamp } from '../utils/masks';
@@ -96,8 +97,11 @@ const VIRTUAL_COC_BUTTON_ID = '__COC_CANIL__';
 interface ReportUnitButton {
   id: string;
   name: string;
+  sigla?: string;
   departmentId: string;
   departmentName: string;
+  departmentCode?: string;
+  ordemExibicao?: number;
   isCoc: boolean;
   realUnitId?: string;
   isExternalTeamUnit?: boolean;
@@ -250,17 +254,15 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
 
   // Allowed Units for Modals
   const allowedUnits = useMemo(() => {
-    if (isUnitOnly) {
-      return allUnits.filter(u => u.id === currentUser.unitId);
-    }
-    if (isDeptScoped) {
-      return allUnits.filter(u => u.departmentId === currentUser.departmentId);
-    }
-    if (selectedDept !== 'ALL') {
-      return allUnits.filter(u => u.departmentId === selectedDept);
-    }
-    return allUnits;
-  }, [allUnits, isUnitOnly, isDeptScoped, currentUser.unitId, currentUser.departmentId, selectedDept]);
+    const filtered = isUnitOnly
+      ? allUnits.filter(u => u.id === currentUser.unitId)
+      : isDeptScoped
+      ? allUnits.filter(u => u.departmentId === currentUser.departmentId)
+      : selectedDept !== 'ALL'
+      ? allUnits.filter(u => u.departmentId === selectedDept)
+      : allUnits;
+    return [...filtered].sort((a, b) => compareUnitsByDisplayOrder(a, b, allDepartments));
+  }, [allUnits, allDepartments, isUnitOnly, isDeptScoped, currentUser.unitId, currentUser.departmentId, selectedDept]);
 
   const visibleVaultsForDropdown = useMemo(() => {
     return allVaults.filter(v => {
@@ -299,11 +301,17 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       }
     }
 
+    const getDeptCode = (deptId?: string | null) =>
+      (deptId && allDepartments.find(d => d.id === deptId)?.code) || '';
+
     const mapped: ReportUnitButton[] = accessibleRaw.map(u => ({
       id: u.id,
       name: u.name,
+      sigla: (u.sigla || '').trim(),
       departmentId: u.departmentId || '',
       departmentName: getDeptName(u.departmentId),
+      departmentCode: getDeptCode(u.departmentId),
+      ordemExibicao: Number(u.ordemExibicao ?? 0),
       isCoc: isCocUnitRecord(u, allDepartments),
       realUnitId: u.id,
       isExternalTeamUnit: false
@@ -315,8 +323,11 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
       mapped.push({
         id: u.id,
         name: u.name,
+        sigla: (u.sigla || '').trim(),
         departmentId: u.departmentId || '',
         departmentName: getDeptName(u.departmentId),
+        departmentCode: getDeptCode(u.departmentId),
+        ordemExibicao: Number(u.ordemExibicao ?? 0),
         isCoc: isCocUnitRecord(u, allDepartments),
         realUnitId: u.id,
         isExternalTeamUnit: true
@@ -327,22 +338,32 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     const canSeeCocButton = hasCocInAccessible || isOperadorCanino || isGeral || isAdministradorRole || hasCanilAccess;
 
     if (canSeeCocButton && !hasCocInAccessible) {
-      mapped.unshift({
+      mapped.push({
         id: VIRTUAL_COC_BUTTON_ID,
         name: 'Coordenação Com Cães',
+        sigla: 'COC',
         departmentId: currentUser.departmentId || '',
         departmentName: currentUser.departmentId ? getDeptName(currentUser.departmentId) : 'Setor Canil K9',
+        departmentCode: getDeptCode(currentUser.departmentId),
+        ordemExibicao: Number.MAX_SAFE_INTEGER,
         isCoc: true,
         realUnitId: undefined
       });
     }
 
     return mapped.sort((a, b) => {
-      if (a.isCoc !== b.isCoc) return a.isCoc ? -1 : 1;
       if (Boolean(a.isExternalTeamUnit) !== Boolean(b.isExternalTeamUnit)) {
         return a.isExternalTeamUnit ? 1 : -1;
       }
-      return a.name.localeCompare(b.name, 'pt-BR');
+      const aIsVirtual = a.id === VIRTUAL_COC_BUTTON_ID;
+      const bIsVirtual = b.id === VIRTUAL_COC_BUTTON_ID;
+      if (aIsVirtual !== bIsVirtual) return aIsVirtual ? 1 : -1;
+
+      return compareUnitsByDisplayOrder(
+        { name: a.name, departmentId: a.departmentId, ordemExibicao: a.ordemExibicao },
+        { name: b.name, departmentId: b.departmentId, ordemExibicao: b.ordemExibicao },
+        allDepartments
+      );
     });
   }, [
     allUnits,
@@ -2613,10 +2634,23 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         <div className="flex flex-wrap gap-2">
           {reportUnitButtons.map(btn => {
             const isSelected = !isUnitPerformanceTabActive && activeUnitButton?.id === btn.id;
+            const formattedFullName = formatCoeLabelForReports(btn.name);
+            const buttonSiglaLabel =
+              btn.sigla && btn.sigla.trim() ? btn.sigla.trim() : formattedFullName;
+            const buttonTooltip =
+              btn.departmentName && btn.departmentName !== '-'
+                ? `${formattedFullName} — ${btn.departmentName}`
+                : formattedFullName;
+            const showDeptCodeBadge =
+              isGeral &&
+              Boolean(btn.departmentCode && btn.departmentCode.trim()) &&
+              btn.departmentCode!.trim().toUpperCase() !== buttonSiglaLabel.toUpperCase();
+
             return (
               <button
                 key={btn.id}
                 type="button"
+                title={buttonTooltip}
                 onClick={() => handleSelectUnitButton(btn)}
                 className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition flex items-center space-x-2 ${
                   isSelected
@@ -2629,7 +2663,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                 {!btn.isCoc && (
                   <Building2 className="w-4 h-4 shrink-0" />
                 )}
-                <span>{formatCoeLabelForReports(btn.name)}</span>
+                <span>{buttonSiglaLabel}</span>
                 {btn.isExternalTeamUnit && (
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
@@ -2641,13 +2675,13 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
                     Externo
                   </span>
                 )}
-                {isGeral && !btn.isCoc && btn.departmentName && btn.departmentName !== '-' && (
+                {showDeptCodeBadge && (
                   <span
                     className={`text-[10px] font-medium ${
                       isSelected ? 'text-slate-900/80' : 'text-slate-500'
                     }`}
                   >
-                    • {btn.departmentName}
+                    • {btn.departmentCode}
                   </span>
                 )}
               </button>

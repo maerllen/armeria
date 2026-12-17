@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -1599,7 +1599,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }
   };
 
-  // Unidades visíveis ordenadas por departamento e nome
+  // Unidades visíveis ordenadas pela ordem definida em Departamentos e Unidades
   const visibleDepts = useMemo(
     () => (isGeral ? departments : departments.filter(d => d.id === currentUser.departmentId)),
     [departments, isGeral, currentUser.departmentId]
@@ -1608,13 +1608,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const visibleUnits = useMemo(() => {
     const allowedDeptIds = new Set(visibleDepts.map(d => d.id));
     const list = units.filter(u => isGeral || allowedDeptIds.has(u.departmentId) || u.id === currentUser.unitId);
-    return [...list].sort((a, b) => {
-      const deptA = departments.find(d => d.id === a.departmentId)?.name || '';
-      const deptB = departments.find(d => d.id === b.departmentId)?.name || '';
-      const deptCmp = deptA.localeCompare(deptB, 'pt-BR');
-      if (deptCmp !== 0) return deptCmp;
-      return (a.name || '').localeCompare(b.name || '', 'pt-BR');
-    });
+    return [...list].sort((a, b) => compareUnitsByDisplayOrder(a, b, departments));
   }, [units, visibleDepts, isGeral, currentUser.unitId, departments]);
 
   const visibleUnitIdsSet = useMemo(() => new Set(visibleUnits.map(u => u.id)), [visibleUnits]);

@@ -1305,10 +1305,11 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
         ESTADO_UNIDADES as estado,
         POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
         POSSUI_CANIL_UNIDADES as possuiCanil,
+        COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) as ordemExibicao,
         LOGO_URL_UNIDADES as logoUrl,
         DATA_CRIACAO_UNIDADES as createdAt
       FROM UNIDADES
-      ORDER BY DATA_CRIACAO_UNIDADES ASC`
+      ORDER BY CASE WHEN COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) > 0 THEN 0 ELSE 1 END ASC, COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) ASC, DATA_CRIACAO_UNIDADES ASC, NOME_UNIDADES ASC`
     );
     const mapped = (rows || []).map((r: any) => ({
       id: r.id,
@@ -1321,6 +1322,7 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
       estado: r.estado || '',
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
+      ordemExibicao: Number(r.ordemExibicao ?? 0),
       logoUrl: r.logoUrl || undefined,
       createdAt: r.createdAt
     }));
@@ -1342,6 +1344,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       estado,
       possuiAeronaves,
       possuiCanil,
+      ordemExibicao,
       logoUrl,
       actor
     } = req.body || {};
@@ -1463,14 +1466,25 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
           ? 1
           : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
+    let cleanOrdemExibicao = 0;
+    if (ordemExibicao !== undefined && ordemExibicao !== null && String(ordemExibicao).trim() !== '') {
+      const parsedOrd = Number(ordemExibicao);
+      cleanOrdemExibicao = Number.isFinite(parsedOrd) ? Math.max(0, Math.floor(parsedOrd)) : 0;
+    } else {
+      const [maxOrdRows]: any = await pool.query(
+        'SELECT COALESCE(MAX(ORDEM_EXIBICAO_UNIDADES), 0) AS maxOrd FROM UNIDADES WHERE DEPARTAMENTO_ID_UNIDADES = ?',
+        [cleanDeptId]
+      );
+      cleanOrdemExibicao = Number(maxOrdRows?.[0]?.maxOrd || 0) + 1;
+    }
 
     const id = `unit-${Date.now()}`;
     await pool.query(
       `INSERT INTO UNIDADES (
         ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
         NOME_UNIDADES, SIGLA_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
-        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, ORDEM_EXIBICAO_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         cleanDeptId,
@@ -1482,6 +1496,7 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         cleanEstado,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
+        cleanOrdemExibicao,
         cleanLogo
       ]
     );
@@ -1514,9 +1529,92 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       estado: cleanEstado || '',
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      ordemExibicao: cleanOrdemExibicao,
       logoUrl: cleanLogo || undefined,
       createdAt: new Date().toISOString()
     });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/units/reorder', async (req: Request, res: Response) => {
+  try {
+    const { orderedUnitIds, departmentId, actor } = req.body || {};
+    if (!Array.isArray(orderedUnitIds) || orderedUnitIds.length === 0) {
+      return res.status(400).json({ error: 'Informe a lista ordenada de unidades.' });
+    }
+
+    const pool = getPool();
+    await ensureOrgHierarchySchema(pool);
+
+    let actorIsGeral = false;
+    let actorDeptId = String(actor?.departmentId || '').trim();
+    if (actor?.id) {
+      const [aRows]: any = await pool.query(
+        'SELECT PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+        [String(actor.id)]
+      );
+      if (aRows && aRows.length > 0) {
+        const dbRole = String(aRows[0].PERFIL_USUARIOS || '');
+        let dbRoles: string[] = [dbRole];
+        try {
+          const parsed = JSON.parse(String(aRows[0].ROLES_USUARIOS || '[]'));
+          if (Array.isArray(parsed)) dbRoles = [...dbRoles, ...parsed.map(String)];
+        } catch {}
+        actorIsGeral = dbRoles.includes('Geral');
+        const allowed = actorIsGeral || dbRoles.includes('Administrador') || dbRoles.includes('Armeiro');
+        if (!allowed) {
+          return res.status(403).json({ error: 'Sem permissão para alterar a ordem de visualização das unidades.' });
+        }
+        actorDeptId = String(aRows[0].DEPARTAMENTO_ID_USUARIOS || actorDeptId || '').trim();
+      }
+    }
+
+    const cleanDeptFilter = departmentId ? String(departmentId).trim() : '';
+    if (!actorIsGeral && cleanDeptFilter && actorDeptId && cleanDeptFilter !== actorDeptId) {
+      return res.status(403).json({ error: 'Você só pode reordenar unidades do seu próprio departamento.' });
+    }
+
+    const cleanIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of orderedUnitIds) {
+      const cid = String(rawId || '').trim();
+      if (cid && !seen.has(cid)) {
+        seen.add(cid);
+        cleanIds.push(cid);
+      }
+    }
+
+    for (let i = 0; i < cleanIds.length; i++) {
+      const uid = cleanIds[i];
+      const nextOrder = i + 1;
+      if (!actorIsGeral && actorDeptId) {
+        await pool.query(
+          'UPDATE UNIDADES SET ORDEM_EXIBICAO_UNIDADES = ? WHERE ID_UNIDADES = ? AND DEPARTAMENTO_ID_UNIDADES = ?',
+          [nextOrder, uid, actorDeptId]
+        );
+      } else if (cleanDeptFilter) {
+        await pool.query(
+          'UPDATE UNIDADES SET ORDEM_EXIBICAO_UNIDADES = ? WHERE ID_UNIDADES = ? AND DEPARTAMENTO_ID_UNIDADES = ?',
+          [nextOrder, uid, cleanDeptFilter]
+        );
+      } else {
+        await pool.query(
+          'UPDATE UNIDADES SET ORDEM_EXIBICAO_UNIDADES = ? WHERE ID_UNIDADES = ?',
+          [nextOrder, uid]
+        );
+      }
+    }
+
+    await insertAuditLog(
+      'Unidade',
+      'Editar',
+      `Atualizada ordem de visualização de ${cleanIds.length} unidade(s)`,
+      actor,
+      req.ip
+    );
+    return res.json({ success: true, count: cleanIds.length });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -1535,6 +1633,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       estado,
       possuiAeronaves,
       possuiCanil,
+      ordemExibicao,
       logoUrl,
       actor
     } = req.body || {};
@@ -1675,6 +1774,10 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
           : 0;
     const cleanLogo =
       logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_UNIDADES || null;
+    const cleanOrdemExibicao =
+      ordemExibicao !== undefined && ordemExibicao !== null && String(ordemExibicao).trim() !== ''
+        ? Math.max(0, Math.floor(Number(ordemExibicao) || 0))
+        : Number(existing.ORDEM_EXIBICAO_UNIDADES ?? 0);
 
     await pool.query(
       `UPDATE UNIDADES
@@ -1687,6 +1790,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
            ESTADO_UNIDADES = ?,
            POSSUI_AERONAVES_UNIDADES = ?,
            POSSUI_CANIL_UNIDADES = ?,
+           ORDEM_EXIBICAO_UNIDADES = ?,
            LOGO_URL_UNIDADES = ?
        WHERE ID_UNIDADES = ?`,
       [
@@ -1699,6 +1803,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         cleanEstado,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
+        cleanOrdemExibicao,
         cleanLogo,
         id
       ]
@@ -1732,6 +1837,7 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       estado: cleanEstado || '',
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      ordemExibicao: cleanOrdemExibicao,
       logoUrl: cleanLogo || undefined
     });
   } catch (err: any) {

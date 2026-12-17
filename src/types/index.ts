@@ -725,7 +725,27 @@ export interface Unit {
   estado?: string;
   possuiAeronaves?: boolean;
   possuiCanil?: boolean;
+  ordemExibicao?: number;
   createdAt: string;
+}
+
+export function compareUnitsByDisplayOrder(
+  a: Pick<Unit, 'name' | 'departmentId' | 'ordemExibicao'>,
+  b: Pick<Unit, 'name' | 'departmentId' | 'ordemExibicao'>,
+  departments?: Department[]
+): number {
+  if (departments && departments.length > 0 && a.departmentId !== b.departmentId) {
+    const deptA = departments.find((d) => d.id === a.departmentId)?.name || '';
+    const deptB = departments.find((d) => d.id === b.departmentId)?.name || '';
+    const deptCmp = deptA.localeCompare(deptB, 'pt-BR');
+    if (deptCmp !== 0) return deptCmp;
+  }
+  const rawA = Number(a.ordemExibicao ?? 0);
+  const rawB = Number(b.ordemExibicao ?? 0);
+  const ordA = rawA > 0 ? rawA : Number.MAX_SAFE_INTEGER;
+  const ordB = rawB > 0 ? rawB : Number.MAX_SAFE_INTEGER;
+  if (ordA !== ordB) return ordA - ordB;
+  return (a.name || '').localeCompare(b.name || '', 'pt-BR');
 }
 
 export function getDeptStructureLabel(tipo?: DepartmentStructureType | string | null): string {
