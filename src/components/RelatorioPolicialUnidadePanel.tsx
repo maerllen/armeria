@@ -3,6 +3,7 @@ import {
   User,
   Department,
   Unit,
+  PopOperacional,
   RelatorioTreinamentoPolicial,
   RelatorioOperacaoPolicial,
   RelatorioOperacaoCat,
@@ -58,6 +59,7 @@ import {
 } from './RelatorioOperacoesCatForm';
 import { TopLayerAlert } from './TopLayerAlert';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
+import { ModuloPopPanel } from './ModuloPopPanel';
 import {
   PenTool,
   ClipboardList,
@@ -104,7 +106,7 @@ interface RelatorioPolicialUnidadePanelProps {
   dataVersion?: number;
 }
 
-type PolicialSubTab = 'TREINAMENTO' | 'OPERACOES' | 'MEUS_RELATORIOS' | 'MEUS_INDICES' | 'RELATORIOS_UNIDADE';
+type PolicialSubTab = 'TREINAMENTO' | 'OPERACOES' | 'POP' | 'MEUS_RELATORIOS' | 'MEUS_INDICES' | 'RELATORIOS_UNIDADE';
 type MyReportFilter = 'TODOS' | 'CRIADOS' | 'ASSINADOS' | 'PENDENTES';
 type MyCategoryFilter = 'TODOS' | 'TREINAMENTO' | 'OPERACOES';
 
@@ -283,6 +285,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 
   const [subTab, setSubTab] = useState<PolicialSubTab>('OPERACOES');
+  const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedbackState] = useState<{ id: number; type: 'success' | 'error'; message: string } | null>(null);
@@ -2130,6 +2133,19 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
         <button
           type="button"
+          onClick={() => setSubTab('POP')}
+          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+            subTab === 'POP'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>POP</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSubTab('TREINAMENTO')}
           className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
             subTab === 'TREINAMENTO'
@@ -2851,7 +2867,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             activeDeptName={activeDeptName}
             editingReportExternal={editingCatOpReport}
             onClearExternalEdit={() => setEditingCatOpReport(null)}
+            popPrefill={popPrefillForOp}
+            onClearPopPrefill={() => setPopPrefillForOp(null)}
             onSaved={() => {
+              setPopPrefillForOp(null);
               setLocalVersion(v => v + 1);
               if (onRefresh) onRefresh();
             }}
@@ -2869,13 +2888,43 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             activeDeptName={activeDeptName}
             editingReportExternal={editingOpReport}
             onClearExternalEdit={() => setEditingOpReport(null)}
+            popPrefill={popPrefillForOp}
+            onClearPopPrefill={() => setPopPrefillForOp(null)}
             onSaved={() => {
+              setPopPrefillForOp(null);
               setLocalVersion(v => v + 1);
               if (onRefresh) onRefresh();
             }}
             dataVersion={dataVersion + localVersion}
           />
         ))}
+
+      {/* ================================================================= */}
+      {/* GUIA POP: PLANEJAMENTO OPERACIONAL POLICIAL                        */}
+      {/* ================================================================= */}
+      {subTab === 'POP' && (
+        <ModuloPopPanel
+          currentUser={currentUser}
+          departments={departments}
+          units={units}
+          allUsers={allUsers}
+          activeUnitId={effectiveUnitId}
+          activeUnitName={activeUnitName}
+          activeDeptId={effectiveDeptId}
+          activeDeptName={activeDeptName}
+          onClosePopToOperationReport={pop => {
+            setEditingOpReport(null);
+            setEditingCatOpReport(null);
+            setPopPrefillForOp(pop);
+            setSubTab('OPERACOES');
+          }}
+          onRefresh={() => {
+            setLocalVersion(v => v + 1);
+            if (onRefresh) onRefresh();
+          }}
+          dataVersion={dataVersion + localVersion}
+        />
+      )}
 
       {/* ================================================================= */}
       {/* GUIA 3: MEUS RELATÓRIOS                                            */}
@@ -3446,6 +3495,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     Edição: {formatRemainingCountdown(remainingMs)}
                                   </span>
                                 )}
+                                {(rel.popCodigo || rel.popId) && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-bold">
+                                    POP: {rel.popCodigo || rel.popId}
+                                  </span>
+                                )}
                               </div>
 
                               <div className="text-[11px] text-slate-300">
@@ -3712,6 +3766,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>
                                     <span className="text-slate-400">Operador: </span>
                                     <span className="font-semibold text-slate-100">{rel.criadorNome}</span>
+                                  </span>
+                                )}
+                                {(rel.popCodigo || rel.popId) && (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-bold">
+                                    POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
                               </div>
@@ -4608,6 +4667,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     <span className="font-semibold text-slate-100">{rel.criadorNome}</span>
                                   </span>
                                 )}
+                                {(rel.popCodigo || rel.popId) && (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-bold">
+                                    POP: {rel.popCodigo || rel.popId}
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -4796,6 +4860,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>
                                     <span className="text-slate-400">Operador: </span>
                                     <span className="font-semibold text-slate-100">{rel.criadorNome}</span>
+                                  </span>
+                                )}
+                                {(rel.popCodigo || rel.popId) && (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-bold">
+                                    POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
                               </div>
@@ -5322,6 +5391,17 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                 return (
                   <>
+                    {(viewModalOpReport.popCodigo || viewModalOpReport.popId) && (
+                      <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span className="text-[11px] font-bold text-amber-200">
+                          POP Vinculado:{' '}
+                          <span className="font-mono text-amber-300">
+                            {viewModalOpReport.popCodigo || viewModalOpReport.popId}
+                          </span>
+                        </span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
@@ -5732,6 +5812,17 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
                 return (
                   <>
+                    {(viewModalCatOpReport.popCodigo || viewModalCatOpReport.popId) && (
+                      <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span className="text-[11px] font-bold text-amber-200">
+                          POP Vinculado:{' '}
+                          <span className="font-mono text-amber-300">
+                            {viewModalCatOpReport.popCodigo || viewModalCatOpReport.popId}
+                          </span>
+                        </span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">

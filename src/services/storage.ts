@@ -88,7 +88,9 @@ import {
   TeacherLevel,
   LessonExamType,
   LessonExamShotSpec,
-  LessonExamTimeRule
+  LessonExamTimeRule,
+  PopOperacional,
+  PopHospedagem
 } from '../types';
 import { isCourseExpired } from '../utils/masks';
 import {
@@ -8918,8 +8920,181 @@ class StorageService {
       return { success: false, error: err?.message || 'Erro ao registrar hora-aula.' };
     }
   }
+
+  // ============================================================================
+  // MÓDULO POP (PLANEJAMENTO OPERACIONAL POLICIAL)
+  // ============================================================================
+
+  public async listPops(params: {
+    unitId?: string;
+    userId?: string;
+    role?: string;
+  }): Promise<{ success: boolean; data: PopOperacional[]; error?: string }> {
+    try {
+      const qs = new URLSearchParams();
+      if (params.unitId) qs.set('unitId', params.unitId);
+      if (params.userId) qs.set('userId', params.userId);
+      if (params.role) qs.set('role', params.role);
+      const res = await fetch(`/api/pops?${qs.toString()}`, {
+        headers: { 'x-skip-preloader': 'true' }
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, data: [], error: data?.error || 'Erro ao carregar POPs.' };
+      return { success: true, data: Array.isArray(data) ? data : [] };
+    } catch (err: any) {
+      return { success: false, data: [], error: err?.message || 'Erro de conexão ao carregar POPs.' };
+    }
+  }
+
+  public async lookupPopByCodigo(
+    codigo: string,
+    params: { unitId?: string; userId?: string; role?: string }
+  ): Promise<{
+    success: boolean;
+    pop?: PopOperacional;
+    viewerHasAircraft?: boolean;
+    viewerHasCanil?: boolean;
+    error?: string;
+  }> {
+    try {
+      const qs = new URLSearchParams();
+      if (params.unitId) qs.set('unitId', params.unitId);
+      if (params.userId) qs.set('userId', params.userId);
+      if (params.role) qs.set('role', params.role);
+      const res = await fetch(`/api/pops/lookup/${encodeURIComponent(codigo.trim())}?${qs.toString()}`);
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'POP não encontrado.' };
+      return {
+        success: true,
+        pop: data.pop,
+        viewerHasAircraft: Boolean(data.viewerHasAircraft),
+        viewerHasCanil: Boolean(data.viewerHasCanil)
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao buscar POP.' };
+    }
+  }
+
+  public async savePop(
+    payload: Partial<PopOperacional>,
+    editingId?: string | null
+  ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
+    try {
+      const url = editingId ? `/api/pops/${encodeURIComponent(editingId)}` : '/api/pops';
+      const method = editingId ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'Erro ao salvar POP.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar POP.' };
+    }
+  }
+
+  public async encerrarPop(
+    popId: string
+  ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
+    try {
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/encerrar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'Erro ao encerrar POP.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao encerrar POP.' };
+    }
+  }
+
+  public async deletePop(popId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'Erro ao excluir POP.' };
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao excluir POP.' };
+    }
+  }
+
+  public async searchGooglePlacesForPop(params: {
+    category: 'lodging' | 'hospital' | 'veterinary' | 'airport' | 'heliport';
+    cidade: string;
+    uf: string;
+    query?: string;
+  }): Promise<{ success: boolean; places: PopHospedagem[]; error?: string }> {
+    try {
+      const res = await fetch('/api/pop/google-places', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify(params)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, places: [], error: data?.error || 'Erro na busca Google Places.' };
+      }
+      return { success: true, places: Array.isArray(data.places) ? data.places : [] };
+    } catch (err: any) {
+      return { success: false, places: [], error: err?.message || 'Erro na busca Google Places.' };
+    }
+  }
+
+  public async geocodeAddressForPop(
+    address: string
+  ): Promise<{ success: boolean; lat?: number; lng?: number; formattedAddress?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/pop/geocode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ address })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data?.error || 'Endereço não encontrado.' };
+      return {
+        success: true,
+        lat: Number(data.lat),
+        lng: Number(data.lng),
+        formattedAddress: data.formattedAddress
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao geocodificar endereço.' };
+    }
+  }
+
+  public async computeRouteDistancesForPop(params: {
+    destination: { lat: number; lng: number };
+    origins: Array<{ id: string; lat: number; lng: number }>;
+  }): Promise<{
+    success: boolean;
+    results: Array<{ id: string; distanciaKm: number; tempoMin: number; source: string }>;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/pop/route-distance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify(params)
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, results: [], error: data?.error || 'Erro ao calcular rotas.' };
+      return { success: true, results: Array.isArray(data.results) ? data.results : [] };
+    } catch (err: any) {
+      return { success: false, results: [], error: err?.message || 'Erro ao calcular rotas.' };
+    }
+  }
 }
 
 export const storage = new StorageService();
+
 
 

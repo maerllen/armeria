@@ -47,6 +47,10 @@ import { RelatorioPolicialUnidadePanel } from './RelatorioPolicialUnidadePanel';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
 import { RelatorioDesempenhoUnidadePanel } from './RelatorioDesempenhoUnidadePanel';
 import { PainelAcompanharDesempenhoCftp } from './PainelAcompanharDesempenhoCftp';
+import { ModuloPopPanel } from './ModuloPopPanel';
+import { RelatorioOperacoesPolicialForm } from './RelatorioOperacoesPolicialForm';
+import { RelatorioOperacoesCatForm } from './RelatorioOperacoesCatForm';
+import { PopOperacional, canOrgNodeHaveAircraft, isCatUnitName } from '../types';
 import { normalizeSubjectCode } from '../utils/cftpScheduleFormat';
 
 interface ReportModuleProps {
@@ -64,6 +68,7 @@ interface ReportModuleProps {
 
 type ReportTab =
   | 'TODOS'
+  | 'POP'
   | 'COFRES'
   | 'ARMAS'
   | 'MUNICIONAL'
@@ -166,6 +171,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     if (isExplosivistaRole) return 'COFRES';
     return 'TODOS';
   });
+  const [popPrefillForGeralOp, setPopPrefillForGeralOp] = useState<PopOperacional | null>(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
@@ -2409,6 +2415,12 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
         visible: isGeral || isAdministradorRole || (!hideInventoryTabs && !isExplosivistaRole && !isCanilOnly)
       },
       {
+        id: 'POP',
+        label: 'POP',
+        icon: <FileText className="w-4 h-4" />,
+        visible: true
+      },
+      {
         id: 'COFRES',
         label: isExplosivistaRole
           ? `Cofres de Explosivos (${screenData.cofres.length})`
@@ -2776,6 +2788,81 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           onRefresh={handlePanelRefresh}
           dataVersion={dataVersion}
         />
+      ) : activeTab === 'POP' ? (
+        popPrefillForGeralOp ? (
+          <div className="space-y-3">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPopPrefillForGeralOp(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"
+              >
+                Voltar para aba POP
+              </button>
+            </div>
+            {(() => {
+              const targetUnitObj = allUnits.find(u => u.id === (activeUnitButton?.realUnitId || currentUser.unitId));
+              const targetDeptObj = allDepartments.find(
+                d => d.id === (targetUnitObj?.departmentId || activeUnitButton?.departmentId || currentUser.departmentId)
+              );
+              const isAircraftUnit =
+                canOrgNodeHaveAircraft(targetUnitObj, targetDeptObj) ||
+                isCatUnitName(activeUnitDisplayName) ||
+                isCatUnitName(targetUnitObj?.sigla);
+              return isAircraftUnit ? (
+                <RelatorioOperacoesCatForm
+                  currentUser={currentUser}
+                  departments={allDepartments}
+                  units={allUnits}
+                  allUsers={allUsersList}
+                  activeUnitId={activeUnitButton?.realUnitId || currentUser.unitId}
+                  activeUnitName={activeUnitDisplayName}
+                  activeDeptId={activeUnitButton?.departmentId || currentUser.departmentId}
+                  activeDeptName={activeDeptDisplayName}
+                  popPrefill={popPrefillForGeralOp}
+                  onClearPopPrefill={() => setPopPrefillForGeralOp(null)}
+                  onSaved={() => {
+                    setPopPrefillForGeralOp(null);
+                    handlePanelRefresh();
+                  }}
+                  dataVersion={dataVersion}
+                />
+              ) : (
+                <RelatorioOperacoesPolicialForm
+                  currentUser={currentUser}
+                  departments={allDepartments}
+                  units={allUnits}
+                  allUsers={allUsersList}
+                  activeUnitId={activeUnitButton?.realUnitId || currentUser.unitId}
+                  activeUnitName={activeUnitDisplayName}
+                  activeDeptId={activeUnitButton?.departmentId || currentUser.departmentId}
+                  activeDeptName={activeDeptDisplayName}
+                  popPrefill={popPrefillForGeralOp}
+                  onClearPopPrefill={() => setPopPrefillForGeralOp(null)}
+                  onSaved={() => {
+                    setPopPrefillForGeralOp(null);
+                    handlePanelRefresh();
+                  }}
+                  dataVersion={dataVersion}
+                />
+              );
+            })()}
+          </div>
+        ) : (
+          <ModuloPopPanel
+            currentUser={currentUser}
+            departments={allDepartments}
+            units={allUnits}
+            allUsers={allUsersList}
+            activeUnitId={activeUnitButton?.realUnitId || currentUser.unitId}
+            activeUnitName={activeUnitDisplayName}
+            activeDeptId={activeUnitButton?.departmentId || currentUser.departmentId}
+            activeDeptName={activeDeptDisplayName}
+            onClosePopToOperationReport={pop => setPopPrefillForGeralOp(pop)}
+            onRefresh={handlePanelRefresh}
+            dataVersion={dataVersion}
+          />
+        )
       ) : activeTab === 'MEUS_INDICES' ? (
         <UsuarioDesempenhoDashboard
           targetUser={currentUser}

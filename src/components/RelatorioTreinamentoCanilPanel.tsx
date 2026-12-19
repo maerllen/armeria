@@ -45,6 +45,8 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { RelatorioOperacoesCanilForm } from './RelatorioOperacoesCanilForm';
 import { RelatorioCanilAnimaisTab } from './RelatorioCanilAnimaisTab';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
+import { ModuloPopPanel } from './ModuloPopPanel';
+import { PopOperacional } from '../types';
 import {
   Dog,
   Search,
@@ -70,7 +72,8 @@ import {
   Tag,
   Settings,
   Save,
-  BarChart3
+  BarChart3,
+  FileText
 } from 'lucide-react';
 
 interface RelatorioTreinamentoCanilPanelProps {
@@ -86,6 +89,7 @@ interface RelatorioTreinamentoCanilPanelProps {
 type CanilTrainingTab =
   | 'relatorio-treinamento'
   | 'relatorio-operacoes'
+  | 'pop'
   | 'meus-relatorios'
   | 'meus-indices'
   | 'animais'
@@ -134,6 +138,7 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   defaultUnitId
 }) => {
   const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-operacoes');
+  const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
 
   const effectiveRole = currentUser.activeRole || currentUser.role;
@@ -1805,6 +1810,14 @@ ${infoTableHtml}
           : 'NÃO'
       }</span>
     </div>
+    ${
+      rel.popCodigo || rel.popId
+        ? `<div class="info-card" style="grid-column: 1 / -1; background: #fffbeb; border-color: #f59e0b;">
+            <span class="lbl" style="color:#92400e;">POP Vinculado</span>
+            <span class="val" style="font-family:monospace;color:#78350f;">${escapeHtmlText(rel.popCodigo || rel.popId || '')}</span>
+          </div>`
+        : ''
+    }
   </div>
 
   <div class="section-box">
@@ -2206,6 +2219,8 @@ ${infoTableHtml}
       operadores: OperadorOperacaoCanil[];
       viaturas: ViaturaOperacaoCanil[];
       detalhamento: string;
+      popId?: string;
+      popCodigo?: string;
     },
     andPrint: boolean
   ): Promise<boolean> => {
@@ -2237,6 +2252,7 @@ ${infoTableHtml}
         : 'Relatório de operação salvo com sucesso!'
     );
     setEditingOperacaoReport(null);
+    setPopPrefillForOp(null);
     triggerRefresh();
 
     if (andPrint && res.data) {
@@ -2315,6 +2331,19 @@ ${infoTableHtml}
         >
           <ShieldAlert className="w-4 h-4" />
           <span>RELATÓRIO DE OPERAÇÕES</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('pop')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'pop'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>POP</span>
         </button>
 
         <button
@@ -2442,6 +2471,8 @@ ${infoTableHtml}
           defaultUnitId={activeCanilUnitId}
           operacoesHojeEditaveis={operacoesHojeEditaveis}
           editingReport={editingOperacaoReport}
+          popPrefill={popPrefillForOp}
+          onClearPopPrefill={() => setPopPrefillForOp(null)}
           isSubmitting={isSubmitting}
           onStartEdit={handleStartEditOperacao}
           onCancelEdit={() => setEditingOperacaoReport(null)}
@@ -2450,6 +2481,31 @@ ${infoTableHtml}
           onSave={handleSaveOperacao}
           formatDateBr={formatDateBr}
           getTodayIsoBr={getTodayIsoBr}
+        />
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB POP: PLANEJAMENTO OPERACIONAL POLICIAL                                */}
+      {/* ========================================================================= */}
+      {activeTab === 'pop' && (
+        <ModuloPopPanel
+          currentUser={currentUser}
+          departments={departments}
+          units={units}
+          allUsers={allUsers}
+          activeUnitId={activeCanilUnitId}
+          activeUnitName={activeCanilUnit?.name || 'Coordenação Com Cães'}
+          activeDeptId={activeCanilDeptId}
+          activeDeptName={
+            departments.find(d => d.id === activeCanilDeptId)?.name || 'Polícia Civil de Minas Gerais'
+          }
+          onClosePopToOperationReport={pop => {
+            setEditingOperacaoReport(null);
+            setPopPrefillForOp(pop);
+            setActiveTab('relatorio-operacoes');
+          }}
+          onRefresh={triggerRefresh}
+          dataVersion={dataVersion + localVersion}
         />
       )}
 
@@ -3467,6 +3523,11 @@ ${infoTableHtml}
                                   >
                                     Material: {rel.materialEncontrado ? 'SIM' : 'NÃO'}
                                   </span>
+                                  {(rel.popCodigo || rel.popId) && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-mono font-bold">
+                                      POP: {rel.popCodigo || rel.popId}
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-xs text-slate-400">
                                   Relator: <strong className="text-slate-200">{rel.criadorNome}</strong> • Operadores:{' '}
@@ -4337,6 +4398,11 @@ ${infoTableHtml}
                                   >
                                     Material: {rel.materialEncontrado ? 'SIM' : 'NÃO'}
                                   </span>
+                                  {(rel.popCodigo || rel.popId) && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/40 text-[10px] font-mono font-bold">
+                                      POP: {rel.popCodigo || rel.popId}
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-[11px] text-slate-400">
                                   Relator: <strong className="text-slate-200">{rel.criadorNome}</strong> • Operadores:{' '}
@@ -4954,6 +5020,17 @@ ${infoTableHtml}
             </div>
 
             <div className="p-5 space-y-4">
+              {(viewingOperacaoReport.popCodigo || viewingOperacaoReport.popId) && (
+                <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-amber-200">
+                    POP Vinculado:{' '}
+                    <span className="font-mono text-amber-300">
+                      {viewingOperacaoReport.popCodigo || viewingOperacaoReport.popId}
+                    </span>
+                  </span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                   <span className="text-[10px] text-slate-400 uppercase font-bold">Data e Hora</span>

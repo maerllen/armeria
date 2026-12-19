@@ -10,6 +10,7 @@ import {
   OperadorOperacaoCanil,
   ViaturaUnidade,
   ViaturaOperacaoCanil,
+  PopOperacional,
   RelatorioOperacaoCanil,
   formatCoeLabelForReports
 } from '../types';
@@ -53,6 +54,8 @@ interface RelatorioOperacoesCanilFormProps {
   defaultUnitId?: string;
   operacoesHojeEditaveis: RelatorioOperacaoCanil[];
   editingReport: RelatorioOperacaoCanil | null;
+  popPrefill?: PopOperacional | null;
+  onClearPopPrefill?: () => void;
   isSubmitting: boolean;
   onStartEdit: (rel: RelatorioOperacaoCanil) => void;
   onCancelEdit: () => void;
@@ -73,6 +76,8 @@ interface RelatorioOperacoesCanilFormProps {
       operadores: OperadorOperacaoCanil[];
       viaturas: ViaturaOperacaoCanil[];
       detalhamento: string;
+      popId?: string;
+      popCodigo?: string;
     },
     andPrint: boolean
   ) => Promise<boolean>;
@@ -89,6 +94,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   defaultUnitId,
   operacoesHojeEditaveis,
   editingReport,
+  popPrefill,
+  onClearPopPrefill,
   isSubmitting,
   onStartEdit,
   onCancelEdit,
@@ -181,6 +188,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [viaturaSaving, setViaturaSaving] = useState<boolean>(false);
   const [confirmDeleteViaturaId, setConfirmDeleteViaturaId] = useState<string | null>(null);
   const [detalhamento, setDetalhamento] = useState<string>('');
+  const [linkedPopId, setLinkedPopId] = useState<string>('');
+  const [linkedPopCodigo, setLinkedPopCodigo] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<{ totalSeconds: number; formatted: string }>(() => {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -286,6 +295,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   useEffect(() => {
     setLocalError(null);
     if (editingReport) {
+      setLinkedPopId(editingReport.popId || '');
+      setLinkedPopCodigo(editingReport.popCodigo || '');
       setDataOperacao(editingReport.dataOperacao || getTodayIsoBr());
       setHoraOperacao(editingReport.horaOperacao || '06:00');
       setEstadoOperacao((editingReport.estadoOperacao || 'MG').toUpperCase());
@@ -319,7 +330,9 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDetalhamento(editingReport.detalhamento || '');
       setOperatorSearch('');
       setHasInitializedCreatorDog(true);
-    } else {
+    } else if (!popPrefill) {
+      setLinkedPopId('');
+      setLinkedPopCodigo('');
       setDataOperacao(getTodayIsoBr());
       setHoraOperacao('06:00');
       setEstadoOperacao('MG');
@@ -341,6 +354,93 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setHasInitializedCreatorDog(activeDogs.length > 0);
     }
   }, [editingReport?.id, currentUser.id]);
+
+  // Prefill operational Canil report directly from closed POP
+  useEffect(() => {
+    if (!popPrefill) return;
+    const popCode = popPrefill.codigoUnico || popPrefill.popReferenciaCodigo || popPrefill.id;
+    setLinkedPopId(popPrefill.id);
+    setLinkedPopCodigo(popCode);
+    setLocalError(null);
+
+    const dataOp = String(popPrefill.dataBriefing || popPrefill.dataSaidaUnidade || getTodayIsoBr()).slice(0, 10);
+    const horaOp = String(popPrefill.horaBriefing || popPrefill.horaSaidaUnidade || '06:00').slice(0, 5);
+    setDataOperacao(dataOp);
+    setHoraOperacao(horaOp);
+
+    const firstCity = (popPrefill.cidadesOperacao || []).find(c => c && c.municipio);
+    if (firstCity) {
+      setEstadoOperacao(String(firstCity.uf || 'MG').toUpperCase());
+      setComarca(firstCity.municipio);
+    } else if (popPrefill.cidadeBriefing) {
+      setEstadoOperacao(String(popPrefill.ufBriefing || 'MG').toUpperCase());
+      setComarca(popPrefill.cidadeBriefing);
+    }
+
+    if (popPrefill.origemDemanda === 'CEPOLC') {
+      setSolicitacaoTipo('CEPOLC');
+      setSolicitacaoOutrosDetalhes('');
+    } else if (popPrefill.origemDemanda === 'SEI') {
+      setSolicitacaoTipo('SEI');
+      setSolicitacaoOutrosDetalhes('');
+    } else if (popPrefill.origemDemanda) {
+      setSolicitacaoTipo('Outros');
+      setSolicitacaoOutrosDetalhes(
+        `${popPrefill.origemDemanda}${popPrefill.origemDemandaDescricao ? `: ${popPrefill.origemDemandaDescricao}` : ''}`.slice(0, 200)
+      );
+    }
+
+    const deptsApoioPop = Array.from(
+      new Set([
+        ...(popPrefill.departamentosOperacao || []),
+        ...(popPrefill.departamentosApoio || []).map(d => d.departmentName || d.departmentCode || '').filter(Boolean)
+      ])
+    );
+    if (deptsApoioPop.length > 0) {
+      setApoioOutroDepartamento(true);
+      setDepartamentosApoio(deptsApoioPop);
+    }
+
+    const mappedViaturas: ViaturaOperacaoCanil[] = (popPrefill.viaturas || [])
+      .filter(v => v && v.placa)
+      .map(v => ({
+        id: v.id || `pop-vtr-${v.placa}`,
+        placa: v.placa,
+        descricao: v.descricao || ''
+      }));
+    setSelectedViaturas(mappedViaturas);
+
+    const opsMap = new Map<string, OperadorOperacaoCanil>();
+    opsMap.set(currentUser.id, buildInitialCreatorOperator());
+    for (const eq of popPrefill.equipesParticipantes || []) {
+      for (const m of eq.membros || []) {
+        if (!m.userId || opsMap.has(m.userId)) continue;
+        const foundUser = allUsers.find(u => u.id === m.userId);
+        const userDogs = getDefaultDogsForUser(m.userId);
+        opsMap.set(m.userId, {
+          userId: m.userId,
+          name: foundUser?.name || m.name,
+          masp: foundUser?.masp || m.masp || '',
+          cargo: foundUser?.cargo || m.cargo || '',
+          isCreator: false,
+          cachorros: userDogs.length > 0 ? [toDogItem(userDogs[0])] : []
+        });
+      }
+    }
+    setOperadores(Array.from(opsMap.values()));
+
+    const detParts = [
+      popPrefill.titulo ? `Operação (${popCode}): ${popPrefill.titulo}.` : `Operação vinculada ao POP ${popCode}.`,
+      popPrefill.tipoDemanda ? `Demanda: ${popPrefill.tipoDemanda}.` : '',
+      popPrefill.observacoes || '',
+      popPrefill.informacoesComplementares || ''
+    ]
+      .map(s => s.trim())
+      .filter(Boolean);
+    setDetalhamento(detParts.join(' ').slice(0, 1000));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [popPrefill?.id]);
 
   // Filtered municipalities of selected UF as user types
   const filteredComarcas = useMemo(() => {
@@ -764,12 +864,17 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         materiaisEncontrados: materialEncontrado ? materiaisEncontrados : [],
         operadores,
         viaturas: selectedViaturas,
-        detalhamento: cleanDetalhamento
+        detalhamento: cleanDetalhamento,
+        popId: linkedPopId || undefined,
+        popCodigo: linkedPopCodigo || undefined
       },
       andPrint
     );
 
     if (ok && !editingReport) {
+      setLinkedPopId('');
+      setLinkedPopCodigo('');
+      if (onClearPopPrefill) onClearPopPrefill();
       setDataOperacao(getTodayIsoBr());
       setHoraOperacao('06:00');
       setEstadoOperacao('MG');
@@ -920,6 +1025,34 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
 
       {/* Formulário Principal */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
+        {(linkedPopId || linkedPopCodigo) && (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <span className="font-black text-amber-300 uppercase tracking-wide">
+                  Vinculado ao POP: <span className="font-mono text-amber-200">{linkedPopCodigo || linkedPopId}</span>
+                </span>
+                <p className="text-[11px] text-amber-200/80">
+                  Os dados do POP encerrado foram herdados automaticamente. Todos os campos permanecem editáveis antes de salvar.
+                </p>
+              </div>
+            </div>
+            {!editingReport && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkedPopId('');
+                  setLinkedPopCodigo('');
+                  if (onClearPopPrefill) onClearPopPrefill();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
+              >
+                Desvincular POP
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div className="flex items-center space-x-3">
             <div

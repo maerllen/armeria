@@ -10,6 +10,7 @@ import {
   registerCftpAdequacaoRoutes,
   runTransactionalCftpRangeAdaptation
 } from './cftpAdequacaoRoutes';
+import { registerPopRoutes, ensurePopTables } from './popRoutes';
 import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
@@ -20291,7 +20292,9 @@ async function ensureRelatoriosOperacoesCanilTable(pool: any): Promise<void> {
       ['VIATURAS_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `VIATURAS_JSON` LONGTEXT DEFAULT NULL AFTER `OPERADORES_JSON`'],
       ['ESTADO_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `ESTADO_OPERACAO` VARCHAR(2) NOT NULL DEFAULT \'MG\' AFTER `HORA_OPERACAO`'],
       ['APOIO_OUTRO_DEPARTAMENTO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `APOIO_OUTRO_DEPARTAMENTO` TINYINT(1) NOT NULL DEFAULT 0 AFTER `SOLICITACAO_OUTROS_DETALHES`'],
-      ['DEPARTAMENTOS_APOIO_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DEPARTAMENTOS_APOIO_JSON` LONGTEXT DEFAULT NULL AFTER `APOIO_OUTRO_DEPARTAMENTO`']
+      ['DEPARTAMENTOS_APOIO_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DEPARTAMENTOS_APOIO_JSON` LONGTEXT DEFAULT NULL AFTER `APOIO_OUTRO_DEPARTAMENTO`'],
+      ['POP_ID', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `POP_ID` VARCHAR(64) DEFAULT NULL'],
+      ['POP_CODIGO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `POP_CODIGO` VARCHAR(40) DEFAULT NULL']
     ];
     for (const [colName, alterSql] of opColChecks) {
       const [colRows]: any = await pool.query(
@@ -20538,6 +20541,8 @@ function mapOperacaoRow(r: any) {
     criadorCargo: r.CRIADOR_CARGO || '',
     departmentId: r.DEPARTAMENTO_ID || '',
     unitId: r.UNIDADE_ID || '',
+    popId: r.POP_ID || undefined,
+    popCodigo: r.POP_CODIGO || undefined,
     createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : new Date().toISOString(),
     updatedAt: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
   };
@@ -20569,6 +20574,8 @@ apiRouter.get('/relatorios-operacoes-canil', async (_req: Request, res: Response
         CRIADOR_CARGO,
         DEPARTAMENTO_ID,
         UNIDADE_ID,
+        POP_ID,
+        POP_CODIGO,
         DATA_CRIACAO,
         DATA_ATUALIZACAO
       FROM RELATORIOS_OPERACOES_CANIL
@@ -20671,6 +20678,9 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
     const pool = getPool();
     await ensureRelatoriosOperacoesCanilTable(pool);
 
+    const popId = b.popId ? String(b.popId).trim().slice(0, 64) : null;
+    const popCodigo = b.popCodigo ? String(b.popCodigo).trim().slice(0, 40) : null;
+
     await pool.query(
       `INSERT INTO RELATORIOS_OPERACOES_CANIL (
         ID_REL_OPERACAO, DATA_OPERACAO, HORA_OPERACAO, ESTADO_OPERACAO, COMARCA,
@@ -20679,8 +20689,8 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         MATERIAL_ENCONTRADO, MATERIAIS_ENCONTRADOS_JSON,
         OPERADORES_JSON, VIATURAS_JSON, DETALHAMENTO,
         CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
-        DEPARTAMENTO_ID, UNIDADE_ID
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        DEPARTAMENTO_ID, UNIDADE_ID, POP_ID, POP_CODIGO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         dataOperacao,
@@ -20701,9 +20711,21 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         criadorMasp,
         criadorCargo || null,
         departmentId,
-        unitId
+        unitId,
+        popId,
+        popCodigo
       ]
     );
+
+    if (popId) {
+      try {
+        await ensurePopTables(pool);
+        await pool.query(
+          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'CANIL' WHERE ID_POP = ?`,
+          [id, popId]
+        );
+      } catch (_) {}
+    }
 
     await insertAuditLog(
       'Relatórios',
@@ -28391,6 +28413,14 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
       {
         name: 'OPERADORES_RAW_HISTORICO',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `OPERADORES_RAW_HISTORICO` TEXT DEFAULT NULL AFTER `DATA_HORA_CARIMBO_HISTORICO`'
+      },
+      {
+        name: 'POP_ID',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `POP_ID` VARCHAR(64) DEFAULT NULL'
+      },
+      {
+        name: 'POP_CODIGO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `POP_CODIGO` VARCHAR(40) DEFAULT NULL'
       }
     ];
     for (const col of colsToCheck) {
@@ -29255,6 +29285,8 @@ function mapPolOpRow(r: any) {
     departmentId: r.departmentId || undefined,
     unitId: r.unitId || undefined,
     unitName: r.unitName || undefined,
+    popId: r.popId || undefined,
+    popCodigo: r.popCodigo || undefined,
     createdAt: createdAtStr,
     updatedAt: r.updatedAt || undefined
   };
@@ -29313,6 +29345,8 @@ const POL_OP_SELECT_COLS = `
   DEPARTAMENTO_ID as departmentId,
   UNIDADE_ID as unitId,
   UNIDADE_NOME as unitName,
+  POP_ID as popId,
+  POP_CODIGO as popCodigo,
   DATE_FORMAT(DATA_CRIACAO, '%Y-%m-%d %H:%i:%s') as createdAt,
   DATE_FORMAT(DATA_ATUALIZACAO, '%Y-%m-%d %H:%i:%s') as updatedAt
 `;
@@ -29791,8 +29825,10 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         DEPARTAMENTO_ID,
         UNIDADE_ID,
         UNIDADE_NOME,
+        POP_ID,
+        POP_CODIGO,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         dataSaidaBase,
@@ -29834,9 +29870,21 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         dbActor.cargo || null,
         departmentId,
         unitId,
-        unitName
+        unitName,
+        body.popId ? String(body.popId).trim().slice(0, 64) : null,
+        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null
       ]
     );
+
+    if (body.popId) {
+      try {
+        await ensurePopTables(pool);
+        await pool.query(
+          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'POLICIAL' WHERE ID_POP = ?`,
+          [id, String(body.popId).trim()]
+        );
+      } catch (_) {}
+    }
 
     if (armasFogo.length > 0) {
       await applyAcervoShotsDeltaForPolOp(pool, id, dataOperacao, dbActor, [], armasFogo);
@@ -30933,7 +30981,9 @@ async function ensureRelatoriosOperacoesCatTable(pool: any): Promise<void> {
       ['TEVE_OBITO', 'TINYINT(1) NOT NULL DEFAULT 0'],
       ['QTD_OBITOS', 'INT NOT NULL DEFAULT 0'],
       ['MESMO_DETALHAMENTO_OBITOS', 'TINYINT(1) NOT NULL DEFAULT 1'],
-      ['OBITOS_DETALHAMENTOS_JSON', 'LONGTEXT DEFAULT NULL']
+      ['OBITOS_DETALHAMENTOS_JSON', 'LONGTEXT DEFAULT NULL'],
+      ['POP_ID', 'VARCHAR(64) DEFAULT NULL'],
+      ['POP_CODIGO', 'VARCHAR(40) DEFAULT NULL']
     ];
     for (const [col, def] of extraCols) {
       try {
@@ -31524,6 +31574,8 @@ function mapCatOpRow(r: any) {
     departmentId: r.departmentId || '',
     unitId: r.unitId || '',
     unitName: r.unitName || '',
+    popId: r.popId || undefined,
+    popCodigo: r.popCodigo || undefined,
     createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
     updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : undefined
   };
@@ -31575,6 +31627,8 @@ const CAT_OP_SELECT_COLS = `
   DEPARTAMENTO_ID as departmentId,
   UNIDADE_ID as unitId,
   UNIDADE_NOME as unitName,
+  POP_ID as popId,
+  POP_CODIGO as popCodigo,
   DATA_CRIACAO as createdAt,
   DATA_ATUALIZACAO as updatedAt
 `;
@@ -31831,8 +31885,8 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         TEVE_OBITO, QTD_OBITOS, MESMO_DETALHAMENTO_OBITOS, OBITOS_DETALHAMENTOS_JSON,
         SINOPSE_VOO, OPERADORES_JSON,
         CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
-        DEPARTAMENTO_ID, UNIDADE_ID, UNIDADE_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        DEPARTAMENTO_ID, UNIDADE_ID, UNIDADE_NOME, POP_ID, POP_CODIGO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         comEmpregoAeronave ? 1 : 0,
@@ -31878,9 +31932,21 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         dbActor.cargo || '',
         targetDeptId || null,
         targetUnitId || null,
-        targetUnitName || 'CAT'
+        targetUnitName || 'CAT',
+        body.popId ? String(body.popId).trim().slice(0, 64) : null,
+        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null
       ]
     );
+
+    if (body.popId) {
+      try {
+        await ensurePopTables(pool);
+        await pool.query(
+          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'CAT' WHERE ID_POP = ?`,
+          [id, String(body.popId).trim()]
+        );
+      } catch (_) {}
+    }
 
     if (disparosCat.length > 0) {
       await applyAcervoShotsDeltaForPolOp(pool, id, dataOperacao, dbActor, [], disparosCat);
@@ -32543,6 +32609,12 @@ registerCftpAdequacaoRoutes(apiRouter, {
   getPool,
   insertAuditLog
 });
+
+registerPopRoutes(apiRouter, {
+  getPool,
+  insertAuditLog
+});
+
 
 
 

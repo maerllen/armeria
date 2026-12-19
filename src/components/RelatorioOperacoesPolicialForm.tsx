@@ -3,6 +3,7 @@ import {
   User,
   Department,
   Unit,
+  PopOperacional,
   RelatorioOperacaoPolicial,
   MunicipioOperacaoPolicial,
   ViaturaOperacaoPolicial,
@@ -91,6 +92,8 @@ interface RelatorioOperacoesPolicialFormProps {
   activeDeptName: string;
   editingReportExternal?: RelatorioOperacaoPolicial | null;
   onClearExternalEdit?: () => void;
+  popPrefill?: PopOperacional | null;
+  onClearPopPrefill?: () => void;
   onSaved?: () => void;
   dataVersion?: number;
 }
@@ -620,6 +623,14 @@ export function printRelatorioOperacaoPolicial(
         </div>
         ${equipesEmpregadasHtml}
         ${apoioHtml}
+        ${
+          rel.popCodigo || rel.popId
+            ? `<div class="info-box full" style="background:#fffbeb;border-color:#f59e0b;">
+                <div class="info-label" style="color:#92400e;">POP Vinculado</div>
+                <div class="info-value" style="font-family:monospace;color:#78350f;">${escapeHtmlText(rel.popCodigo || rel.popId || '')}</div>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="section-title">Sinopse da Operação</div>
@@ -647,6 +658,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   activeDeptName,
   editingReportExternal,
   onClearExternalEdit,
+  popPrefill,
+  onClearPopPrefill,
   onSaved,
   dataVersion = 0
 }) => {
@@ -661,8 +674,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   };
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Editing target
+  // Editing target & POP vinculado
   const [editingReport, setEditingReport] = useState<RelatorioOperacaoPolicial | null>(null);
+  const [linkedPopId, setLinkedPopId] = useState<string>('');
+  const [linkedPopCodigo, setLinkedPopCodigo] = useState<string>('');
 
   // 1. Data e Horários (ordem: Data Saída Base, Hora Saída Base, Data Operação, Horário do Briefing)
   const [dataSaidaBase, setDataSaidaBase] = useState<string>(() => getTodayBrasilia());
@@ -830,6 +845,142 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       if (onClearExternalEdit) onClearExternalEdit();
     }
   }, [editingReportExternal]);
+
+  // Prefill operational report directly from closed POP
+  useEffect(() => {
+    if (!popPrefill) return;
+    setEditingReport(null);
+    const popCode = popPrefill.codigoUnico || popPrefill.popReferenciaCodigo || popPrefill.id;
+    setLinkedPopId(popPrefill.id);
+    setLinkedPopCodigo(popCode);
+
+    const dataOp = String(popPrefill.dataBriefing || popPrefill.dataSaidaUnidade || getTodayBrasilia()).slice(0, 10);
+    const dataSaida = String(popPrefill.dataSaidaUnidade || dataOp).slice(0, 10);
+    const horaSaida = String(popPrefill.horaSaidaUnidade || popPrefill.horaBriefing || '06:00').slice(0, 5);
+    const horaBrf = String(popPrefill.horaBriefing || popPrefill.horaSaidaUnidade || '06:00').slice(0, 5);
+    setDataSaidaBase(dataSaida);
+    setHoraSaidaBase(horaSaida);
+    setDataOperacao(dataOp);
+    setHoraOperacao(horaBrf);
+
+    const validCities = (popPrefill.cidadesOperacao || []).filter(c => c && c.municipio);
+    if (validCities.length > 0) {
+      setEstadoOperacao(String(validCities[0].uf || 'MG').toUpperCase());
+      setMunicipioOperacao(validCities[0].municipio);
+      if (validCities.length > 1) {
+        setApenasUmMunicipio(false);
+        setOutrosMunicipios(
+          validCities.slice(1).map(c => ({ uf: String(c.uf || 'MG').toUpperCase(), municipio: c.municipio }))
+        );
+      } else {
+        setApenasUmMunicipio(true);
+        setOutrosMunicipios([]);
+      }
+    } else if (popPrefill.cidadeBriefing) {
+      setEstadoOperacao(String(popPrefill.ufBriefing || 'MG').toUpperCase());
+      setMunicipioOperacao(popPrefill.cidadeBriefing);
+      setApenasUmMunicipio(true);
+      setOutrosMunicipios([]);
+    }
+
+    const origem = popPrefill.origemDemanda;
+    if (origem === 'CEPOLC') {
+      setAcionamentoVia('CEPOLC');
+      setAcionamentoOutrosDescricao('');
+      setAcionamentoObservacoes(popPrefill.origemDemandaDescricao || '');
+    } else if (origem === 'SEI') {
+      setAcionamentoVia('SEI');
+      setAcionamentoOutrosDescricao('');
+      setAcionamentoObservacoes(popPrefill.origemDemandaDescricao || '');
+    } else if (origem) {
+      setAcionamentoVia('OUTROS');
+      setAcionamentoOutrosDescricao(
+        `${origem}${popPrefill.origemDemandaDescricao ? `: ${popPrefill.origemDemandaDescricao}` : ''}`.slice(0, 200)
+      );
+      setAcionamentoObservacoes(popPrefill.origemDemandaDescricao || '');
+    }
+
+    const deptsApoioPop = Array.from(
+      new Set([
+        ...(popPrefill.departamentosOperacao || []),
+        ...(popPrefill.departamentosApoio || []).map(d => d.departmentName || d.departmentCode || '').filter(Boolean)
+      ])
+    );
+    if (deptsApoioPop.length > 0) {
+      setDepartamentosApoio(deptsApoioPop);
+    }
+
+    // Map viaturas from POP
+    const catalogViaturas = storage.getViaturas();
+    const mappedViaturas: ViaturaOperacaoPolicial[] = (popPrefill.viaturas || [])
+      .filter(v => v && v.placa)
+      .map(v => {
+        const cat = catalogViaturas.find(c => c.id === v.id || c.placa === v.placa);
+        return {
+          id: cat?.id || v.id || `pop-vtr-${v.placa}`,
+          placa: v.placa,
+          descricao: v.descricao || cat?.descricao || '',
+          ocupacaoMaxima: Math.max(1, Number(cat?.ocupacaoMaxima) || 5),
+          operadores: []
+        };
+      });
+    setViaturasSelecionadas(mappedViaturas);
+
+    // Map operadores from POP teams
+    const opsMap = new Map<string, OperadorOperacaoPolicial>();
+    opsMap.set(currentUser.id, {
+      userId: currentUser.id,
+      name: currentUser.name,
+      masp: currentUser.masp || '',
+      cargo: currentUser.cargo || '',
+      unitId: currentUser.unitId || effectiveUnitId,
+      unitName: activeUnitName,
+      numeroOperador: currentUser.numeroOperador || undefined,
+      isCreator: true,
+      signed: true,
+      signedAt: new Date().toISOString()
+    });
+    for (const eq of popPrefill.equipesParticipantes || []) {
+      for (const m of eq.membros || []) {
+        if (!m.userId || opsMap.has(m.userId)) continue;
+        const foundUser = allUsers.find(u => u.id === m.userId);
+        opsMap.set(m.userId, {
+          userId: m.userId,
+          name: foundUser?.name || m.name,
+          masp: foundUser?.masp || m.masp || '',
+          cargo: foundUser?.cargo || m.cargo || '',
+          unitId: foundUser?.unitId || effectiveUnitId,
+          unitName: activeUnitName,
+          numeroOperador: foundUser?.numeroOperador || undefined,
+          isCreator: false,
+          signed: false
+        });
+      }
+    }
+    setOperadoresSelecionados(Array.from(opsMap.values()));
+
+    if (popPrefill.tipoDemanda === 'Mandado de busca') {
+      setHasMandadoBusca(true);
+    } else if (popPrefill.tipoDemanda === 'Cumprimento de mandado de prisão') {
+      setHasMandadoPrisao(true);
+    }
+
+    const sinopseParts = [
+      popPrefill.titulo ? `Operação (${popCode}): ${popPrefill.titulo}.` : `Operação vinculada ao POP ${popCode}.`,
+      popPrefill.tipoDemanda ? `Demanda: ${popPrefill.tipoDemanda}.` : '',
+      popPrefill.observacoes || '',
+      popPrefill.informacoesComplementares || ''
+    ]
+      .map(s => s.trim())
+      .filter(Boolean);
+    setSinopse(sinopseParts.join(' ').slice(0, MAX_SINOPSE));
+
+    setFeedback({
+      type: 'success',
+      message: `Dados herdados do POP ${popCode}. Revise e finalize o Relatório de Operação.`
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [popPrefill?.id]);
 
   const allOpReports = useMemo(() => storage.getRelatoriosOperacoesPolicial(), [dataVersion, nowMs > 0]);
 
@@ -1329,6 +1480,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
   const resetForm = () => {
     setEditingReport(null);
+    setLinkedPopId('');
+    setLinkedPopCodigo('');
+    if (onClearPopPrefill) onClearPopPrefill();
     setDataSaidaBase(getTodayBrasilia());
     setHoraSaidaBase('06:00');
     setDataOperacao(getTodayBrasilia());
@@ -1426,6 +1580,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const populateFormForEdit = (rel: RelatorioOperacaoPolicial) => {
     setFeedback(null);
     setEditingReport(rel);
+    setLinkedPopId(rel.popId || '');
+    setLinkedPopCodigo(rel.popCodigo || '');
     const dataOpClean = String(rel.dataOperacao || getTodayBrasilia()).slice(0, 10);
     setDataSaidaBase(String(rel.dataSaidaBase || dataOpClean).slice(0, 10));
     setHoraSaidaBase(rel.horaSaidaBase || '06:00');
@@ -2067,7 +2223,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       sinopsesObitos: houveObito && !mesmaSinopseObito ? sinopsesObitosTrim : [],
       departmentId: effectiveDeptId || undefined,
       unitId: effectiveUnitId || undefined,
-      unitName: activeUnitName || undefined
+      unitName: activeUnitName || undefined,
+      popId: linkedPopId || undefined,
+      popCodigo: linkedPopCodigo || undefined
     };
 
     setIsSubmitting(true);
@@ -2360,6 +2518,35 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
             </div>
           )}
         </div>
+
+        {(linkedPopId || linkedPopCodigo) && (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <span className="font-black text-amber-300 uppercase tracking-wide">
+                  Vinculado ao POP: <span className="font-mono text-amber-200">{linkedPopCodigo || linkedPopId}</span>
+                </span>
+                <p className="text-[11px] text-amber-200/80">
+                  Os dados do POP encerrado foram herdados automaticamente. Todos os campos permanecem editáveis antes de salvar.
+                </p>
+              </div>
+            </div>
+            {!editingReport && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkedPopId('');
+                  setLinkedPopCodigo('');
+                  if (onClearPopPrefill) onClearPopPrefill();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
+              >
+                Desvincular POP
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 1. Data e Horários (ordem: Data da Saída da Base, Hora da Saída da Base, Data da Operação, Horário do Briefing) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">

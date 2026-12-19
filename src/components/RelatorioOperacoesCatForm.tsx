@@ -17,6 +17,7 @@ import {
   DisparoOperacaoCat,
   CapturaLocalizacaoCatItem,
   MunicipioOperacaoPolicial,
+  PopOperacional,
   RelatorioOperacaoCat,
   getSystemLogo,
   getUserCatHabilitacoes,
@@ -78,6 +79,8 @@ interface RelatorioOperacoesCatFormProps {
   activeDeptName: string;
   editingReportExternal?: RelatorioOperacaoCat | null;
   onClearExternalEdit?: () => void;
+  popPrefill?: PopOperacional | null;
+  onClearPopPrefill?: () => void;
   onSaved?: () => void;
   dataVersion?: number;
 }
@@ -759,6 +762,14 @@ export function printRelatorioOperacaoCat(
         `
             : ''
         }
+        ${
+          rel.popCodigo || rel.popId
+            ? `<div class="info-box full" style="background:#fffbeb;border-color:#f59e0b;">
+                <div class="info-label" style="color:#92400e;">POP Vinculado</div>
+                <div class="info-value" style="font-family:monospace;color:#78350f;">${escapeHtmlText(rel.popCodigo || rel.popId || '')}</div>
+              </div>`
+            : ''
+        }
       </div>
 
       ${aeronavesHtml}
@@ -791,6 +802,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   activeDeptName,
   editingReportExternal,
   onClearExternalEdit,
+  popPrefill,
+  onClearPopPrefill,
   onSaved,
   dataVersion = 0
 }) => {
@@ -804,6 +817,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   }, []);
 
   const [editingReport, setEditingReport] = useState<RelatorioOperacaoCat | null>(null);
+  const [linkedPopId, setLinkedPopId] = useState<string>('');
+  const [linkedPopCodigo, setLinkedPopCodigo] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedbackState] = useState<{ id: number; type: 'success' | 'error'; message: string } | null>(null);
   const setFeedback = (fb: { type: 'success' | 'error'; message: string } | null) => {
@@ -1215,6 +1230,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   const populateFormForEdit = (rel: RelatorioOperacaoCat) => {
     setFeedback(null);
     setEditingReport(rel);
+    setLinkedPopId(rel.popId || '');
+    setLinkedPopCodigo(rel.popCodigo || '');
     setComEmpregoAeronave(Boolean(rel.comEmpregoAeronave));
     setDataSaidaBase(String(rel.dataSaidaBase || getTodayBrasilia()).slice(0, 10));
     setHorarioSaidaBase(rel.horarioSaidaBase || rel.horarioDecolagem || '06:00');
@@ -1293,8 +1310,110 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingReportExternal?.id]);
 
+  // Prefill operational CAT report directly from closed POP
+  useEffect(() => {
+    if (!popPrefill) return;
+    setEditingReport(null);
+    const popCode = popPrefill.codigoUnico || popPrefill.popReferenciaCodigo || popPrefill.id;
+    setLinkedPopId(popPrefill.id);
+    setLinkedPopCodigo(popCode);
+
+    const dataOp = String(popPrefill.dataBriefing || popPrefill.dataSaidaUnidade || getTodayBrasilia()).slice(0, 10);
+    const dataSaida = String(popPrefill.dataSaidaUnidade || dataOp).slice(0, 10);
+    const horaSaida = String(popPrefill.horaSaidaUnidade || popPrefill.horaBriefing || '06:00').slice(0, 5);
+    const horaIni = String(popPrefill.horaBriefing || popPrefill.horaSaidaUnidade || '06:00').slice(0, 5);
+    setDataSaidaBase(dataSaida);
+    setHorarioSaidaBase(horaSaida);
+    setDataOperacao(dataOp);
+    setHorarioDecolagem(horaIni);
+
+    const validCities = (popPrefill.cidadesOperacao || []).filter(c => c && c.municipio);
+    if (validCities.length > 0) {
+      const uf0 = String(validCities[0].uf || 'MG').toUpperCase();
+      setEstadoOperacao(uf0);
+      ensureMunicipiosForUF(uf0);
+      setMunicipioOperacao(validCities[0].municipio);
+      if (validCities.length > 1) {
+        setApenasUmMunicipio(false);
+        setOutrosMunicipios(
+          validCities.slice(1).map(c => ({ uf: String(c.uf || 'MG').toUpperCase(), municipio: c.municipio }))
+        );
+      } else {
+        setApenasUmMunicipio(true);
+        setOutrosMunicipios([]);
+      }
+    } else if (popPrefill.cidadeBriefing) {
+      const ufB = String(popPrefill.ufBriefing || 'MG').toUpperCase();
+      setEstadoOperacao(ufB);
+      ensureMunicipiosForUF(ufB);
+      setMunicipioOperacao(popPrefill.cidadeBriefing);
+      setApenasUmMunicipio(true);
+      setOutrosMunicipios([]);
+    }
+
+    const deptsApoioPop = Array.from(
+      new Set([
+        ...(popPrefill.departamentosOperacao || []),
+        ...(popPrefill.departamentosApoio || []).map(d => d.departmentName || d.departmentCode || '').filter(Boolean)
+      ])
+    );
+    if (deptsApoioPop.length > 0) {
+      setApoioOutroDepartamento(true);
+      setDepartamentosApoio(deptsApoioPop);
+    }
+
+    const popAircrafts = popPrefill.aeronaves || [];
+    if (popAircrafts.length > 0) {
+      setComEmpregoAeronave(true);
+      const firstAir = popAircrafts[0];
+      const catalogAir = storage.getAeronaves().find(a => a.id === firstAir.id || a.prefixo === firstAir.prefixo);
+      if (catalogAir) {
+        setAeronavesSelecionadas([
+          {
+            aeronaveId: catalogAir.id,
+            tipo: catalogAir.tipo,
+            prefixo: catalogAir.prefixo,
+            descricao: catalogAir.descricao || '',
+            horasVoo: '01:00'
+          }
+        ]);
+      }
+    }
+
+    const popVtrs = (popPrefill.viaturas || [])
+      .filter(v => v && v.placa)
+      .map(v => ({
+        id: v.id || `pop-vtr-${v.placa}`,
+        placa: v.placa,
+        descricao: v.descricao || '',
+        operadores: [],
+        tipoApoio: 'Apoio operacional (POP)'
+      }));
+    setViaturasSelecionadas(popVtrs);
+
+    const sinopseParts = [
+      popPrefill.titulo ? `Operação (${popCode}): ${popPrefill.titulo}.` : `Operação vinculada ao POP ${popCode}.`,
+      popPrefill.tipoDemanda ? `Demanda: ${popPrefill.tipoDemanda}.` : '',
+      popPrefill.observacoes || '',
+      popPrefill.informacoesComplementares || ''
+    ]
+      .map(s => s.trim())
+      .filter(Boolean);
+    setSinopseVoo(sinopseParts.join(' ').slice(0, MAX_SINOPSE_VOO));
+
+    setFeedback({
+      type: 'success',
+      message: `Dados herdados do POP ${popCode}. Revise e finalize o Relatório de Operação.`
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [popPrefill?.id]);
+
   const resetForm = () => {
     setEditingReport(null);
+    setLinkedPopId('');
+    setLinkedPopCodigo('');
+    if (onClearPopPrefill) onClearPopPrefill();
     if (onClearExternalEdit) onClearExternalEdit();
     setComEmpregoAeronave(true);
     setDataSaidaBase(getTodayBrasilia());
@@ -2175,7 +2294,9 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       sinopseVoo: sinopseVoo.trim().slice(0, MAX_SINOPSE_VOO),
       departmentId: effectiveDeptId,
       unitId: effectiveUnitId,
-      unitName: activeUnitName
+      unitName: activeUnitName,
+      popId: linkedPopId || undefined,
+      popCodigo: linkedPopCodigo || undefined
     };
 
     setIsSubmitting(true);
@@ -2394,6 +2515,35 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             </button>
           )}
         </div>
+
+        {(linkedPopId || linkedPopCodigo) && (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <span className="font-black text-amber-300 uppercase tracking-wide">
+                  Vinculado ao POP: <span className="font-mono text-amber-200">{linkedPopCodigo || linkedPopId}</span>
+                </span>
+                <p className="text-[11px] text-amber-200/80">
+                  Os dados do POP encerrado foram herdados automaticamente. Todos os campos permanecem editáveis antes de salvar.
+                </p>
+              </div>
+            </div>
+            {!editingReport && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkedPopId('');
+                  setLinkedPopCodigo('');
+                  if (onClearPopPrefill) onClearPopPrefill();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
+              >
+                Desvincular POP
+              </button>
+            )}
+          </div>
+        )}
 
         {/* =============================================================== */}
         {/* BLOCO 1 (TOPO ANTES DE DATA E HORA): EMPREGO DE AERONAVE         */}

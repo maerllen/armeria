@@ -2661,6 +2661,8 @@ export interface RelatorioOperacaoCanil {
   criadorCargo?: string;
   departmentId?: string;
   unitId?: string;
+  popId?: string;
+  popCodigo?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -3047,6 +3049,8 @@ export interface RelatorioOperacaoPolicial {
   departmentId?: string;
   unitId?: string;
   unitName?: string;
+  popId?: string;
+  popCodigo?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -3213,6 +3217,8 @@ export interface RelatorioOperacaoCat {
   departmentId?: string;
   unitId?: string;
   unitName?: string;
+  popId?: string;
+  popCodigo?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -4401,4 +4407,214 @@ export interface GestaoCursosFolhaConfigHistorico {
   ipOrigem?: string | null;
   criadoEm: string;
 }
+
+// ============================================================================
+// MÓDULO POP (PLANEJAMENTO OPERACIONAL POLICIAL — GERÊNCIA E APOIO)
+// ============================================================================
+
+export type PopTipo = 'GERENCIA' | 'APOIO';
+export type PopStatus = 'ABERTO' | 'ENCERRADO';
+
+export interface PopCidadeItem {
+  uf: string;
+  municipio: string;
+}
+
+export interface PopLocalPonto {
+  id: string;
+  nome: string;
+  endereco: string;
+  cidade?: string;
+  uf?: string;
+  lat?: number | null;
+  lng?: number | null;
+  rating?: number | null;
+  userRatingCount?: number | null;
+  telefone?: string;
+  mapsUri?: string;
+  directionsUri?: string;
+  manual?: boolean;
+}
+
+export interface PopHospedagem extends PopLocalPonto {
+  priceLevel?: string;
+  precoEstimado?: string;
+  precoInformado?: string;
+  distanciaBriefingKm?: number | null;
+  tempoBriefingMin?: number | null;
+}
+
+export type PopAerodromoTipo = 'AEROPORTO' | 'PISTA_POUSO' | 'HELIPORTO';
+
+export interface PopAerodromo extends PopLocalPonto {
+  tipo: PopAerodromoTipo;
+}
+
+export interface PopUnidadeApoio {
+  departmentId: string;
+  departmentName: string;
+  unitId: string;
+  unitName: string;
+  unitSigla?: string;
+}
+
+export interface PopDepartamentoApoio {
+  departmentId: string;
+  departmentName: string;
+}
+
+export type PopAlvoGrauRisco = 'BAIXO' | 'MEDIO' | 'ALTO' | 'EXTREMO';
+
+export type PopAlvoSituacao =
+  | 'Mandado de busca sem prisão'
+  | 'Mandado de busca com prisão'
+  | 'Mandado de prisão sem busca'
+  | 'Mandado de busca com apreensão de menor';
+
+export interface PopAlvoPessoa {
+  id: string;
+  nome: string;
+  cpf: string;
+  grauRisco: PopAlvoGrauRisco;
+  situacao: PopAlvoSituacao;
+  fotosAlvo: string[];
+}
+
+export type PopAlvoEquipeOrigem = 'UNIDADE' | 'DEPARTAMENTO' | 'EXTERNO';
+
+export interface PopAlvoEquipeMembro {
+  userId: string;
+  name: string;
+  masp?: string;
+  cargo?: string;
+}
+
+export interface PopAlvoEquipe {
+  id: string;
+  origem: PopAlvoEquipeOrigem;
+  equipeUnidadeId?: string;
+  equipeNome?: string;
+  departmentId?: string;
+  departmentName?: string;
+  unitId?: string;
+  unitName?: string;
+  membros?: PopAlvoEquipeMembro[];
+}
+
+export interface PopAlvoEndereco {
+  id: string;
+  endereco: string;
+  cidade?: string;
+  uf?: string;
+  lat?: number | null;
+  lng?: number | null;
+  fotosImovel: string[];
+  pessoas: PopAlvoPessoa[];
+  equipes: PopAlvoEquipe[];
+  distanciaReferenciaKm?: number | null;
+  tempoVooAproximadoMin?: number | null;
+}
+
+export type PopOrigemDemanda =
+  | 'Ofício'
+  | 'SEI'
+  | 'CEPOLC'
+  | 'Chefia'
+  | 'Autoridades'
+  | 'Outros';
+
+export type PopTipoDemanda =
+  | 'Mandado de busca'
+  | 'Cumprimento de mandado de prisão'
+  | 'Operação presença'
+  | 'Solenidade'
+  | 'Escolta de autoridades'
+  | 'Escolta de materiais';
+
+export type PopEscoltaMaterialSubtipo =
+  | 'Destruição'
+  | 'Transferência de cautela'
+  | 'Distribuição em unidade';
+
+export interface PopEquipeParticipante {
+  id: string;
+  equipeUnidadeId?: string;
+  nome: string;
+  membros: PopAlvoEquipeMembro[];
+}
+
+export interface PopViaturaItem {
+  id: string;
+  placa: string;
+  descricao: string;
+}
+
+export interface PopAeronaveItem {
+  id: string;
+  tipo: string;
+  prefixo: string;
+  descricao: string;
+}
+
+export interface PopOperacional {
+  id: string;
+  tipoPop: PopTipo;
+  isPadrao: boolean;
+  tituloPop?: string;
+  codigoUnico?: string | null;
+  anoReferencia: number;
+  mesReferencia: number;
+  sequencialAno?: number | null;
+  status: PopStatus;
+  popReferenciaId?: string | null;
+  popReferenciaCodigo?: string | null;
+  unidadeCriadoraId: string;
+  unidadeCriadoraNome: string;
+  departamentoCriadorId?: string;
+  departamentoCriadorNome?: string;
+  criadorId: string;
+  criadorNome: string;
+  criadorMasp: string;
+  criadorCargo?: string;
+  dataBriefing?: string;
+  horaBriefing?: string;
+  cidadeBriefing?: string;
+  estadoBriefing?: string;
+  enderecoBriefing?: string;
+  briefingLat?: number | null;
+  briefingLng?: number | null;
+  dataSaidaUnidade?: string;
+  horaSaidaUnidade?: string;
+  cidadeOperacaoDesconhecida?: boolean;
+  cidadesOperacao: PopCidadeItem[];
+  departamentosOperacao: string[];
+  cidadesPernoite: PopCidadeItem[];
+  hospedagens: PopHospedagem[];
+  hospitais: PopLocalPonto[];
+  clinicasVeterinarias: PopLocalPonto[];
+  aeroportosHeliportos: PopAerodromo[];
+  preveApoio: boolean;
+  apoioMesmoDepartamento: boolean;
+  apoioOutrosDepartamentos: boolean;
+  unidadesApoio: PopUnidadeApoio[];
+  departamentosApoio: PopDepartamentoApoio[];
+  alvos: PopAlvoEndereco[];
+  origemDemanda?: PopOrigemDemanda | '';
+  origemDemandaDescricao?: string;
+  tipoDemanda?: PopTipoDemanda | '';
+  escoltaMaterialSubtipo?: PopEscoltaMaterialSubtipo | '';
+  equipesUnidade: PopEquipeParticipante[];
+  viaturas: PopViaturaItem[];
+  aeronaves: PopAeronaveItem[];
+  informacoesComplementares?: string;
+  observacoes?: string;
+  relatorioOperacaoId?: string | null;
+  relatorioOperacaoTipo?: 'POLICIAL' | 'CAT' | 'CANIL' | null;
+  encerradoEm?: string | null;
+  encerradoPorId?: string | null;
+  encerradoPorNome?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 
