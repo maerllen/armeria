@@ -6,6 +6,9 @@ import {
   PopHospedagem,
   PopAerodromo,
   PopAlvoEndereco,
+  PopAlvoPessoa,
+  PopAlvoMandadoTipo,
+  PopDistanciaPonto,
   getSystemLogo,
   formatCoeLabelForReports
 } from '../types';
@@ -14,6 +17,140 @@ import {
   escapeHtmlText,
   buildStandardDocumentTitle
 } from './printHelper';
+
+function resolveTiposDemanda(pop: PopOperacional): string[] {
+  if (Array.isArray(pop.tiposDemanda) && pop.tiposDemanda.length > 0) {
+    return pop.tiposDemanda.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  if (pop.tipoDemanda) {
+    return String(pop.tipoDemanda)
+      .split(/[,;|]/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function resolvePossuiMandadoBusca(alvo: PopAlvoEndereco): boolean {
+  if (typeof alvo.possuiMandadoBusca === 'boolean') return alvo.possuiMandadoBusca;
+  const legacy = (alvo.pessoas || []).map(p => String(p.situacao || '').toLowerCase());
+  if (legacy.length > 0 && legacy.every(s => s.includes('sem busca'))) return false;
+  return true;
+}
+
+function resolveTipoMandadoPessoa(pessoa: PopAlvoPessoa): PopAlvoMandadoTipo {
+  if (
+    pessoa.tipoMandado === 'COM_MANDADO_PRISAO' ||
+    pessoa.tipoMandado === 'SEM_MANDADO_PRISAO' ||
+    pessoa.tipoMandado === 'MANDADO_APREENSAO_MENOR'
+  ) {
+    return pessoa.tipoMandado;
+  }
+  const s = String(pessoa.situacao || '').toLowerCase();
+  if (s.includes('menor') || s.includes('apreens')) return 'MANDADO_APREENSAO_MENOR';
+  if (s.includes('com pris') || s.includes('prisão sem busca') || s.includes('prisao sem busca')) {
+    return 'COM_MANDADO_PRISAO';
+  }
+  return 'SEM_MANDADO_PRISAO';
+}
+
+function formatMandadoPessoa(pessoa: PopAlvoPessoa): string {
+  const tm = resolveTipoMandadoPessoa(pessoa);
+  if (tm === 'COM_MANDADO_PRISAO') return 'Com Mandado de Prisão';
+  if (tm === 'MANDADO_APREENSAO_MENOR') return 'Mandado de Apreensão (Menor de Idade)';
+  return 'Sem Mandado de Prisão';
+}
+
+function estimateRoadDist(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): { distanciaKm: number; tempoMin: number } {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const straight = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const roadKm = Math.round(straight * 1.25 * 10) / 10;
+  const avgKmh = roadKm > 40 ? 68 : roadKm > 15 ? 48 : 34;
+  const tempoMin = Math.max(1, Math.round((roadKm / avgKmh) * 60));
+  return { distanciaKm: roadKm, tempoMin };
+}
+
+function resolveAlvoDistances(pop: PopOperacional, alvo: PopAlvoEndereco): {
+  briefing: { distanciaKm: number; tempoMin: number } | null;
+  hospitais: PopDistanciaPonto[];
+  veterinarias: PopDistanciaPonto[];
+} {
+  let briefing: { distanciaKm: number; tempoMin: number } | null =
+    alvo.distanciaBriefingKm != null
+      ? { distanciaKm: alvo.distanciaBriefingKm, tempoMin: alvo.tempoBriefingMin ?? 0 }
+      : null;
+
+  if (
+    !briefing &&
+    alvo.lat != null &&
+    alvo.lng != null &&
+    pop.briefingLat != null &&
+    pop.briefingLng != null
+  ) {
+    briefing = estimateRoadDist(
+      Number(pop.briefingLat),
+      Number(pop.briefingLng),
+      Number(alvo.lat),
+      Number(alvo.lng)
+    );
+  }
+
+  const calcPoints = (
+    existing: PopDistanciaPonto[] | undefined,
+    points: PopLocalPonto[]
+  ): PopDistanciaPonto[] => {
+    if (Array.isArray(existing) && existing.length > 0) return existing;
+    if (alvo.lat == null || alvo.lng == null) return [];
+    return points
+      .filter(pt => pt.lat != null && pt.lng != null)
+      .map(pt => {
+        const est = estimateRoadDist(
+          Number(alvo.lat),
+          Number(alvo.lng),
+          Number(pt.lat),
+          Number(pt.lng)
+        );
+        return {
+          id: pt.id,
+          nome: pt.nome,
+          cidade: pt.cidade,
+          distanciaKm: est.distanciaKm,
+          tempoMin: est.tempoMin
+        };
+      })
+      .sort((a, b) => a.distanciaKm - b.distanciaKm);
+  };
+
+  return {
+    briefing,
+    hospitais: calcPoints(alvo.distanciasHospitais, pop.hospitais || []),
+    veterinarias: calcPoints(alvo.distanciasVeterinarias, pop.clinicasVeterinarias || [])
+  };
+}
+
+function formatEquipeAlvoLabel(eq: PopAlvoEndereco['equipes'][number]): string {
+  if (eq.origem === 'UNIDADE') {
+    const base = `Unidade (${eq.equipeNome || eq.unitName || 'Própria'})`;
+    const members =
+      eq.membros && eq.membros.length > 0 ? ` — ${eq.membros.map(m => m.name).join(', ')}` : '';
+    return base + members;
+  }
+  if (eq.origem === 'EXTERNO') {
+    return `Dept. Externo (${formatCoeLabelForReports(eq.departmentName || 'Externo')})`;
+  }
+  return `Departamento (${formatCoeLabelForReports(eq.unitName || eq.departmentName || '')})`;
+}
 
 export function buildPopNavigationUrl(
   lat?: number | null,
@@ -241,17 +378,32 @@ export async function printPopDocument(
     }
   </div>
 
+  ${(() => {
+    const tiposDemanda = resolveTiposDemanda(pop);
+    const hasEscoltaMat = tiposDemanda.includes('Escolta de materiais');
+    const externalDepts = (pop.departamentosApoio || []).filter(
+      d =>
+        d.departmentId !== pop.departamentoCriadorId &&
+        !(pop.unidadesApoio || []).some(u => u.departmentId === d.departmentId)
+    );
+    return `
   ${
-    pop.tipoPop === 'APOIO' || pop.origemDemanda || pop.tipoDemanda
+    pop.tipoPop === 'APOIO' ||
+    pop.origemDemanda ||
+    tiposDemanda.length > 0 ||
+    (pop.equipesUnidade || []).length > 0 ||
+    (pop.viaturas || []).length > 0
       ? `<div class="section">
-          <div class="section-title">2. Origem, Tipo de Demanda, Equipes e Meios Empregados</div>
+          <div class="section-title">2. Origem, Tipo(s) de Demanda, Equipes e Meios Empregados</div>
           <div class="grid-2">
             <div><div class="field-lbl">Origem da Demanda</div><div class="field-val">${escapeHtmlText(pop.origemDemanda || '-')}${
               pop.origemDemandaDescricao ? ` — ${escapeHtmlText(pop.origemDemandaDescricao)}` : ''
             }</div></div>
-            <div><div class="field-lbl">Tipo de Demanda</div><div class="field-val">${escapeHtmlText(pop.tipoDemanda || '-')}${
-              pop.tipoDemanda === 'Escolta de materiais' && pop.escoltaMaterialSubtipo
-                ? ` (${escapeHtmlText(pop.escoltaMaterialSubtipo)})`
+            <div><div class="field-lbl">Tipo(s) de Demanda</div><div class="field-val">${escapeHtmlText(
+              tiposDemanda.join(' • ') || '-'
+            )}${
+              hasEscoltaMat && pop.escoltaMaterialSubtipo
+                ? ` (Escolta de Materiais: ${escapeHtmlText(pop.escoltaMaterialSubtipo)})`
                 : ''
             }</div></div>
           </div>
@@ -286,20 +438,31 @@ export async function printPopDocument(
   }
 
   ${
-    pop.preveApoio && (pop.unidadesApoio || []).length > 0
+    pop.preveApoio && ((pop.unidadesApoio || []).length > 0 || externalDepts.length > 0)
       ? `<div class="section">
           <div class="section-title">Unidades / Departamentos em Apoio</div>
-          <div>${pop.unidadesApoio
-            .map(
-              u =>
-                `<span class="tag">${escapeHtmlText(formatCoeLabelForReports(u.unitName))} (${escapeHtmlText(
-                  formatCoeLabelForReports(u.departmentName)
-                )})</span>`
-            )
-            .join('')}</div>
+          <div>
+            ${(pop.unidadesApoio || [])
+              .map(
+                u =>
+                  `<span class="tag">${escapeHtmlText(formatCoeLabelForReports(u.unitName))} (${escapeHtmlText(
+                    formatCoeLabelForReports(u.departmentName)
+                  )})</span>`
+              )
+              .join('')}
+            ${externalDepts
+              .map(
+                d =>
+                  `<span class="tag">Dept. Externo: ${escapeHtmlText(
+                    formatCoeLabelForReports(d.departmentName)
+                  )}</span>`
+              )
+              .join('')}
+          </div>
         </div>`
       : ''
-  }
+  }`;
+  })()}
 
   ${
     alvosQr.length > 0
@@ -309,6 +472,8 @@ export async function printPopDocument(
           }</div>
           ${alvosQr
             .map(({ item: alvo, url, qr }, idx) => {
+              const possuiBusca = resolvePossuiMandadoBusca(alvo);
+              const dists = resolveAlvoDistances(pop, alvo);
               const coordsText =
                 alvo.lat != null && alvo.lng != null
                   ? `Coordenadas: ${Number(alvo.lat).toFixed(6)}, ${Number(alvo.lng).toFixed(6)}`
@@ -317,22 +482,44 @@ export async function printPopDocument(
                 alvo.distanciaReferenciaKm != null
                   ? ` • Distância aérea: ${alvo.distanciaReferenciaKm} km (Tempo aprox. voo: ${alvo.tempoVooAproximadoMin || '-'} min)`
                   : '';
+
+              const distParts: string[] = [];
+              if (dists.briefing) {
+                distParts.push(
+                  `Briefing → Alvo: ${dists.briefing.distanciaKm} km (~${dists.briefing.tempoMin || '-'} min)`
+                );
+              }
+              if (dists.hospitais.length > 0) {
+                const h0 = dists.hospitais[0];
+                distParts.push(
+                  `Alvo → Hospital (${h0.nome}${h0.cidade ? ` - ${h0.cidade}` : ''}): ${h0.distanciaKm} km (~${h0.tempoMin} min)`
+                );
+              }
+              if (dists.veterinarias.length > 0) {
+                const v0 = dists.veterinarias[0];
+                distParts.push(
+                  `Alvo → Clínica Vet (${v0.nome}${v0.cidade ? ` - ${v0.cidade}` : ''}): ${v0.distanciaKm} km (~${v0.tempoMin} min)`
+                );
+              }
+              const distancesHtml =
+                distParts.length > 0
+                  ? `<div class="qr-meta"><strong>Distâncias:</strong> ${escapeHtmlText(
+                      distParts.join(' | ')
+                    )}</div>`
+                  : '';
+
+              const guiaHtml = alvo.guia
+                ? `<div style="margin-top:6px;"><div class="field-lbl">Guia de Navegação</div><div class="field-val">${escapeHtmlText(
+                    `${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
+                      alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
+                    }`
+                  )}</div></div>`
+                : '';
+
               const equipesHtml =
                 (alvo.equipes || []).length > 0
                   ? `<div style="margin-top:6px;"><div class="field-lbl">Equipes Designadas</div>${alvo.equipes
-                      .map(eq => {
-                        const origemLbl =
-                          eq.origem === 'UNIDADE'
-                            ? `Unidade (${eq.equipeNome || eq.unitName || 'Própria'})`
-                            : eq.origem === 'DEPARTAMENTO'
-                            ? `Departamento (${formatCoeLabelForReports(eq.unitName || '')})`
-                            : `Externo (${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')})`;
-                        const membersTxt =
-                          eq.membros && eq.membros.length > 0
-                            ? ` — ${eq.membros.map(m => m.name).join(', ')}`
-                            : '';
-                        return `<span class="tag">${escapeHtmlText(origemLbl + membersTxt)}</span>`;
-                      })
+                      .map(eq => `<span class="tag">${escapeHtmlText(formatEquipeAlvoLabel(eq))}</span>`)
                       .join('')}</div>`
                   : '';
               const propPhotosHtml =
@@ -350,7 +537,9 @@ export async function printPopDocument(
                       ${p.cpf ? ` • CPF: ${escapeHtmlText(p.cpf)}` : ''}
                       &nbsp;<span class="risk-badge risk-${escapeHtmlText(p.grauRisco)}">Risco: ${escapeHtmlText(p.grauRisco)}</span>
                     </div>
-                    <div class="qr-meta"><strong>Situação:</strong> ${escapeHtmlText(p.situacao)}</div>
+                    <div class="qr-meta"><strong>Mandado (Indivíduo):</strong> ${escapeHtmlText(
+                      formatMandadoPessoa(p)
+                    )}</div>
                     ${
                       (p.fotosAlvo || []).length > 0
                         ? `<div class="photos-row">${p.fotosAlvo
@@ -366,14 +555,17 @@ export async function printPopDocument(
               return `
                 <div class="alvo-box">
                   ${renderQrCardHtml(
-                    `Endereço Alvo #${idx + 1}`,
+                    `Endereço Alvo #${idx + 1} — ${
+                      possuiBusca ? 'COM MANDADO DE BUSCA' : 'SEM MANDADO DE BUSCA'
+                    }`,
                     alvo.endereco || '-',
-                    `<div class="qr-meta">${escapeHtmlText(coordsText + flightText)}</div>`,
+                    `<div class="qr-meta">${escapeHtmlText(coordsText + flightText)}</div>${distancesHtml}`,
                     qr,
                     url
                   )}
                   ${propPhotosHtml}
                   ${pessoasHtml}
+                  ${guiaHtml}
                   ${equipesHtml}
                 </div>
               `;
@@ -388,23 +580,40 @@ export async function printPopDocument(
       ? `<div class="section">
           <div class="section-title">Hospedagens / Pernoite (${hospedagensQr.length})</div>
           ${hospedagensQr
-            .map(({ item: h, url, qr }) =>
-              renderQrCardHtml(
+            .map(({ item: h, url, qr }) => {
+              const distHosp =
+                h.distanciaBriefingKm != null
+                  ? { km: h.distanciaBriefingKm, min: h.tempoBriefingMin }
+                  : h.lat != null &&
+                    h.lng != null &&
+                    pop.briefingLat != null &&
+                    pop.briefingLng != null
+                  ? (() => {
+                      const est = estimateRoadDist(
+                        Number(h.lat),
+                        Number(h.lng),
+                        Number(pop.briefingLat),
+                        Number(pop.briefingLng)
+                      );
+                      return { km: est.distanciaKm, min: est.tempoMin };
+                    })()
+                  : null;
+              return renderQrCardHtml(
                 h.nome,
                 h.endereco,
                 `<div class="qr-meta">
                   ${h.rating != null ? `Avaliação: ★ ${h.rating.toFixed(1)}${h.userRatingCount ? ` (${h.userRatingCount})` : ''} • ` : ''}
                   Valor: ${escapeHtmlText(h.precoInformado || h.precoEstimado || 'Consultar')}
                   ${
-                    h.distanciaBriefingKm != null
-                      ? ` • Até o Briefing: ${h.distanciaBriefingKm} km (${h.tempoBriefingMin || '-'} min)`
+                    distHosp
+                      ? ` • Hospedagem → Briefing: ${distHosp.km} km (${distHosp.min ?? '-'} min)`
                       : ''
                   }
                 </div>`,
                 qr,
                 url
-              )
-            )
+              );
+            })
             .join('')}
         </div>`
       : ''
@@ -417,7 +626,7 @@ export async function printPopDocument(
           ${hospitaisQr
             .map(({ item: h, url, qr }) =>
               renderQrCardHtml(
-                h.nome,
+                `${h.nome}${h.cidade ? ` (${h.cidade}${h.uf ? `/${h.uf}` : ''})` : ''}`,
                 h.endereco,
                 h.telefone ? `<div class="qr-meta">Tel.: ${escapeHtmlText(h.telefone)}</div>` : '',
                 qr,
@@ -436,7 +645,7 @@ export async function printPopDocument(
           ${vetQr
             .map(({ item: v, url, qr }) =>
               renderQrCardHtml(
-                v.nome,
+                `${v.nome}${v.cidade ? ` (${v.cidade}${v.uf ? `/${v.uf}` : ''})` : ''}`,
                 v.endereco,
                 v.telefone ? `<div class="qr-meta">Tel.: ${escapeHtmlText(v.telefone)}</div>` : '',
                 qr,
@@ -677,7 +886,13 @@ export async function downloadPopPdf(
   }
 
   // 2. Demanda, Equipes e Meios (Apoio ou quando preenchido)
-  if (pop.origemDemanda || pop.tipoDemanda || (pop.equipesUnidade || []).length > 0 || (pop.viaturas || []).length > 0) {
+  const pdfTiposDemanda = resolveTiposDemanda(pop);
+  if (
+    pop.origemDemanda ||
+    pdfTiposDemanda.length > 0 ||
+    (pop.equipesUnidade || []).length > 0 ||
+    (pop.viaturas || []).length > 0
+  ) {
     drawSectionHeader('2. Demanda, Equipes e Meios');
     if (pop.origemDemanda) {
       drawKeyValue(
@@ -685,12 +900,12 @@ export async function downloadPopPdf(
         `${pop.origemDemanda}${pop.origemDemandaDescricao ? ` — ${pop.origemDemandaDescricao}` : ''}`
       );
     }
-    if (pop.tipoDemanda) {
+    if (pdfTiposDemanda.length > 0) {
       drawKeyValue(
-        'Tipo de Demanda',
-        `${pop.tipoDemanda}${
-          pop.tipoDemanda === 'Escolta de materiais' && pop.escoltaMaterialSubtipo
-            ? ` (${pop.escoltaMaterialSubtipo})`
+        'Tipo(s) de Demanda',
+        `${pdfTiposDemanda.join(', ')}${
+          pdfTiposDemanda.includes('Escolta de materiais') && pop.escoltaMaterialSubtipo
+            ? ` (Escolta de Materiais: ${pop.escoltaMaterialSubtipo})`
             : ''
         }`
       );
@@ -709,14 +924,27 @@ export async function downloadPopPdf(
     }
   }
 
-  if (pop.preveApoio && (pop.unidadesApoio || []).length > 0) {
+  const pdfExternalDepts = (pop.departamentosApoio || []).filter(
+    d =>
+      d.departmentId !== pop.departamentoCriadorId &&
+      !(pop.unidadesApoio || []).some(u => u.departmentId === d.departmentId)
+  );
+  if (pop.preveApoio && ((pop.unidadesApoio || []).length > 0 || pdfExternalDepts.length > 0)) {
     drawSectionHeader('Apoio Previsto (Departamentos e Unidades)');
-    drawKeyValue(
-      'Unidades Apoiadoras',
-      pop.unidadesApoio
-        .map(u => `${formatCoeLabelForReports(u.unitName)} (${formatCoeLabelForReports(u.departmentName)})`)
-        .join('; ')
-    );
+    if ((pop.unidadesApoio || []).length > 0) {
+      drawKeyValue(
+        'Unidades do Departamento',
+        pop.unidadesApoio
+          .map(u => `${formatCoeLabelForReports(u.unitName)} (${formatCoeLabelForReports(u.departmentName)})`)
+          .join('; ')
+      );
+    }
+    if (pdfExternalDepts.length > 0) {
+      drawKeyValue(
+        'Departamentos Externos',
+        pdfExternalDepts.map(d => formatCoeLabelForReports(d.departmentName)).join('; ')
+      );
+    }
   }
 
   // 3. Grupo de Alvos
@@ -726,28 +954,48 @@ export async function downloadPopPdf(
     );
     for (let i = 0; i < pop.alvos.length; i++) {
       const alvo = pop.alvos[i];
+      const possuiBusca = resolvePossuiMandadoBusca(alvo);
+      const dists = resolveAlvoDistances(pop, alvo);
       const extraLines: string[] = [];
       if (alvo.lat != null && alvo.lng != null) {
         extraLines.push(`Coord.: ${Number(alvo.lat).toFixed(6)}, ${Number(alvo.lng).toFixed(6)}`);
       }
+      if (dists.briefing) {
+        extraLines.push(
+          `Briefing -> Alvo: ${dists.briefing.distanciaKm} km (~${dists.briefing.tempoMin || '-'} min)`
+        );
+      }
+      if (dists.hospitais.length > 0) {
+        const h0 = dists.hospitais[0];
+        extraLines.push(
+          `Alvo -> Hospital (${h0.nome}${h0.cidade ? ` - ${h0.cidade}` : ''}): ${h0.distanciaKm} km (~${h0.tempoMin} min)`
+        );
+      }
+      if (dists.veterinarias.length > 0) {
+        const v0 = dists.veterinarias[0];
+        extraLines.push(
+          `Alvo -> Clinica Vet (${v0.nome}${v0.cidade ? ` - ${v0.cidade}` : ''}): ${v0.distanciaKm} km (~${v0.tempoMin} min)`
+        );
+      }
       if (alvo.distanciaReferenciaKm != null) {
         extraLines.push(
-          `Distância aérea: ${alvo.distanciaReferenciaKm} km • Tempo aprox. voo: ${alvo.tempoVooAproximadoMin || '-'} min`
+          `Distancia aerea: ${alvo.distanciaReferenciaKm} km • Tempo aprox. voo: ${alvo.tempoVooAproximadoMin || '-'} min`
+        );
+      }
+      if (alvo.guia) {
+        extraLines.push(
+          `Guia de Navegacao: ${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
+            alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
+          }`
         );
       }
       if ((alvo.equipes || []).length > 0) {
         extraLines.push(
-          `Equipes: ${alvo.equipes
-            .map(eq =>
-              eq.origem === 'UNIDADE'
-                ? eq.equipeNome || eq.unitName || 'Unidade'
-                : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`
-            )
-            .join('; ')}`
+          `Equipes: ${alvo.equipes.map(formatEquipeAlvoLabel).join('; ')}`
         );
       }
       await drawLocationCardWithQr(
-        `Alvo #${i + 1} — Endereço`,
+        `Alvo #${i + 1} — ${possuiBusca ? 'COM MANDADO DE BUSCA' : 'SEM MANDADO DE BUSCA'}`,
         alvo.endereco || '-',
         extraLines,
         alvo.lat,
@@ -757,8 +1005,8 @@ export async function downloadPopPdf(
       for (let j = 0; j < (alvo.pessoas || []).length; j++) {
         const p = alvo.pessoas[j];
         drawKeyValue(
-          `  Indivíduo ${i + 1}.${j + 1}`,
-          `${p.nome || 'Não identificado'} | CPF: ${p.cpf || '-'} | Risco: ${p.grauRisco} | Situação: ${p.situacao}`
+          `  Individuo ${i + 1}.${j + 1}`,
+          `${p.nome || 'Nao identificado'} | CPF: ${p.cpf || '-'} | Risco: ${p.grauRisco} | Mandado: ${formatMandadoPessoa(p)}`
         );
       }
     }
@@ -769,10 +1017,24 @@ export async function downloadPopPdf(
     drawSectionHeader(`Hospedagens / Pernoite (${pop.hospedagens.length})`);
     for (const h of pop.hospedagens) {
       const extra: string[] = [];
-      if (h.rating != null) extra.push(`Avaliação: ${h.rating.toFixed(1)} (${h.userRatingCount || 0} aval.)`);
+      if (h.rating != null) extra.push(`Avaliacao: ${h.rating.toFixed(1)} (${h.userRatingCount || 0} aval.)`);
       extra.push(`Valor: ${h.precoInformado || h.precoEstimado || 'Consultar'}`);
-      if (h.distanciaBriefingKm != null) {
-        extra.push(`Até o Briefing: ${h.distanciaBriefingKm} km (${h.tempoBriefingMin || '-'} min)`);
+      const distHosp =
+        h.distanciaBriefingKm != null
+          ? { km: h.distanciaBriefingKm, min: h.tempoBriefingMin }
+          : h.lat != null && h.lng != null && pop.briefingLat != null && pop.briefingLng != null
+          ? (() => {
+              const est = estimateRoadDist(
+                Number(h.lat),
+                Number(h.lng),
+                Number(pop.briefingLat),
+                Number(pop.briefingLng)
+              );
+              return { km: est.distanciaKm, min: est.tempoMin };
+            })()
+          : null;
+      if (distHosp) {
+        extra.push(`Hospedagem -> Briefing: ${distHosp.km} km (${distHosp.min ?? '-'} min)`);
       }
       await drawLocationCardWithQr(h.nome, h.endereco, extra, h.lat, h.lng);
     }
@@ -780,10 +1042,10 @@ export async function downloadPopPdf(
 
   // 5. Hospitais
   if ((pop.hospitais || []).length > 0) {
-    drawSectionHeader(`Hospitais de Referência (${pop.hospitais.length})`);
+    drawSectionHeader(`Hospitais de Referencia (${pop.hospitais.length})`);
     for (const h of pop.hospitais) {
       await drawLocationCardWithQr(
-        h.nome,
+        `${h.nome}${h.cidade ? ` (${h.cidade}${h.uf ? `/${h.uf}` : ''})` : ''}`,
         h.endereco,
         h.telefone ? [`Telefone: ${h.telefone}`] : [],
         h.lat,
@@ -794,10 +1056,10 @@ export async function downloadPopPdf(
 
   // 6. Clínicas Veterinárias
   if ((pop.clinicasVeterinarias || []).length > 0) {
-    drawSectionHeader(`Clínicas Veterinárias K9 (${pop.clinicasVeterinarias.length})`);
+    drawSectionHeader(`Clinicas Veterinarias K9 (${pop.clinicasVeterinarias.length})`);
     for (const v of pop.clinicasVeterinarias) {
       await drawLocationCardWithQr(
-        v.nome,
+        `${v.nome}${v.cidade ? ` (${v.cidade}${v.uf ? `/${v.uf}` : ''})` : ''}`,
         v.endereco,
         v.telefone ? [`Telefone: ${v.telefone}`] : [],
         v.lat,

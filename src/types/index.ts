@@ -4471,12 +4471,50 @@ export type PopAlvoSituacao =
   | 'Mandado de prisão sem busca'
   | 'Mandado de busca com apreensão de menor';
 
+export type PopAlvoMandadoTipo =
+  | 'COM_MANDADO_PRISAO'
+  | 'SEM_MANDADO_PRISAO'
+  | 'MANDADO_APREENSAO_MENOR';
+
+export interface PopGeocodeCandidate {
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  road?: string;
+  houseNumber?: string;
+  suburb?: string;
+  city?: string;
+  state?: string;
+  postcode?: string;
+}
+
+export interface PopDistanciaPonto {
+  id: string;
+  nome: string;
+  cidade?: string;
+  uf?: string;
+  distanciaKm: number;
+  tempoMin: number;
+  source?: string;
+}
+
+export interface PopAlvoGuia {
+  userId: string;
+  name: string;
+  masp?: string;
+  cargo?: string;
+  unitId?: string;
+  unitName?: string;
+  unitSigla?: string;
+}
+
 export interface PopAlvoPessoa {
   id: string;
   nome: string;
   cpf: string;
   grauRisco: PopAlvoGrauRisco;
-  situacao: PopAlvoSituacao;
+  tipoMandado?: PopAlvoMandadoTipo;
+  situacao?: PopAlvoSituacao;
   fotosAlvo: string[];
 }
 
@@ -4508,9 +4546,15 @@ export interface PopAlvoEndereco {
   uf?: string;
   lat?: number | null;
   lng?: number | null;
+  possuiMandadoBusca?: boolean;
+  guia?: PopAlvoGuia | null;
   fotosImovel: string[];
   pessoas: PopAlvoPessoa[];
   equipes: PopAlvoEquipe[];
+  distanciaBriefingKm?: number | null;
+  tempoBriefingMin?: number | null;
+  distanciasHospitais?: PopDistanciaPonto[];
+  distanciasVeterinarias?: PopDistanciaPonto[];
   distanciaReferenciaKm?: number | null;
   tempoVooAproximadoMin?: number | null;
 }
@@ -4601,7 +4645,8 @@ export interface PopOperacional {
   alvos: PopAlvoEndereco[];
   origemDemanda?: PopOrigemDemanda | '';
   origemDemandaDescricao?: string;
-  tipoDemanda?: PopTipoDemanda | '';
+  tipoDemanda?: PopTipoDemanda | string;
+  tiposDemanda?: PopTipoDemanda[];
   escoltaMaterialSubtipo?: PopEscoltaMaterialSubtipo | '';
   equipesUnidade: PopEquipeParticipante[];
   viaturas: PopViaturaItem[];
@@ -4616,5 +4661,6 @@ export interface PopOperacional {
   createdAt: string;
   updatedAt?: string;
 }
+
 
 

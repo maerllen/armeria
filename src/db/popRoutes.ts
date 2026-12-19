@@ -63,7 +63,8 @@ export async function ensurePopTables(pool: any): Promise<void> {
         \`ALVOS_JSON\` LONGTEXT DEFAULT NULL,
         \`ORIGEM_DEMANDA\` VARCHAR(60) DEFAULT NULL,
         \`ORIGEM_DEMANDA_DESCRICAO\` VARCHAR(500) DEFAULT NULL,
-        \`TIPO_DEMANDA\` VARCHAR(80) DEFAULT NULL,
+        \`TIPO_DEMANDA\` VARCHAR(500) DEFAULT NULL,
+        \`TIPOS_DEMANDA_JSON\` LONGTEXT DEFAULT NULL,
         \`ESCOLTA_MATERIAL_SUBTIPO\` VARCHAR(80) DEFAULT NULL,
         \`EQUIPES_UNIDADE_JSON\` LONGTEXT DEFAULT NULL,
         \`VIATURAS_JSON\` LONGTEXT DEFAULT NULL,
@@ -108,6 +109,30 @@ export async function ensurePopTables(pool: any): Promise<void> {
         PRIMARY KEY (\`ANO_MES\`, \`SKU_KEY\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+
+    // Migração idempotente de colunas adicionadas em POPS_OPERACIONAIS
+    try {
+      const [colRows]: any = await pool.query(
+        `SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH
+         FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'POPS_OPERACIONAIS'
+           AND COLUMN_NAME IN ('TIPOS_DEMANDA_JSON', 'TIPO_DEMANDA')`
+      );
+      const hasTiposJson = (colRows || []).some((c: any) => c.COLUMN_NAME === 'TIPOS_DEMANDA_JSON');
+      if (!hasTiposJson) {
+        await pool.query(
+          'ALTER TABLE `POPS_OPERACIONAIS` ADD COLUMN `TIPOS_DEMANDA_JSON` LONGTEXT DEFAULT NULL AFTER `TIPO_DEMANDA`'
+        );
+      }
+      const tipoCol = (colRows || []).find((c: any) => c.COLUMN_NAME === 'TIPO_DEMANDA');
+      if (tipoCol && Number(tipoCol.CHARACTER_MAXIMUM_LENGTH || 0) < 500) {
+        await pool.query(
+          'ALTER TABLE `POPS_OPERACIONAIS` MODIFY COLUMN `TIPO_DEMANDA` VARCHAR(500) DEFAULT NULL'
+        );
+      }
+    } catch (_) {
+      // Ignore if already up to date
+    }
 
     const reportTables = [
       'RELATORIOS_OPERACOES_POLICIAL',
@@ -273,7 +298,22 @@ function mapPopRow(r: any) {
     alvos: safeJsonParse(r.ALVOS_JSON, []),
     origemDemanda: r.ORIGEM_DEMANDA || '',
     origemDemandaDescricao: r.ORIGEM_DEMANDA_DESCRICAO || '',
-    tipoDemanda: r.TIPO_DEMANDA || '',
+    ...(() => {
+      const parsedTipos = safeJsonParse<string[]>(r.TIPOS_DEMANDA_JSON, [])
+        .map(t => String(t || '').trim())
+        .filter(Boolean);
+      const legacyTipo = String(r.TIPO_DEMANDA || '').trim();
+      const tiposDemanda =
+        parsedTipos.length > 0
+          ? parsedTipos
+          : legacyTipo
+          ? legacyTipo.split(',').map(s => s.trim()).filter(Boolean)
+          : [];
+      return {
+        tiposDemanda,
+        tipoDemanda: tiposDemanda.join(', ') || legacyTipo
+      };
+    })(),
     escoltaMaterialSubtipo: r.ESCOLTA_MATERIAL_SUBTIPO || '',
     equipesUnidade: safeJsonParse(r.EQUIPES_UNIDADE_JSON, []),
     viaturas: safeJsonParse(r.VIATURAS_JSON, []),
@@ -367,17 +407,39 @@ async function resolveUnitCapabilities(
   }
 }
 
-function isUnitLinkedToPop(pop: any, unitId?: string | null): boolean {
+function isUnitLinkedToPop(
+  pop: any,
+  unitId?: string | null,
+  departmentId?: string | null
+): boolean {
   const cleanUnit = String(unitId || '').trim();
-  if (!cleanUnit) return false;
-  if (pop.unidadeCriadoraId === cleanUnit) return true;
-  if (Array.isArray(pop.unidadesApoio) && pop.unidadesApoio.some((u: any) => u?.unitId === cleanUnit)) {
+  const cleanDept = String(departmentId || '').trim();
+  if (!cleanUnit && !cleanDept) return false;
+  if (cleanUnit && pop.unidadeCriadoraId === cleanUnit) return true;
+  if (
+    cleanUnit &&
+    Array.isArray(pop.unidadesApoio) &&
+    pop.unidadesApoio.some((u: any) => u?.unitId === cleanUnit)
+  ) {
+    return true;
+  }
+  if (
+    cleanDept &&
+    Array.isArray(pop.departamentosApoio) &&
+    pop.departamentosApoio.some((d: any) => d?.departmentId === cleanDept)
+  ) {
     return true;
   }
   if (
     Array.isArray(pop.alvos) &&
     pop.alvos.some(
-      (a: any) => Array.isArray(a?.equipes) && a.equipes.some((eq: any) => eq?.unitId === cleanUnit)
+      (a: any) =>
+        Array.isArray(a?.equipes) &&
+        a.equipes.some(
+          (eq: any) =>
+            (cleanUnit && eq?.unitId === cleanUnit) ||
+            (cleanDept && eq?.origem === 'EXTERNO' && !eq?.unitId && eq?.departmentId === cleanDept)
+        )
     )
   ) {
     return true;
@@ -401,10 +463,11 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
     Array.isArray(pop.alvos) &&
     pop.alvos.some(
       (a: any) =>
-        Array.isArray(a?.equipes) &&
-        a.equipes.some(
-          (eq: any) => Array.isArray(eq?.membros) && eq.membros.some((m: any) => m?.userId === cleanUser)
-        )
+        a?.guia?.userId === cleanUser ||
+        (Array.isArray(a?.equipes) &&
+          a.equipes.some(
+            (eq: any) => Array.isArray(eq?.membros) && eq.membros.some((m: any) => m?.userId === cleanUser)
+          ))
     )
   ) {
     return true;
@@ -439,6 +502,8 @@ function enrichTargetsWithFlightMetrics(pop: any): any[] {
 function sanitizePopTargetsForViewer(
   pop: any,
   viewerUnitId: string,
+  viewerDeptId: string,
+  viewerUserId: string,
   viewerHasAircraft: boolean,
   isGeral: boolean
 ) {
@@ -449,7 +514,7 @@ function sanitizePopTargetsForViewer(
     };
   }
 
-  if (viewerHasAircraft && isUnitLinkedToPop(pop, viewerUnitId)) {
+  if (viewerHasAircraft && isUnitLinkedToPop(pop, viewerUnitId, viewerDeptId)) {
     // Unidades com aeronaves vinculadas ao POP visualizam TODOS os locais de alvos com distâncias, risco, tempo de voo e unidade/equipe responsável
     return {
       ...pop,
@@ -457,10 +522,16 @@ function sanitizePopTargetsForViewer(
     };
   }
 
-  // Demais unidades apoiadoras visualizam apenas os alvos atribuídos à própria unidade
+  // Demais unidades apoiadoras visualizam apenas os alvos atribuídos à própria unidade, departamento externo ou onde o usuário é Guia
   const filteredAlvos = (pop.alvos || []).filter(
     (alvo: any) =>
-      Array.isArray(alvo?.equipes) && alvo.equipes.some((eq: any) => eq?.unitId === viewerUnitId)
+      (viewerUserId && alvo?.guia?.userId === viewerUserId) ||
+      (Array.isArray(alvo?.equipes) &&
+        alvo.equipes.some(
+          (eq: any) =>
+            (viewerUnitId && eq?.unitId === viewerUnitId) ||
+            (viewerDeptId && eq?.origem === 'EXTERNO' && !eq?.unitId && eq?.departmentId === viewerDeptId)
+        ))
   );
   return {
     ...pop,
@@ -515,16 +586,236 @@ function getMapsApiKey(): string {
   return '';
 }
 
-async function geocodeViaNominatim(
-  address: string
-): Promise<{ lat: number; lng: number; formattedAddress: string } | null> {
-  const cleanAddr = String(address || '').trim().slice(0, 300);
-  if (!cleanAddr) return null;
+const BR_STATE_TO_UF: Record<string, string> = {
+  acre: 'AC',
+  alagoas: 'AL',
+  amapa: 'AP',
+  amazonas: 'AM',
+  bahia: 'BA',
+  ceara: 'CE',
+  'distrito federal': 'DF',
+  'espirito santo': 'ES',
+  goias: 'GO',
+  maranhao: 'MA',
+  'mato grosso': 'MT',
+  'mato grosso do sul': 'MS',
+  'minas gerais': 'MG',
+  para: 'PA',
+  paraiba: 'PB',
+  parana: 'PR',
+  pernambuco: 'PE',
+  piaui: 'PI',
+  'rio de janeiro': 'RJ',
+  'rio grande do norte': 'RN',
+  'rio grande do sul': 'RS',
+  rondonia: 'RO',
+  roraima: 'RR',
+  'santa catarina': 'SC',
+  'sao paulo': 'SP',
+  sergipe: 'SE',
+  tocantins: 'TO'
+};
 
-  const tryQuery = async (q: string) => {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=1&q=${encodeURIComponent(
-      q
-    )}`;
+function resolveBrazilianUf(stateRaw?: string): string {
+  const clean = String(stateRaw || '').trim();
+  if (!clean) return '';
+  if (clean.length === 2) return clean.toUpperCase();
+  const norm = clean
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return BR_STATE_TO_UF[norm] || clean;
+}
+
+function formatNominatimAddress(row: any, fallbackQuery = ''): {
+  formattedAddress: string;
+  road: string;
+  houseNumber: string;
+  suburb: string;
+  city: string;
+  state: string;
+  postcode: string;
+} {
+  const addr = row?.address || {};
+  const road = String(
+    addr.road ||
+      addr.pedestrian ||
+      addr.residential ||
+      addr.avenue ||
+      addr.highway ||
+      addr.footway ||
+      addr.path ||
+      addr.amenity ||
+      row?.name ||
+      ''
+  ).trim();
+  const houseNumber = String(addr.house_number || '').trim();
+  const suburb = String(
+    addr.suburb || addr.neighbourhood || addr.quarter || addr.city_district || addr.village || ''
+  ).trim();
+  const city = String(
+    addr.city || addr.town || addr.municipality || addr.county || addr.village || ''
+  ).trim();
+  const state = resolveBrazilianUf(addr['ISO3166-2-lvl4']?.split('-')[1] || addr.state || '');
+  const postcode = String(addr.postcode || '').trim();
+
+  const parts: string[] = [];
+  if (road) {
+    parts.push(houseNumber ? `${road}, ${houseNumber}` : road);
+  }
+  if (suburb && suburb.toLowerCase() !== road.toLowerCase() && suburb.toLowerCase() !== city.toLowerCase()) {
+    parts.push(suburb);
+  }
+  if (city) {
+    parts.push(state ? `${city} - ${state}` : city);
+  } else if (state) {
+    parts.push(state);
+  }
+  if (postcode) {
+    parts.push(`CEP ${postcode}`);
+  }
+
+  const formattedAddress = parts.length > 0 ? parts.join(', ') : String(row?.display_name || fallbackQuery);
+  return { formattedAddress, road, houseNumber, suburb, city, state, postcode };
+}
+
+async function geocodeViaNominatim(
+  address: string,
+  cidade = '',
+  uf = '',
+  limit = 5
+): Promise<
+  Array<{
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+    road?: string;
+    houseNumber?: string;
+    suburb?: string;
+    city?: string;
+    state?: string;
+    postcode?: string;
+  }>
+> {
+  const cleanAddr = String(address || '').trim().slice(0, 300);
+  const cleanCity = String(cidade || '').trim().slice(0, 120);
+  const cleanUf = String(uf || '').trim().toUpperCase().slice(0, 4);
+  const maxItems = Math.max(1, Math.min(5, Number(limit) || 5));
+  if (!cleanAddr) return [];
+
+  const parseRows = (rows: any[], fallback: string) => {
+    const out: Array<{
+      lat: number;
+      lng: number;
+      formattedAddress: string;
+      road?: string;
+      houseNumber?: string;
+      suburb?: string;
+      city?: string;
+      state?: string;
+      postcode?: string;
+    }> = [];
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (r?.lat == null || r?.lon == null) continue;
+      const lat = Number(r.lat);
+      const lng = Number(r.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const fmt = formatNominatimAddress(r, fallback);
+      const key = `${lat.toFixed(5)},${lng.toFixed(5)}|${fmt.formattedAddress.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ lat, lng, ...fmt });
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+
+  const fetchNominatim = async (params: URLSearchParams, fallback: string) => {
+    const url = `https://nominatim.openstreetmap.org/search?${params.toString()}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'ArmeriaPCMG-POP/1.0 (+https://efapp.com.br)',
+        'Accept-Language': 'pt-BR,pt;q=0.9'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return [];
+    const rows: any = await res.json().catch(() => []);
+    return Array.isArray(rows) ? parseRows(rows, fallback) : [];
+  };
+
+  try {
+    // 1. Consulta completa textual
+    const p1 = new URLSearchParams({
+      format: 'json',
+      addressdetails: '1',
+      countrycodes: 'br',
+      limit: String(maxItems),
+      q: cleanAddr
+    });
+    const direct = await fetchNominatim(p1, cleanAddr);
+    if (direct.length > 0) return direct;
+
+    // 2. Consulta estruturada (logradouro + cidade + UF) quando cidade foi informada
+    if (cleanCity) {
+      const streetOnly = cleanAddr
+        .replace(new RegExp(cleanCity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '')
+        .replace(/\bBrasil\b/gi, '')
+        .replace(new RegExp(`\\b${cleanUf}\\b`, 'gi'), '')
+        .replace(/[,\s-]+$/g, '')
+        .trim();
+      if (streetOnly) {
+        const p2 = new URLSearchParams({
+          format: 'json',
+          addressdetails: '1',
+          countrycodes: 'br',
+          limit: String(maxItems),
+          street: streetOnly,
+          city: cleanCity,
+          ...(cleanUf ? { state: cleanUf } : {}),
+          country: 'Brasil'
+        });
+        const structured = await fetchNominatim(p2, cleanAddr);
+        if (structured.length > 0) return structured;
+      }
+    }
+
+    // 3. Fallback simplificado removendo complementos/números muito específicos
+    const simplified = cleanAddr
+      .replace(/\b(apt|apto|apartamento|bloco|bl|sala|sl|casa|cs|fundos|andar|lote|lt|quadra|qd|compl|complemento)\.?\s*[\w-]+/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (simplified && simplified !== cleanAddr) {
+      const p3 = new URLSearchParams({
+        format: 'json',
+        addressdetails: '1',
+        countrycodes: 'br',
+        limit: String(maxItems),
+        q: simplified
+      });
+      const retry = await fetchNominatim(p3, simplified);
+      if (retry.length > 0) return retry;
+    }
+  } catch (_) {
+    // Ignore transient network errors
+  }
+  return [];
+}
+
+async function reverseGeocodeViaNominatim(
+  lat: number,
+  lng: number
+): Promise<{ formattedAddress: string; cidade: string; uf: string } | null> {
+  try {
+    const params = new URLSearchParams({
+      format: 'json',
+      addressdetails: '1',
+      zoom: '18',
+      lat: String(lat),
+      lon: String(lng)
+    });
+    const url = `https://nominatim.openstreetmap.org/reverse?${params.toString()}`;
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'ArmeriaPCMG-POP/1.0 (+https://efapp.com.br)',
@@ -533,38 +824,17 @@ async function geocodeViaNominatim(
       signal: AbortSignal.timeout(8000)
     });
     if (!res.ok) return null;
-    const rows: any = await res.json().catch(() => []);
-    if (Array.isArray(rows) && rows.length > 0 && rows[0]?.lat != null && rows[0]?.lon != null) {
-      const lat = Number(rows[0].lat);
-      const lng = Number(rows[0].lon);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        return {
-          lat,
-          lng,
-          formattedAddress: String(rows[0].display_name || q)
-        };
-      }
-    }
+    const data: any = await res.json().catch(() => null);
+    if (!data || data.error) return null;
+    const fmt = formatNominatimAddress(data, `${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+    return {
+      formattedAddress: fmt.formattedAddress,
+      cidade: fmt.city,
+      uf: fmt.state
+    };
+  } catch {
     return null;
-  };
-
-  try {
-    const direct = await tryQuery(cleanAddr);
-    if (direct) return direct;
-
-    // Fallback simplificado removendo complementos/números muito específicos para localizar pelo logradouro/cidade
-    const simplified = cleanAddr
-      .replace(/\b(apt|apto|bloco|bl|sala|sl|casa|cs|fundos|andar|lote|lt|quadra|qd)\.?\s*[\w-]+/gi, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    if (simplified && simplified !== cleanAddr) {
-      const retry = await tryQuery(simplified);
-      if (retry) return retry;
-    }
-  } catch (_) {
-    // Ignore transient network errors
   }
-  return null;
 }
 
 async function searchPlacesViaNominatim(
@@ -1066,11 +1336,24 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
     try {
       const apiKey = getMapsApiKey();
       const address = String(req.body?.address || '').trim().slice(0, 300);
+      const cidade = String(req.body?.cidade || '').trim().slice(0, 120);
+      const uf = String(req.body?.uf || '').trim().toUpperCase().slice(0, 4);
+      const limit = Math.max(1, Math.min(5, Number(req.body?.limit) || 5));
+
       if (!address) {
         return res.status(400).json({ error: 'Informe um endereço para geocodificação.' });
       }
 
-      const dedupKey = `geocode|${address.toLowerCase()}`;
+      const fullQuery = [
+        address,
+        cidade && !address.toLowerCase().includes(cidade.toLowerCase()) ? cidade : '',
+        uf && !new RegExp(`\\b${uf}\\b`, 'i').test(address) ? uf : '',
+        !address.toLowerCase().includes('brasil') ? 'Brasil' : ''
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const dedupKey = `geocode|${fullQuery.toLowerCase()}|${limit}`;
       const cachedHit = getDedupHit<any>(dedupKey);
       if (cachedHit) {
         return res.json(cachedHit);
@@ -1090,7 +1373,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           } else {
             try {
               const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
-                address
+                fullQuery
               )}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
               const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
               const data: any = await response.json().catch(() => ({}));
@@ -1098,11 +1381,17 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
               if (data?.status === 'REQUEST_DENIED') {
                 legacyGeocodeDenied = true;
               } else if (data?.status === 'OK' && Array.isArray(data?.results) && data.results.length > 0) {
-                const first = data.results[0];
+                const candidates = data.results.slice(0, limit).map((item: any) => ({
+                  lat: Number(item.geometry?.location?.lat),
+                  lng: Number(item.geometry?.location?.lng),
+                  formattedAddress: String(item.formatted_address || fullQuery)
+                }));
+                const first = candidates[0];
                 const resultBody = {
-                  lat: Number(first.geometry?.location?.lat),
-                  lng: Number(first.geometry?.location?.lng),
-                  formattedAddress: String(first.formatted_address || address),
+                  lat: first.lat,
+                  lng: first.lng,
+                  formattedAddress: first.formattedAddress,
+                  candidates,
                   source: 'google_geocoding',
                   quota: geoQuota.quota
                 };
@@ -1130,20 +1419,37 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
                 'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location'
               },
               body: JSON.stringify({
-                textQuery: address,
+                textQuery: fullQuery,
                 languageCode: 'pt-BR',
                 regionCode: 'BR',
-                maxResultCount: 1
+                maxResultCount: limit
               }),
               signal: AbortSignal.timeout(8000)
             });
             const placesData: any = await placesRes.json().catch(() => ({}));
-            const firstPlace = Array.isArray(placesData?.places) ? placesData.places[0] : null;
-            if (firstPlace?.location?.latitude != null && firstPlace?.location?.longitude != null) {
+            const rawPlaces = Array.isArray(placesData?.places) ? placesData.places : [];
+            const candidates = rawPlaces
+              .filter((p: any) => p?.location?.latitude != null && p?.location?.longitude != null)
+              .map((p: any) => {
+                const disp = String(p?.displayName?.text || '').trim();
+                const fmt = String(p?.formattedAddress || '').trim();
+                const fullLabel =
+                  disp && fmt && !fmt.toLowerCase().includes(disp.toLowerCase())
+                    ? `${disp} — ${fmt}`
+                    : fmt || disp || fullQuery;
+                return {
+                  lat: Number(p.location.latitude),
+                  lng: Number(p.location.longitude),
+                  formattedAddress: fullLabel
+                };
+              });
+            if (candidates.length > 0) {
+              const first = candidates[0];
               const resultBody = {
-                lat: Number(firstPlace.location.latitude),
-                lng: Number(firstPlace.location.longitude),
-                formattedAddress: String(firstPlace.formattedAddress || address),
+                lat: first.lat,
+                lng: first.lng,
+                formattedAddress: first.formattedAddress,
+                candidates,
                 source: 'google_places',
                 quota: placesFallbackQuota.quota
               };
@@ -1157,12 +1463,14 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       // 3. Fallback gratuito OpenStreetMap Nominatim (funciona mesmo sem chave Google Maps ou com cota pausada)
-      const osmHit = await geocodeViaNominatim(address);
-      if (osmHit) {
+      const osmHits = await geocodeViaNominatim(fullQuery, cidade, uf, limit);
+      if (osmHits.length > 0) {
+        const first = osmHits[0];
         const resultBody = {
-          lat: osmHit.lat,
-          lng: osmHit.lng,
-          formattedAddress: osmHit.formattedAddress,
+          lat: first.lat,
+          lng: first.lng,
+          formattedAddress: first.formattedAddress,
+          candidates: osmHits,
           source: 'openstreetmap',
           quotaBlocked,
           quota: quotaInfo
@@ -1172,12 +1480,42 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       return res.status(404).json({
-        error: 'Endereço não localizado. Verifique o logradouro/cidade ou informe as coordenadas manualmente.',
+        error: 'Endereço não localizado. Verifique o logradouro/cidade ou marque o ponto exato no mapa.',
         quotaBlocked,
         quota: quotaInfo
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao geocodificar endereço.' });
+    }
+  });
+
+  apiRouter.post('/pop/reverse-geocode', async (req: Request, res: Response) => {
+    try {
+      const lat = Number(req.body?.lat);
+      const lng = Number(req.body?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return res.status(400).json({ error: 'Coordenadas inválidas.' });
+      }
+
+      const dedupKey = `revgeo|${lat.toFixed(5)},${lng.toFixed(5)}`;
+      const cached = getDedupHit<any>(dedupKey);
+      if (cached) return res.json(cached);
+
+      const hit = await reverseGeocodeViaNominatim(lat, lng);
+      const body = hit
+        ? { ...hit, lat, lng, source: 'openstreetmap' }
+        : {
+            formattedAddress: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
+            cidade: '',
+            uf: '',
+            lat,
+            lng,
+            source: 'coordinates'
+          };
+      setDedupHit(dedupKey, body);
+      return res.json(body);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Erro ao consultar endereço do ponto.' });
     }
   });
 
@@ -1331,7 +1669,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const visible = allPops
         .filter((pop: any) => {
           if (isGeral) return true;
-          if (viewerUnitId && isUnitLinkedToPop(pop, viewerUnitId)) return true;
+          if ((viewerUnitId || caps.departmentId) && isUnitLinkedToPop(pop, viewerUnitId, caps.departmentId)) {
+            return true;
+          }
           if (viewerUserId && isUserParticipantInPop(pop, viewerUserId)) return true;
           if (
             pop.isPadrao &&
@@ -1343,7 +1683,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           }
           return false;
         })
-        .map((pop: any) => sanitizePopTargetsForViewer(pop, viewerUnitId, caps.hasAircraft, isGeral));
+        .map((pop: any) =>
+          sanitizePopTargetsForViewer(pop, viewerUnitId, caps.departmentId, viewerUserId, caps.hasAircraft, isGeral)
+        );
 
       return res.json(visible);
     } catch (err: any) {
@@ -1358,6 +1700,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       const codigo = String(req.params.codigo || '').trim().toUpperCase();
       const viewerUnitId = String(req.query.unitId || '').trim();
+      const viewerUserId = String(req.query.userId || '').trim();
       const viewerRole = String(req.query.role || '').trim();
       const isGeral = viewerRole === 'Geral';
 
@@ -1374,15 +1717,26 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       const pop = mapPopRow(rows[0]);
-      if (!isGeral && !isUnitLinkedToPop(pop, viewerUnitId)) {
+      const caps = await resolveUnitCapabilities(pool, viewerUnitId);
+      if (
+        !isGeral &&
+        !isUnitLinkedToPop(pop, viewerUnitId, caps.departmentId) &&
+        !(viewerUserId && isUserParticipantInPop(pop, viewerUserId))
+      ) {
         return res.status(403).json({
           error:
-            'Acesso negado: sua unidade não está vinculada a este POP de referência. Somente unidades participantes podem consultar ou herdar dados deste POP.'
+            'Acesso negado: sua unidade/departamento não está vinculado a este POP de referência. Somente unidades ou departamentos participantes podem consultar ou herdar dados deste POP.'
         });
       }
 
-      const caps = await resolveUnitCapabilities(pool, viewerUnitId);
-      const sanitized = sanitizePopTargetsForViewer(pop, viewerUnitId, caps.hasAircraft, isGeral);
+      const sanitized = sanitizePopTargetsForViewer(
+        pop,
+        viewerUnitId,
+        caps.departmentId,
+        viewerUserId,
+        caps.hasAircraft,
+        isGeral
+      );
       return res.json({
         pop: sanitized,
         viewerHasAircraft: caps.hasAircraft,
@@ -1444,14 +1798,25 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         if (refRows && refRows[0]) {
           const refPop = mapPopRow(refRows[0]);
           const actorRole = actor.activeRole || actor.role;
-          if (actorRole !== 'Geral' && !isUnitLinkedToPop(refPop, unidadeCriadoraId)) {
+          const creatorCaps = await resolveUnitCapabilities(pool, unidadeCriadoraId);
+          if (
+            actorRole !== 'Geral' &&
+            !isUnitLinkedToPop(refPop, unidadeCriadoraId, creatorCaps.departmentId || departamentoCriadorId)
+          ) {
             return res.status(403).json({
-              error: 'Sua unidade não está vinculada ao POP de referência informado.'
+              error: 'Sua unidade/departamento não está vinculado ao POP de referência informado.'
             });
           }
           popReferenciaId = refPop.id;
         }
       }
+
+      const tiposDemandaList: string[] = Array.isArray(b.tiposDemanda)
+        ? b.tiposDemanda.map((x: any) => String(x || '').trim()).filter(Boolean)
+        : String(b.tipoDemanda || '').trim()
+        ? String(b.tipoDemanda).split(',').map((s: string) => s.trim()).filter(Boolean)
+        : [];
+      const tipoDemandaJoined = tiposDemandaList.join(', ').slice(0, 500) || null;
 
       const id = `POP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
@@ -1470,7 +1835,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           HOSPEDAGENS_JSON, HOSPITAIS_JSON, CLINICAS_VETERINARIAS_JSON, AEROPORTOS_HELIPORTOS_JSON,
           PREVE_APOIO, APOIO_MESMO_DEPARTAMENTO, APOIO_OUTROS_DEPARTAMENTOS,
           UNIDADES_APOIO_JSON, DEPARTAMENTOS_APOIO_JSON, ALVOS_JSON,
-          ORIGEM_DEMANDA, ORIGEM_DEMANDA_DESCRICAO, TIPO_DEMANDA, ESCOLTA_MATERIAL_SUBTIPO,
+          ORIGEM_DEMANDA, ORIGEM_DEMANDA_DESCRICAO, TIPO_DEMANDA, TIPOS_DEMANDA_JSON, ESCOLTA_MATERIAL_SUBTIPO,
           EQUIPES_UNIDADE_JSON, VIATURAS_JSON, AERONAVES_JSON,
           INFORMACOES_COMPLEMENTARES, OBSERVACOES
         ) VALUES (
@@ -1487,7 +1852,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?,
-          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?
         )`,
@@ -1535,7 +1900,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           JSON.stringify(Array.isArray(b.alvos) ? b.alvos : []),
           String(b.origemDemanda || '').trim().slice(0, 60) || null,
           String(b.origemDemandaDescricao || '').trim().slice(0, 500) || null,
-          String(b.tipoDemanda || '').trim().slice(0, 80) || null,
+          tipoDemandaJoined,
+          JSON.stringify(tiposDemandaList),
           String(b.escoltaMaterialSubtipo || '').trim().slice(0, 80) || null,
           JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : []),
           JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : []),
@@ -1589,6 +1955,15 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const refDate = b.dataBriefing || b.dataSaidaUnidade || '';
       const { ano, mes } = refDate ? getBrasiliaYearMonth(refDate) : { ano: existing.anoReferencia, mes: existing.mesReferencia };
 
+      const tiposDemandaList: string[] = Array.isArray(b.tiposDemanda)
+        ? b.tiposDemanda.map((x: any) => String(x || '').trim()).filter(Boolean)
+        : b.tipoDemanda !== undefined
+        ? String(b.tipoDemanda || '').split(',').map((s: string) => s.trim()).filter(Boolean)
+        : Array.isArray(existing.tiposDemanda)
+        ? existing.tiposDemanda
+        : [];
+      const tipoDemandaJoined = tiposDemandaList.join(', ').slice(0, 500) || null;
+
       await pool.query(
         `UPDATE POPS_OPERACIONAIS SET
           IS_PADRAO = ?,
@@ -1623,6 +1998,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           ORIGEM_DEMANDA = ?,
           ORIGEM_DEMANDA_DESCRICAO = ?,
           TIPO_DEMANDA = ?,
+          TIPOS_DEMANDA_JSON = ?,
           ESCOLTA_MATERIAL_SUBTIPO = ?,
           EQUIPES_UNIDADE_JSON = ?,
           VIATURAS_JSON = ?,
@@ -1690,7 +2066,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           JSON.stringify(Array.isArray(b.alvos) ? b.alvos : existing.alvos),
           String(b.origemDemanda ?? existing.origemDemanda ?? '').trim().slice(0, 60) || null,
           String(b.origemDemandaDescricao ?? existing.origemDemandaDescricao ?? '').trim().slice(0, 500) || null,
-          String(b.tipoDemanda ?? existing.tipoDemanda ?? '').trim().slice(0, 80) || null,
+          tipoDemandaJoined,
+          JSON.stringify(tiposDemandaList),
           String(b.escoltaMaterialSubtipo ?? existing.escoltaMaterialSubtipo ?? '').trim().slice(0, 80) || null,
           JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : existing.equipesUnidade),
           JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : existing.viaturas),

@@ -429,9 +429,14 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     }
     setOperadores(Array.from(opsMap.values()));
 
+    const demandaLabel =
+      Array.isArray(popPrefill.tiposDemanda) && popPrefill.tiposDemanda.length > 0
+        ? popPrefill.tiposDemanda.join(', ')
+        : popPrefill.tipoDemanda || '';
+    const popTitle = popPrefill.tituloPop || (popPrefill as any).titulo || '';
     const detParts = [
-      popPrefill.titulo ? `Operação (${popCode}): ${popPrefill.titulo}.` : `Operação vinculada ao POP ${popCode}.`,
-      popPrefill.tipoDemanda ? `Demanda: ${popPrefill.tipoDemanda}.` : '',
+      popTitle ? `Operação (${popCode}): ${popTitle}.` : `Operação vinculada ao POP ${popCode}.`,
+      demandaLabel ? `Demanda(s): ${demandaLabel}.` : '',
       popPrefill.observacoes || '',
       popPrefill.informacoesComplementares || ''
     ]

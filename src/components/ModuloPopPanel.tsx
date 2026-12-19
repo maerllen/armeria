@@ -11,10 +11,15 @@ import {
   PopAerodromo,
   PopAerodromoTipo,
   PopUnidadeApoio,
+  PopDepartamentoApoio,
   PopAlvoEndereco,
   PopAlvoPessoa,
   PopAlvoGrauRisco,
   PopAlvoSituacao,
+  PopAlvoMandadoTipo,
+  PopAlvoGuia,
+  PopDistanciaPonto,
+  PopGeocodeCandidate,
   PopAlvoEquipe,
   PopAlvoEquipeOrigem,
   PopOrigemDemanda,
@@ -37,6 +42,7 @@ import {
   fetchMunicipiosPorUF
 } from '../data/estadosMunicipiosBR';
 import { TopLayerAlert } from './TopLayerAlert';
+import { PopMapPickerModal } from './PopMapPickerModal';
 import {
   buildPopNavigationUrl,
   generatePopQrDataUrl,
@@ -78,7 +84,10 @@ import {
   Loader2,
   Star,
   QrCode,
-  Flag
+  Flag,
+  Map as MapIcon,
+  Compass,
+  Route
 } from 'lucide-react';
 
 export interface ModuloPopPanelProps {
@@ -110,12 +119,144 @@ const MESES_PT = [
   'Dezembro'
 ];
 
-const SITUACOES_ALVO: PopAlvoSituacao[] = [
-  'Mandado de busca sem prisão',
-  'Mandado de busca com prisão',
-  'Mandado de prisão sem busca',
-  'Mandado de busca com apreensão de menor'
+const MANDADO_PESSOA_OPCOES: Array<{ value: PopAlvoMandadoTipo; label: string }> = [
+  { value: 'SEM_MANDADO_PRISAO', label: 'Sem Mandado de Prisão' },
+  { value: 'COM_MANDADO_PRISAO', label: 'Com Mandado de Prisão' },
+  { value: 'MANDADO_APREENSAO_MENOR', label: 'Mandado de Apreensão (Menor de Idade)' }
 ];
+
+const resolvePessoaTipoMandado = (p: PopAlvoPessoa): PopAlvoMandadoTipo => {
+  if (p.tipoMandado) return p.tipoMandado;
+  const sit = String(p.situacao || '').toLowerCase();
+  if (sit.includes('menor') || sit.includes('apreens')) return 'MANDADO_APREENSAO_MENOR';
+  if (sit.includes('com prisão') || sit.includes('prisão sem busca')) return 'COM_MANDADO_PRISAO';
+  return 'SEM_MANDADO_PRISAO';
+};
+
+const formatPessoaMandadoLabel = (p: PopAlvoPessoa): string => {
+  const tipo = resolvePessoaTipoMandado(p);
+  return MANDADO_PESSOA_OPCOES.find(o => o.value === tipo)?.label || 'Sem Mandado de Prisão';
+};
+
+const resolveAlvoPossuiMandadoBusca = (a: PopAlvoEndereco): boolean => {
+  if (typeof a.possuiMandadoBusca === 'boolean') return a.possuiMandadoBusca;
+  if (Array.isArray(a.pessoas) && a.pessoas.length > 0) {
+    const allPrisaoSemBusca = a.pessoas.every(
+      p => String(p.situacao || '').toLowerCase() === 'mandado de prisão sem busca'
+    );
+    return !allPrisaoSemBusca;
+  }
+  return true;
+};
+
+const buildLegacySituacao = (
+  possuiMandadoBusca: boolean,
+  tipoMandado: PopAlvoMandadoTipo
+): PopAlvoSituacao => {
+  if (tipoMandado === 'MANDADO_APREENSAO_MENOR') return 'Mandado de busca com apreensão de menor';
+  if (tipoMandado === 'COM_MANDADO_PRISAO') {
+    return possuiMandadoBusca ? 'Mandado de busca com prisão' : 'Mandado de prisão sem busca';
+  }
+  return 'Mandado de busca sem prisão';
+};
+
+const haversineKmClient = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+};
+
+const estimateRoadDistance = (
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): { distanciaKm: number; tempoMin: number } => {
+  const straight = haversineKmClient(lat1, lng1, lat2, lng2);
+  const roadKm = Math.round(straight * 1.25 * 10) / 10;
+  const tempoMin = Math.max(1, Math.round((roadKm / 45) * 60));
+  return { distanciaKm: roadKm, tempoMin };
+};
+
+const cityKeyOf = (municipio?: string, uf?: string): string =>
+  `${String(municipio || '').trim().toLowerCase()}|${String(uf || 'MG').trim().toUpperCase()}`;
+
+const enrichAlvoDistances = (
+  alvo: PopAlvoEndereco,
+  briefingLat: number | null | undefined,
+  briefingLng: number | null | undefined,
+  hospitais: PopLocalPonto[],
+  clinicasVeterinarias: PopLocalPonto[]
+): PopAlvoEndereco => {
+  if (alvo.lat == null || alvo.lng == null) {
+    return {
+      ...alvo,
+      distanciaBriefingKm: null,
+      tempoBriefingMin: null,
+      distanciasHospitais: [],
+      distanciasVeterinarias: []
+    };
+  }
+  const aLat = Number(alvo.lat);
+  const aLng = Number(alvo.lng);
+
+  let distanciaBriefingKm: number | null = alvo.distanciaBriefingKm ?? null;
+  let tempoBriefingMin: number | null = alvo.tempoBriefingMin ?? null;
+  if (briefingLat != null && briefingLng != null) {
+    const est = estimateRoadDistance(Number(briefingLat), Number(briefingLng), aLat, aLng);
+    distanciaBriefingKm = est.distanciaKm;
+    tempoBriefingMin = est.tempoMin;
+  } else {
+    distanciaBriefingKm = null;
+    tempoBriefingMin = null;
+  }
+
+  const distanciasHospitais: PopDistanciaPonto[] = (hospitais || [])
+    .filter(h => h.lat != null && h.lng != null)
+    .map(h => {
+      const est = estimateRoadDistance(aLat, aLng, Number(h.lat), Number(h.lng));
+      return {
+        id: h.id,
+        nome: h.nome,
+        cidade: h.cidade,
+        uf: h.uf,
+        distanciaKm: est.distanciaKm,
+        tempoMin: est.tempoMin,
+        source: 'estimate'
+      };
+    })
+    .sort((x, y) => x.distanciaKm - y.distanciaKm);
+
+  const distanciasVeterinarias: PopDistanciaPonto[] = (clinicasVeterinarias || [])
+    .filter(v => v.lat != null && v.lng != null)
+    .map(v => {
+      const est = estimateRoadDistance(aLat, aLng, Number(v.lat), Number(v.lng));
+      return {
+        id: v.id,
+        nome: v.nome,
+        cidade: v.cidade,
+        uf: v.uf,
+        distanciaKm: est.distanciaKm,
+        tempoMin: est.tempoMin,
+        source: 'estimate'
+      };
+    })
+    .sort((x, y) => x.distanciaKm - y.distanciaKm);
+
+  return {
+    ...alvo,
+    distanciaBriefingKm,
+    tempoBriefingMin,
+    distanciasHospitais,
+    distanciasVeterinarias
+  };
+};
 
 const GRAUS_RISCO: PopAlvoGrauRisco[] = ['BAIXO', 'MEDIO', 'ALTO', 'EXTREMO'];
 
@@ -277,10 +418,11 @@ interface PopFormState {
   apoioMesmoDepartamento: boolean;
   apoioOutrosDepartamentos: boolean;
   unidadesApoio: PopUnidadeApoio[];
+  departamentosApoio: PopDepartamentoApoio[];
   alvos: PopAlvoEndereco[];
   origemDemanda: PopOrigemDemanda | '';
   origemDemandaDescricao: string;
-  tipoDemanda: PopTipoDemanda | '';
+  tiposDemanda: PopTipoDemanda[];
   escoltaMaterialSubtipo: PopEscoltaMaterialSubtipo | '';
   equipesUnidade: PopEquipeParticipante[];
   viaturas: PopViaturaItem[];
@@ -316,10 +458,11 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   apoioMesmoDepartamento: false,
   apoioOutrosDepartamentos: false,
   unidadesApoio: [],
+  departamentosApoio: [],
   alvos: [],
   origemDemanda: '',
   origemDemandaDescricao: '',
-  tipoDemanda: '',
+  tiposDemanda: [],
   escoltaMaterialSubtipo: '',
   equipesUnidade: [],
   viaturas: [],
@@ -328,44 +471,75 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   observacoes: ''
 });
 
-const popToFormState = (pop: PopOperacional): PopFormState => ({
-  tipoPop: pop.tipoPop,
-  isPadrao: Boolean(pop.isPadrao),
-  tituloPop: pop.tituloPop || '',
-  popReferenciaId: pop.popReferenciaId || null,
-  popReferenciaCodigo: pop.popReferenciaCodigo || '',
-  dataBriefing: pop.dataBriefing || '',
-  horaBriefing: pop.horaBriefing || '06:00',
-  estadoBriefing: pop.estadoBriefing || 'MG',
-  cidadeBriefing: pop.cidadeBriefing || '',
-  enderecoBriefing: pop.enderecoBriefing || '',
-  briefingLat: pop.briefingLat ?? null,
-  briefingLng: pop.briefingLng ?? null,
-  dataSaidaUnidade: pop.dataSaidaUnidade || '',
-  horaSaidaUnidade: pop.horaSaidaUnidade || '05:00',
-  cidadeOperacaoDesconhecida: Boolean(pop.cidadeOperacaoDesconhecida),
-  cidadesOperacao: Array.isArray(pop.cidadesOperacao) ? [...pop.cidadesOperacao] : [],
-  departamentosOperacao: Array.isArray(pop.departamentosOperacao) ? [...pop.departamentosOperacao] : [],
-  cidadesPernoite: Array.isArray(pop.cidadesPernoite) ? [...pop.cidadesPernoite] : [],
-  hospedagens: Array.isArray(pop.hospedagens) ? [...pop.hospedagens] : [],
-  hospitais: Array.isArray(pop.hospitais) ? [...pop.hospitais] : [],
-  clinicasVeterinarias: Array.isArray(pop.clinicasVeterinarias) ? [...pop.clinicasVeterinarias] : [],
-  aeroportosHeliportos: Array.isArray(pop.aeroportosHeliportos) ? [...pop.aeroportosHeliportos] : [],
-  preveApoio: Boolean(pop.preveApoio),
-  apoioMesmoDepartamento: Boolean(pop.apoioMesmoDepartamento),
-  apoioOutrosDepartamentos: Boolean(pop.apoioOutrosDepartamentos),
-  unidadesApoio: Array.isArray(pop.unidadesApoio) ? [...pop.unidadesApoio] : [],
-  alvos: Array.isArray(pop.alvos) ? JSON.parse(JSON.stringify(pop.alvos)) : [],
-  origemDemanda: (pop.origemDemanda as PopOrigemDemanda) || '',
-  origemDemandaDescricao: pop.origemDemandaDescricao || '',
-  tipoDemanda: (pop.tipoDemanda as PopTipoDemanda) || '',
-  escoltaMaterialSubtipo: (pop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || '',
-  equipesUnidade: Array.isArray(pop.equipesUnidade) ? JSON.parse(JSON.stringify(pop.equipesUnidade)) : [],
-  viaturas: Array.isArray(pop.viaturas) ? [...pop.viaturas] : [],
-  aeronaves: Array.isArray(pop.aeronaves) ? [...pop.aeronaves] : [],
-  informacoesComplementares: pop.informacoesComplementares || '',
-  observacoes: pop.observacoes || ''
-});
+const normalizePopTiposDemanda = (pop: PopOperacional): PopTipoDemanda[] => {
+  if (Array.isArray(pop.tiposDemanda) && pop.tiposDemanda.length > 0) {
+    return pop.tiposDemanda.filter((t): t is PopTipoDemanda =>
+      TIPOS_DEMANDA.includes(t as PopTipoDemanda)
+    );
+  }
+  const legacy = String(pop.tipoDemanda || '').trim();
+  if (!legacy) return [];
+  return legacy
+    .split(',')
+    .map(s => s.trim())
+    .filter((t): t is PopTipoDemanda => TIPOS_DEMANDA.includes(t as PopTipoDemanda));
+};
+
+const popToFormState = (pop: PopOperacional): PopFormState => {
+  const normalizedAlvos: PopAlvoEndereco[] = Array.isArray(pop.alvos)
+    ? JSON.parse(JSON.stringify(pop.alvos)).map((a: PopAlvoEndereco) => ({
+        ...a,
+        possuiMandadoBusca: resolveAlvoPossuiMandadoBusca(a),
+        guia: a.guia || null,
+        pessoas: Array.isArray(a.pessoas)
+          ? a.pessoas.map(p => ({
+              ...p,
+              tipoMandado: resolvePessoaTipoMandado(p)
+            }))
+          : []
+      }))
+    : [];
+
+  return {
+    tipoPop: pop.tipoPop,
+    isPadrao: Boolean(pop.isPadrao),
+    tituloPop: pop.tituloPop || '',
+    popReferenciaId: pop.popReferenciaId || null,
+    popReferenciaCodigo: pop.popReferenciaCodigo || '',
+    dataBriefing: pop.dataBriefing || '',
+    horaBriefing: pop.horaBriefing || '06:00',
+    estadoBriefing: pop.estadoBriefing || 'MG',
+    cidadeBriefing: pop.cidadeBriefing || '',
+    enderecoBriefing: pop.enderecoBriefing || '',
+    briefingLat: pop.briefingLat ?? null,
+    briefingLng: pop.briefingLng ?? null,
+    dataSaidaUnidade: pop.dataSaidaUnidade || '',
+    horaSaidaUnidade: pop.horaSaidaUnidade || '05:00',
+    cidadeOperacaoDesconhecida: Boolean(pop.cidadeOperacaoDesconhecida),
+    cidadesOperacao: Array.isArray(pop.cidadesOperacao) ? [...pop.cidadesOperacao] : [],
+    departamentosOperacao: Array.isArray(pop.departamentosOperacao) ? [...pop.departamentosOperacao] : [],
+    cidadesPernoite: Array.isArray(pop.cidadesPernoite) ? [...pop.cidadesPernoite] : [],
+    hospedagens: Array.isArray(pop.hospedagens) ? [...pop.hospedagens] : [],
+    hospitais: Array.isArray(pop.hospitais) ? [...pop.hospitais] : [],
+    clinicasVeterinarias: Array.isArray(pop.clinicasVeterinarias) ? [...pop.clinicasVeterinarias] : [],
+    aeroportosHeliportos: Array.isArray(pop.aeroportosHeliportos) ? [...pop.aeroportosHeliportos] : [],
+    preveApoio: Boolean(pop.preveApoio),
+    apoioMesmoDepartamento: Boolean(pop.apoioMesmoDepartamento),
+    apoioOutrosDepartamentos: Boolean(pop.apoioOutrosDepartamentos),
+    unidadesApoio: Array.isArray(pop.unidadesApoio) ? [...pop.unidadesApoio] : [],
+    departamentosApoio: Array.isArray(pop.departamentosApoio) ? [...pop.departamentosApoio] : [],
+    alvos: normalizedAlvos,
+    origemDemanda: (pop.origemDemanda as PopOrigemDemanda) || '',
+    origemDemandaDescricao: pop.origemDemandaDescricao || '',
+    tiposDemanda: normalizePopTiposDemanda(pop),
+    escoltaMaterialSubtipo: (pop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || '',
+    equipesUnidade: Array.isArray(pop.equipesUnidade) ? JSON.parse(JSON.stringify(pop.equipesUnidade)) : [],
+    viaturas: Array.isArray(pop.viaturas) ? [...pop.viaturas] : [],
+    aeronaves: Array.isArray(pop.aeronaves) ? [...pop.aeronaves] : [],
+    informacoesComplementares: pop.informacoesComplementares || '',
+    observacoes: pop.observacoes || ''
+  };
+};
 
 export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   currentUser,
@@ -457,18 +631,34 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [newPernCityName, setNewPernCityName] = useState('');
   const [deptOpSelect, setDeptOpSelect] = useState('');
 
-  // Support selection
-  const [supportExtDeptId, setSupportExtDeptId] = useState('');
-
-  // Google Places live results
+  // Google Places live results (agrupados por cidade da operação)
   const [googleLodgingResults, setGoogleLodgingResults] = useState<PopHospedagem[]>([]);
-  const [googleHospitalResults, setGoogleHospitalResults] = useState<PopLocalPonto[]>([]);
-  const [googleVetResults, setGoogleVetResults] = useState<PopLocalPonto[]>([]);
+  const [hospitalResultsByCity, setHospitalResultsByCity] = useState<Record<string, PopLocalPonto[]>>({});
+  const [vetResultsByCity, setVetResultsByCity] = useState<Record<string, PopLocalPonto[]>>({});
   const [googleAirportResults, setGoogleAirportResults] = useState<PopAerodromo[]>([]);
   const [googleHeliportResults, setGoogleHeliportResults] = useState<PopAerodromo[]>([]);
   const [loadingGoogle, setLoadingGoogle] = useState<Record<string, boolean>>({});
   const [geocodingKey, setGeocodingKey] = useState<string | null>(null);
-  const lastAutoSearchCityRef = useRef<string>('');
+  const [addressCandidates, setAddressCandidates] = useState<Record<string, PopGeocodeCandidate[]>>({});
+  const [mapPickerState, setMapPickerState] = useState<{
+    kind: 'briefing' | 'alvo' | 'manual_lodging';
+    alvoId?: string;
+    title: string;
+    initialAddress?: string;
+    initialCity?: string;
+    initialUf?: string;
+    initialLat?: number | null;
+    initialLng?: number | null;
+  } | null>(null);
+  const [manualPointCity, setManualPointCity] = useState<{
+    field: 'hospitais' | 'clinicasVeterinarias';
+    municipio: string;
+    uf: string;
+  } | null>(null);
+  const [manualPointNome, setManualPointNome] = useState('');
+  const [manualPointEndereco, setManualPointEndereco] = useState('');
+  const searchedCitiesRef = useRef<Set<string>>(new Set());
+  const lastAutoLodgingCityRef = useRef<string>('');
   const [mapsQuota, setMapsQuota] = useState<{
     overallStatus: 'OK' | 'ALERTA' | 'BLOQUEADO';
     items: Array<{
@@ -527,6 +717,21 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
   }, [allUsers, effectiveUnitId]);
 
+  // Usuários do departamento vinculado à unidade do usuário (para seleção de Guia do Alvo)
+  const departmentGuideUsers = useMemo(() => {
+    const deptUnitIds = new Set(
+      units.filter(u => u.departmentId === effectiveDeptId).map(u => u.id)
+    );
+    return allUsers
+      .filter(u => {
+        if (!effectiveDeptId) return true;
+        if (u.departmentId === effectiveDeptId) return true;
+        if (u.unitId && deptUnitIds.has(u.unitId)) return true;
+        return false;
+      })
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+  }, [allUsers, units, effectiveDeptId]);
+
   const ensureUfLoaded = async (uf: string) => {
     const clean = uf.toUpperCase();
     if (municipiosCache[clean] && municipiosCache[clean].length > 30) return;
@@ -580,18 +785,34 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveUnitId, currentUser.id, effectiveRole, dataVersion]);
 
-  // Recalcula distâncias dos hotéis selecionados até o local do briefing via Routes API
+  // Recalcula distâncias dos hotéis selecionados até o local do briefing (estimativa imediata + Routes API)
   const refreshLodgingDistances = async (
     hospedagens: PopHospedagem[],
     briefingLat: number | null,
     briefingLng: number | null
   ) => {
     if (briefingLat == null || briefingLng == null || hospedagens.length === 0) return;
+
+    // 1. Atualização imediata via estimativa rodoviária (zero custo)
+    setForm(prev => ({
+      ...prev,
+      hospedagens: prev.hospedagens.map(h => {
+        if (h.lat == null || h.lng == null) return h;
+        const est = estimateRoadDistance(Number(h.lat), Number(h.lng), briefingLat, briefingLng);
+        return {
+          ...h,
+          distanciaBriefingKm: h.distanciaBriefingKm ?? est.distanciaKm,
+          tempoBriefingMin: h.tempoBriefingMin ?? est.tempoMin
+        };
+      })
+    }));
+
     const validOrigins = hospedagens
       .filter(h => h.lat != null && h.lng != null)
       .map(h => ({ id: h.id, lat: Number(h.lat), lng: Number(h.lng) }));
     if (validOrigins.length === 0) return;
 
+    // 2. Refinamento via Routes API (com proteção de cota gratuita)
     const res = await storage.computeRouteDistancesForPop({
       destination: { lat: briefingLat, lng: briefingLng },
       origins: validOrigins
@@ -610,14 +831,53 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     }
   };
 
-  // Busca em segundo plano Google Places por categoria e cidade
+  // Recalcula distâncias operacionais dos alvos (Briefing -> Alvo, Alvo -> Hospitais, Alvo -> Clínicas Vet)
+  const refreshTargetDistancesViaApi = async (
+    alvos: PopAlvoEndereco[],
+    briefingLat: number | null,
+    briefingLng: number | null
+  ) => {
+    if (briefingLat == null || briefingLng == null || alvos.length === 0) return;
+    const validTargets = alvos
+      .filter(a => a.lat != null && a.lng != null)
+      .map(a => ({ id: a.id, lat: Number(a.lat), lng: Number(a.lng) }));
+    if (validTargets.length === 0) return;
+
+    const res = await storage.computeRouteDistancesForPop({
+      destination: { lat: briefingLat, lng: briefingLng },
+      origins: validTargets
+    });
+    if (res.success && res.results.length > 0) {
+      const map = new Map(res.results.map(r => [r.id, r]));
+      setForm(prev => ({
+        ...prev,
+        alvos: prev.alvos.map(a => {
+          const hit = map.get(a.id);
+          return hit
+            ? { ...a, distanciaBriefingKm: hit.distanciaKm, tempoBriefingMin: hit.tempoMin }
+            : a;
+        })
+      }));
+    }
+  };
+
+  // Mantém distâncias estimadas dos alvos e hospedagens sempre atualizadas localmente (sem custo de API)
+  const enrichedFormAlvos = useMemo(() => {
+    return form.alvos.map(a =>
+      enrichAlvoDistances(a, form.briefingLat, form.briefingLng, form.hospitais, form.clinicasVeterinarias)
+    );
+  }, [form.alvos, form.briefingLat, form.briefingLng, form.hospitais, form.clinicasVeterinarias]);
+
+  // Busca em segundo plano Google Places / OpenStreetMap por categoria e cidade
   const runGooglePlacesSearch = async (
     category: 'lodging' | 'hospital' | 'veterinary' | 'airport' | 'heliport',
     cidade: string,
     uf: string
   ) => {
     if (!cidade.trim()) return;
-    setLoadingGoogle(prev => ({ ...prev, [category]: true }));
+    const cKey = cityKeyOf(cidade, uf);
+    const loadKey = `${category}:${cKey}`;
+    setLoadingGoogle(prev => ({ ...prev, [category]: true, [loadKey]: true }));
     try {
       const res = await storage.searchGooglePlacesForPop({ category, cidade, uf });
       if (res.quota) {
@@ -627,9 +887,25 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         setFeedback({ type: 'error', message: res.error });
         return;
       }
+      const normalizedPlaces = res.places.map(p => ({
+        ...p,
+        cidade: p.cidade || cidade,
+        uf: p.uf || uf
+      }));
+
       if (category === 'lodging') {
-        let enriched = res.places;
+        let enriched = normalizedPlaces;
         if (form.briefingLat != null && form.briefingLng != null && enriched.length > 0) {
+          enriched = enriched.map(p => {
+            if (p.lat == null || p.lng == null) return p;
+            const est = estimateRoadDistance(
+              Number(p.lat),
+              Number(p.lng),
+              form.briefingLat!,
+              form.briefingLng!
+            );
+            return { ...p, distanciaBriefingKm: est.distanciaKm, tempoBriefingMin: est.tempoMin };
+          });
           const origins = enriched
             .filter(p => p.lat != null && p.lng != null)
             .map(p => ({ id: p.id, lat: Number(p.lat), lng: Number(p.lng) }));
@@ -651,94 +927,201 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         }
         setGoogleLodgingResults(enriched);
       } else if (category === 'hospital') {
-        setGoogleHospitalResults(res.places);
+        setHospitalResultsByCity(prev => ({ ...prev, [cKey]: normalizedPlaces }));
       } else if (category === 'veterinary') {
-        setGoogleVetResults(res.places);
+        setVetResultsByCity(prev => ({ ...prev, [cKey]: normalizedPlaces }));
       } else if (category === 'airport') {
-        setGoogleAirportResults(
-          res.places.map(p => ({
-            ...p,
-            tipo: 'AEROPORTO' as PopAerodromoTipo
-          }))
-        );
+        setGoogleAirportResults(prev => {
+          const map = new Map<string, PopAerodromo>(prev.map(x => [x.id, x]));
+          for (const p of normalizedPlaces) {
+            map.set(p.id, { ...p, tipo: 'AEROPORTO' as PopAerodromoTipo });
+          }
+          return Array.from(map.values());
+        });
       } else if (category === 'heliport') {
-        setGoogleHeliportResults(
-          res.places.map(p => ({
-            ...p,
-            tipo: 'HELIPORTO' as PopAerodromoTipo
-          }))
-        );
+        setGoogleHeliportResults(prev => {
+          const map = new Map<string, PopAerodromo>(prev.map(x => [x.id, x]));
+          for (const p of normalizedPlaces) {
+            map.set(p.id, { ...p, tipo: 'HELIPORTO' as PopAerodromoTipo });
+          }
+          return Array.from(map.values());
+        });
       }
     } finally {
-      setLoadingGoogle(prev => ({ ...prev, [category]: false }));
+      setLoadingGoogle(prev => ({ ...prev, [category]: false, [loadKey]: false }));
     }
   };
 
-  // Dispara busca automática em segundo plano ao informar cidade da operação ou pernoite
+  // Dispara busca automática em segundo plano para TODAS as cidades da operação e pernoite
   // (pausada automaticamente quando a cota gratuita mensal estiver próxima do limite para evitar custos)
   useEffect(() => {
     if (viewMode !== 'FORM') return;
-    const primaryOpCity = form.cidadesOperacao[0];
-    const primaryPernCity = form.cidadesPernoite[0] || primaryOpCity;
+    if (form.cidadeOperacaoDesconhecida) return;
 
-    if (primaryOpCity && !form.cidadeOperacaoDesconhecida) {
-      const cityKey = `${primaryOpCity.municipio}|${primaryOpCity.uf}|${unitHasCanil}|${unitHasAircraft}`;
-      if (lastAutoSearchCityRef.current !== cityKey) {
-        lastAutoSearchCityRef.current = cityKey;
-        const proStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_PRO')?.status;
-        const entStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_ENTERPRISE')?.status;
-        const allowAutoPro = proStatus !== 'ALERTA' && proStatus !== 'BLOQUEADO';
-        const allowAutoEnt = entStatus !== 'ALERTA' && entStatus !== 'BLOQUEADO';
+    const proStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_PRO')?.status;
+    const entStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_ENTERPRISE')?.status;
+    const allowAutoPro = proStatus !== 'ALERTA' && proStatus !== 'BLOQUEADO';
+    const allowAutoEnt = entStatus !== 'ALERTA' && entStatus !== 'BLOQUEADO';
 
+    for (const city of form.cidadesOperacao) {
+      const searchSig = `${cityKeyOf(city.municipio, city.uf)}|${unitHasCanil}|${unitHasAircraft}`;
+      if (!searchedCitiesRef.current.has(searchSig)) {
+        searchedCitiesRef.current.add(searchSig);
         if (allowAutoPro) {
-          runGooglePlacesSearch('hospital', primaryOpCity.municipio, primaryOpCity.uf);
+          runGooglePlacesSearch('hospital', city.municipio, city.uf);
           if (unitHasCanil) {
-            runGooglePlacesSearch('veterinary', primaryOpCity.municipio, primaryOpCity.uf);
+            runGooglePlacesSearch('veterinary', city.municipio, city.uf);
           }
           if (unitHasAircraft) {
-            runGooglePlacesSearch('airport', primaryOpCity.municipio, primaryOpCity.uf);
-            runGooglePlacesSearch('heliport', primaryOpCity.municipio, primaryOpCity.uf);
+            runGooglePlacesSearch('airport', city.municipio, city.uf);
+            runGooglePlacesSearch('heliport', city.municipio, city.uf);
           }
-        }
-        if (primaryPernCity && allowAutoEnt) {
-          runGooglePlacesSearch('lodging', primaryPernCity.municipio, primaryPernCity.uf);
         }
       }
     }
+
+    const primaryPernCity = form.cidadesPernoite[0] || form.cidadesOperacao[0];
+    if (primaryPernCity && allowAutoEnt) {
+      const pernKey = cityKeyOf(primaryPernCity.municipio, primaryPernCity.uf);
+      if (lastAutoLodgingCityRef.current !== pernKey) {
+        lastAutoLodgingCityRef.current = pernKey;
+        runGooglePlacesSearch('lodging', primaryPernCity.municipio, primaryPernCity.uf);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, form.cidadesOperacao, form.cidadesPernoite, form.cidadeOperacaoDesconhecida, unitHasCanil, unitHasAircraft, mapsQuota?.overallStatus]);
+  }, [
+    viewMode,
+    form.cidadesOperacao,
+    form.cidadesPernoite,
+    form.cidadeOperacaoDesconhecida,
+    unitHasCanil,
+    unitHasAircraft,
+    mapsQuota?.overallStatus
+  ]);
+
+  const applyBriefingLocation = async (
+    lat: number,
+    lng: number,
+    formattedAddress: string,
+    cidade?: string,
+    uf?: string
+  ) => {
+    setForm(prev => {
+      const updatedHospedagens = prev.hospedagens.map(h => {
+        if (h.lat == null || h.lng == null) return h;
+        const est = estimateRoadDistance(Number(h.lat), Number(h.lng), lat, lng);
+        return { ...h, distanciaBriefingKm: est.distanciaKm, tempoBriefingMin: est.tempoMin };
+      });
+      const updatedAlvos = prev.alvos.map(a =>
+        enrichAlvoDistances(a, lat, lng, prev.hospitais, prev.clinicasVeterinarias)
+      );
+      return {
+        ...prev,
+        enderecoBriefing: formattedAddress || prev.enderecoBriefing,
+        cidadeBriefing: cidade || prev.cidadeBriefing,
+        estadoBriefing: uf && uf.length === 2 ? uf.toUpperCase() : prev.estadoBriefing,
+        briefingLat: Number(lat.toFixed(6)),
+        briefingLng: Number(lng.toFixed(6)),
+        hospedagens: updatedHospedagens,
+        alvos: updatedAlvos
+      };
+    });
+    setAddressCandidates(prev => {
+      const next = { ...prev };
+      delete next.briefing;
+      return next;
+    });
+    await refreshLodgingDistances(form.hospedagens, lat, lng);
+    await refreshTargetDistancesViaApi(form.alvos, lat, lng);
+  };
 
   const handleGeocodeBriefing = async () => {
-    const query = [
-      form.enderecoBriefing,
-      form.cidadeBriefing,
-      form.estadoBriefing,
-      'Brasil'
-    ]
-      .filter(Boolean)
-      .join(', ');
-    if (!query.trim()) {
-      setFeedback({ type: 'error', message: 'Informe a cidade ou endereço do briefing.' });
+    const rawAddr = form.enderecoBriefing.trim();
+    const rawCity = form.cidadeBriefing.trim();
+    if (!rawAddr && !rawCity) {
+      setFeedback({ type: 'error', message: 'Informe o endereço ou a cidade do briefing.' });
       return;
     }
     setGeocodingKey('briefing');
     try {
-      const res = await storage.geocodeAddressForPop(query);
+      const res = await storage.geocodeAddressForPop(rawAddr || rawCity, {
+        cidade: rawCity,
+        uf: form.estadoBriefing || 'MG',
+        limit: 5
+      });
       if (res.quota) refreshMapsQuota();
       if (!res.success || res.lat == null || res.lng == null) {
-        setFeedback({ type: 'error', message: res.error || 'Endereço não localizado.' });
+        setFeedback({
+          type: 'error',
+          message: res.error || 'Endereço não localizado. Use "Marcar no Mapa" para definir o ponto exato.'
+        });
         return;
       }
-      setForm(prev => ({
-        ...prev,
-        enderecoBriefing: prev.enderecoBriefing || res.formattedAddress || prev.enderecoBriefing,
-        briefingLat: res.lat!,
-        briefingLng: res.lng!
-      }));
-      await refreshLodgingDistances(form.hospedagens, res.lat, res.lng);
-      setFeedback({ type: 'success', message: 'Coordenadas do briefing obtidas com sucesso!' });
+      const candidates = res.candidates && res.candidates.length > 0 ? res.candidates : [];
+      if (candidates.length > 1) {
+        setAddressCandidates(prev => ({ ...prev, briefing: candidates }));
+      }
+      await applyBriefingLocation(
+        res.lat,
+        res.lng,
+        res.formattedAddress || rawAddr,
+        candidates[0]?.city || rawCity,
+        candidates[0]?.state || form.estadoBriefing
+      );
+      setFeedback({
+        type: 'success',
+        message:
+          candidates.length > 1
+            ? 'Endereço localizado! Se desejar, escolha outro logradouro na lista abaixo ou ajuste no mapa.'
+            : 'Endereço completo e coordenadas do briefing obtidos com sucesso!'
+      });
     } finally {
       setGeocodingKey(null);
+    }
+  };
+
+  const applyAlvoLocation = async (
+    alvoId: string,
+    lat: number,
+    lng: number,
+    formattedAddress: string,
+    cidade?: string,
+    uf?: string
+  ) => {
+    const cleanLat = Number(lat.toFixed(6));
+    const cleanLng = Number(lng.toFixed(6));
+    setForm(prev => ({
+      ...prev,
+      alvos: prev.alvos.map(a => {
+        if (a.id !== alvoId) return a;
+        const updated: PopAlvoEndereco = {
+          ...a,
+          endereco: formattedAddress || a.endereco,
+          cidade: cidade || a.cidade,
+          uf: uf && uf.length === 2 ? uf.toUpperCase() : a.uf,
+          lat: cleanLat,
+          lng: cleanLng
+        };
+        return enrichAlvoDistances(
+          updated,
+          prev.briefingLat,
+          prev.briefingLng,
+          prev.hospitais,
+          prev.clinicasVeterinarias
+        );
+      })
+    }));
+    setAddressCandidates(prev => {
+      const next = { ...prev };
+      delete next[alvoId];
+      return next;
+    });
+    if (form.briefingLat != null && form.briefingLng != null) {
+      await refreshTargetDistancesViaApi(
+        [{ id: alvoId, lat: cleanLat, lng: cleanLng } as PopAlvoEndereco],
+        form.briefingLat,
+        form.briefingLng
+      );
     }
   };
 
@@ -750,29 +1133,75 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     }
     setGeocodingKey(alvoId);
     try {
-      const fullAddr = [alvo.endereco, alvo.cidade, alvo.uf, 'Brasil'].filter(Boolean).join(', ');
-      const res = await storage.geocodeAddressForPop(fullAddr);
+      const res = await storage.geocodeAddressForPop(alvo.endereco.trim(), {
+        cidade: alvo.cidade || form.cidadesOperacao[0]?.municipio || '',
+        uf: alvo.uf || form.cidadesOperacao[0]?.uf || 'MG',
+        limit: 5
+      });
       if (res.quota) refreshMapsQuota();
       if (!res.success || res.lat == null || res.lng == null) {
-        setFeedback({ type: 'error', message: res.error || 'Endereço do alvo não localizado.' });
+        setFeedback({
+          type: 'error',
+          message: res.error || 'Endereço do alvo não localizado. Use "Marcar no Mapa" para definir o ponto exato.'
+        });
         return;
       }
-      setForm(prev => ({
-        ...prev,
-        alvos: prev.alvos.map(a =>
-          a.id === alvoId
-            ? {
-                ...a,
-                endereco: a.endereco || res.formattedAddress || a.endereco,
-                lat: res.lat!,
-                lng: res.lng!
-              }
-            : a
-        )
-      }));
-      setFeedback({ type: 'success', message: 'Coordenadas e QR Code do alvo gerados!' });
+      const candidates = res.candidates && res.candidates.length > 0 ? res.candidates : [];
+      if (candidates.length > 1) {
+        setAddressCandidates(prev => ({ ...prev, [alvoId]: candidates }));
+      }
+      await applyAlvoLocation(
+        alvoId,
+        res.lat,
+        res.lng,
+        res.formattedAddress || alvo.endereco,
+        candidates[0]?.city || alvo.cidade,
+        candidates[0]?.state || alvo.uf
+      );
+      setFeedback({
+        type: 'success',
+        message:
+          candidates.length > 1
+            ? 'Logradouro localizado! Confira as opções abaixo ou ajuste no mapa.'
+            : 'Endereço completo, coordenadas e distâncias do alvo atualizados!'
+      });
     } finally {
       setGeocodingKey(null);
+    }
+  };
+
+  const handleMapPickerConfirm = async (result: {
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+    cidade?: string;
+    uf?: string;
+  }) => {
+    if (!mapPickerState) return;
+    const state = mapPickerState;
+    setMapPickerState(null);
+
+    if (state.kind === 'briefing') {
+      await applyBriefingLocation(
+        result.lat,
+        result.lng,
+        result.formattedAddress,
+        result.cidade,
+        result.uf
+      );
+      setFeedback({ type: 'success', message: 'Local exato do briefing marcado no mapa!' });
+    } else if (state.kind === 'alvo' && state.alvoId) {
+      await applyAlvoLocation(
+        state.alvoId,
+        result.lat,
+        result.lng,
+        result.formattedAddress,
+        result.cidade,
+        result.uf
+      );
+      setFeedback({ type: 'success', message: 'Local exato do alvo marcado no mapa!' });
+    } else if (state.kind === 'manual_lodging') {
+      setManualLodgingEndereco(result.formattedAddress);
     }
   };
 
@@ -782,11 +1211,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setRefLookupCode('');
     setShowInheritBox(false);
     setGoogleLodgingResults([]);
-    setGoogleHospitalResults([]);
-    setGoogleVetResults([]);
+    setHospitalResultsByCity({});
+    setVetResultsByCity({});
     setGoogleAirportResults([]);
     setGoogleHeliportResults([]);
-    lastAutoSearchCityRef.current = '';
+    setAddressCandidates({});
+    searchedCitiesRef.current.clear();
+    lastAutoLodgingCityRef.current = '';
     setShowTypePicker(false);
     setViewMode('FORM');
   };
@@ -796,7 +1227,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setForm(popToFormState(pop));
     setRefLookupCode(pop.popReferenciaCodigo || '');
     setShowInheritBox(false);
-    lastAutoSearchCityRef.current = '';
+    setAddressCandidates({});
+    searchedCitiesRef.current.clear();
+    lastAutoLodgingCityRef.current = '';
     setViewMode('FORM');
   };
 
@@ -828,6 +1261,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       apoioMesmoDepartamento: Boolean(source.apoioMesmoDepartamento),
       apoioOutrosDepartamentos: Boolean(source.apoioOutrosDepartamentos),
       unidadesApoio: Array.isArray(source.unidadesApoio) ? [...source.unidadesApoio] : [],
+      departamentosApoio: Array.isArray(source.departamentosApoio) ? [...source.departamentosApoio] : [],
+      tiposDemanda: normalizePopTiposDemanda(source),
+      escoltaMaterialSubtipo: (source.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || '',
       informacoesComplementares: source.informacoesComplementares || '',
       observacoes: source.observacoes || '',
       // NÃO herda alvos, datas nem equipes conforme requisito
@@ -866,6 +1302,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         ...(refPop.departamentosOperacao || []),
         ...(refPop.departamentoCriadorNome ? [formatCoeLabelForReports(refPop.departamentoCriadorNome)] : [])
       ]);
+      const inheritedTipos = normalizePopTiposDemanda(refPop);
       setForm(prev => ({
         ...prev,
         popReferenciaId: refPop.id,
@@ -904,6 +1341,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           Array.isArray(refPop.aeroportosHeliportos) && refPop.aeroportosHeliportos.length > 0
             ? [...refPop.aeroportosHeliportos]
             : prev.aeroportosHeliportos,
+        tiposDemanda: inheritedTipos.length > 0 ? inheritedTipos : prev.tiposDemanda,
+        escoltaMaterialSubtipo:
+          (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
         alvos: Array.isArray(refPop.alvos) ? JSON.parse(JSON.stringify(refPop.alvos)) : [],
         informacoesComplementares:
           refPop.informacoesComplementares || prev.informacoesComplementares
@@ -960,7 +1400,25 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setForm(prev => ({ ...prev, hospedagens: prev.hospedagens.filter(h => h.id !== item.id) }));
       return;
     }
-    const nextList = [...form.hospedagens, item];
+    const itemWithDist: PopHospedagem =
+      form.briefingLat != null && form.briefingLng != null && item.lat != null && item.lng != null
+        ? {
+            ...item,
+            ...(() => {
+              const est = estimateRoadDistance(
+                Number(item.lat),
+                Number(item.lng),
+                form.briefingLat!,
+                form.briefingLng!
+              );
+              return {
+                distanciaBriefingKm: item.distanciaBriefingKm ?? est.distanciaKm,
+                tempoBriefingMin: item.tempoBriefingMin ?? est.tempoMin
+              };
+            })()
+          }
+        : item;
+    const nextList = [...form.hospedagens, itemWithDist];
     setForm(prev => ({ ...prev, hospedagens: nextList }));
     if (form.briefingLat != null && form.briefingLng != null && item.lat != null && item.lng != null) {
       await refreshLodgingDistances(nextList, form.briefingLat, form.briefingLng);
@@ -974,17 +1432,29 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     }
     let lat: number | null = null;
     let lng: number | null = null;
-    const geo = await storage.geocodeAddressForPop(manualLodgingEndereco.trim());
+    let resolvedAddr = manualLodgingEndereco.trim();
+    const geo = await storage.geocodeAddressForPop(resolvedAddr, {
+      cidade: form.cidadesPernoite[0]?.municipio || form.cidadesOperacao[0]?.municipio || '',
+      uf: form.cidadesPernoite[0]?.uf || form.cidadesOperacao[0]?.uf || 'MG',
+      limit: 1
+    });
     if (geo.success && geo.lat != null && geo.lng != null) {
       lat = geo.lat;
       lng = geo.lng;
+      if (geo.formattedAddress) resolvedAddr = geo.formattedAddress;
     }
+    const dist =
+      lat != null && lng != null && form.briefingLat != null && form.briefingLng != null
+        ? estimateRoadDistance(lat, lng, form.briefingLat, form.briefingLng)
+        : null;
     const newItem: PopHospedagem = {
       id: makeId('hosp-manual'),
       nome: manualLodgingNome.trim(),
-      endereco: manualLodgingEndereco.trim(),
+      endereco: resolvedAddr,
       lat,
       lng,
+      distanciaBriefingKm: dist?.distanciaKm ?? null,
+      tempoBriefingMin: dist?.tempoMin ?? null,
       precoInformado: manualLodgingValor.trim() || 'Não informado',
       manual: true
     };
@@ -997,6 +1467,44 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setManualLodgingEndereco('');
     setManualLodgingValor('');
     setShowManualLodging(false);
+  };
+
+  const handleAddManualPointForCity = async () => {
+    if (!manualPointCity) return;
+    if (!manualPointNome.trim() || !manualPointEndereco.trim()) {
+      setFeedback({ type: 'error', message: 'Informe o nome e o endereço completo do local.' });
+      return;
+    }
+    let lat: number | null = null;
+    let lng: number | null = null;
+    let formatted = manualPointEndereco.trim();
+    const geo = await storage.geocodeAddressForPop(formatted, {
+      cidade: manualPointCity.municipio,
+      uf: manualPointCity.uf,
+      limit: 1
+    });
+    if (geo.success && geo.lat != null && geo.lng != null) {
+      lat = geo.lat;
+      lng = geo.lng;
+      if (geo.formattedAddress) formatted = geo.formattedAddress;
+    }
+    const newPoint: PopLocalPonto = {
+      id: makeId(manualPointCity.field === 'hospitais' ? 'hosp-man' : 'vet-man'),
+      nome: manualPointNome.trim(),
+      endereco: formatted,
+      cidade: manualPointCity.municipio,
+      uf: manualPointCity.uf,
+      lat,
+      lng,
+      manual: true
+    };
+    setForm(prev => ({
+      ...prev,
+      [manualPointCity.field]: [...prev[manualPointCity.field], newPoint]
+    }));
+    setManualPointNome('');
+    setManualPointEndereco('');
+    setManualPointCity(null);
   };
 
   const toggleLocalPonto = (
@@ -1025,7 +1533,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     });
   };
 
-  // Support Units toggle
+  // Support Units toggle (somente para unidades do mesmo departamento do usuário)
   const toggleSupportUnit = (unit: Unit) => {
     const dept = departments.find(d => d.id === unit.departmentId);
     setForm(prev => {
@@ -1048,6 +1556,38 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     });
   };
 
+  // External Departments toggle (somente o departamento, sem precisar informar unidade)
+  const toggleExternalDepartmentSupport = (dept: Department) => {
+    setForm(prev => {
+      const exists = prev.departamentosApoio.some(d => d.departmentId === dept.id);
+      return {
+        ...prev,
+        departamentosApoio: exists
+          ? prev.departamentosApoio.filter(d => d.departmentId !== dept.id)
+          : [
+              ...prev.departamentosApoio,
+              { departmentId: dept.id, departmentName: dept.name }
+            ]
+      };
+    });
+  };
+
+  const toggleTipoDemanda = (tipo: PopTipoDemanda) => {
+    setForm(prev => {
+      const exists = prev.tiposDemanda.includes(tipo);
+      const next = exists
+        ? prev.tiposDemanda.filter(t => t !== tipo)
+        : [...prev.tiposDemanda, tipo];
+      return {
+        ...prev,
+        tiposDemanda: next,
+        escoltaMaterialSubtipo: next.includes('Escolta de materiais')
+          ? prev.escoltaMaterialSubtipo
+          : ''
+      };
+    });
+  };
+
   // Grupo de Alvos handlers
   const handleAddAlvoEndereco = () => {
     const newAlvo: PopAlvoEndereco = {
@@ -1057,6 +1597,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       uf: form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
       lat: null,
       lng: null,
+      possuiMandadoBusca: true,
+      guia: null,
       fotosImovel: [],
       pessoas: [
         {
@@ -1064,6 +1606,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           nome: '',
           cpf: '',
           grauRisco: 'MEDIO',
+          tipoMandado: 'SEM_MANDADO_PRISAO',
           situacao: 'Mandado de busca sem prisão',
           fotosAlvo: []
         }
@@ -1124,6 +1667,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       nome: '',
       cpf: '',
       grauRisco: 'MEDIO',
+      tipoMandado: 'SEM_MANDADO_PRISAO',
       situacao: 'Mandado de busca sem prisão',
       fotosAlvo: []
     };
@@ -1260,8 +1804,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       return;
     }
     if (
-      form.tipoPop === 'APOIO' &&
-      form.tipoDemanda === 'Escolta de materiais' &&
+      form.tiposDemanda.includes('Escolta de materiais') &&
       !form.escoltaMaterialSubtipo
     ) {
       setFeedback({
@@ -1273,18 +1816,67 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
 
     setIsSaving(true);
     try {
-      const departamentosApoio = Array.from(
-        new Map(
-          form.unidadesApoio.map(u => [
-            u.departmentId,
-            { departmentId: u.departmentId, departmentName: u.departmentName }
-          ])
-        ).values()
-      );
+      // Mescla departamentos externos selecionados (sem unidade) + departamentos das unidades do próprio depto
+      const deptMap = new Map<string, PopDepartamentoApoio>();
+      for (const d of form.departamentosApoio) {
+        if (d.departmentId) deptMap.set(d.departmentId, d);
+      }
+      for (const u of form.unidadesApoio) {
+        if (u.departmentId && !deptMap.has(u.departmentId)) {
+          deptMap.set(u.departmentId, {
+            departmentId: u.departmentId,
+            departmentName: u.departmentName
+          });
+        }
+      }
+      const departamentosApoio = Array.from(deptMap.values());
+
+      // Garante que todas as distâncias operacionais e campos de mandado sejam salvos atualizados
+      const preparedHospedagens = form.hospedagens.map(h => {
+        if (
+          h.distanciaBriefingKm == null &&
+          h.lat != null &&
+          h.lng != null &&
+          form.briefingLat != null &&
+          form.briefingLng != null
+        ) {
+          const est = estimateRoadDistance(
+            Number(h.lat),
+            Number(h.lng),
+            form.briefingLat,
+            form.briefingLng
+          );
+          return { ...h, distanciaBriefingKm: est.distanciaKm, tempoBriefingMin: est.tempoMin };
+        }
+        return h;
+      });
+
+      const preparedAlvos = enrichedFormAlvos.map(a => {
+        const possuiBusca = resolveAlvoPossuiMandadoBusca(a);
+        return {
+          ...a,
+          possuiMandadoBusca: possuiBusca,
+          pessoas: (a.pessoas || []).map(p => {
+            const tm = resolvePessoaTipoMandado(p);
+            return {
+              ...p,
+              tipoMandado: tm,
+              situacao: buildLegacySituacao(possuiBusca, tm)
+            };
+          }),
+          equipes: (a.equipes || []).map(eq =>
+            eq.origem === 'EXTERNO' ? { ...eq, unitId: '', unitName: '' } : eq
+          )
+        };
+      });
 
       const res = await storage.savePop(
         {
           ...form,
+          hospedagens: preparedHospedagens,
+          alvos: preparedAlvos,
+          tipoDemanda: form.tiposDemanda.join(', '),
+          tiposDemanda: form.tiposDemanda,
           departamentosApoio,
           unidadeCriadoraId: editingPop?.unidadeCriadoraId || effectiveUnitId,
           unidadeCriadoraNome: editingPop?.unidadeCriadoraNome || activeUnitName,
@@ -1395,8 +1987,10 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       const inUnitTeams = (p.equipesUnidade || []).some(eq =>
         (eq.membros || []).some(m => m.userId === currentUser.id)
       );
-      const inTargetTeams = (p.alvos || []).some(a =>
-        (a.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id))
+      const inTargetTeams = (p.alvos || []).some(
+        a =>
+          a.guia?.userId === currentUser.id ||
+          (a.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id))
       );
       return inUnitTeams || inTargetTeams;
     });
@@ -2090,7 +2684,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
             </div>
 
-            {/* Cidade e Endereço do Briefing + Coordenadas/QR */}
+            {/* Cidade e Endereço do Briefing + Coordenadas/Mapa/QR */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-semibold mb-1">UF Briefing</label>
@@ -2108,7 +2702,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="md:col-span-4">
+              <div className="md:col-span-3">
                 <label className="block text-slate-400 font-semibold mb-1">Cidade do Briefing</label>
                 <input
                   list="pop-briefing-cidades"
@@ -2125,39 +2719,130 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
               <div className="md:col-span-4">
                 <label className="block text-slate-400 font-semibold mb-1">
-                  Endereço / Local exato do Briefing (p/ QR Code e distância dos hotéis)
+                  Endereço Completo / Local Exato do Briefing
                 </label>
                 <input
                   type="text"
                   value={form.enderecoBriefing}
                   onChange={e => setForm(prev => ({ ...prev, enderecoBriefing: e.target.value }))}
-                  placeholder="Rua, número, delegacia ou ponto de encontro"
+                  placeholder="Ex.: Av. Afonso Pena, 1500, Centro"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-3 flex gap-1.5">
                 <button
                   type="button"
                   disabled={geocodingKey === 'briefing'}
                   onClick={handleGeocodeBriefing}
-                  className="w-full px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center justify-center gap-1"
+                  className="flex-1 px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center justify-center gap-1"
+                  title="Localizar logradouro completo e coordenadas"
                 >
                   {geocodingKey === 'briefing' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <MapPin className="w-3.5 h-3.5" />
+                    <Search className="w-3.5 h-3.5" />
                   )}
-                  <span>Coordenadas</span>
+                  <span>Localizar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMapPickerState({
+                      kind: 'briefing',
+                      title: 'Marcar Local Exato do Briefing no Mapa',
+                      initialAddress: form.enderecoBriefing,
+                      initialCity: form.cidadeBriefing || form.cidadesOperacao[0]?.municipio || '',
+                      initialUf: form.estadoBriefing || 'MG',
+                      initialLat: form.briefingLat,
+                      initialLng: form.briefingLng
+                    })
+                  }
+                  className="flex-1 px-2.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center justify-center gap-1"
+                  title="Abrir mapa interativo para marcar o ponto exato"
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>Mapa</span>
                 </button>
               </div>
             </div>
 
+            {addressCandidates.briefing && addressCandidates.briefing.length > 0 && (
+              <div className="bg-slate-950 border border-amber-500/40 rounded-xl p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-amber-300 uppercase">
+                    Endereços encontrados (clique para selecionar o logradouro exato):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAddressCandidates(prev => {
+                        const next = { ...prev };
+                        delete next.briefing;
+                        return next;
+                      })
+                    }
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {addressCandidates.briefing.map((cand, cIdx) => (
+                    <button
+                      key={`brief-cand-${cIdx}`}
+                      type="button"
+                      onClick={() =>
+                        applyBriefingLocation(
+                          cand.lat,
+                          cand.lng,
+                          cand.formattedAddress,
+                          cand.city || form.cidadeBriefing,
+                          cand.state || form.estadoBriefing
+                        )
+                      }
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-amber-500/15 border border-slate-800 hover:border-amber-500/40 text-slate-200 transition"
+                    >
+                      <div className="font-semibold">{cand.formattedAddress}</div>
+                      <div className="text-[10px] font-mono text-slate-400">
+                        {cand.lat.toFixed(6)}, {cand.lng.toFixed(6)}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {form.briefingLat != null && form.briefingLng != null && (
-              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-3">
-                <div className="text-xs text-slate-300">
+              <div className="bg-slate-950/70 border border-emerald-500/30 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-300 space-y-0.5">
                   <div className="font-bold text-emerald-300">Local do Briefing Georreferenciado</div>
-                  <div>
-                    Coord.: <span className="font-mono">{form.briefingLat.toFixed(6)}, {form.briefingLng.toFixed(6)}</span>
+                  {form.enderecoBriefing && (
+                    <div className="text-slate-200">{form.enderecoBriefing}</div>
+                  )}
+                  <div className="flex items-center gap-3">
+                    <span>
+                      Coord.:{' '}
+                      <span className="font-mono">
+                        {form.briefingLat.toFixed(6)}, {form.briefingLng.toFixed(6)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapPickerState({
+                          kind: 'briefing',
+                          title: 'Ajustar Local Exato do Briefing no Mapa',
+                          initialAddress: form.enderecoBriefing,
+                          initialCity: form.cidadeBriefing,
+                          initialUf: form.estadoBriefing || 'MG',
+                          initialLat: form.briefingLat,
+                          initialLng: form.briefingLng
+                        })
+                      }
+                      className="text-cyan-300 hover:underline font-bold inline-flex items-center gap-1"
+                    >
+                      <MapIcon className="w-3 h-3" /> Ajustar no mapa
+                    </button>
                   </div>
                 </div>
                 <QrNavPreview
@@ -2414,22 +3099,45 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
 
             {/* Cadastro manual de hospedagem */}
             {showManualLodging && (
-              <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 grid grid-cols-1 md:grid-cols-4 gap-2">
+              <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3 grid grid-cols-1 md:grid-cols-12 gap-2">
                 <input
                   type="text"
                   value={manualLodgingNome}
                   onChange={e => setManualLodgingNome(e.target.value)}
                   placeholder="Nome do Hotel / Airbnb / Pousada"
-                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                  className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
                 />
-                <input
-                  type="text"
-                  value={manualLodgingEndereco}
-                  onChange={e => setManualLodgingEndereco(e.target.value)}
-                  placeholder="Localização exata (endereço completo)"
-                  className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
-                />
-                <div className="flex gap-2">
+                <div className="md:col-span-5 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={manualLodgingEndereco}
+                    onChange={e => setManualLodgingEndereco(e.target.value)}
+                    placeholder="Localização exata (rua, nº, bairro, cidade)"
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapPickerState({
+                        kind: 'manual_lodging',
+                        title: 'Marcar Local Exato da Hospedagem no Mapa',
+                        initialAddress: manualLodgingEndereco,
+                        initialCity:
+                          form.cidadesPernoite[0]?.municipio ||
+                          form.cidadesOperacao[0]?.municipio ||
+                          '',
+                        initialUf:
+                          form.cidadesPernoite[0]?.uf || form.cidadesOperacao[0]?.uf || 'MG'
+                      })
+                    }
+                    className="px-2.5 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center gap-1"
+                    title="Marcar hospedagem no mapa"
+                  >
+                    <MapIcon className="w-3.5 h-3.5" />
+                    <span>Mapa</span>
+                  </button>
+                </div>
+                <div className="md:col-span-4 flex gap-2">
                   <input
                     type="text"
                     value={manualLodgingValor}
@@ -2578,79 +3286,304 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             )}
           </div>
 
-          {/* SEÇÃO 3: HOSPITAIS, CLÍNICAS VETERINÁRIAS (CANIL) E AEROPORTOS/HELIPORTOS (AERONAVE) */}
+          {/* SEÇÃO 3: HOSPITAIS, CLÍNICAS VETERINÁRIAS (CANIL) E AEROPORTOS/HELIPORTOS — TODAS AS CIDADES DA OPERAÇÃO */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-extrabold uppercase tracking-wider text-amber-400 inline-flex items-center gap-1.5">
-                <Hospital className="w-4 h-4" />
-                <span>
-                  3. Hospitais de Referência
-                  {unitHasCanil ? ', Clínicas Veterinárias (K9)' : ''}
-                  {unitHasAircraft ? ' e Aeroportos / Heliportos' : ''}
-                </span>
-              </h3>
-              {form.cidadesOperacao[0] && (
+              <div>
+                <h3 className="font-extrabold uppercase tracking-wider text-amber-400 inline-flex items-center gap-1.5">
+                  <Hospital className="w-4 h-4" />
+                  <span>
+                    3. Hospitais de Referência
+                    {unitHasCanil ? ', Clínicas Veterinárias (K9)' : ''}
+                    {unitHasAircraft ? ' e Aeroportos / Heliportos' : ''}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Cobertura obrigatória para todas as cidades relacionadas na operação (selecione ao menos um hospital{unitHasCanil ? ' e uma clínica veterinária' : ''} em cada cidade).
+                </p>
+              </div>
+              {form.cidadesOperacao.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    const c = form.cidadesOperacao[0];
-                    runGooglePlacesSearch('hospital', c.municipio, c.uf);
-                    if (unitHasCanil) runGooglePlacesSearch('veterinary', c.municipio, c.uf);
-                    if (unitHasAircraft) {
-                      runGooglePlacesSearch('airport', c.municipio, c.uf);
-                      runGooglePlacesSearch('heliport', c.municipio, c.uf);
+                    for (const c of form.cidadesOperacao) {
+                      runGooglePlacesSearch('hospital', c.municipio, c.uf);
+                      if (unitHasCanil) runGooglePlacesSearch('veterinary', c.municipio, c.uf);
+                      if (unitHasAircraft) {
+                        runGooglePlacesSearch('airport', c.municipio, c.uf);
+                        runGooglePlacesSearch('heliport', c.municipio, c.uf);
+                      }
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 font-bold inline-flex items-center gap-1"
                 >
                   <Search className="w-3.5 h-3.5" />
-                  <span>Atualizar Busca Google ({form.cidadesOperacao[0].municipio})</span>
+                  <span>
+                    Buscar em Todas as Cidades ({form.cidadesOperacao.length})
+                  </span>
                 </button>
               )}
             </div>
 
-            {/* Hospitais */}
-            <div className="space-y-2">
-              <div className="font-bold text-slate-200">
-                Hospitais e Clínicas na Cidade da Operação (selecione 1 ou mais)
+            {form.cidadesOperacao.length === 0 ? (
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400">
+                Adicione uma ou mais cidades na seção 1 para listar automaticamente hospitais{unitHasCanil ? ' e clínicas veterinárias' : ''} de cada município da operação.
               </div>
-              {loadingGoogle.hospital && (
-                <div className="text-slate-400 inline-flex items-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                  <span>Buscando hospitais no Google...</span>
+            ) : (
+              <div className="space-y-3">
+                {form.cidadesOperacao.map(city => {
+                  const cKey = cityKeyOf(city.municipio, city.uf);
+                  const cityHospResults = hospitalResultsByCity[cKey] || [];
+                  const cityVetResults = vetResultsByCity[cKey] || [];
+                  const loadingHosp = Boolean(loadingGoogle[`hospital:${cKey}`]);
+                  const loadingVet = Boolean(loadingGoogle[`veterinary:${cKey}`]);
+                  const cityLower = city.municipio.trim().toLowerCase();
+                  const selectedHospCount = form.hospitais.filter(
+                    h =>
+                      (h.cidade && h.cidade.trim().toLowerCase() === cityLower) ||
+                      (h.endereco && h.endereco.toLowerCase().includes(cityLower))
+                  ).length;
+                  const selectedVetCount = form.clinicasVeterinarias.filter(
+                    v =>
+                      (v.cidade && v.cidade.trim().toLowerCase() === cityLower) ||
+                      (v.endereco && v.endereco.toLowerCase().includes(cityLower))
+                  ).length;
+
+                  return (
+                    <div
+                      key={cKey}
+                      className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-slate-100 text-xs inline-flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                            {city.municipio}/{city.uf}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              selectedHospCount > 0
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                            }`}
+                          >
+                            {selectedHospCount > 0
+                              ? `✓ ${selectedHospCount} hospital(is)`
+                              : 'Pendente hospital'}
+                          </span>
+                          {unitHasCanil && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                selectedVetCount > 0
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              }`}
+                            >
+                              {selectedVetCount > 0
+                                ? `✓ ${selectedVetCount} clínica(s) vet`
+                                : 'Pendente clínica vet'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              runGooglePlacesSearch('hospital', city.municipio, city.uf);
+                              if (unitHasCanil) {
+                                runGooglePlacesSearch('veterinary', city.municipio, city.uf);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold inline-flex items-center gap-1"
+                          >
+                            <Search className="w-3 h-3" /> Buscar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManualPointCity({
+                                field: 'hospitais',
+                                municipio: city.municipio,
+                                uf: city.uf
+                              });
+                              setManualPointNome('');
+                              setManualPointEndereco('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold"
+                          >
+                            + Hospital Manual
+                          </button>
+                          {unitHasCanil && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualPointCity({
+                                  field: 'clinicasVeterinarias',
+                                  municipio: city.municipio,
+                                  uf: city.uf
+                                });
+                                setManualPointNome('');
+                                setManualPointEndereco('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
+                            >
+                              + Vet Manual
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Formulário manual para esta cidade */}
+                      {manualPointCity &&
+                        cityKeyOf(manualPointCity.municipio, manualPointCity.uf) === cKey && (
+                          <div className="bg-slate-900 border border-amber-500/40 rounded-xl p-2.5 space-y-2">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                              <span>
+                                Cadastrar{' '}
+                                {manualPointCity.field === 'hospitais'
+                                  ? 'Hospital'
+                                  : 'Clínica Veterinária'}{' '}
+                                manualmente em {city.municipio}/{city.uf}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setManualPointCity(null)}
+                                className="text-slate-400 hover:text-white"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                              <input
+                                type="text"
+                                value={manualPointNome}
+                                onChange={e => setManualPointNome(e.target.value)}
+                                placeholder="Nome do estabelecimento"
+                                className="md:col-span-4 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                              />
+                              <input
+                                type="text"
+                                value={manualPointEndereco}
+                                onChange={e => setManualPointEndereco(e.target.value)}
+                                placeholder="Endereço completo (rua, nº, bairro)"
+                                className="md:col-span-6 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddManualPointForCity}
+                                className="md:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold"
+                              >
+                                Adicionar
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                      {/* Hospitais desta cidade */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-emerald-300">
+                          Hospitais em {city.municipio}/{city.uf}
+                        </div>
+                        {loadingHosp ? (
+                          <div className="text-slate-400 inline-flex items-center gap-2 text-[11px]">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                            <span>Buscando hospitais em {city.municipio}...</span>
+                          </div>
+                        ) : cityHospResults.length > 0 ? (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+                            {cityHospResults.map(h => {
+                              const sel = form.hospitais.some(x => x.id === h.id);
+                              return (
+                                <button
+                                  key={h.id}
+                                  type="button"
+                                  onClick={() => toggleLocalPonto('hospitais', h)}
+                                  className={`text-left p-2.5 rounded-xl border transition ${
+                                    sel
+                                      ? 'bg-emerald-500/15 border-emerald-400 text-slate-100'
+                                      : 'bg-slate-900 border-slate-800 hover:border-slate-600 text-slate-300'
+                                  }`}
+                                >
+                                  <div className="font-bold">{h.nome}</div>
+                                  <div className="text-[11px] text-slate-400">{h.endereco}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500">
+                            Nenhum hospital retornado ainda para {city.municipio}/{city.uf}. Clique em “Buscar” ou use “+ Hospital Manual”.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Clínicas Veterinárias desta cidade (quando unidade tem Canil) */}
+                      {unitHasCanil && (
+                        <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                          <div className="text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
+                            <Dog className="w-3.5 h-3.5" />
+                            <span>Clínicas Veterinárias (K9) em {city.municipio}/{city.uf}</span>
+                          </div>
+                          {loadingVet ? (
+                            <div className="text-slate-400 inline-flex items-center gap-2 text-[11px]">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                              <span>Buscando clínicas veterinárias em {city.municipio}...</span>
+                            </div>
+                          ) : cityVetResults.length > 0 ? (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+                              {cityVetResults.map(v => {
+                                const sel = form.clinicasVeterinarias.some(x => x.id === v.id);
+                                return (
+                                  <button
+                                    key={v.id}
+                                    type="button"
+                                    onClick={() => toggleLocalPonto('clinicasVeterinarias', v)}
+                                    className={`text-left p-2.5 rounded-xl border transition ${
+                                      sel
+                                        ? 'bg-amber-500/15 border-amber-400 text-slate-100'
+                                        : 'bg-slate-900 border-slate-800 hover:border-slate-600 text-slate-300'
+                                    }`}
+                                  >
+                                    <div className="font-bold">{v.nome}</div>
+                                    <div className="text-[11px] text-slate-400">{v.endereco}</div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-500">
+                              Nenhuma clínica veterinária retornada ainda para {city.municipio}/{city.uf}. Clique em “Buscar” ou use “+ Vet Manual”.
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Hospitais Selecionados (Todas as cidades) */}
+            {form.hospitais.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-800">
+                <div className="font-bold text-emerald-300">
+                  Hospitais Selecionados no POP ({form.hospitais.length})
                 </div>
-              )}
-              {googleHospitalResults.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                  {googleHospitalResults.map(h => {
-                    const sel = form.hospitais.some(x => x.id === h.id);
-                    return (
-                      <button
-                        key={h.id}
-                        type="button"
-                        onClick={() => toggleLocalPonto('hospitais', h)}
-                        className={`text-left p-2.5 rounded-xl border transition ${
-                          sel
-                            ? 'bg-emerald-500/15 border-emerald-400 text-slate-100'
-                            : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
-                        }`}
-                      >
-                        <div className="font-bold">{h.nome}</div>
-                        <div className="text-[11px] text-slate-400">{h.endereco}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {form.hospitais.length > 0 && (
-                <div className="space-y-2 pt-1">
+                <div className="space-y-2">
                   {form.hospitais.map(h => (
                     <div
                       key={h.id}
                       className="bg-slate-950 border border-emerald-500/30 rounded-xl p-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="font-bold text-emerald-200">{h.nome}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-emerald-200">{h.nome}</span>
+                          {h.cidade && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
+                              {h.cidade}{h.uf ? `/${h.uf}` : ''}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-400">{h.endereco}</div>
                       </div>
                       <QrNavPreview lat={h.lat} lng={h.lng} address={h.endereco} compact />
@@ -2664,53 +3597,34 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     </div>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
-            {/* Clínicas Veterinárias (quando unidade tem Canil) */}
-            {unitHasCanil && (
-              <div className="space-y-2 pt-3 border-t border-slate-800">
-                <div className="font-bold text-amber-300 inline-flex items-center gap-1.5">
-                  <Dog className="w-4 h-4" />
-                  <span>Clínicas / Hospitais Veterinários (Suporte K9 — selecione 1 ou mais)</span>
-                </div>
-                {loadingGoogle.veterinary && (
-                  <div className="text-slate-400 inline-flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                    <span>Buscando clínicas veterinárias no Google...</span>
+            {/* Clínicas Veterinárias Selecionadas (Todas as cidades) */}
+            {(unitHasCanil || form.clinicasVeterinarias.length > 0) &&
+              form.clinicasVeterinarias.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  <div className="font-bold text-amber-300 inline-flex items-center gap-1.5">
+                    <Dog className="w-4 h-4" />
+                    <span>
+                      Clínicas Veterinárias Selecionadas no POP ({form.clinicasVeterinarias.length})
+                    </span>
                   </div>
-                )}
-                {googleVetResults.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                    {googleVetResults.map(v => {
-                      const sel = form.clinicasVeterinarias.some(x => x.id === v.id);
-                      return (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() => toggleLocalPonto('clinicasVeterinarias', v)}
-                          className={`text-left p-2.5 rounded-xl border transition ${
-                            sel
-                              ? 'bg-amber-500/15 border-amber-400 text-slate-100'
-                              : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
-                          }`}
-                        >
-                          <div className="font-bold">{v.nome}</div>
-                          <div className="text-[11px] text-slate-400">{v.endereco}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {form.clinicasVeterinarias.length > 0 && (
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-2">
                     {form.clinicasVeterinarias.map(v => (
                       <div
                         key={v.id}
                         className="bg-slate-950 border border-amber-500/30 rounded-xl p-2.5 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
-                          <div className="font-bold text-amber-200">{v.nome}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-amber-200">{v.nome}</span>
+                            {v.cidade && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                                {v.cidade}{v.uf ? `/${v.uf}` : ''}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-400">{v.endereco}</div>
                         </div>
                         <QrNavPreview lat={v.lat} lng={v.lng} address={v.endereco} compact />
@@ -2724,9 +3638,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-            )}
+                </div>
+              )}
 
             {/* Aeroportos / Pistas Homologadas e Heliportos (quando unidade tem Aeronaves) */}
             {unitHasAircraft && (
@@ -2834,7 +3747,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         preveApoio: false,
                         apoioMesmoDepartamento: false,
                         apoioOutrosDepartamentos: false,
-                        unidadesApoio: []
+                        unidadesApoio: [],
+                        departamentosApoio: []
                       }))
                     }
                     className={`px-3 py-1.5 rounded-lg font-bold ${
@@ -2856,7 +3770,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         type="checkbox"
                         checked={form.apoioMesmoDepartamento}
                         onChange={e =>
-                          setForm(prev => ({ ...prev, apoioMesmoDepartamento: e.target.checked }))
+                          setForm(prev => ({
+                            ...prev,
+                            apoioMesmoDepartamento: e.target.checked,
+                            unidadesApoio: e.target.checked ? prev.unidadesApoio : []
+                          }))
                         }
                       />
                       <span>Outra(s) unidade(s) do mesmo departamento</span>
@@ -2866,10 +3784,14 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         type="checkbox"
                         checked={form.apoioOutrosDepartamentos}
                         onChange={e =>
-                          setForm(prev => ({ ...prev, apoioOutrosDepartamentos: e.target.checked }))
+                          setForm(prev => ({
+                            ...prev,
+                            apoioOutrosDepartamentos: e.target.checked,
+                            departamentosApoio: e.target.checked ? prev.departamentosApoio : []
+                          }))
                         }
                       />
-                      <span>Apoio de outro(s) departamento(s)</span>
+                      <span>Apoio de outro(s) departamento(s) externo(s)</span>
                     </label>
                   </div>
 
@@ -2902,55 +3824,38 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   )}
 
                   {form.apoioOutrosDepartamentos && (
-                    <div className="space-y-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                    <div className="space-y-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                       <div className="font-bold text-cyan-300">
-                        Selecione um departamento externo e marque as unidades apoiadoras (pode selecionar várias por departamento):
+                        Selecione um ou mais departamentos externos apoiadores (sem necessidade de informar unidade):
                       </div>
-                      <select
-                        value={supportExtDeptId}
-                        onChange={e => setSupportExtDeptId(e.target.value)}
-                        className="w-full md:w-96 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                      >
-                        <option value="">Escolha o departamento...</option>
-                        {otherDepartments.map(d => (
-                          <option key={d.id} value={d.id}>
-                            {formatCoeLabelForReports(d.name)}
-                          </option>
-                        ))}
-                      </select>
-                      {supportExtDeptId && (
-                        <div className="flex flex-wrap gap-2">
-                          {units
-                            .filter(u => u.departmentId === supportExtDeptId)
-                            .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
-                            .map(u => {
-                              const sel = form.unidadesApoio.some(x => x.unitId === u.id);
-                              return (
-                                <button
-                                  key={u.id}
-                                  type="button"
-                                  onClick={() => toggleSupportUnit(u)}
-                                  className={`px-3 py-1.5 rounded-lg border font-bold transition ${
-                                    sel
-                                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
-                                  }`}
-                                >
-                                  {u.sigla ? `${u.sigla} — ` : ''}
-                                  {formatCoeLabelForReports(u.name)}
-                                </button>
-                              );
-                            })}
-                        </div>
-                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {otherDepartments.map(d => {
+                          const sel = form.departamentosApoio.some(x => x.departmentId === d.id);
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => toggleExternalDepartmentSupport(d)}
+                              className={`px-3 py-1.5 rounded-lg border font-bold transition ${
+                                sel
+                                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                              }`}
+                            >
+                              {formatCoeLabelForReports(d.name)}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
-                  {form.unidadesApoio.length > 0 && (
+                  {(form.unidadesApoio.length > 0 ||
+                    form.departamentosApoio.some(d => d.departmentId !== effectiveDeptId)) && (
                     <div className="flex flex-wrap gap-2">
                       {form.unidadesApoio.map(u => (
                         <span
-                          key={u.unitId}
+                          key={`su-${u.unitId}`}
                           className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-bold"
                         >
                           <span>
@@ -2969,6 +3874,29 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           </button>
                         </span>
                       ))}
+                      {form.departamentosApoio
+                        .filter(d => d.departmentId !== effectiveDeptId)
+                        .map(d => (
+                          <span
+                            key={`sd-${d.departmentId}`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 font-bold"
+                          >
+                            <span>Dept. Externo: {formatCoeLabelForReports(d.departmentName)}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm(prev => ({
+                                  ...prev,
+                                  departamentosApoio: prev.departamentosApoio.filter(
+                                    x => x.departmentId !== d.departmentId
+                                  )
+                                }))
+                              }
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
                     </div>
                   )}
                 </div>
@@ -2976,7 +3904,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             </div>
           )}
 
-          {/* SEÇÃO 4 (APOIO): ORIGEM, TIPO DE DEMANDA, EQUIPES, VIATURAS E AERONAVES */}
+          {/* SEÇÃO 4 (APOIO): ORIGEM, TIPO DE DEMANDA (MÚLTIPLO), EQUIPES, VIATURAS E AERONAVES */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
             <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
               {form.tipoPop === 'GERENCIA'
@@ -3019,31 +3947,39 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </div>
               )}
 
-              <div>
-                <label className="block text-slate-400 font-semibold mb-1">Tipo de Demanda</label>
-                <select
-                  value={form.tipoDemanda}
-                  onChange={e =>
-                    setForm(prev => ({
-                      ...prev,
-                      tipoDemanda: e.target.value as PopTipoDemanda | '',
-                      escoltaMaterialSubtipo:
-                        e.target.value === 'Escolta de materiais' ? prev.escoltaMaterialSubtipo : ''
-                    }))
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                >
-                  <option value="">Selecione...</option>
-                  {TIPOS_DEMANDA.map(t => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+              <div className="md:col-span-2 space-y-1.5">
+                <label className="block text-slate-400 font-semibold">
+                  Tipo(s) de Demanda (pode selecionar mais de um)
+                  {form.tiposDemanda.length > 0 && (
+                    <span className="ml-2 text-amber-300 font-bold">
+                      ({form.tiposDemanda.length} selecionado{form.tiposDemanda.length === 1 ? '' : 's'})
+                    </span>
+                  )}
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {TIPOS_DEMANDA.map(t => {
+                    const sel = form.tiposDemanda.includes(t);
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => toggleTipoDemanda(t)}
+                        className={`px-3 py-1.5 rounded-xl border font-bold transition ${
+                          sel
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                        }`}
+                      >
+                        {sel ? '✓ ' : ''}
+                        {t}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              {form.tipoDemanda === 'Escolta de materiais' && (
-                <div>
+              {form.tiposDemanda.includes('Escolta de materiais') && (
+                <div className="md:col-span-2">
                   <label className="block text-slate-400 font-semibold mb-1">
                     Finalidade da Escolta de Materiais *
                   </label>
@@ -3055,7 +3991,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         escoltaMaterialSubtipo: e.target.value as PopEscoltaMaterialSubtipo | ''
                       }))
                     }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    className="w-full md:w-96 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
                   >
                     <option value="">Selecione...</option>
                     {ESCOLTA_SUBTIPOS.map(s => (
@@ -3231,160 +4167,161 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 )}
               </div>
 
-              {form.alvos.length === 0 ? (
+              {enrichedFormAlvos.length === 0 ? (
                 <div className="py-6 text-center border border-dashed border-slate-800 rounded-xl text-slate-400">
                   Nenhum endereço alvo cadastrado ainda.
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {form.alvos.map((alvo, idx) => (
-                    <div
-                      key={alvo.id}
-                      className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-4"
-                    >
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                        <div className="font-extrabold text-rose-300">
-                          Endereço Alvo #{idx + 1}
-                          {alvo.distanciaReferenciaKm != null && (
-                            <span className="ml-2 px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px]">
-                              Distância aérea: {alvo.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
-                              {alvo.tempoVooAproximadoMin} min
+                  {enrichedFormAlvos.map((alvo, idx) => {
+                    const possuiBusca = resolveAlvoPossuiMandadoBusca(alvo);
+                    const alvoUf = alvo.uf || form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG';
+                    const nearestHosp = alvo.distanciasHospitais?.[0] || null;
+                    const nearestVet = alvo.distanciasVeterinarias?.[0] || null;
+                    return (
+                      <div
+                        key={alvo.id}
+                        className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-rose-300">
+                              Endereço Alvo #{idx + 1}
                             </span>
-                          )}
-                        </div>
-                        {form.tipoPop === 'GERENCIA' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setForm(prev => ({
-                                ...prev,
-                                alvos: prev.alvos.filter(a => a.id !== alvo.id)
-                              }))
-                            }
-                            className="text-red-400 hover:text-red-300 inline-flex items-center gap-1 text-[11px] font-bold"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Remover Alvo
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Endereço + Geocode + QR */}
-                      <div className="flex flex-col md:flex-row gap-3 items-start">
-                        <div className="flex-1 space-y-2 w-full">
-                          <div className="flex flex-wrap gap-2">
-                            <input
-                              type="text"
-                              value={alvo.endereco}
-                              onChange={e =>
-                                setForm(prev => ({
-                                  ...prev,
-                                  alvos: prev.alvos.map(a =>
-                                    a.id === alvo.id ? { ...a, endereco: e.target.value } : a
-                                  )
-                                }))
-                              }
-                              placeholder="Endereço completo do imóvel alvo (rua, nº, bairro, cidade)"
-                              className="flex-1 min-w-[240px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                            />
-                            <button
-                              type="button"
-                              disabled={geocodingKey === alvo.id}
-                              onClick={() => handleGeocodeAlvo(alvo.id)}
-                              className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                possuiBusca
+                                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-800 border-slate-700 text-slate-300'
+                              }`}
                             >
-                              {geocodingKey === alvo.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <MapPin className="w-3.5 h-3.5" />
-                              )}
-                              <span>Coordenadas & QR</span>
-                            </button>
-                          </div>
-
-                          {alvo.lat != null && alvo.lng != null && (
-                            <div className="text-[11px] font-mono text-emerald-300">
-                              Coordenadas: {Number(alvo.lat).toFixed(6)}, {Number(alvo.lng).toFixed(6)}
-                            </div>
-                          )}
-
-                          {/* Fotos do Imóvel */}
-                          <div className="space-y-1.5">
-                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold">
-                              <Upload className="w-3.5 h-3.5 text-amber-400" />
-                              <span>Importar Foto(s) do Imóvel</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                className="hidden"
-                                onChange={e => handleUploadPropertyPhotos(alvo.id, e.target.files)}
-                              />
-                            </label>
-                            {alvo.fotosImovel.length > 0 && (
-                              <div className="flex flex-wrap gap-2">
-                                {alvo.fotosImovel.map((src, fIdx) => (
-                                  <div key={fIdx} className="relative group">
-                                    <img
-                                      src={src}
-                                      alt="Imóvel"
-                                      className="w-20 h-16 object-cover rounded-lg border border-slate-700"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setForm(prev => ({
-                                          ...prev,
-                                          alvos: prev.alvos.map(a =>
-                                            a.id === alvo.id
-                                              ? {
-                                                  ...a,
-                                                  fotosImovel: a.fotosImovel.filter((_, i) => i !== fIdx)
-                                                }
-                                              : a
-                                          )
-                                        }))
-                                      }
-                                      className="absolute -top-1.5 -right-1.5 p-0.5 rounded-full bg-red-600 text-white"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
+                              {possuiBusca ? 'Com Mandado de Busca' : 'Sem Mandado de Busca'}
+                            </span>
+                            {alvo.distanciaReferenciaKm != null && (
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">
+                                Distância aérea: {alvo.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
+                                {alvo.tempoVooAproximadoMin} min
+                              </span>
                             )}
                           </div>
+                          {form.tipoPop === 'GERENCIA' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm(prev => ({
+                                  ...prev,
+                                  alvos: prev.alvos.filter(a => a.id !== alvo.id)
+                                }))
+                              }
+                              className="text-red-400 hover:text-red-300 inline-flex items-center gap-1 text-[11px] font-bold"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Remover Alvo
+                            </button>
+                          )}
                         </div>
 
-                        {(alvo.endereco || (alvo.lat != null && alvo.lng != null)) && (
-                          <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} />
-                        )}
-                      </div>
+                        {/* Endereço Completo + Cidade/UF + Localizar + Marcar no Mapa + QR */}
+                        <div className="flex flex-col md:flex-row gap-3 items-start">
+                          <div className="flex-1 space-y-2.5 w-full">
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                              <select
+                                value={alvoUf}
+                                onChange={e => {
+                                  const nextUf = e.target.value;
+                                  ensureUfLoaded(nextUf);
+                                  setForm(prev => ({
+                                    ...prev,
+                                    alvos: prev.alvos.map(a =>
+                                      a.id === alvo.id ? { ...a, uf: nextUf } : a
+                                    )
+                                  }));
+                                }}
+                                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100"
+                              >
+                                {ESTADOS_BR.map(uf => (
+                                  <option key={uf.sigla} value={uf.sigla}>
+                                    {uf.sigla}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                list={`pop-alvo-cidades-${alvo.id}`}
+                                value={alvo.cidade || ''}
+                                onChange={e =>
+                                  setForm(prev => ({
+                                    ...prev,
+                                    alvos: prev.alvos.map(a =>
+                                      a.id === alvo.id ? { ...a, cidade: e.target.value } : a
+                                    )
+                                  }))
+                                }
+                                placeholder="Cidade do alvo"
+                                className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                              />
+                              <datalist id={`pop-alvo-cidades-${alvo.id}`}>
+                                {(municipiosCache[alvoUf] || []).map(m => (
+                                  <option key={m} value={m} />
+                                ))}
+                              </datalist>
+                              <input
+                                type="text"
+                                value={alvo.endereco}
+                                onChange={e =>
+                                  setForm(prev => ({
+                                    ...prev,
+                                    alvos: prev.alvos.map(a =>
+                                      a.id === alvo.id ? { ...a, endereco: e.target.value } : a
+                                    )
+                                  }))
+                                }
+                                placeholder="Endereço completo do imóvel (rua, nº, bairro)"
+                                className="md:col-span-7 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                              />
+                            </div>
 
-                      {/* Indivíduos (Alvos) neste endereço */}
-                      <div className="space-y-2 pt-2 border-t border-slate-800">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-slate-200">
-                            Alvos / Indivíduos neste Endereço ({alvo.pessoas.length})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleAddPessoaToAlvo(alvo.id)}
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
-                          >
-                            + Adicionar Outro Alvo no Mesmo Endereço
-                          </button>
-                        </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={geocodingKey === alvo.id}
+                                onClick={() => handleGeocodeAlvo(alvo.id)}
+                                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
+                              >
+                                {geocodingKey === alvo.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Search className="w-3.5 h-3.5" />
+                                )}
+                                <span>Localizar Endereço</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMapPickerState({
+                                    kind: 'alvo',
+                                    alvoId: alvo.id,
+                                    title: `Marcar Local Exato — Endereço Alvo #${idx + 1}`,
+                                    initialAddress: alvo.endereco,
+                                    initialCity:
+                                      alvo.cidade ||
+                                      form.cidadesOperacao[0]?.municipio ||
+                                      form.cidadeBriefing ||
+                                      '',
+                                    initialUf: alvoUf,
+                                    initialLat: alvo.lat,
+                                    initialLng: alvo.lng
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center gap-1"
+                              >
+                                <MapIcon className="w-3.5 h-3.5" />
+                                <span>Marcar no Mapa</span>
+                              </button>
 
-                        {alvo.pessoas.map((pessoa, pIdx) => (
-                          <div
-                            key={pessoa.id}
-                            className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold text-amber-300">
-                                Alvo #{idx + 1}.{pIdx + 1}
-                              </span>
-                              {alvo.pessoas.length > 1 && (
+                              {/* Mandado de Busca no Endereço */}
+                              <div className="flex items-center gap-1.5 ml-auto bg-slate-900 border border-slate-800 rounded-xl p-1">
+                                <span className="text-[10px] font-bold text-slate-400 px-1.5">
+                                  Endereço:
+                                </span>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -3394,144 +4331,335 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                         a.id === alvo.id
                                           ? {
                                               ...a,
-                                              pessoas: a.pessoas.filter(p => p.id !== pessoa.id)
+                                              possuiMandadoBusca: true,
+                                              pessoas: a.pessoas.map(p => ({
+                                                ...p,
+                                                situacao: buildLegacySituacao(
+                                                  true,
+                                                  resolvePessoaTipoMandado(p)
+                                                )
+                                              }))
                                             }
                                           : a
                                       )
                                     }))
                                   }
-                                  className="text-red-400 hover:text-red-300"
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                                    possuiBusca
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
                                 >
-                                  <X className="w-3.5 h-3.5" />
+                                  Com Mandado de Busca
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setForm(prev => ({
+                                      ...prev,
+                                      alvos: prev.alvos.map(a =>
+                                        a.id === alvo.id
+                                          ? {
+                                              ...a,
+                                              possuiMandadoBusca: false,
+                                              pessoas: a.pessoas.map(p => ({
+                                                ...p,
+                                                situacao: buildLegacySituacao(
+                                                  false,
+                                                  resolvePessoaTipoMandado(p)
+                                                )
+                                              }))
+                                            }
+                                          : a
+                                      )
+                                    }))
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                                    !possuiBusca
+                                      ? 'bg-slate-700 text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  Sem Mandado de Busca
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Candidatos de endereço para este alvo */}
+                            {addressCandidates[alvo.id] && addressCandidates[alvo.id].length > 0 && (
+                              <div className="bg-slate-900 border border-amber-500/40 rounded-xl p-2.5 space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-bold text-amber-300">
+                                    Selecione o logradouro exato encontrado:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAddressCandidates(prev => {
+                                        const next = { ...prev };
+                                        delete next[alvo.id];
+                                        return next;
+                                      })
+                                    }
+                                    className="text-slate-400 hover:text-white"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                                <div className="space-y-1 max-h-36 overflow-y-auto">
+                                  {addressCandidates[alvo.id].map((cand, cIdx) => (
+                                    <button
+                                      key={`${alvo.id}-cand-${cIdx}`}
+                                      type="button"
+                                      onClick={() =>
+                                        applyAlvoLocation(
+                                          alvo.id,
+                                          cand.lat,
+                                          cand.lng,
+                                          cand.formattedAddress,
+                                          cand.city || alvo.cidade,
+                                          cand.state || alvo.uf
+                                        )
+                                      }
+                                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-amber-500/15 border border-slate-800 hover:border-amber-500/40 text-slate-200 transition"
+                                    >
+                                      <div className="font-semibold">{cand.formattedAddress}</div>
+                                      <div className="text-[10px] font-mono text-slate-400">
+                                        {cand.lat.toFixed(6)}, {cand.lng.toFixed(6)}
+                                      </div>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {alvo.lat != null && alvo.lng != null && (
+                              <div className="text-[11px] font-mono text-emerald-300">
+                                Coordenadas: {Number(alvo.lat).toFixed(6)},{' '}
+                                {Number(alvo.lng).toFixed(6)}
+                              </div>
+                            )}
+
+                            {/* Distâncias Operacionais deste Alvo */}
+                            {alvo.lat != null &&
+                              alvo.lng != null &&
+                              (alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
+                                <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5 text-[11px]">
+                                  <div className="font-bold text-cyan-300 inline-flex items-center gap-1 uppercase text-[10px]">
+                                    <Route className="w-3.5 h-3.5" />
+                                    <span>Distâncias Operacionais a partir deste Alvo</span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-2">
+                                    {alvo.distanciaBriefingKm != null && (
+                                      <span className="px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                        Briefing → Alvo: {alvo.distanciaBriefingKm} km (~
+                                        {alvo.tempoBriefingMin ?? '-'} min)
+                                      </span>
+                                    )}
+                                    {nearestHosp && (
+                                      <span className="px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
+                                        Alvo → Hospital ({nearestHosp.nome}
+                                        {nearestHosp.cidade ? ` - ${nearestHosp.cidade}` : ''}):{' '}
+                                        {nearestHosp.distanciaKm} km (~{nearestHosp.tempoMin} min)
+                                      </span>
+                                    )}
+                                    {nearestVet && (
+                                      <span className="px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
+                                        Alvo → Clínica Vet ({nearestVet.nome}
+                                        {nearestVet.cidade ? ` - ${nearestVet.cidade}` : ''}):{' '}
+                                        {nearestVet.distanciaKm} km (~{nearestVet.tempoMin} min)
+                                      </span>
+                                    )}
+                                  </div>
+                                  {((alvo.distanciasHospitais && alvo.distanciasHospitais.length > 1) ||
+                                    (alvo.distanciasVeterinarias &&
+                                      alvo.distanciasVeterinarias.length > 1)) && (
+                                    <div className="text-[10px] text-slate-400 space-y-0.5 pt-0.5">
+                                      {alvo.distanciasHospitais &&
+                                        alvo.distanciasHospitais.length > 1 && (
+                                          <div>
+                                            Outros hospitais:{' '}
+                                            {alvo.distanciasHospitais
+                                              .slice(1)
+                                              .map(
+                                                d =>
+                                                  `${d.nome}${d.cidade ? ` (${d.cidade})` : ''}: ${d.distanciaKm} km (${d.tempoMin} min)`
+                                              )
+                                              .join(' • ')}
+                                          </div>
+                                        )}
+                                      {alvo.distanciasVeterinarias &&
+                                        alvo.distanciasVeterinarias.length > 1 && (
+                                          <div>
+                                            Outras clínicas vet:{' '}
+                                            {alvo.distanciasVeterinarias
+                                              .slice(1)
+                                              .map(
+                                                d =>
+                                                  `${d.nome}${d.cidade ? ` (${d.cidade})` : ''}: ${d.distanciaKm} km (${d.tempoMin} min)`
+                                              )
+                                              .join(' • ')}
+                                          </div>
+                                        )}
+                                    </div>
+                                  )}
+                                </div>
                               )}
-                            </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                              <input
-                                type="text"
-                                value={pessoa.nome}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            pessoas: a.pessoas.map(p =>
-                                              p.id === pessoa.id ? { ...p, nome: e.target.value } : p
-                                            )
-                                          }
-                                        : a
-                                    )
-                                  }))
-                                }
-                                placeholder="Nome completo do alvo"
-                                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                              />
-                              <input
-                                type="text"
-                                value={pessoa.cpf}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            pessoas: a.pessoas.map(p =>
-                                              p.id === pessoa.id
-                                                ? { ...p, cpf: formatCpfInput(e.target.value) }
-                                                : p
-                                            )
-                                          }
-                                        : a
-                                    )
-                                  }))
-                                }
-                                placeholder="CPF do alvo"
-                                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono"
-                              />
-                              <select
-                                value={pessoa.grauRisco}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            pessoas: a.pessoas.map(p =>
-                                              p.id === pessoa.id
-                                                ? { ...p, grauRisco: e.target.value as PopAlvoGrauRisco }
-                                                : p
-                                            )
-                                          }
-                                        : a
-                                    )
-                                  }))
-                                }
-                                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                              >
-                                {GRAUS_RISCO.map(r => (
-                                  <option key={r} value={r}>
-                                    Grau de Risco: {r}
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                value={pessoa.situacao}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            pessoas: a.pessoas.map(p =>
-                                              p.id === pessoa.id
-                                                ? { ...p, situacao: e.target.value as PopAlvoSituacao }
-                                                : p
-                                            )
-                                          }
-                                        : a
-                                    )
-                                  }))
-                                }
-                                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                              >
-                                {SITUACOES_ALVO.map(s => (
-                                  <option key={s} value={s}>
-                                    {s}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 pt-1">
-                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold text-[11px]">
-                                <Upload className="w-3 h-3 text-rose-400" />
-                                <span>Foto(s) do Alvo</span>
+                            {/* Fotos do Imóvel */}
+                            <div className="space-y-1.5">
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold">
+                                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                                <span>Importar Foto(s) do Imóvel</span>
                                 <input
                                   type="file"
                                   accept="image/*"
                                   multiple
                                   className="hidden"
-                                  onChange={e =>
-                                    handleUploadTargetPhotos(alvo.id, pessoa.id, e.target.files)
-                                  }
+                                  onChange={e => handleUploadPropertyPhotos(alvo.id, e.target.files)}
                                 />
                               </label>
-                              {pessoa.fotosAlvo.map((src, fIdx) => (
-                                <div key={fIdx} className="relative">
-                                  <img
-                                    src={src}
-                                    alt="Alvo"
-                                    className="w-12 h-12 object-cover rounded-lg border border-slate-700"
+                              {alvo.fotosImovel.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {alvo.fotosImovel.map((src, fIdx) => (
+                                    <div key={fIdx} className="relative group">
+                                      <img
+                                        src={src}
+                                        alt="Imóvel"
+                                        className="w-20 h-16 object-cover rounded-lg border border-slate-700"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    fotosImovel: a.fotosImovel.filter(
+                                                      (_, i) => i !== fIdx
+                                                    )
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        className="absolute -top-1.5 -right-1.5 p-0.5 rounded-full bg-red-600 text-white"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {(alvo.endereco || (alvo.lat != null && alvo.lng != null)) && (
+                            <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} />
+                          )}
+                        </div>
+
+                        {/* Indivíduos (Alvos) neste endereço */}
+                        <div className="space-y-2 pt-2 border-t border-slate-800">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-slate-200">
+                              Alvos / Indivíduos neste Endereço ({alvo.pessoas.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleAddPessoaToAlvo(alvo.id)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
+                            >
+                              + Adicionar Outro Alvo no Mesmo Endereço
+                            </button>
+                          </div>
+
+                          {alvo.pessoas.map((pessoa, pIdx) => {
+                            const tipoMandadoAtual = resolvePessoaTipoMandado(pessoa);
+                            return (
+                              <div
+                                key={pessoa.id}
+                                className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-bold text-amber-300">
+                                    Alvo #{idx + 1}.{pIdx + 1}
+                                  </span>
+                                  {alvo.pessoas.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setForm(prev => ({
+                                          ...prev,
+                                          alvos: prev.alvos.map(a =>
+                                            a.id === alvo.id
+                                              ? {
+                                                  ...a,
+                                                  pessoas: a.pessoas.filter(p => p.id !== pessoa.id)
+                                                }
+                                              : a
+                                          )
+                                        }))
+                                      }
+                                      className="text-red-400 hover:text-red-300"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                                  <input
+                                    type="text"
+                                    value={pessoa.nome}
+                                    onChange={e =>
+                                      setForm(prev => ({
+                                        ...prev,
+                                        alvos: prev.alvos.map(a =>
+                                          a.id === alvo.id
+                                            ? {
+                                                ...a,
+                                                pessoas: a.pessoas.map(p =>
+                                                  p.id === pessoa.id
+                                                    ? { ...p, nome: e.target.value }
+                                                    : p
+                                                )
+                                              }
+                                            : a
+                                        )
+                                      }))
+                                    }
+                                    placeholder="Nome completo do alvo"
+                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                                   />
-                                  <button
-                                    type="button"
-                                    onClick={() =>
+                                  <input
+                                    type="text"
+                                    value={pessoa.cpf}
+                                    onChange={e =>
+                                      setForm(prev => ({
+                                        ...prev,
+                                        alvos: prev.alvos.map(a =>
+                                          a.id === alvo.id
+                                            ? {
+                                                ...a,
+                                                pessoas: a.pessoas.map(p =>
+                                                  p.id === pessoa.id
+                                                    ? { ...p, cpf: formatCpfInput(e.target.value) }
+                                                    : p
+                                                )
+                                              }
+                                            : a
+                                        )
+                                      }))
+                                    }
+                                    placeholder="CPF do alvo"
+                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono"
+                                  />
+                                  <select
+                                    value={pessoa.grauRisco}
+                                    onChange={e =>
                                       setForm(prev => ({
                                         ...prev,
                                         alvos: prev.alvos.map(a =>
@@ -3542,9 +4670,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                                   p.id === pessoa.id
                                                     ? {
                                                         ...p,
-                                                        fotosAlvo: p.fotosAlvo.filter(
-                                                          (_, i) => i !== fIdx
-                                                        )
+                                                        grauRisco: e.target
+                                                          .value as PopAlvoGrauRisco
                                                       }
                                                     : p
                                                 )
@@ -3553,142 +4680,317 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                         )
                                       }))
                                     }
-                                    className="absolute -top-1 -right-1 p-0.5 rounded-full bg-red-600 text-white"
+                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                                   >
-                                    <X className="w-2.5 h-2.5" />
-                                  </button>
+                                    {GRAUS_RISCO.map(r => (
+                                      <option key={r} value={r}>
+                                        Grau de Risco: {r}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={tipoMandadoAtual}
+                                    onChange={e => {
+                                      const nextMandado = e.target.value as PopAlvoMandadoTipo;
+                                      setForm(prev => ({
+                                        ...prev,
+                                        alvos: prev.alvos.map(a =>
+                                          a.id === alvo.id
+                                            ? {
+                                                ...a,
+                                                pessoas: a.pessoas.map(p =>
+                                                  p.id === pessoa.id
+                                                    ? {
+                                                        ...p,
+                                                        tipoMandado: nextMandado,
+                                                        situacao: buildLegacySituacao(
+                                                          possuiBusca,
+                                                          nextMandado
+                                                        )
+                                                      }
+                                                    : p
+                                                )
+                                              }
+                                            : a
+                                        )
+                                      }));
+                                    }}
+                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                  >
+                                    {MANDADO_PESSOA_OPCOES.map(opt => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
                                 </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
 
-                      {/* Grupo Equipe por Alvo */}
-                      <div className="space-y-2 pt-2 border-t border-slate-800">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-slate-200">
-                            Grupo Equipe deste Alvo ({alvo.equipes.length})
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleAddEquipeToAlvo(alvo.id, 'UNIDADE')}
-                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold"
-                            >
-                              + Equipe da Unidade
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleAddEquipeToAlvo(alvo.id, 'DEPARTAMENTO')}
-                              className="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold"
-                            >
-                              + Do Departamento
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleAddEquipeToAlvo(alvo.id, 'EXTERNO')}
-                              className="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold"
-                            >
-                              + Externo
-                            </button>
-                          </div>
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold text-[11px]">
+                                    <Upload className="w-3 h-3 text-rose-400" />
+                                    <span>Foto(s) do Alvo</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      multiple
+                                      className="hidden"
+                                      onChange={e =>
+                                        handleUploadTargetPhotos(alvo.id, pessoa.id, e.target.files)
+                                      }
+                                    />
+                                  </label>
+                                  {pessoa.fotosAlvo.map((src, fIdx) => (
+                                    <div key={fIdx} className="relative">
+                                      <img
+                                        src={src}
+                                        alt="Alvo"
+                                        className="w-12 h-12 object-cover rounded-lg border border-slate-700"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    pessoas: a.pessoas.map(p =>
+                                                      p.id === pessoa.id
+                                                        ? {
+                                                            ...p,
+                                                            fotosAlvo: p.fotosAlvo.filter(
+                                                              (_, i) => i !== fIdx
+                                                            )
+                                                          }
+                                                        : p
+                                                    )
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        className="absolute -top-1 -right-1 p-0.5 rounded-full bg-red-600 text-white"
+                                      >
+                                        <X className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
 
-                        {alvo.equipes.map(eq => (
-                          <div
-                            key={eq.id}
-                            className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center gap-2"
-                          >
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-black uppercase text-amber-300">
-                              {eq.origem}
+                        {/* Guia do Alvo (Usuário do Departamento vinculado à Unidade do Usuário) */}
+                        <div className="space-y-2 pt-2 border-t border-slate-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
+                              <Compass className="w-4 h-4" />
+                              <span>
+                                Guia do Alvo (Responsável pela Navegação — Policial do Departamento)
+                              </span>
                             </span>
-
-                            {eq.origem === 'UNIDADE' && (
-                              <select
-                                value={eq.equipeUnidadeId || ''}
-                                onChange={e => {
-                                  const found = unitEquipes.find(x => x.id === e.target.value);
+                            {alvo.guia && (
+                              <button
+                                type="button"
+                                onClick={() =>
                                   setForm(prev => ({
                                     ...prev,
                                     alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            equipes: a.equipes.map(x =>
-                                              x.id === eq.id
-                                                ? {
-                                                    ...x,
-                                                    equipeUnidadeId: found?.id || '',
-                                                    equipeNome: found?.nome || activeUnitName,
-                                                    unitId: effectiveUnitId,
-                                                    unitName: activeUnitName,
-                                                    membros: (found?.membros || []).map(m => ({
-                                                      userId: m.userId,
-                                                      name: m.userName,
-                                                      masp: m.userMasp,
-                                                      cargo: m.userCargo
-                                                    }))
-                                                  }
-                                                : x
-                                            )
-                                          }
-                                        : a
+                                      a.id === alvo.id ? { ...a, guia: null } : a
                                     )
-                                  }));
-                                }}
-                                className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                  }))
+                                }
+                                className="text-[11px] text-red-400 hover:text-red-300 font-bold inline-flex items-center gap-1"
                               >
-                                <option value="">Selecione uma equipe cadastrada da unidade...</option>
-                                {unitEquipes.map(ue => (
-                                  <option key={ue.id} value={ue.id}>
-                                    {ue.nome} ({ue.membros?.length || 0} membros)
-                                  </option>
-                                ))}
-                              </select>
+                                <X className="w-3.5 h-3.5" /> Remover Guia
+                              </button>
                             )}
+                          </div>
+                          <select
+                            value={alvo.guia?.userId || ''}
+                            onChange={e => {
+                              const selectedUser = departmentGuideUsers.find(
+                                u => u.id === e.target.value
+                              );
+                              const userUnit = selectedUser?.unitId
+                                ? units.find(u => u.id === selectedUser.unitId)
+                                : null;
+                              const nextGuia: PopAlvoGuia | null = selectedUser
+                                ? {
+                                    userId: selectedUser.id,
+                                    name: selectedUser.name,
+                                    masp: selectedUser.masp || '',
+                                    cargo: selectedUser.cargo || '',
+                                    unitId: selectedUser.unitId || '',
+                                    unitName: userUnit?.sigla
+                                      ? `${userUnit.sigla} — ${userUnit.name}`
+                                      : userUnit?.name || ''
+                                  }
+                                : null;
+                              setForm(prev => ({
+                                ...prev,
+                                alvos: prev.alvos.map(a =>
+                                  a.id === alvo.id ? { ...a, guia: nextGuia } : a
+                                )
+                              }));
+                            }}
+                            className="w-full md:w-[440px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                          >
+                            <option value="">Sem guia selecionado (opcional)...</option>
+                            {departmentGuideUsers.map(u => {
+                              const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                              const unitTag = uUnit
+                                ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
+                                : '';
+                              return (
+                                <option key={u.id} value={u.id}>
+                                  {u.name}
+                                  {u.masp ? ` (MASP ${u.masp})` : ''}
+                                  {unitTag}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {alvo.guia && (
+                            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                              <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>
+                                Guia: {alvo.guia.name}
+                                {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
+                                {alvo.guia.unitName
+                                  ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}`
+                                  : ''}
+                              </span>
+                            </div>
+                          )}
+                        </div>
 
-                            {eq.origem === 'DEPARTAMENTO' && (
-                              <select
-                                value={eq.unitId || ''}
-                                onChange={e => {
-                                  const u = units.find(x => x.id === e.target.value);
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? {
-                                            ...a,
-                                            equipes: a.equipes.map(x =>
-                                              x.id === eq.id
-                                                ? {
-                                                    ...x,
-                                                    departmentId: effectiveDeptId,
-                                                    departmentName: activeDeptName,
-                                                    unitId: u?.id || '',
-                                                    unitName: u?.name || ''
-                                                  }
-                                                : x
-                                            )
-                                          }
-                                        : a
-                                    )
-                                  }));
-                                }}
-                                className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                        {/* Grupo Equipe por Alvo (múltiplas unidades / múltiplos departamentos; externo só nome do departamento) */}
+                        <div className="space-y-2 pt-2 border-t border-slate-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-slate-200">
+                              Grupo Equipe deste Alvo ({alvo.equipes.length})
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'UNIDADE')}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold"
                               >
-                                <option value="">Selecione unidade / divisão / coordenação...</option>
-                                {sameDeptOtherUnits.map(u => (
-                                  <option key={u.id} value={u.id}>
-                                    {u.sigla ? `${u.sigla} — ` : ''}
-                                    {formatCoeLabelForReports(u.name)}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
+                                + Equipe da Unidade
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'DEPARTAMENTO')}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold"
+                              >
+                                + Unidade do Departamento
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'EXTERNO')}
+                                className="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold"
+                              >
+                                + Departamento Externo
+                              </button>
+                            </div>
+                          </div>
 
-                            {eq.origem === 'EXTERNO' && (
-                              <>
+                          {alvo.equipes.map(eq => (
+                            <div
+                              key={eq.id}
+                              className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-black uppercase text-amber-300">
+                                {eq.origem === 'EXTERNO' ? 'DEPT. EXTERNO' : eq.origem}
+                              </span>
+
+                              {eq.origem === 'UNIDADE' && (
+                                <select
+                                  value={eq.equipeUnidadeId || ''}
+                                  onChange={e => {
+                                    const found = unitEquipes.find(x => x.id === e.target.value);
+                                    setForm(prev => ({
+                                      ...prev,
+                                      alvos: prev.alvos.map(a =>
+                                        a.id === alvo.id
+                                          ? {
+                                              ...a,
+                                              equipes: a.equipes.map(x =>
+                                                x.id === eq.id
+                                                  ? {
+                                                      ...x,
+                                                      equipeUnidadeId: found?.id || '',
+                                                      equipeNome: found?.nome || activeUnitName,
+                                                      unitId: effectiveUnitId,
+                                                      unitName: activeUnitName,
+                                                      membros: (found?.membros || []).map(m => ({
+                                                        userId: m.userId,
+                                                        name: m.userName,
+                                                        masp: m.userMasp,
+                                                        cargo: m.userCargo
+                                                      }))
+                                                    }
+                                                  : x
+                                              )
+                                            }
+                                          : a
+                                      )
+                                    }));
+                                  }}
+                                  className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                >
+                                  <option value="">Selecione uma equipe cadastrada da unidade...</option>
+                                  {unitEquipes.map(ue => (
+                                    <option key={ue.id} value={ue.id}>
+                                      {ue.nome} ({ue.membros?.length || 0} membros)
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                              {eq.origem === 'DEPARTAMENTO' && (
+                                <select
+                                  value={eq.unitId || ''}
+                                  onChange={e => {
+                                    const u = units.find(x => x.id === e.target.value);
+                                    setForm(prev => ({
+                                      ...prev,
+                                      alvos: prev.alvos.map(a =>
+                                        a.id === alvo.id
+                                          ? {
+                                              ...a,
+                                              equipes: a.equipes.map(x =>
+                                                x.id === eq.id
+                                                  ? {
+                                                      ...x,
+                                                      departmentId: effectiveDeptId,
+                                                      departmentName: activeDeptName,
+                                                      unitId: u?.id || '',
+                                                      unitName: u?.name || ''
+                                                    }
+                                                  : x
+                                              )
+                                            }
+                                          : a
+                                      )
+                                    }));
+                                  }}
+                                  className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                >
+                                  <option value="">Selecione unidade / divisão / coordenação...</option>
+                                  {sameDeptOtherUnits.map(u => (
+                                    <option key={u.id} value={u.id}>
+                                      {u.sigla ? `${u.sigla} — ` : ''}
+                                      {formatCoeLabelForReports(u.name)}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                              {eq.origem === 'EXTERNO' && (
                                 <select
                                   value={eq.departmentId || ''}
                                   onChange={e => {
@@ -3715,75 +5017,39 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                       )
                                     }));
                                   }}
-                                  className="min-w-[180px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                  className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                                 >
-                                  <option value="">Departamento externo...</option>
+                                  <option value="">Selecione o departamento externo...</option>
                                   {otherDepartments.map(d => (
                                     <option key={d.id} value={d.id}>
                                       {formatCoeLabelForReports(d.name)}
                                     </option>
                                   ))}
                                 </select>
-                                <select
-                                  value={eq.unitId || ''}
-                                  onChange={e => {
-                                    const u = units.find(x => x.id === e.target.value);
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              equipes: a.equipes.map(x =>
-                                                x.id === eq.id
-                                                  ? {
-                                                      ...x,
-                                                      unitId: u?.id || '',
-                                                      unitName: u?.name || ''
-                                                    }
-                                                  : x
-                                              )
-                                            }
-                                          : a
-                                      )
-                                    }));
-                                  }}
-                                  className="flex-1 min-w-[180px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                >
-                                  <option value="">Unidade / Divisão / Coordenação...</option>
-                                  {units
-                                    .filter(u => !eq.departmentId || u.departmentId === eq.departmentId)
-                                    .map(u => (
-                                      <option key={u.id} value={u.id}>
-                                        {u.sigla ? `${u.sigla} — ` : ''}
-                                        {formatCoeLabelForReports(u.name)}
-                                      </option>
-                                    ))}
-                                </select>
-                              </>
-                            )}
+                              )}
 
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm(prev => ({
-                                  ...prev,
-                                  alvos: prev.alvos.map(a =>
-                                    a.id === alvo.id
-                                      ? { ...a, equipes: a.equipes.filter(x => x.id !== eq.id) }
-                                      : a
-                                  )
-                                }))
-                              }
-                              className="p-1 text-red-400 hover:bg-red-500/10 rounded-lg"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm(prev => ({
+                                    ...prev,
+                                    alvos: prev.alvos.map(a =>
+                                      a.id === alvo.id
+                                        ? { ...a, equipes: a.equipes.filter(x => x.id !== eq.id) }
+                                        : a
+                                    )
+                                  }))
+                                }
+                                className="p-1 text-red-400 hover:bg-red-500/10 rounded-lg"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -4168,60 +5434,168 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               )}
             </div>
 
+            {/* Demanda e Apoio Previsto */}
+            {(normalizePopTiposDemanda(viewingPop).length > 0 ||
+              viewingPop.origemDemanda ||
+              (viewingPop.preveApoio &&
+                ((viewingPop.unidadesApoio || []).length > 0 ||
+                  (viewingPop.departamentosApoio || []).length > 0))) && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="font-bold text-amber-400 uppercase">Demanda e Apoio Previsto</div>
+                {viewingPop.origemDemanda && (
+                  <div>
+                    <strong>Origem da Demanda:</strong> {viewingPop.origemDemanda}
+                    {viewingPop.origemDemandaDescricao ? ` — ${viewingPop.origemDemandaDescricao}` : ''}
+                  </div>
+                )}
+                {normalizePopTiposDemanda(viewingPop).length > 0 && (
+                  <div>
+                    <strong>Tipo(s) de Demanda:</strong>{' '}
+                    {normalizePopTiposDemanda(viewingPop).join(' • ')}
+                    {normalizePopTiposDemanda(viewingPop).includes('Escolta de materiais') &&
+                    viewingPop.escoltaMaterialSubtipo
+                      ? ` (Escolta: ${viewingPop.escoltaMaterialSubtipo})`
+                      : ''}
+                  </div>
+                )}
+                {viewingPop.preveApoio && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {(viewingPop.unidadesApoio || []).map(u => (
+                      <span
+                        key={`vu-${u.unitId}`}
+                        className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-bold"
+                      >
+                        {formatCoeLabelForReports(u.unitName)} ({formatCoeLabelForReports(u.departmentName)})
+                      </span>
+                    ))}
+                    {(viewingPop.departamentosApoio || [])
+                      .filter(
+                        d =>
+                          d.departmentId !== viewingPop.departamentoCriadorId &&
+                          !(viewingPop.unidadesApoio || []).some(u => u.departmentId === d.departmentId)
+                      )
+                      .map(d => (
+                        <span
+                          key={`vd-${d.departmentId}`}
+                          className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 font-bold"
+                        >
+                          Dept. Externo: {formatCoeLabelForReports(d.departmentName)}
+                        </span>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Alvos */}
             {(viewingPop.alvos || []).length > 0 && (
               <div className="space-y-2">
                 <div className="font-bold text-rose-400 uppercase">
                   Grupo de Alvos ({viewingPop.alvos.length})
                 </div>
-                {viewingPop.alvos.map((a, idx) => (
-                  <div
-                    key={a.id}
-                    className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2"
-                  >
-                    <div className="flex flex-col sm:flex-row justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="font-bold text-slate-100">
-                          Alvo #{idx + 1}: {a.endereco}
+                {viewingPop.alvos.map((rawAlvo, idx) => {
+                  const a = enrichAlvoDistances(
+                    rawAlvo,
+                    viewingPop.briefingLat,
+                    viewingPop.briefingLng,
+                    viewingPop.hospitais || [],
+                    viewingPop.clinicasVeterinarias || []
+                  );
+                  const possuiBusca = resolveAlvoPossuiMandadoBusca(a);
+                  const nearestHosp = a.distanciasHospitais?.[0] || null;
+                  const nearestVet = a.distanciasVeterinarias?.[0] || null;
+                  return (
+                    <div
+                      key={a.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row justify-between gap-3">
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-100">
+                              Alvo #{idx + 1}: {a.endereco}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                possuiBusca
+                                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-800 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {possuiBusca ? 'Com Mandado de Busca' : 'Sem Mandado de Busca'}
+                            </span>
+                          </div>
+                          {a.lat != null && a.lng != null && (
+                            <div className="font-mono text-[11px] text-emerald-300">
+                              Coord.: {Number(a.lat).toFixed(6)}, {Number(a.lng).toFixed(6)}
+                            </div>
+                          )}
+                          {(a.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
+                            <div className="flex flex-wrap gap-1.5 text-[11px]">
+                              {a.distanciaBriefingKm != null && (
+                                <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                  Briefing → Alvo: {a.distanciaBriefingKm} km (~{a.tempoBriefingMin ?? '-'} min)
+                                </span>
+                              )}
+                              {nearestHosp && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
+                                  Alvo → Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km (~
+                                  {nearestHosp.tempoMin} min)
+                                </span>
+                              )}
+                              {nearestVet && (
+                                <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
+                                  Alvo → Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km (~
+                                  {nearestVet.tempoMin} min)
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {a.distanciaReferenciaKm != null && (
+                            <div className="text-cyan-300 font-bold">
+                              Distância aérea: {a.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
+                              {a.tempoVooAproximadoMin} min
+                            </div>
+                          )}
+                          {a.guia && (
+                            <div className="text-cyan-300 font-semibold">
+                              <strong>Guia de Navegação:</strong> {a.guia.name}
+                              {a.guia.masp ? ` (MASP ${a.guia.masp})` : ''}
+                              {a.guia.unitName ? ` — ${formatCoeLabelForReports(a.guia.unitName)}` : ''}
+                            </div>
+                          )}
+                          {(a.pessoas || []).map((p, pi) => (
+                            <div key={p.id} className="text-slate-300">
+                              <strong>
+                                {idx + 1}.{pi + 1} {p.nome || 'Sem nome'}
+                              </strong>{' '}
+                              {p.cpf ? `(${p.cpf})` : ''} — Risco:{' '}
+                              <span className="text-amber-300 font-bold">{p.grauRisco}</span> —{' '}
+                              <span className="text-slate-200 font-semibold">
+                                {formatPessoaMandadoLabel(p)}
+                              </span>
+                            </div>
+                          ))}
+                          {(a.equipes || []).length > 0 && (
+                            <div className="text-slate-400">
+                              <strong>Equipes:</strong>{' '}
+                              {a.equipes
+                                .map(eq =>
+                                  eq.origem === 'UNIDADE'
+                                    ? eq.equipeNome || eq.unitName
+                                    : eq.origem === 'EXTERNO'
+                                    ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
+                                    : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`
+                                )
+                                .join('; ')}
+                            </div>
+                          )}
                         </div>
-                        {a.lat != null && a.lng != null && (
-                          <div className="font-mono text-[11px] text-emerald-300">
-                            Coord.: {Number(a.lat).toFixed(6)}, {Number(a.lng).toFixed(6)}
-                          </div>
-                        )}
-                        {a.distanciaReferenciaKm != null && (
-                          <div className="text-cyan-300 font-bold">
-                            Distância aérea: {a.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
-                            {a.tempoVooAproximadoMin} min
-                          </div>
-                        )}
-                        {(a.pessoas || []).map((p, pi) => (
-                          <div key={p.id} className="text-slate-300">
-                            <strong>
-                              {idx + 1}.{pi + 1} {p.nome || 'Sem nome'}
-                            </strong>{' '}
-                            {p.cpf ? `(${p.cpf})` : ''} — Risco:{' '}
-                            <span className="text-amber-300 font-bold">{p.grauRisco}</span> —{' '}
-                            {p.situacao}
-                          </div>
-                        ))}
-                        {(a.equipes || []).length > 0 && (
-                          <div className="text-slate-400">
-                            <strong>Equipes:</strong>{' '}
-                            {a.equipes
-                              .map(eq =>
-                                eq.origem === 'UNIDADE'
-                                  ? eq.equipeNome || eq.unitName
-                                  : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`
-                              )
-                              .join('; ')}
-                          </div>
-                        )}
+                        <QrNavPreview lat={a.lat} lng={a.lng} address={a.endereco} compact />
                       </div>
-                      <QrNavPreview lat={a.lat} lng={a.lng} address={a.endereco} compact />
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -4237,28 +5611,57 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 <div key={sec.title} className="space-y-2">
                   <div className="font-bold text-amber-400 uppercase">{sec.title}</div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    {sec.items.map((item: any) => (
-                      <div
-                        key={item.id}
-                        className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-100">{item.nome}</div>
-                          <div className="text-[11px] text-slate-400">{item.endereco}</div>
-                          {item.distanciaBriefingKm != null && (
-                            <div className="text-[11px] text-cyan-300 font-bold">
-                              Briefing: {item.distanciaBriefingKm} km ({item.tempoBriefingMin} min)
+                    {sec.items.map((item: any) => {
+                      const hospDist =
+                        sec.title === 'Hospedagens'
+                          ? item.distanciaBriefingKm != null
+                            ? { km: item.distanciaBriefingKm, min: item.tempoBriefingMin }
+                            : item.lat != null &&
+                              item.lng != null &&
+                              viewingPop.briefingLat != null &&
+                              viewingPop.briefingLng != null
+                            ? (() => {
+                                const est = estimateRoadDistance(
+                                  Number(item.lat),
+                                  Number(item.lng),
+                                  Number(viewingPop.briefingLat),
+                                  Number(viewingPop.briefingLng)
+                                );
+                                return { km: est.distanciaKm, min: est.tempoMin };
+                              })()
+                            : null
+                          : null;
+                      return (
+                        <div
+                          key={item.id}
+                          className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-100">{item.nome}</span>
+                              {item.cidade && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">
+                                  {item.cidade}
+                                  {item.uf ? `/${item.uf}` : ''}
+                                </span>
+                              )}
                             </div>
-                          )}
+                            <div className="text-[11px] text-slate-400">{item.endereco}</div>
+                            {hospDist && (
+                              <div className="text-[11px] text-cyan-300 font-bold">
+                                Hospedagem → Briefing: {hospDist.km} km ({hospDist.min ?? '-'} min)
+                              </div>
+                            )}
+                          </div>
+                          <QrNavPreview
+                            lat={item.lat}
+                            lng={item.lng}
+                            address={item.endereco}
+                            compact
+                          />
                         </div>
-                        <QrNavPreview
-                          lat={item.lat}
-                          lng={item.lng}
-                          address={item.endereco}
-                          compact
-                        />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))}
@@ -4285,6 +5688,21 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* MODAL INTERATIVO DE MAPA (MARCAÇÃO EXATA DE ENDEREÇO — ZERO CUSTO) */}
+      {mapPickerState && (
+        <PopMapPickerModal
+          isOpen={Boolean(mapPickerState)}
+          title={mapPickerState.title}
+          initialAddress={mapPickerState.initialAddress}
+          initialCity={mapPickerState.initialCity}
+          initialUf={mapPickerState.initialUf}
+          initialLat={mapPickerState.initialLat}
+          initialLng={mapPickerState.initialLng}
+          onClose={() => setMapPickerState(null)}
+          onConfirm={handleMapPickerConfirm}
+        />
       )}
     </div>
   );

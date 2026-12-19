@@ -959,15 +959,33 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     }
     setOperadoresSelecionados(Array.from(opsMap.values()));
 
-    if (popPrefill.tipoDemanda === 'Mandado de busca') {
+    const tiposDemandaList =
+      Array.isArray(popPrefill.tiposDemanda) && popPrefill.tiposDemanda.length > 0
+        ? popPrefill.tiposDemanda
+        : popPrefill.tipoDemanda
+        ? String(popPrefill.tipoDemanda)
+            .split(/[,;|]/)
+            .map(s => s.trim())
+            .filter(Boolean)
+        : [];
+    const hasBuscaFromAlvos = (popPrefill.alvos || []).some(a => a.possuiMandadoBusca === true);
+    const hasPrisaoFromAlvos = (popPrefill.alvos || []).some(a =>
+      (a.pessoas || []).some(
+        p => p.tipoMandado === 'COM_MANDADO_PRISAO' || p.tipoMandado === 'MANDADO_APREENSAO_MENOR'
+      )
+    );
+    if (tiposDemandaList.includes('Mandado de busca') || hasBuscaFromAlvos) {
       setHasMandadoBusca(true);
-    } else if (popPrefill.tipoDemanda === 'Cumprimento de mandado de prisão') {
+    }
+    if (tiposDemandaList.includes('Cumprimento de mandado de prisão') || hasPrisaoFromAlvos) {
       setHasMandadoPrisao(true);
     }
 
+    const demandaLabel = tiposDemandaList.join(', ');
+    const popTitle = popPrefill.tituloPop || (popPrefill as any).titulo || '';
     const sinopseParts = [
-      popPrefill.titulo ? `Operação (${popCode}): ${popPrefill.titulo}.` : `Operação vinculada ao POP ${popCode}.`,
-      popPrefill.tipoDemanda ? `Demanda: ${popPrefill.tipoDemanda}.` : '',
+      popTitle ? `Operação (${popCode}): ${popTitle}.` : `Operação vinculada ao POP ${popCode}.`,
+      demandaLabel ? `Demanda(s): ${demandaLabel}.` : '',
       popPrefill.observacoes || '',
       popPrefill.informacoesComplementares || ''
     ]

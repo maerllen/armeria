@@ -9095,12 +9095,25 @@ class StorageService {
   }
 
   public async geocodeAddressForPop(
-    address: string
+    address: string,
+    options?: { cidade?: string; uf?: string; limit?: number }
   ): Promise<{
     success: boolean;
     lat?: number;
     lng?: number;
     formattedAddress?: string;
+    candidates?: Array<{
+      lat: number;
+      lng: number;
+      formattedAddress: string;
+      road?: string;
+      houseNumber?: string;
+      suburb?: string;
+      city?: string;
+      state?: string;
+      postcode?: string;
+    }>;
+    source?: string;
     error?: string;
     quotaBlocked?: boolean;
     quota?: any;
@@ -9109,7 +9122,12 @@ class StorageService {
       const res = await fetch('/api/pop/geocode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
-        body: JSON.stringify({ address })
+        body: JSON.stringify({
+          address,
+          cidade: options?.cidade || '',
+          uf: options?.uf || '',
+          limit: options?.limit || 5
+        })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -9125,11 +9143,44 @@ class StorageService {
         lat: Number(data.lat),
         lng: Number(data.lng),
         formattedAddress: data.formattedAddress,
+        candidates: Array.isArray(data.candidates) ? data.candidates : [],
+        source: data.source,
         quotaBlocked: Boolean(data?.quotaBlocked),
         quota: data?.quota
       };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao geocodificar endereço.' };
+    }
+  }
+
+  public async reverseGeocodeForPop(
+    lat: number,
+    lng: number
+  ): Promise<{
+    success: boolean;
+    formattedAddress?: string;
+    cidade?: string;
+    uf?: string;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/pop/reverse-geocode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-skip-preloader': 'true' },
+        body: JSON.stringify({ lat, lng })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao obter endereço das coordenadas.' };
+      }
+      return {
+        success: true,
+        formattedAddress: data.formattedAddress || '',
+        cidade: data.cidade || '',
+        uf: data.uf || ''
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao obter endereço das coordenadas.' };
     }
   }
 
