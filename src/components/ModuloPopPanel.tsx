@@ -665,6 +665,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     initialLng?: number | null;
   } | null>(null);
   const [logisticsSearchTerm, setLogisticsSearchTerm] = useState('');
+  const [targetMemberSearch, setTargetMemberSearch] = useState<Record<string, string>>({});
   const [manualPointCity, setManualPointCity] = useState<{
     field: 'hospitais' | 'clinicasVeterinarias';
     municipio: string;
@@ -1407,6 +1408,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     try {
       const res = await storage.lookupPopByCodigo(clean, {
         unitId: effectiveUnitId,
+        departmentId: effectiveDeptId,
         userId: currentUser.id,
         role: effectiveRole
       });
@@ -1420,6 +1422,43 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         ...(refPop.departamentoCriadorNome ? [formatCoeLabelForReports(refPop.departamentoCriadorNome)] : [])
       ]);
       const inheritedTipos = normalizePopTiposDemanda(refPop);
+      const normActiveDeptName = String(activeDeptName || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .trim();
+      const inheritedAlvos: PopAlvoEndereco[] = Array.isArray(refPop.alvos)
+        ? (JSON.parse(JSON.stringify(refPop.alvos)) as PopAlvoEndereco[]).map(alvo => ({
+            ...alvo,
+            equipes: (alvo.equipes || []).map(eq => {
+              const normEqDept = String(eq.departmentName || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toUpperCase()
+                .trim();
+              const isOwnDeptExternal =
+                eq.origem === 'EXTERNO' &&
+                ((effectiveDeptId && eq.departmentId === effectiveDeptId) ||
+                  (normActiveDeptName && normEqDept && normEqDept === normActiveDeptName));
+              if (isOwnDeptExternal) {
+                return {
+                  ...eq,
+                  origem: 'UNIDADE',
+                  departmentId: effectiveDeptId || eq.departmentId || '',
+                  departmentName: activeDeptName || eq.departmentName || '',
+                  unitId: effectiveUnitId || '',
+                  unitName: activeUnitName || '',
+                  equipeNome: eq.equipeNome || activeUnitName || activeDeptName || 'Equipe Designada',
+                  membros: Array.isArray(eq.membros) ? eq.membros : []
+                };
+              }
+              return {
+                ...eq,
+                membros: Array.isArray(eq.membros) ? eq.membros : []
+              };
+            })
+          }))
+        : [];
       setForm(prev => ({
         ...prev,
         popReferenciaId: refPop.id,
@@ -1461,7 +1500,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         tiposDemanda: inheritedTipos.length > 0 ? inheritedTipos : prev.tiposDemanda,
         escoltaMaterialSubtipo:
           (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
-        alvos: Array.isArray(refPop.alvos) ? JSON.parse(JSON.stringify(refPop.alvos)) : [],
+        alvos: inheritedAlvos,
         locaisEncerramento:
           Array.isArray(refPop.locaisEncerramento) && refPop.locaisEncerramento.length > 0
             ? JSON.parse(JSON.stringify(refPop.locaisEncerramento))
@@ -1476,8 +1515,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         type: 'success',
         message: `POP de referência ${refPop.codigoUnico} importado! ${
           res.viewerHasAircraft
-            ? `Visão aérea ativa: ${refPop.alvos.length} alvo(s) carregado(s) com distâncias e tempo estimado de voo.`
-            : `${refPop.alvos.length} alvo(s) pertinente(s) à sua unidade carregado(s).`
+            ? `Visão aérea ativa: ${inheritedAlvos.length} alvo(s) carregado(s) com distâncias e tempo estimado de voo.`
+            : `${inheritedAlvos.length} alvo(s) pertinente(s) à sua unidade/departamento carregado(s). Você pode designar os policiais que irão em cada alvo.`
         }`
       });
     } finally {
@@ -1811,6 +1850,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       departmentName: origem === 'EXTERNO' ? '' : activeDeptName,
       unitId: origem === 'UNIDADE' ? effectiveUnitId : '',
       unitName: origem === 'UNIDADE' ? activeUnitName : '',
+      equipeNome: origem === 'UNIDADE' ? activeUnitName : '',
       membros: []
     };
     setForm(prev => ({
@@ -1818,6 +1858,75 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       alvos: prev.alvos.map(a =>
         a.id === alvoId ? { ...a, equipes: [...a.equipes, novaEq] } : a
       )
+    }));
+  };
+
+  const handleAddMemberToAlvo = (alvoId: string, userId: string) => {
+    const userObj = allUsers.find(u => u.id === userId);
+    if (!userObj) return;
+    setForm(prev => ({
+      ...prev,
+      alvos: prev.alvos.map(a => {
+        if (a.id !== alvoId) return a;
+        // Evita duplicidade do mesmo policial em qualquer equipe do alvo
+        const alreadyInAlvo = (a.equipes || []).some(eq =>
+          (eq.membros || []).some(m => m.userId === userObj.id)
+        );
+        if (alreadyInAlvo) return a;
+
+        const memberEntry = {
+          userId: userObj.id,
+          name: userObj.name,
+          masp: userObj.masp || '',
+          cargo: userObj.cargo || ''
+        };
+
+        // Reutiliza a primeira equipe UNIDADE (ou da própria unidade/departamento) existente no alvo
+        const targetEqIdx = (a.equipes || []).findIndex(
+          eq =>
+            eq.origem === 'UNIDADE' ||
+            (effectiveUnitId && eq.unitId === effectiveUnitId) ||
+            (effectiveDeptId && eq.departmentId === effectiveDeptId && !eq.unitId)
+        );
+        if (targetEqIdx >= 0) {
+          const updatedEquipes = [...a.equipes];
+          const existingEq = updatedEquipes[targetEqIdx];
+          updatedEquipes[targetEqIdx] = {
+            ...existingEq,
+            membros: [...(existingEq.membros || []), memberEntry]
+          };
+          return { ...a, equipes: updatedEquipes };
+        }
+
+        const newEq: PopAlvoEquipe = {
+          id: makeId('alvo-eq'),
+          origem: 'UNIDADE',
+          departmentId: effectiveDeptId,
+          departmentName: activeDeptName,
+          unitId: effectiveUnitId,
+          unitName: activeUnitName,
+          equipeNome: activeUnitName || activeDeptName || 'Policiais Designados',
+          membros: [memberEntry]
+        };
+        return { ...a, equipes: [...(a.equipes || []), newEq] };
+      })
+    }));
+  };
+
+  const handleRemoveMemberFromAlvo = (alvoId: string, equipeId: string, userId: string) => {
+    setForm(prev => ({
+      ...prev,
+      alvos: prev.alvos.map(a => {
+        if (a.id !== alvoId) return a;
+        return {
+          ...a,
+          equipes: (a.equipes || []).map(eq =>
+            eq.id === equipeId
+              ? { ...eq, membros: (eq.membros || []).filter(m => m.userId !== userId) }
+              : eq
+          )
+        };
+      })
     }));
   };
 
@@ -5012,8 +5121,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           )}
                         </div>
 
-                        {/* Grupo Equipe por Alvo (múltiplas unidades / múltiplos departamentos; externo só nome do departamento) */}
-                        <div className="space-y-2 pt-2 border-t border-slate-800">
+                        {/* Grupo Equipe por Alvo + Policiais Designados para este Alvo */}
+                        <div className="space-y-3 pt-2 border-t border-slate-800">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-bold text-slate-200">
                               Grupo Equipe deste Alvo ({alvo.equipes.length})
@@ -5043,6 +5152,116 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             </div>
                           </div>
 
+                          {/* Designação Individual de Policiais/Usuários para este Alvo */}
+                          {(() => {
+                            const searchQ = (targetMemberSearch[alvo.id] || '').trim().toLowerCase();
+                            const poolUsers = isGeral ? allUsers : departmentGuideUsers;
+                            const assignedIds = new Set(
+                              (alvo.equipes || []).flatMap(eq => (eq.membros || []).map(m => m.userId))
+                            );
+                            const filteredCandidates = poolUsers.filter(u => {
+                              if (assignedIds.has(u.id)) return false;
+                              if (!searchQ) return true;
+                              const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                              const hay = `${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${uUnit?.sigla || ''} ${uUnit?.name || ''}`.toLowerCase();
+                              return hay.includes(searchQ);
+                            });
+                            const assignedList = (alvo.equipes || []).flatMap(eq =>
+                              (eq.membros || []).map(m => ({ ...m, equipeId: eq.id }))
+                            );
+
+                            return (
+                              <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-emerald-300 inline-flex items-center gap-1.5">
+                                    <Users className="w-3.5 h-3.5" />
+                                    <span>
+                                      Policiais / Usuários que irão neste Alvo ({assignedList.length})
+                                    </span>
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    Policiais citados aqui poderão vincular este POP no módulo Operações
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    value={targetMemberSearch[alvo.id] || ''}
+                                    onChange={e =>
+                                      setTargetMemberSearch(prev => ({
+                                        ...prev,
+                                        [alvo.id]: e.target.value
+                                      }))
+                                    }
+                                    placeholder="Filtrar policial por nome, MASP, cargo ou unidade..."
+                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                  />
+                                  <select
+                                    value=""
+                                    onChange={e => {
+                                      if (e.target.value) {
+                                        handleAddMemberToAlvo(alvo.id, e.target.value);
+                                      }
+                                    }}
+                                    className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
+                                  >
+                                    <option value="">
+                                      + Selecionar policial para este alvo ({filteredCandidates.length} disponíveis)...
+                                    </option>
+                                    {filteredCandidates.map(u => {
+                                      const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                                      const unitTag = uUnit
+                                        ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
+                                        : '';
+                                      return (
+                                        <option key={u.id} value={u.id}>
+                                          {u.name}
+                                          {u.masp ? ` (MASP ${u.masp})` : ''}
+                                          {u.cargo ? ` • ${u.cargo}` : ''}
+                                          {unitTag}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </div>
+
+                                {assignedList.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 pt-1">
+                                    {assignedList.map(m => {
+                                      const fullUser = allUsers.find(x => x.id === m.userId);
+                                      const mUnit = fullUser?.unitId
+                                        ? units.find(x => x.id === fullUser.unitId)
+                                        : null;
+                                      return (
+                                        <span
+                                          key={`${m.equipeId}-${m.userId}`}
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold"
+                                        >
+                                          <span>
+                                            {m.name}
+                                            {m.masp ? ` (${m.masp})` : ''}
+                                            {mUnit?.sigla ? ` • ${mUnit.sigla}` : ''}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleRemoveMemberFromAlvo(alvo.id, m.equipeId, m.userId)
+                                            }
+                                            className="text-red-300 hover:text-red-200"
+                                            title="Remover policial deste alvo"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {alvo.equipes.map(eq => (
                             <div
                               key={eq.id}
@@ -5071,12 +5290,14 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                                       equipeNome: found?.nome || activeUnitName,
                                                       unitId: effectiveUnitId,
                                                       unitName: activeUnitName,
-                                                      membros: (found?.membros || []).map(m => ({
-                                                        userId: m.userId,
-                                                        name: m.userName,
-                                                        masp: m.userMasp,
-                                                        cargo: m.userCargo
-                                                      }))
+                                                      membros: found
+                                                        ? (found.membros || []).map(m => ({
+                                                            userId: m.userId,
+                                                            name: m.userName,
+                                                            masp: m.userMasp,
+                                                            cargo: m.userCargo
+                                                          }))
+                                                        : x.membros || []
                                                     }
                                                   : x
                                               )
@@ -5087,7 +5308,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                   }}
                                   className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                                 >
-                                  <option value="">Selecione uma equipe cadastrada da unidade...</option>
+                                  <option value="">
+                                    {eq.membros && eq.membros.length > 0
+                                      ? `${eq.equipeNome || activeUnitName || 'Equipe Designada'} (${eq.membros.length} policial(is) selecionado(s))`
+                                      : 'Selecione uma equipe cadastrada da unidade (ou use os policiais acima)...'}
+                                  </option>
                                   {unitEquipes.map(ue => (
                                     <option key={ue.id} value={ue.id}>
                                       {ue.nome} ({ue.membros?.length || 0} membros)
@@ -5165,7 +5390,10 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                   className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                                 >
                                   <option value="">Selecione o departamento externo...</option>
-                                  {otherDepartments.map(d => (
+                                  {(otherDepartments.some(d => d.id === eq.departmentId)
+                                    ? otherDepartments
+                                    : departments
+                                  ).map(d => (
                                     <option key={d.id} value={d.id}>
                                       {formatCoeLabelForReports(d.name)}
                                     </option>
@@ -6084,13 +6312,19 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             <div className="text-slate-400">
                               <strong>Equipes:</strong>{' '}
                               {a.equipes
-                                .map(eq =>
-                                  eq.origem === 'UNIDADE'
-                                    ? eq.equipeNome || eq.unitName
-                                    : eq.origem === 'EXTERNO'
-                                    ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
-                                    : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`
-                                )
+                                .map(eq => {
+                                  const baseLabel =
+                                    eq.origem === 'UNIDADE'
+                                      ? eq.equipeNome || eq.unitName || 'Unidade'
+                                      : eq.origem === 'EXTERNO'
+                                      ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
+                                      : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`;
+                                  const membersTxt =
+                                    eq.membros && eq.membros.length > 0
+                                      ? ` [${eq.membros.map(m => (m.masp ? `${m.name} (${m.masp})` : m.name)).join(', ')}]`
+                                      : '';
+                                  return `${baseLabel}${membersTxt}`;
+                                })
                                 .join('; ')}
                             </div>
                           )}

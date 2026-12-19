@@ -141,16 +141,18 @@ function resolveAlvoDistances(pop: PopOperacional, alvo: PopAlvoEndereco): {
 }
 
 function formatEquipeAlvoLabel(eq: PopAlvoEndereco['equipes'][number]): string {
+  const members =
+    eq.membros && eq.membros.length > 0
+      ? ` — Policiais: ${eq.membros.map(m => (m.masp ? `${m.name} (MASP ${m.masp})` : m.name)).join(', ')}`
+      : '';
   if (eq.origem === 'UNIDADE') {
     const base = `Unidade (${eq.equipeNome || eq.unitName || 'Própria'})`;
-    const members =
-      eq.membros && eq.membros.length > 0 ? ` — ${eq.membros.map(m => m.name).join(', ')}` : '';
     return base + members;
   }
   if (eq.origem === 'EXTERNO') {
-    return `Dept. Externo (${formatCoeLabelForReports(eq.departmentName || 'Externo')})`;
+    return `Dept. Externo (${formatCoeLabelForReports(eq.departmentName || 'Externo')})${members}`;
   }
-  return `Departamento (${formatCoeLabelForReports(eq.unitName || eq.departmentName || '')})`;
+  return `Departamento (${formatCoeLabelForReports(eq.unitName || eq.departmentName || '')})${members}`;
 }
 
 export function buildPopNavigationUrl(

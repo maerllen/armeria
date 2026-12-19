@@ -397,94 +397,327 @@ function normalizeUnitLabel(str?: string | null): string {
 
 async function resolveUnitCapabilities(
   pool: any,
-  unitId?: string | null
-): Promise<{ hasAircraft: boolean; hasCanil: boolean; departmentId: string }> {
+  unitId?: string | null,
+  fallbackDeptId?: string | null
+): Promise<{
+  hasAircraft: boolean;
+  hasCanil: boolean;
+  departmentId: string;
+  deptName: string;
+  deptCode: string;
+}> {
   const cleanId = String(unitId || '').trim();
-  if (!cleanId) return { hasAircraft: false, hasCanil: false, departmentId: '' };
-  try {
-    const [rows]: any = await pool.query(
-      `SELECT
-         u.ID_UNIDADES AS unitId,
-         u.NOME_UNIDADES AS unitName,
-         u.SIGLA_UNIDADES AS unitSigla,
-         u.DEPARTAMENTO_ID_UNIDADES AS departmentId,
-         u.POSSUI_AERONAVES AS unitAircraft,
-         u.POSSUI_CANIL AS unitCanil,
-         d.POSSUI_AERONAVES AS deptAircraft,
-         d.POSSUI_CANIL AS deptCanil
-       FROM UNIDADES u
-       LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_UNIDADES
-       WHERE u.ID_UNIDADES = ?
-       LIMIT 1`,
-      [cleanId]
-    );
-    const row = rows?.[0];
-    if (!row) return { hasAircraft: false, hasCanil: false, departmentId: '' };
+  const cleanFallbackDept = String(fallbackDeptId || '').trim();
 
-    const normName = normalizeUnitLabel(row.unitName);
-    const normSigla = normalizeUnitLabel(row.unitSigla);
-    const isLegacyCat =
-      normSigla === 'CAT' ||
-      normName.includes('AEROTATICA') ||
-      normName.includes('AEROTACTICA');
-    const isLegacyCoc =
-      normSigla === 'COC' ||
-      normName.includes('COM CAES') ||
-      normName.includes('CANIL');
+  if (cleanId) {
+    try {
+      const [rows]: any = await pool.query(
+        `SELECT
+           u.ID_UNIDADES AS unitId,
+           u.NOME_UNIDADES AS unitName,
+           u.SIGLA_UNIDADES AS unitSigla,
+           u.DEPARTAMENTO_ID_UNIDADES AS departmentId,
+           u.POSSUI_AERONAVES_UNIDADES AS unitAircraft,
+           u.POSSUI_CANIL_UNIDADES AS unitCanil,
+           d.NOME_DEPARTAMENTOS AS deptName,
+           d.CODIGO_DEPARTAMENTOS AS deptCode,
+           d.POSSUI_AERONAVES_DEPARTAMENTOS AS deptAircraft,
+           d.POSSUI_CANIL_DEPARTAMENTOS AS deptCanil
+         FROM UNIDADES u
+         LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_UNIDADES
+         WHERE u.ID_UNIDADES = ?
+         LIMIT 1`,
+        [cleanId]
+      );
+      const row = rows?.[0];
+      if (row) {
+        const normName = normalizeUnitLabel(row.unitName);
+        const normSigla = normalizeUnitLabel(row.unitSigla);
+        const isLegacyCat =
+          normSigla === 'CAT' ||
+          normName.includes('AEROTATICA') ||
+          normName.includes('AEROTACTICA');
+        const isLegacyCoc =
+          normSigla === 'COC' ||
+          normName.includes('COM CAES') ||
+          normName.includes('CANIL');
 
-    const hasAircraft =
-      isLegacyCat || (Boolean(row.unitAircraft) && Boolean(row.deptAircraft !== 0));
-    const hasCanil =
-      isLegacyCoc || (Boolean(row.unitCanil) && Boolean(row.deptCanil !== 0));
+        const hasAircraft =
+          isLegacyCat || (Boolean(row.unitAircraft) && Boolean(row.deptAircraft !== 0));
+        const hasCanil =
+          isLegacyCoc || (Boolean(row.unitCanil) && Boolean(row.deptCanil !== 0));
 
-    return {
-      hasAircraft,
-      hasCanil,
-      departmentId: String(row.departmentId || '')
-    };
-  } catch {
-    return { hasAircraft: false, hasCanil: false, departmentId: '' };
+        return {
+          hasAircraft,
+          hasCanil,
+          departmentId: String(row.departmentId || cleanFallbackDept || '').trim(),
+          deptName: String(row.deptName || '').trim(),
+          deptCode: String(row.deptCode || '').trim()
+        };
+      }
+    } catch {
+      // fallback abaixo
+    }
   }
+
+  if (cleanFallbackDept) {
+    try {
+      const [dRows]: any = await pool.query(
+        `SELECT
+           ID_DEPARTAMENTOS AS departmentId,
+           NOME_DEPARTAMENTOS AS deptName,
+           CODIGO_DEPARTAMENTOS AS deptCode,
+           POSSUI_AERONAVES_DEPARTAMENTOS AS deptAircraft,
+           POSSUI_CANIL_DEPARTAMENTOS AS deptCanil
+         FROM DEPARTAMENTOS
+         WHERE ID_DEPARTAMENTOS = ?
+         LIMIT 1`,
+        [cleanFallbackDept]
+      );
+      const dRow = dRows?.[0];
+      if (dRow) {
+        return {
+          hasAircraft: Boolean(dRow.deptAircraft),
+          hasCanil: Boolean(dRow.deptCanil),
+          departmentId: String(dRow.departmentId || cleanFallbackDept).trim(),
+          deptName: String(dRow.deptName || '').trim(),
+          deptCode: String(dRow.deptCode || '').trim()
+        };
+      }
+    } catch {
+      // fallback vazio
+    }
+  }
+
+  return {
+    hasAircraft: false,
+    hasCanil: false,
+    departmentId: cleanFallbackDept,
+    deptName: '',
+    deptCode: ''
+  };
 }
 
-function isUnitLinkedToPop(
+interface PopActorContext {
+  userId: string;
+  unitId: string;
+  departmentId: string;
+  deptName: string;
+  deptCode: string;
+  hasAircraft: boolean;
+  hasCanil: boolean;
+  isGeral: boolean;
+  isDeptAdminOrArmeiro: boolean;
+}
+
+async function resolvePopActorContext(
+  pool: any,
+  input: {
+    userId?: string | null;
+    unitId?: string | null;
+    departmentId?: string | null;
+    role?: string | null;
+    roles?: string[] | null;
+  }
+): Promise<PopActorContext> {
+  const cleanUserId = String(input.userId || '').trim();
+  let effectiveUnitId = String(input.unitId || '').trim();
+  let effectiveDeptId = String(input.departmentId || '').trim();
+  const roleSet = new Set<string>();
+
+  const addRole = (r?: string | null) => {
+    const clean = String(r || '').trim().toLowerCase();
+    if (clean) roleSet.add(clean);
+  };
+
+  // Busca autoritativa no banco quando userId estiver presente
+  let foundDbUser = false;
+  if (cleanUserId) {
+    try {
+      const [uRows]: any = await pool.query(
+        `SELECT
+           ID_USUARIOS,
+           PERFIL_USUARIOS,
+           ROLES_USUARIOS,
+           UNIDADE_ID_USUARIOS,
+           DEPARTAMENTO_ID_USUARIOS
+         FROM USUARIOS
+         WHERE ID_USUARIOS = ?
+         LIMIT 1`,
+        [cleanUserId]
+      );
+      const u = uRows?.[0];
+      if (u) {
+        foundDbUser = true;
+        addRole(u.PERFIL_USUARIOS);
+        const parsedRoles = safeJsonParse<string[]>(u.ROLES_USUARIOS, []);
+        if (Array.isArray(parsedRoles)) {
+          for (const r of parsedRoles) addRole(r);
+        }
+        if (!effectiveUnitId && u.UNIDADE_ID_USUARIOS) {
+          effectiveUnitId = String(u.UNIDADE_ID_USUARIOS).trim();
+        }
+        if (!effectiveDeptId && u.DEPARTAMENTO_ID_USUARIOS) {
+          effectiveDeptId = String(u.DEPARTAMENTO_ID_USUARIOS).trim();
+        }
+      }
+    } catch {
+      // mantém fallback controlado
+    }
+  }
+
+  // Se usuário não foi encontrado na tabela (ex.: chamadas administrativas/testes), considera role informada
+  if (!foundDbUser) {
+    addRole(input.role);
+    if (Array.isArray(input.roles)) {
+      for (const r of input.roles) addRole(r);
+    }
+  }
+
+  const caps = await resolveUnitCapabilities(pool, effectiveUnitId, effectiveDeptId);
+  const resolvedDeptId = caps.departmentId || effectiveDeptId;
+
+  const isGeral = roleSet.has('geral');
+  const isDeptAdminOrArmeiro =
+    isGeral || roleSet.has('administrador') || roleSet.has('armeiro');
+
+  return {
+    userId: cleanUserId,
+    unitId: effectiveUnitId,
+    departmentId: resolvedDeptId,
+    deptName: caps.deptName,
+    deptCode: caps.deptCode,
+    hasAircraft: caps.hasAircraft,
+    hasCanil: caps.hasCanil,
+    isGeral,
+    isDeptAdminOrArmeiro
+  };
+}
+
+function matchesDepartmentRef(
+  refDeptId?: string | null,
+  refDeptName?: string | null,
+  viewerDeptId?: string | null,
+  viewerDeptName?: string | null,
+  viewerDeptCode?: string | null
+): boolean {
+  const cleanViewerId = String(viewerDeptId || '').trim();
+  const cleanRefId = String(refDeptId || '').trim();
+  if (cleanViewerId && cleanRefId && cleanViewerId === cleanRefId) return true;
+
+  const normRefName = normalizeUnitLabel(refDeptName);
+  if (!normRefName) return false;
+  const normViewerName = normalizeUnitLabel(viewerDeptName);
+  const normViewerCode = normalizeUnitLabel(viewerDeptCode);
+  if (normViewerName && (normRefName === normViewerName || normRefName.includes(normViewerName))) {
+    return true;
+  }
+  if (normViewerCode && normViewerCode.length >= 2) {
+    if (
+      normRefName === normViewerCode ||
+      normRefName.includes(`(${normViewerCode})`) ||
+      normRefName.split(/[\s/\-(),]+/).includes(normViewerCode)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getPopLinkStatus(
   pop: any,
   unitId?: string | null,
-  departmentId?: string | null
-): boolean {
+  departmentId?: string | null,
+  deptName?: string | null,
+  deptCode?: string | null
+): { unitLinked: boolean; departmentLinked: boolean } {
   const cleanUnit = String(unitId || '').trim();
   const cleanDept = String(departmentId || '').trim();
-  if (!cleanUnit && !cleanDept) return false;
-  if (cleanUnit && pop.unidadeCriadoraId === cleanUnit) return true;
+  let unitLinked = false;
+  let departmentLinked = false;
+
+  if (cleanUnit && pop.unidadeCriadoraId === cleanUnit) {
+    unitLinked = true;
+  }
   if (
     cleanUnit &&
     Array.isArray(pop.unidadesApoio) &&
     pop.unidadesApoio.some((u: any) => u?.unitId === cleanUnit)
   ) {
-    return true;
-  }
-  if (
-    cleanDept &&
-    Array.isArray(pop.departamentosApoio) &&
-    pop.departamentosApoio.some((d: any) => d?.departmentId === cleanDept)
-  ) {
-    return true;
+    unitLinked = true;
   }
   if (
     Array.isArray(pop.alvos) &&
     pop.alvos.some(
       (a: any) =>
         Array.isArray(a?.equipes) &&
-        a.equipes.some(
-          (eq: any) =>
-            (cleanUnit && eq?.unitId === cleanUnit) ||
-            (cleanDept && eq?.origem === 'EXTERNO' && !eq?.unitId && eq?.departmentId === cleanDept)
+        a.equipes.some((eq: any) => cleanUnit && eq?.unitId === cleanUnit)
+    )
+  ) {
+    unitLinked = true;
+  }
+
+  if (
+    matchesDepartmentRef(
+      pop.departamentoCriadorId,
+      pop.departamentoCriadorNome,
+      cleanDept,
+      deptName,
+      deptCode
+    )
+  ) {
+    departmentLinked = true;
+  }
+  if (
+    !departmentLinked &&
+    Array.isArray(pop.departamentosApoio) &&
+    pop.departamentosApoio.some((d: any) =>
+      matchesDepartmentRef(d?.departmentId, d?.departmentName, cleanDept, deptName, deptCode)
+    )
+  ) {
+    departmentLinked = true;
+  }
+  if (
+    !departmentLinked &&
+    Array.isArray(pop.departamentosOperacao) &&
+    pop.departamentosOperacao.some((dName: any) =>
+      matchesDepartmentRef('', String(dName || ''), cleanDept, deptName, deptCode)
+    )
+  ) {
+    departmentLinked = true;
+  }
+  if (
+    !departmentLinked &&
+    Array.isArray(pop.alvos) &&
+    pop.alvos.some(
+      (a: any) =>
+        Array.isArray(a?.equipes) &&
+        a.equipes.some((eq: any) =>
+          matchesDepartmentRef(eq?.departmentId, eq?.departmentName, cleanDept, deptName, deptCode)
         )
     )
   ) {
-    return true;
+    departmentLinked = true;
   }
-  return false;
+
+  return { unitLinked, departmentLinked };
+}
+
+function isUnitLinkedToPop(
+  pop: any,
+  unitId?: string | null,
+  departmentId?: string | null,
+  deptName?: string | null,
+  deptCode?: string | null
+): boolean {
+  const { unitLinked, departmentLinked } = getPopLinkStatus(
+    pop,
+    unitId,
+    departmentId,
+    deptName,
+    deptCode
+  );
+  return unitLinked || departmentLinked;
 }
 
 function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
@@ -696,7 +929,10 @@ function sanitizePopTargetsForViewer(
   viewerDeptId: string,
   viewerUserId: string,
   viewerHasAircraft: boolean,
-  isGeral: boolean
+  isGeral: boolean,
+  viewerDeptName?: string,
+  viewerDeptCode?: string,
+  isDeptAdminOrArmeiro?: boolean
 ) {
   if (isGeral || (viewerUnitId && pop.unidadeCriadoraId === viewerUnitId)) {
     return {
@@ -705,7 +941,10 @@ function sanitizePopTargetsForViewer(
     };
   }
 
-  if (viewerHasAircraft && isUnitLinkedToPop(pop, viewerUnitId, viewerDeptId)) {
+  if (
+    viewerHasAircraft &&
+    isUnitLinkedToPop(pop, viewerUnitId, viewerDeptId, viewerDeptName, viewerDeptCode)
+  ) {
     // Unidades com aeronaves vinculadas ao POP visualizam TODOS os locais de alvos com distâncias, risco, tempo de voo e unidade/equipe responsável
     return {
       ...pop,
@@ -713,16 +952,24 @@ function sanitizePopTargetsForViewer(
     };
   }
 
-  // Demais unidades apoiadoras visualizam apenas os alvos atribuídos à própria unidade, departamento externo ou onde o usuário é Guia
+  // Demais unidades/departamentos apoiadores visualizam os alvos atribuídos à própria unidade, ao departamento vinculado ou onde o usuário é Guia
   const filteredAlvos = (pop.alvos || []).filter(
     (alvo: any) =>
       (viewerUserId && alvo?.guia?.userId === viewerUserId) ||
       (Array.isArray(alvo?.equipes) &&
-        alvo.equipes.some(
-          (eq: any) =>
-            (viewerUnitId && eq?.unitId === viewerUnitId) ||
-            (viewerDeptId && eq?.origem === 'EXTERNO' && !eq?.unitId && eq?.departmentId === viewerDeptId)
-        ))
+        alvo.equipes.some((eq: any) => {
+          if (viewerUnitId && eq?.unitId === viewerUnitId) return true;
+          const deptMatch = matchesDepartmentRef(
+            eq?.departmentId,
+            eq?.departmentName,
+            viewerDeptId,
+            viewerDeptName,
+            viewerDeptCode
+          );
+          if (!deptMatch) return false;
+          // Departamento externo sem unidade específica, ou usuário Administrador/Armeiro do departamento citado
+          return !eq?.unitId || Boolean(isDeptAdminOrArmeiro);
+        }))
   );
   return {
     ...pop,
@@ -1846,13 +2093,18 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       await ensurePopTables(pool);
 
       const viewerUnitId = String(req.query.unitId || '').trim();
+      const viewerDeptId = String(req.query.departmentId || '').trim();
       const viewerUserId = String(req.query.userId || '').trim();
       const viewerRole = String(req.query.role || '').trim();
       const citedOnly = String(req.query.citedOnly || '').trim() === '1' || String(req.query.citedOnly || '').trim() === 'true';
       const statusFilter = String(req.query.status || '').trim().toUpperCase();
-      const isGeral = viewerRole === 'Geral';
 
-      const caps = await resolveUnitCapabilities(pool, viewerUnitId);
+      const actorCtx = await resolvePopActorContext(pool, {
+        userId: viewerUserId,
+        unitId: viewerUnitId,
+        departmentId: viewerDeptId,
+        role: viewerRole
+      });
 
       const [rows]: any = await pool.query(
         `SELECT * FROM POPS_OPERACIONAIS ORDER BY ANO_REFERENCIA DESC, MES_REFERENCIA DESC, DATA_CRIACAO DESC`
@@ -1912,26 +2164,42 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         .filter((pop: any) => {
           if (statusFilter && pop.status !== statusFilter) return false;
           if (citedOnly) {
-            if (!viewerUserId) return false;
-            return isUserParticipantInPop(pop, viewerUserId);
+            if (!actorCtx.userId) return false;
+            return isUserParticipantInPop(pop, actorCtx.userId);
           }
-          if (isGeral) return true;
-          if ((viewerUnitId || caps.departmentId) && isUnitLinkedToPop(pop, viewerUnitId, caps.departmentId)) {
-            return true;
-          }
-          if (viewerUserId && isUserParticipantInPop(pop, viewerUserId)) return true;
+          if (actorCtx.isGeral) return true;
+          const link = getPopLinkStatus(
+            pop,
+            actorCtx.unitId,
+            actorCtx.departmentId,
+            actorCtx.deptName,
+            actorCtx.deptCode
+          );
+          if (link.unitLinked) return true;
+          if (link.departmentLinked && actorCtx.isDeptAdminOrArmeiro) return true;
+          if (actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId)) return true;
           if (
             pop.isPadrao &&
             pop.tipoPop === 'GERENCIA' &&
-            ((viewerUnitId && pop.unidadeCriadoraId === viewerUnitId) ||
-              (caps.departmentId && pop.departamentoCriadorId === caps.departmentId))
+            ((actorCtx.unitId && pop.unidadeCriadoraId === actorCtx.unitId) ||
+              (actorCtx.departmentId && pop.departamentoCriadorId === actorCtx.departmentId))
           ) {
             return true;
           }
           return false;
         })
         .map((pop: any) =>
-          sanitizePopTargetsForViewer(pop, viewerUnitId, caps.departmentId, viewerUserId, caps.hasAircraft, isGeral)
+          sanitizePopTargetsForViewer(
+            pop,
+            actorCtx.unitId,
+            actorCtx.departmentId,
+            actorCtx.userId,
+            actorCtx.hasAircraft,
+            actorCtx.isGeral,
+            actorCtx.deptName,
+            actorCtx.deptCode,
+            actorCtx.isDeptAdminOrArmeiro
+          )
         );
 
       return res.json(visible);
@@ -1947,9 +2215,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       const codigo = String(req.params.codigo || '').trim().toUpperCase();
       const viewerUnitId = String(req.query.unitId || '').trim();
+      const viewerDeptId = String(req.query.departmentId || '').trim();
       const viewerUserId = String(req.query.userId || '').trim();
       const viewerRole = String(req.query.role || '').trim();
-      const isGeral = viewerRole === 'Geral';
 
       if (!codigo) {
         return res.status(400).json({ error: 'Informe o código único do POP.' });
@@ -1964,12 +2232,33 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       const pop = mapPopRow(rows[0]);
-      const caps = await resolveUnitCapabilities(pool, viewerUnitId);
-      if (
-        !isGeral &&
-        !isUnitLinkedToPop(pop, viewerUnitId, caps.departmentId) &&
-        !(viewerUserId && isUserParticipantInPop(pop, viewerUserId))
-      ) {
+      const actorCtx = await resolvePopActorContext(pool, {
+        userId: viewerUserId,
+        unitId: viewerUnitId,
+        departmentId: viewerDeptId,
+        role: viewerRole
+      });
+      const link = getPopLinkStatus(
+        pop,
+        actorCtx.unitId,
+        actorCtx.departmentId,
+        actorCtx.deptName,
+        actorCtx.deptCode
+      );
+      const isParticipant = Boolean(actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId));
+      const canAccess =
+        actorCtx.isGeral ||
+        link.unitLinked ||
+        isParticipant ||
+        (link.departmentLinked && actorCtx.isDeptAdminOrArmeiro);
+
+      if (!canAccess) {
+        if (link.departmentLinked && !actorCtx.isDeptAdminOrArmeiro) {
+          return res.status(403).json({
+            error:
+              'Acesso restrito: apenas usuários do departamento vinculado com perfil Administrador ou Armeiro podem consultar e gerar POP de Apoio a partir deste POP de referência.'
+          });
+        }
         return res.status(403).json({
           error:
             'Acesso negado: sua unidade/departamento não está vinculado a este POP de referência. Somente unidades ou departamentos participantes podem consultar ou herdar dados deste POP.'
@@ -1978,16 +2267,19 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       const sanitized = sanitizePopTargetsForViewer(
         pop,
-        viewerUnitId,
-        caps.departmentId,
-        viewerUserId,
-        caps.hasAircraft,
-        isGeral
+        actorCtx.unitId,
+        actorCtx.departmentId,
+        actorCtx.userId,
+        actorCtx.hasAircraft,
+        actorCtx.isGeral,
+        actorCtx.deptName,
+        actorCtx.deptCode,
+        actorCtx.isDeptAdminOrArmeiro
       );
       return res.json({
         pop: sanitized,
-        viewerHasAircraft: caps.hasAircraft,
-        viewerHasCanil: caps.hasCanil
+        viewerHasAircraft: actorCtx.hasAircraft,
+        viewerHasCanil: actorCtx.hasCanil
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao consultar POP pelo código.' });
@@ -2047,12 +2339,34 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         );
         if (refRows && refRows[0]) {
           const refPop = mapPopRow(refRows[0]);
-          const actorRole = actor.activeRole || actor.role;
-          const creatorCaps = await resolveUnitCapabilities(pool, unidadeCriadoraId);
-          if (
-            actorRole !== 'Geral' &&
-            !isUnitLinkedToPop(refPop, unidadeCriadoraId, creatorCaps.departmentId || departamentoCriadorId)
-          ) {
+          const creatorCtx = await resolvePopActorContext(pool, {
+            userId: criadorId,
+            unitId: unidadeCriadoraId,
+            departmentId: departamentoCriadorId,
+            role: actor.activeRole || actor.role,
+            roles: Array.isArray(actor.roles) ? actor.roles : undefined
+          });
+          const link = getPopLinkStatus(
+            refPop,
+            creatorCtx.unitId,
+            creatorCtx.departmentId,
+            creatorCtx.deptName,
+            creatorCtx.deptCode
+          );
+          const isParticipant = Boolean(creatorCtx.userId && isUserParticipantInPop(refPop, creatorCtx.userId));
+          const canCreateSupport =
+            creatorCtx.isGeral ||
+            link.unitLinked ||
+            isParticipant ||
+            (link.departmentLinked && creatorCtx.isDeptAdminOrArmeiro);
+
+          if (!canCreateSupport) {
+            if (link.departmentLinked && !creatorCtx.isDeptAdminOrArmeiro) {
+              return res.status(403).json({
+                error:
+                  'Apenas usuários do departamento vinculado com perfil Administrador ou Armeiro podem gerar POP de Apoio para este POP de referência.'
+              });
+            }
             return res.status(403).json({
               error: 'Sua unidade/departamento não está vinculado ao POP de referência informado.'
             });

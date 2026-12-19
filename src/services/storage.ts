@@ -8972,7 +8972,7 @@ class StorageService {
 
   public async lookupPopByCodigo(
     codigo: string,
-    params: { unitId?: string; userId?: string; role?: string }
+    params: { unitId?: string; departmentId?: string; userId?: string; role?: string }
   ): Promise<{
     success: boolean;
     pop?: PopOperacional;
@@ -8983,6 +8983,7 @@ class StorageService {
     try {
       const qs = new URLSearchParams();
       if (params.unitId) qs.set('unitId', params.unitId);
+      if (params.departmentId) qs.set('departmentId', params.departmentId);
       if (params.userId) qs.set('userId', params.userId);
       if (params.role) qs.set('role', params.role);
       const res = await fetch(`/api/pops/lookup/${encodeURIComponent(codigo.trim())}?${qs.toString()}`);
