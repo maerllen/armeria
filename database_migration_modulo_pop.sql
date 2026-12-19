@@ -172,3 +172,17 @@ DELIMITER ;
 
 CALL `sp_migrar_vinculo_pop_relatorios`();
 DROP PROCEDURE IF EXISTS `sp_migrar_vinculo_pop_relatorios`;
+
+-- ============================================================================
+-- 4. CONTROLE DE COTA MENSAL GRATUITA DA API GOOGLE MAPS (PROTEÇÃO ANTI-CUSTOS)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `GOOGLE_MAPS_API_QUOTA_MENSAL` (
+  `ANO_MES` CHAR(7) NOT NULL,
+  `SKU_KEY` VARCHAR(48) NOT NULL,
+  `USADO` INT NOT NULL DEFAULT 0,
+  `LIMITE_SEGURO` INT NOT NULL,
+  `LIMITE_GRATUITO_GOOGLE` INT NOT NULL,
+  `ATUALIZADO_EM` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`ANO_MES`, `SKU_KEY`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

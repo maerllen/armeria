@@ -97,6 +97,18 @@ export async function ensurePopTables(pool: any): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`GOOGLE_MAPS_API_QUOTA_MENSAL\` (
+        \`ANO_MES\` CHAR(7) NOT NULL,
+        \`SKU_KEY\` VARCHAR(48) NOT NULL,
+        \`USADO\` INT NOT NULL DEFAULT 0,
+        \`LIMITE_SEGURO\` INT NOT NULL,
+        \`LIMITE_GRATUITO_GOOGLE\` INT NOT NULL,
+        \`ATUALIZADO_EM\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ANO_MES\`, \`SKU_KEY\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     const reportTables = [
       'RELATORIOS_OPERACOES_POLICIAL',
       'RELATORIOS_OPERACOES_CAT',
@@ -488,12 +500,253 @@ function getMapsApiKey(): string {
   ).trim();
 }
 
+// ============================================================================
+// PROTEÇÃO ANTI-CUSTOS GOOGLE MAPS PLATFORM (COTA MENSAL GRATUITA POR SKU)
+// Bloqueia novas chamadas externas automaticamente aos 85% da franquia gratuita
+// mensal da Google Maps Platform para impedir qualquer cobrança inesperada.
+// ============================================================================
+type MapsQuotaSkuKey = 'PLACES_ENTERPRISE' | 'PLACES_PRO' | 'GEOCODING' | 'ROUTES_MATRIX';
+
+interface MapsSkuConfig {
+  key: MapsQuotaSkuKey;
+  label: string;
+  unitLabel: string;
+  googleFreeMonthly: number;
+  defaultSafeLimit: number;
+  maxAllowedSafeLimit: number;
+  envVar: string;
+}
+
+const MAPS_SKU_CONFIGS: Record<MapsQuotaSkuKey, MapsSkuConfig> = {
+  PLACES_ENTERPRISE: {
+    key: 'PLACES_ENTERPRISE',
+    label: 'Busca de Hospedagens (avaliações e preços)',
+    unitLabel: 'buscas',
+    googleFreeMonthly: 1000,
+    defaultSafeLimit: 850,
+    maxAllowedSafeLimit: 950,
+    envVar: 'MAPS_FREE_LIMIT_PLACES_ENTERPRISE'
+  },
+  PLACES_PRO: {
+    key: 'PLACES_PRO',
+    label: 'Busca de Hospitais, Clínicas e Aeródromos',
+    unitLabel: 'buscas',
+    googleFreeMonthly: 5000,
+    defaultSafeLimit: 4250,
+    maxAllowedSafeLimit: 4750,
+    envVar: 'MAPS_FREE_LIMIT_PLACES_PRO'
+  },
+  GEOCODING: {
+    key: 'GEOCODING',
+    label: 'Geocodificação de Endereços',
+    unitLabel: 'consultas',
+    googleFreeMonthly: 10000,
+    defaultSafeLimit: 8500,
+    maxAllowedSafeLimit: 9500,
+    envVar: 'MAPS_FREE_LIMIT_GEOCODING'
+  },
+  ROUTES_MATRIX: {
+    key: 'ROUTES_MATRIX',
+    label: 'Cálculo de Rotas e Distâncias',
+    unitLabel: 'elementos',
+    googleFreeMonthly: 5000,
+    defaultSafeLimit: 4250,
+    maxAllowedSafeLimit: 4750,
+    envVar: 'MAPS_FREE_LIMIT_ROUTES_MATRIX'
+  }
+};
+
+export interface MapsSkuQuotaStatus {
+  sku: MapsQuotaSkuKey;
+  label: string;
+  unitLabel: string;
+  anoMes: string;
+  used: number;
+  safeLimit: number;
+  googleFreeMonthly: number;
+  remaining: number;
+  percentUsed: number;
+  status: 'OK' | 'ALERTA' | 'BLOQUEADO';
+}
+
+const inMemoryQuotaCounters = new Map<string, number>();
+const shortRequestDedup = new Map<string, { expiresAt: number; payload: any }>();
+const DEDUP_TTL_MS = 60_000;
+
+function getSafeLimitForSku(sku: MapsQuotaSkuKey): number {
+  const cfg = MAPS_SKU_CONFIGS[sku];
+  const rawEnv = Number(process.env[cfg.envVar]);
+  if (Number.isFinite(rawEnv) && rawEnv >= 1) {
+    return Math.min(Math.floor(rawEnv), cfg.maxAllowedSafeLimit);
+  }
+  return cfg.defaultSafeLimit;
+}
+
+function getCurrentAnoMesBrasilia(): string {
+  const { ano, mes } = getBrasiliaYearMonth();
+  return `${ano}-${String(mes).padStart(2, '0')}`;
+}
+
+function buildQuotaStatus(
+  sku: MapsQuotaSkuKey,
+  anoMes: string,
+  used: number
+): MapsSkuQuotaStatus {
+  const cfg = MAPS_SKU_CONFIGS[sku];
+  const safeLimit = getSafeLimitForSku(sku);
+  const clampedUsed = Math.max(0, Math.floor(used));
+  const remaining = Math.max(0, safeLimit - clampedUsed);
+  const percentUsed = safeLimit > 0 ? Math.min(100, Math.round((clampedUsed / safeLimit) * 100)) : 100;
+  const status: 'OK' | 'ALERTA' | 'BLOQUEADO' =
+    remaining <= 0 ? 'BLOQUEADO' : percentUsed >= 80 ? 'ALERTA' : 'OK';
+  return {
+    sku,
+    label: cfg.label,
+    unitLabel: cfg.unitLabel,
+    anoMes,
+    used: clampedUsed,
+    safeLimit,
+    googleFreeMonthly: cfg.googleFreeMonthly,
+    remaining,
+    percentUsed,
+    status
+  };
+}
+
+function getDedupHit<T>(key: string): T | null {
+  const now = Date.now();
+  const hit = shortRequestDedup.get(key);
+  if (hit && hit.expiresAt > now) {
+    return hit.payload as T;
+  }
+  if (hit) shortRequestDedup.delete(key);
+  return null;
+}
+
+function setDedupHit(key: string, payload: any): void {
+  const now = Date.now();
+  if (shortRequestDedup.size >= 200) {
+    for (const [k, v] of shortRequestDedup.entries()) {
+      if (v.expiresAt <= now) shortRequestDedup.delete(k);
+    }
+    if (shortRequestDedup.size >= 200) {
+      const firstKey = shortRequestDedup.keys().next().value;
+      if (firstKey) shortRequestDedup.delete(firstKey);
+    }
+  }
+  shortRequestDedup.set(key, { expiresAt: now + DEDUP_TTL_MS, payload });
+}
+
+async function getAllMapsQuotaStatuses(pool: any): Promise<{
+  anoMes: string;
+  items: MapsSkuQuotaStatus[];
+  overallStatus: 'OK' | 'ALERTA' | 'BLOQUEADO';
+}> {
+  const anoMes = getCurrentAnoMesBrasilia();
+  const dbCounts = new Map<string, number>();
+
+  if (pool) {
+    try {
+      await ensurePopTables(pool);
+      const [rows]: any = await pool.query(
+        'SELECT SKU_KEY, USADO FROM GOOGLE_MAPS_API_QUOTA_MENSAL WHERE ANO_MES = ?',
+        [anoMes]
+      );
+      for (const r of rows || []) {
+        dbCounts.set(String(r.SKU_KEY), Number(r.USADO || 0));
+      }
+    } catch (_) {
+      // Fallback to in-memory counter if DB read fails
+    }
+  }
+
+  const keys: MapsQuotaSkuKey[] = ['PLACES_ENTERPRISE', 'PLACES_PRO', 'GEOCODING', 'ROUTES_MATRIX'];
+  const items = keys.map(sku => {
+    const memKey = `${anoMes}:${sku}`;
+    const used = Math.max(dbCounts.get(sku) ?? 0, inMemoryQuotaCounters.get(memKey) ?? 0);
+    inMemoryQuotaCounters.set(memKey, used);
+    return buildQuotaStatus(sku, anoMes, used);
+  });
+
+  const overallStatus: 'OK' | 'ALERTA' | 'BLOQUEADO' = items.some(i => i.status === 'BLOQUEADO')
+    ? 'BLOQUEADO'
+    : items.some(i => i.status === 'ALERTA')
+    ? 'ALERTA'
+    : 'OK';
+
+  return { anoMes, items, overallStatus };
+}
+
+async function reserveMapsQuota(
+  pool: any,
+  sku: MapsQuotaSkuKey,
+  costUnits = 1
+): Promise<{ allowed: boolean; quota: MapsSkuQuotaStatus }> {
+  const units = Math.max(1, Math.floor(costUnits));
+  const anoMes = getCurrentAnoMesBrasilia();
+  const cfg = MAPS_SKU_CONFIGS[sku];
+  const safeLimit = getSafeLimitForSku(sku);
+  const memKey = `${anoMes}:${sku}`;
+
+  if (pool) {
+    try {
+      await ensurePopTables(pool);
+      await pool.query(
+        `INSERT IGNORE INTO GOOGLE_MAPS_API_QUOTA_MENSAL
+           (ANO_MES, SKU_KEY, USADO, LIMITE_SEGURO, LIMITE_GRATUITO_GOOGLE)
+         VALUES (?, ?, 0, ?, ?)`,
+        [anoMes, sku, safeLimit, cfg.googleFreeMonthly]
+      );
+      await pool.query(
+        `UPDATE GOOGLE_MAPS_API_QUOTA_MENSAL
+         SET LIMITE_SEGURO = ?, LIMITE_GRATUITO_GOOGLE = ?
+         WHERE ANO_MES = ? AND SKU_KEY = ?`,
+        [safeLimit, cfg.googleFreeMonthly, anoMes, sku]
+      );
+      const [upd]: any = await pool.query(
+        `UPDATE GOOGLE_MAPS_API_QUOTA_MENSAL
+         SET USADO = USADO + ?
+         WHERE ANO_MES = ? AND SKU_KEY = ? AND (USADO + ?) <= LIMITE_SEGURO`,
+        [units, anoMes, sku, units]
+      );
+      const [rows]: any = await pool.query(
+        'SELECT USADO FROM GOOGLE_MAPS_API_QUOTA_MENSAL WHERE ANO_MES = ? AND SKU_KEY = ? LIMIT 1',
+        [anoMes, sku]
+      );
+      const currentUsed = Number(rows?.[0]?.USADO ?? 0);
+      inMemoryQuotaCounters.set(memKey, currentUsed);
+      const allowed = Number(upd?.affectedRows || 0) > 0;
+      return { allowed, quota: buildQuotaStatus(sku, anoMes, currentUsed) };
+    } catch (_) {
+      // Fall through to in-memory enforcement so quota is NEVER bypassed
+    }
+  }
+
+  const currentMem = inMemoryQuotaCounters.get(memKey) ?? 0;
+  if (currentMem + units > safeLimit) {
+    return { allowed: false, quota: buildQuotaStatus(sku, anoMes, currentMem) };
+  }
+  const nextMem = currentMem + units;
+  inMemoryQuotaCounters.set(memKey, nextMem);
+  return { allowed: true, quota: buildQuotaStatus(sku, anoMes, nextMem) };
+}
+
 export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void {
   const { getPool, insertAuditLog } = deps;
 
   // ============================================================================
-  // GOOGLE MAPS PLATFORM — PROXY SERVER-SIDE (PLACES API NEW, GEOCODING, ROUTES)
+  // GOOGLE MAPS PLATFORM — STATUS DA COTA GRATUITA MENSAL & PROXY SERVER-SIDE
   // ============================================================================
+
+  apiRouter.get('/pop/maps-quota', async (_req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      const summary = await getAllMapsQuotaStatuses(pool);
+      return res.json(summary);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Erro ao consultar cota gratuita de mapas.' });
+    }
+  });
 
   apiRouter.post('/pop/google-places', async (req: Request, res: Response) => {
     try {
@@ -505,13 +758,35 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         });
       }
 
-      const category = String(req.body?.category || 'lodging').trim().toLowerCase();
-      const cidade = String(req.body?.cidade || '').trim();
-      const uf = String(req.body?.uf || 'MG').trim().toUpperCase();
-      const customQuery = String(req.body?.query || '').trim();
+      const category = String(req.body?.category || 'lodging').trim().toLowerCase().slice(0, 40);
+      const cidade = String(req.body?.cidade || '').trim().slice(0, 120);
+      const uf = String(req.body?.uf || 'MG').trim().toUpperCase().slice(0, 4);
+      const customQuery = String(req.body?.query || '').trim().slice(0, 240);
 
       if (!cidade && !customQuery) {
         return res.status(400).json({ error: 'Informe a cidade para realizar a busca.', places: [] });
+      }
+
+      const dedupKey = `places|${category}|${cidade.toLowerCase()}|${uf}|${customQuery.toLowerCase()}`;
+      const cachedHit = getDedupHit<{ places: any[]; quota?: MapsSkuQuotaStatus }>(dedupKey);
+      if (cachedHit) {
+        return res.json(cachedHit);
+      }
+
+      // Hospedagem precisa de avaliação e faixa de preço (Places Enterprise: 1.000 grátis/mês).
+      // Hospitais, clínicas veterinárias, aeroportos e heliportos usam apenas campos Pro (5.000 grátis/mês).
+      const isLodgingEnterprise = category === 'lodging';
+      const skuKey: MapsQuotaSkuKey = isLodgingEnterprise ? 'PLACES_ENTERPRISE' : 'PLACES_PRO';
+
+      const pool = getPool();
+      const quotaCheck = await reserveMapsQuota(pool, skuKey, 1);
+      if (!quotaCheck.allowed) {
+        return res.status(429).json({
+          error: `Proteção anti-custos ativada: a cota mensal gratuita de ${quotaCheck.quota.label} atingiu o limite de segurança (${quotaCheck.quota.used}/${quotaCheck.quota.safeLimit} neste mês). Utilize o cadastro manual ou aguarde a renovação automática no próximo mês.`,
+          places: [],
+          quotaBlocked: true,
+          quota: quotaCheck.quota
+        });
       }
 
       let textQuery = customQuery;
@@ -547,21 +822,32 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         payload.includedType = includedType;
       }
 
-      const fieldMask = [
-        'places.id',
-        'places.displayName',
-        'places.formattedAddress',
-        'places.location',
-        'places.rating',
-        'places.userRatingCount',
-        'places.priceLevel',
-        'places.priceRange',
-        'places.googleMapsUri',
-        'places.googleMapsLinks.directionsUri',
-        'places.nationalPhoneNumber',
-        'places.primaryType',
-        'places.types'
-      ].join(',');
+      const fieldMask = isLodgingEnterprise
+        ? [
+            'places.id',
+            'places.displayName',
+            'places.formattedAddress',
+            'places.location',
+            'places.rating',
+            'places.userRatingCount',
+            'places.priceLevel',
+            'places.priceRange',
+            'places.googleMapsUri',
+            'places.googleMapsLinks.directionsUri',
+            'places.nationalPhoneNumber',
+            'places.primaryType',
+            'places.types'
+          ].join(',')
+        : [
+            'places.id',
+            'places.displayName',
+            'places.formattedAddress',
+            'places.location',
+            'places.googleMapsUri',
+            'places.googleMapsLinks.directionsUri',
+            'places.primaryType',
+            'places.types'
+          ].join(',');
 
       const response = await fetch('https://places.googleapis.com/v1/places:searchText', {
         method: 'POST',
@@ -580,7 +866,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           `Erro HTTP ${response.status} ao consultar Google Places API.`;
         return res.status(response.status === 429 ? 429 : 502).json({
           error: msg,
-          places: []
+          places: [],
+          quota: quotaCheck.quota
         });
       }
 
@@ -606,7 +893,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           rating: p?.rating != null ? Number(p.rating) : null,
           userRatingCount: p?.userRatingCount != null ? Number(p.userRatingCount) : null,
           priceLevel: p?.priceLevel || '',
-          precoEstimado: formatPriceLevelLabel(p?.priceLevel, p?.priceRange),
+          precoEstimado: isLodgingEnterprise
+            ? formatPriceLevelLabel(p?.priceLevel, p?.priceRange)
+            : '',
           telefone: p?.nationalPhoneNumber || '',
           mapsUri: p?.googleMapsUri || fallbackDir,
           directionsUri: p?.googleMapsLinks?.directionsUri || fallbackDir,
@@ -616,7 +905,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         };
       });
 
-      return res.json({ places });
+      const responseBody = { places, quota: quotaCheck.quota };
+      setDedupHit(dedupKey, responseBody);
+      return res.json(responseBody);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro interno na busca Google Places.', places: [] });
     }
@@ -625,12 +916,28 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
   apiRouter.post('/pop/geocode', async (req: Request, res: Response) => {
     try {
       const apiKey = getMapsApiKey();
-      const address = String(req.body?.address || '').trim();
+      const address = String(req.body?.address || '').trim().slice(0, 300);
       if (!address) {
         return res.status(400).json({ error: 'Informe um endereço para geocodificação.' });
       }
       if (!apiKey) {
         return res.status(503).json({ error: 'Chave da API do Google Maps não configurada.' });
+      }
+
+      const dedupKey = `geocode|${address.toLowerCase()}`;
+      const cachedHit = getDedupHit<any>(dedupKey);
+      if (cachedHit) {
+        return res.json(cachedHit);
+      }
+
+      const pool = getPool();
+      const geoQuota = await reserveMapsQuota(pool, 'GEOCODING', 1);
+      if (!geoQuota.allowed) {
+        return res.status(429).json({
+          error: `Proteção anti-custos ativada: o limite mensal gratuito de Geocodificação (${geoQuota.quota.used}/${geoQuota.quota.safeLimit}) foi atingido. Salve o endereço normalmente — o QR Code e o link "Navegar" continuam funcionando sem custos.`,
+          quotaBlocked: true,
+          quota: geoQuota.quota
+        });
       }
 
       const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
@@ -641,40 +948,50 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       if (data?.status === 'OK' && Array.isArray(data?.results) && data.results.length > 0) {
         const first = data.results[0];
-        return res.json({
+        const resultBody = {
           lat: Number(first.geometry?.location?.lat),
           lng: Number(first.geometry?.location?.lng),
-          formattedAddress: String(first.formatted_address || address)
-        });
+          formattedAddress: String(first.formatted_address || address),
+          quota: geoQuota.quota
+        };
+        setDedupHit(dedupKey, resultBody);
+        return res.json(resultBody);
       }
 
-      // Fallback via Places API (New) Text Search caso Geocoding API não esteja habilitada no projeto
-      const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': apiKey,
-          'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location'
-        },
-        body: JSON.stringify({
-          textQuery: address,
-          languageCode: 'pt-BR',
-          regionCode: 'BR',
-          maxResultCount: 1
-        })
-      });
-      const placesData: any = await placesRes.json().catch(() => ({}));
-      const firstPlace = Array.isArray(placesData?.places) ? placesData.places[0] : null;
-      if (firstPlace?.location?.latitude != null && firstPlace?.location?.longitude != null) {
-        return res.json({
-          lat: Number(firstPlace.location.latitude),
-          lng: Number(firstPlace.location.longitude),
-          formattedAddress: String(firstPlace.formattedAddress || address)
+      // Fallback via Places API (New) Text Search Pro (somente se cota Pro também estiver disponível)
+      const placesFallbackQuota = await reserveMapsQuota(pool, 'PLACES_PRO', 1);
+      if (placesFallbackQuota.allowed) {
+        const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': apiKey,
+            'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location'
+          },
+          body: JSON.stringify({
+            textQuery: address,
+            languageCode: 'pt-BR',
+            regionCode: 'BR',
+            maxResultCount: 1
+          })
         });
+        const placesData: any = await placesRes.json().catch(() => ({}));
+        const firstPlace = Array.isArray(placesData?.places) ? placesData.places[0] : null;
+        if (firstPlace?.location?.latitude != null && firstPlace?.location?.longitude != null) {
+          const resultBody = {
+            lat: Number(firstPlace.location.latitude),
+            lng: Number(firstPlace.location.longitude),
+            formattedAddress: String(firstPlace.formattedAddress || address),
+            quota: placesFallbackQuota.quota
+          };
+          setDedupHit(dedupKey, resultBody);
+          return res.json(resultBody);
+        }
       }
 
       return res.status(404).json({
-        error: data?.error_message || 'Endereço não localizado no Google Maps.'
+        error: data?.error_message || 'Endereço não localizado no Google Maps.',
+        quota: geoQuota.quota
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao geocodificar endereço.' });
@@ -685,9 +1002,19 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
     try {
       const apiKey = getMapsApiKey();
       const destination = req.body?.destination;
-      const origins = Array.isArray(req.body?.origins) ? req.body.origins : [];
+      const rawOrigins = Array.isArray(req.body?.origins) ? req.body.origins : [];
+      // Limita a 25 origens por requisição para proteger a cota de elementos (origins × destinations)
+      const origins = rawOrigins
+        .filter((o: any) => o && o.lat != null && o.lng != null && Number.isFinite(Number(o.lat)) && Number.isFinite(Number(o.lng)))
+        .slice(0, 25);
 
-      if (!destination || destination.lat == null || destination.lng == null) {
+      if (
+        !destination ||
+        destination.lat == null ||
+        destination.lng == null ||
+        !Number.isFinite(Number(destination.lat)) ||
+        !Number.isFinite(Number(destination.lng))
+      ) {
         return res.status(400).json({ error: 'Coordenadas de destino (briefing) são obrigatórias.' });
       }
       if (origins.length === 0) {
@@ -697,67 +1024,87 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const destLat = Number(destination.lat);
       const destLng = Number(destination.lng);
 
-      // Cálculo de distância/tempo via Routes API (New) computeRouteMatrix
+      const dedupKey = `routes|${destLat.toFixed(4)},${destLng.toFixed(4)}|${origins
+        .map((o: any) => `${o.id}:${Number(o.lat).toFixed(4)},${Number(o.lng).toFixed(4)}`)
+        .join(';')}`;
+      const cachedHit = getDedupHit<any>(dedupKey);
+      if (cachedHit) {
+        return res.json(cachedHit);
+      }
+
+      let quotaBlocked = false;
+      let routeQuotaInfo: MapsSkuQuotaStatus | undefined;
+
+      // Cálculo de distância/tempo via Routes API (New) computeRouteMatrix (somente dentro da cota gratuita)
       if (apiKey) {
-        try {
-          const matrixBody = {
-            origins: origins.map((o: any) => ({
-              waypoint: {
-                location: {
-                  latLng: { latitude: Number(o.lat), longitude: Number(o.lng) }
-                }
-              }
-            })),
-            destinations: [
-              {
+        const pool = getPool();
+        const routeQuota = await reserveMapsQuota(pool, 'ROUTES_MATRIX', origins.length);
+        routeQuotaInfo = routeQuota.quota;
+        if (!routeQuota.allowed) {
+          quotaBlocked = true;
+        } else {
+          try {
+            const matrixBody = {
+              origins: origins.map((o: any) => ({
                 waypoint: {
                   location: {
-                    latLng: { latitude: destLat, longitude: destLng }
+                    latLng: { latitude: Number(o.lat), longitude: Number(o.lng) }
                   }
                 }
-              }
-            ],
-            travelMode: 'DRIVE',
-            routingPreference: 'TRAFFIC_UNAWARE'
-          };
-
-          const matrixRes = await fetch(
-            'https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Goog-Api-Key': apiKey,
-                'X-Goog-FieldMask': 'originIndex,destinationIndex,distanceMeters,duration,condition'
-              },
-              body: JSON.stringify(matrixBody)
-            }
-          );
-
-          if (matrixRes.ok) {
-            const matrixData: any = await matrixRes.json().catch(() => []);
-            if (Array.isArray(matrixData) && matrixData.length > 0) {
-              const results = origins.map((o: any, idx: number) => {
-                const entry = matrixData.find((m: any) => Number(m.originIndex) === idx);
-                if (entry && entry.distanceMeters != null) {
-                  const distKm = Math.round((Number(entry.distanceMeters) / 1000) * 10) / 10;
-                  const durSec = parseInt(String(entry.duration || '0').replace(/[^0-9]/g, ''), 10) || 0;
-                  const durMin = Math.max(1, Math.round(durSec / 60));
-                  return { id: o.id, distanciaKm: distKm, tempoMin: durMin, source: 'routes_api' };
+              })),
+              destinations: [
+                {
+                  waypoint: {
+                    location: {
+                      latLng: { latitude: destLat, longitude: destLng }
+                    }
+                  }
                 }
-                const straightKm = haversineKm(Number(o.lat), Number(o.lng), destLat, destLng);
-                return {
-                  id: o.id,
-                  distanciaKm: straightKm,
-                  tempoMin: Math.max(1, Math.round((straightKm / 50) * 60)),
-                  source: 'estimate'
-                };
-              });
-              return res.json({ results });
+              ],
+              travelMode: 'DRIVE',
+              routingPreference: 'TRAFFIC_UNAWARE'
+            };
+
+            const matrixRes = await fetch(
+              'https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Goog-Api-Key': apiKey,
+                  'X-Goog-FieldMask': 'originIndex,destinationIndex,distanceMeters,duration,condition'
+                },
+                body: JSON.stringify(matrixBody)
+              }
+            );
+
+            if (matrixRes.ok) {
+              const matrixData: any = await matrixRes.json().catch(() => []);
+              if (Array.isArray(matrixData) && matrixData.length > 0) {
+                const results = origins.map((o: any, idx: number) => {
+                  const entry = matrixData.find((m: any) => Number(m.originIndex) === idx);
+                  if (entry && entry.distanceMeters != null) {
+                    const distKm = Math.round((Number(entry.distanceMeters) / 1000) * 10) / 10;
+                    const durSec = parseInt(String(entry.duration || '0').replace(/[^0-9]/g, ''), 10) || 0;
+                    const durMin = Math.max(1, Math.round(durSec / 60));
+                    return { id: o.id, distanciaKm: distKm, tempoMin: durMin, source: 'routes_api' };
+                  }
+                  const straightKm = haversineKm(Number(o.lat), Number(o.lng), destLat, destLng);
+                  return {
+                    id: o.id,
+                    distanciaKm: straightKm,
+                    tempoMin: Math.max(1, Math.round((straightKm / 50) * 60)),
+                    source: 'estimate'
+                  };
+                });
+                const body = { results, quotaBlocked: false, quota: routeQuotaInfo };
+                setDedupHit(dedupKey, body);
+                return res.json(body);
+              }
             }
+          } catch (_) {
+            // Falls back below to geodesic estimate
           }
-        } catch (_) {
-          // Falls back below to geodesic estimate
         }
       }
 
@@ -771,7 +1118,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           source: 'estimate'
         };
       });
-      return res.json({ results: fallbackResults });
+      return res.json({ results: fallbackResults, quotaBlocked, quota: routeQuotaInfo });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao calcular distâncias.' });
     }

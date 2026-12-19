@@ -469,6 +469,32 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [loadingGoogle, setLoadingGoogle] = useState<Record<string, boolean>>({});
   const [geocodingKey, setGeocodingKey] = useState<string | null>(null);
   const lastAutoSearchCityRef = useRef<string>('');
+  const [mapsQuota, setMapsQuota] = useState<{
+    overallStatus: 'OK' | 'ALERTA' | 'BLOQUEADO';
+    items: Array<{
+      sku: string;
+      label: string;
+      unitLabel: string;
+      used: number;
+      safeLimit: number;
+      remaining: number;
+      percentUsed: number;
+      status: 'OK' | 'ALERTA' | 'BLOQUEADO';
+    }>;
+  } | null>(null);
+
+  const refreshMapsQuota = async () => {
+    const res = await storage.getPopMapsQuota();
+    if (res.success && res.overallStatus) {
+      setMapsQuota({ overallStatus: res.overallStatus, items: res.items });
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode === 'FORM') {
+      refreshMapsQuota();
+    }
+  }, [viewMode]);
 
   // Manual Lodging inputs
   const [showManualLodging, setShowManualLodging] = useState(false);
@@ -594,6 +620,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setLoadingGoogle(prev => ({ ...prev, [category]: true }));
     try {
       const res = await storage.searchGooglePlacesForPop({ category, cidade, uf });
+      if (res.quota) {
+        refreshMapsQuota();
+      }
       if (!res.success && res.error) {
         setFeedback({ type: 'error', message: res.error });
         return;
@@ -646,6 +675,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   };
 
   // Dispara busca automática em segundo plano ao informar cidade da operação ou pernoite
+  // (pausada automaticamente quando a cota gratuita mensal estiver próxima do limite para evitar custos)
   useEffect(() => {
     if (viewMode !== 'FORM') return;
     const primaryOpCity = form.cidadesOperacao[0];
@@ -655,21 +685,28 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       const cityKey = `${primaryOpCity.municipio}|${primaryOpCity.uf}|${unitHasCanil}|${unitHasAircraft}`;
       if (lastAutoSearchCityRef.current !== cityKey) {
         lastAutoSearchCityRef.current = cityKey;
-        runGooglePlacesSearch('hospital', primaryOpCity.municipio, primaryOpCity.uf);
-        if (unitHasCanil) {
-          runGooglePlacesSearch('veterinary', primaryOpCity.municipio, primaryOpCity.uf);
+        const proStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_PRO')?.status;
+        const entStatus = mapsQuota?.items.find(i => i.sku === 'PLACES_ENTERPRISE')?.status;
+        const allowAutoPro = proStatus !== 'ALERTA' && proStatus !== 'BLOQUEADO';
+        const allowAutoEnt = entStatus !== 'ALERTA' && entStatus !== 'BLOQUEADO';
+
+        if (allowAutoPro) {
+          runGooglePlacesSearch('hospital', primaryOpCity.municipio, primaryOpCity.uf);
+          if (unitHasCanil) {
+            runGooglePlacesSearch('veterinary', primaryOpCity.municipio, primaryOpCity.uf);
+          }
+          if (unitHasAircraft) {
+            runGooglePlacesSearch('airport', primaryOpCity.municipio, primaryOpCity.uf);
+            runGooglePlacesSearch('heliport', primaryOpCity.municipio, primaryOpCity.uf);
+          }
         }
-        if (unitHasAircraft) {
-          runGooglePlacesSearch('airport', primaryOpCity.municipio, primaryOpCity.uf);
-          runGooglePlacesSearch('heliport', primaryOpCity.municipio, primaryOpCity.uf);
-        }
-        if (primaryPernCity) {
+        if (primaryPernCity && allowAutoEnt) {
           runGooglePlacesSearch('lodging', primaryPernCity.municipio, primaryPernCity.uf);
         }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, form.cidadesOperacao, form.cidadesPernoite, form.cidadeOperacaoDesconhecida, unitHasCanil, unitHasAircraft]);
+  }, [viewMode, form.cidadesOperacao, form.cidadesPernoite, form.cidadeOperacaoDesconhecida, unitHasCanil, unitHasAircraft, mapsQuota?.overallStatus]);
 
   const handleGeocodeBriefing = async () => {
     const query = [
@@ -687,6 +724,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setGeocodingKey('briefing');
     try {
       const res = await storage.geocodeAddressForPop(query);
+      if (res.quota) refreshMapsQuota();
       if (!res.success || res.lat == null || res.lng == null) {
         setFeedback({ type: 'error', message: res.error || 'Endereço não localizado.' });
         return;
@@ -714,6 +752,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     try {
       const fullAddr = [alvo.endereco, alvo.cidade, alvo.uf, 'Brasil'].filter(Boolean).join(', ');
       const res = await storage.geocodeAddressForPop(fullAddr);
+      if (res.quota) refreshMapsQuota();
       if (!res.success || res.lat == null || res.lng == null) {
         setFeedback({ type: 'error', message: res.error || 'Endereço do alvo não localizado.' });
         return;
@@ -1818,6 +1857,42 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </button>
             </div>
           </div>
+
+          {mapsQuota && mapsQuota.overallStatus !== 'OK' && (
+            <div
+              className={`rounded-2xl p-3.5 border text-xs flex items-start gap-2.5 ${
+                mapsQuota.overallStatus === 'BLOQUEADO'
+                  ? 'bg-red-950/30 border-red-500/40 text-red-200'
+                  : 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">
+                  {mapsQuota.overallStatus === 'BLOQUEADO'
+                    ? 'Proteção anti-custos do Google Maps ativa neste mês'
+                    : 'Uso da franquia gratuita do Google Maps próximo do limite mensal'}
+                </div>
+                <p className="text-[11px] opacity-90">
+                  {mapsQuota.overallStatus === 'BLOQUEADO'
+                    ? 'Um ou mais serviços atingiram o limite gratuito de segurança e foram pausados para impedir cobranças. Você pode continuar preenchendo hospedagens e endereços manualmente — os QR Codes, links "Navegar" e estimativas de distância continuam funcionando sem custos.'
+                    : 'As buscas automáticas em segundo plano foram pausadas para economizar a franquia gratuita. Utilize os botões de busca apenas quando necessário ou cadastre manualmente.'}
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {mapsQuota.items
+                    .filter(i => i.status !== 'OK')
+                    .map(i => (
+                      <span
+                        key={i.sku}
+                        className="px-2 py-0.5 rounded bg-slate-950/70 border border-slate-700 font-mono text-[10px]"
+                      >
+                        {i.label}: {i.used}/{i.safeLimit} {i.unitLabel} ({i.percentUsed}%)
+                      </span>
+                    ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* HERDAR POP (GERÊNCIA) */}
           {form.tipoPop === 'GERENCIA' && showInheritBox && (

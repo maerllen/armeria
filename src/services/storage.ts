@@ -9027,12 +9027,46 @@ class StorageService {
     }
   }
 
+  public async getPopMapsQuota(): Promise<{
+    success: boolean;
+    anoMes?: string;
+    overallStatus?: 'OK' | 'ALERTA' | 'BLOQUEADO';
+    items: Array<{
+      sku: string;
+      label: string;
+      unitLabel: string;
+      anoMes: string;
+      used: number;
+      safeLimit: number;
+      googleFreeMonthly: number;
+      remaining: number;
+      percentUsed: number;
+      status: 'OK' | 'ALERTA' | 'BLOQUEADO';
+    }>;
+  }> {
+    try {
+      const res = await fetch('/api/pop/maps-quota', {
+        headers: { 'x-skip-preloader': 'true' }
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, items: [] };
+      return {
+        success: true,
+        anoMes: data.anoMes,
+        overallStatus: data.overallStatus,
+        items: Array.isArray(data.items) ? data.items : []
+      };
+    } catch {
+      return { success: false, items: [] };
+    }
+  }
+
   public async searchGooglePlacesForPop(params: {
     category: 'lodging' | 'hospital' | 'veterinary' | 'airport' | 'heliport';
     cidade: string;
     uf: string;
     query?: string;
-  }): Promise<{ success: boolean; places: PopHospedagem[]; error?: string }> {
+  }): Promise<{ success: boolean; places: PopHospedagem[]; error?: string; quotaBlocked?: boolean; quota?: any }> {
     try {
       const res = await fetch('/api/pop/google-places', {
         method: 'POST',
@@ -9041,9 +9075,20 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) {
-        return { success: false, places: [], error: data?.error || 'Erro na busca Google Places.' };
+        return {
+          success: false,
+          places: [],
+          error: data?.error || 'Erro na busca Google Places.',
+          quotaBlocked: Boolean(data?.quotaBlocked),
+          quota: data?.quota
+        };
       }
-      return { success: true, places: Array.isArray(data.places) ? data.places : [] };
+      return {
+        success: true,
+        places: Array.isArray(data.places) ? data.places : [],
+        quotaBlocked: Boolean(data?.quotaBlocked),
+        quota: data?.quota
+      };
     } catch (err: any) {
       return { success: false, places: [], error: err?.message || 'Erro na busca Google Places.' };
     }
@@ -9051,7 +9096,15 @@ class StorageService {
 
   public async geocodeAddressForPop(
     address: string
-  ): Promise<{ success: boolean; lat?: number; lng?: number; formattedAddress?: string; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    lat?: number;
+    lng?: number;
+    formattedAddress?: string;
+    error?: string;
+    quotaBlocked?: boolean;
+    quota?: any;
+  }> {
     try {
       const res = await fetch('/api/pop/geocode', {
         method: 'POST',
@@ -9059,12 +9112,21 @@ class StorageService {
         body: JSON.stringify({ address })
       });
       const data = await res.json();
-      if (!res.ok) return { success: false, error: data?.error || 'Endereço não encontrado.' };
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data?.error || 'Endereço não encontrado.',
+          quotaBlocked: Boolean(data?.quotaBlocked),
+          quota: data?.quota
+        };
+      }
       return {
         success: true,
         lat: Number(data.lat),
         lng: Number(data.lng),
-        formattedAddress: data.formattedAddress
+        formattedAddress: data.formattedAddress,
+        quotaBlocked: Boolean(data?.quotaBlocked),
+        quota: data?.quota
       };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao geocodificar endereço.' };
@@ -9078,6 +9140,8 @@ class StorageService {
     success: boolean;
     results: Array<{ id: string; distanciaKm: number; tempoMin: number; source: string }>;
     error?: string;
+    quotaBlocked?: boolean;
+    quota?: any;
   }> {
     try {
       const res = await fetch('/api/pop/route-distance', {
@@ -9087,7 +9151,12 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, results: [], error: data?.error || 'Erro ao calcular rotas.' };
-      return { success: true, results: Array.isArray(data.results) ? data.results : [] };
+      return {
+        success: true,
+        results: Array.isArray(data.results) ? data.results : [],
+        quotaBlocked: Boolean(data?.quotaBlocked),
+        quota: data?.quota
+      };
     } catch (err: any) {
       return { success: false, results: [], error: err?.message || 'Erro ao calcular rotas.' };
     }
