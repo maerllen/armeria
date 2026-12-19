@@ -8933,6 +8933,7 @@ class StorageService {
 
   public async listPops(params: {
     unitId?: string;
+    departmentId?: string;
     userId?: string;
     role?: string;
     citedOnly?: boolean;
@@ -8941,6 +8942,7 @@ class StorageService {
     try {
       const qs = new URLSearchParams();
       if (params.unitId) qs.set('unitId', params.unitId);
+      if (params.departmentId) qs.set('departmentId', params.departmentId);
       if (params.userId) qs.set('userId', params.userId);
       if (params.role) qs.set('role', params.role);
       if (params.citedOnly) qs.set('citedOnly', '1');
@@ -8959,11 +8961,13 @@ class StorageService {
   public async listMyOpenCitedPops(params: {
     userId: string;
     unitId?: string;
+    departmentId?: string;
     role?: string;
   }): Promise<{ success: boolean; data: PopOperacional[]; error?: string }> {
     return this.listPops({
       userId: params.userId,
       unitId: params.unitId,
+      departmentId: params.departmentId,
       role: params.role,
       citedOnly: true,
       status: 'ABERTO'
@@ -9017,6 +9021,83 @@ class StorageService {
       return { success: true, data };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erro ao salvar POP.' };
+    }
+  }
+
+  public async designatePopUnitTeams(
+    popId: string,
+    assignments: Array<{
+      alvoId: string;
+      equipeId: string;
+      equipeUnidadeId?: string;
+      equipeNome?: string;
+      membros: Array<{ userId: string; name: string; masp?: string; cargo?: string }>;
+      viaturas: Array<{ id: string; placa: string; descricao: string }>;
+    }>
+  ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
+    try {
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/designar-equipe-unidade`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assignments, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao salvar designação de equipe e viatura.' };
+      }
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar designação de equipe e viatura.' };
+    }
+  }
+
+  public async updateOperationBaseArrival(
+    tipo: 'POLICIAL' | 'CAT' | 'CANIL',
+    reportId: string,
+    payload: { dataRetornoBase: string; horaRetornoBase: string }
+  ): Promise<{ success: boolean; data?: any; error?: string }> {
+    try {
+      const endpoint =
+        tipo === 'POLICIAL'
+          ? `/api/relatorios-operacoes-policial/${encodeURIComponent(reportId)}/retorno-base`
+          : tipo === 'CAT'
+          ? `/api/relatorios-operacoes-cat/${encodeURIComponent(reportId)}/retorno-base`
+          : `/api/relatorios-operacoes-canil/${encodeURIComponent(reportId)}/retorno-base`;
+      const res = await fetch(endpoint, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao registrar chegada na base.' };
+      }
+      const patchFields = {
+        dataRetornoBase: data.dataRetornoBase ?? payload.dataRetornoBase,
+        horaRetornoBase: data.horaRetornoBase ?? payload.horaRetornoBase,
+        tempoViagemIntegralMin: data.tempoViagemIntegralMin ?? null,
+        horasDisponiveisOperacao: data.horasDisponiveisOperacao ?? null,
+        retornoBaseAtualizadoEm: data.retornoBaseAtualizadoEm ?? new Date().toISOString(),
+        retornoBaseAtualizadoPorId: this.state.currentUser?.id,
+        retornoBaseAtualizadoPorNome: this.state.currentUser?.name
+      };
+      if (tipo === 'POLICIAL') {
+        this.state.relatoriosOperacoesPolicial = (this.state.relatoriosOperacoesPolicial || []).map(r =>
+          r.id === reportId ? { ...r, ...patchFields } : r
+        );
+      } else if (tipo === 'CAT') {
+        this.state.relatoriosOperacoesCat = (this.state.relatoriosOperacoesCat || []).map(r =>
+          r.id === reportId ? { ...r, ...patchFields } : r
+        );
+      } else {
+        this.state.relatoriosOperacoesCanil = (this.state.relatoriosOperacoesCanil || []).map(r =>
+          r.id === reportId ? { ...r, ...patchFields } : r
+        );
+      }
+      this.notifyListeners();
+      return { success: true, data: patchFields };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro de conexão ao registrar chegada na base.' };
     }
   }
 

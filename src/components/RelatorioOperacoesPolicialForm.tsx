@@ -746,7 +746,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   // Término, Retorno à Base, Local de Encerramento e Distância Percorrida
   const [dataTerminoOperacao, setDataTerminoOperacao] = useState<string>(() => getTodayBrasilia());
   const [horaTerminoOperacao, setHoraTerminoOperacao] = useState<string>('');
-  const [dataRetornoBase, setDataRetornoBase] = useState<string>(() => getTodayBrasilia());
+  const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
@@ -944,7 +944,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setDataOperacao(dataOp);
     setHoraOperacao(horaBrf);
     setDataTerminoOperacao(dataOp);
-    setDataRetornoBase(dataOp);
+    setDataRetornoBase('');
+    setHoraRetornoBase('');
 
     if (Array.isArray(sourcePop.locaisEncerramento) && sourcePop.locaisEncerramento.length === 1) {
       setLocalEncerramento(sourcePop.locaisEncerramento[0]);
@@ -999,10 +1000,23 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       setDepartamentosApoio(deptsApoioPop);
     }
 
-    // Map viaturas from POP
+    // Map viaturas from POP (top-level + viaturas designadas nos alvos)
     const catalogViaturas = storage.getViaturas();
-    const mappedViaturas: ViaturaOperacaoPolicial[] = (sourcePop.viaturas || [])
-      .filter(v => v && v.placa)
+    const rawPopVtrs = [
+      ...(sourcePop.viaturas || []),
+      ...(sourcePop.alvos || []).flatMap(a =>
+        (a.equipes || []).flatMap(eq => eq.viaturas || [])
+      )
+    ];
+    const seenVtrPlates = new Set<string>();
+    const mappedViaturas: ViaturaOperacaoPolicial[] = rawPopVtrs
+      .filter(v => {
+        if (!v || !v.placa) return false;
+        const key = String(v.placa).trim().toUpperCase();
+        if (seenVtrPlates.has(key)) return false;
+        seenVtrPlates.add(key);
+        return true;
+      })
       .map(v => {
         const cat = catalogViaturas.find(c => c.id === v.id || c.placa === v.placa);
         return {
@@ -1722,7 +1736,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setHoraOperacao(rel.horaOperacao || '06:00');
     setDataTerminoOperacao(String(rel.dataTerminoOperacao || dataOpClean).slice(0, 10));
     setHoraTerminoOperacao(rel.horaTerminoOperacao || '');
-    setDataRetornoBase(String(rel.dataRetornoBase || dataOpClean).slice(0, 10));
+    setDataRetornoBase(rel.dataRetornoBase ? String(rel.dataRetornoBase).slice(0, 10) : '');
     setHoraRetornoBase(rel.horaRetornoBase || '');
     setLocalEncerramento(rel.localEncerramento || null);
     setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);

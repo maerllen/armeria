@@ -61,6 +61,10 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
 import { ModuloPopPanel } from './ModuloPopPanel';
 import {
+  OperacaoRetornoBaseModal,
+  getRetornoBaseRemainingHours
+} from './OperacaoRetornoBaseModal';
+import {
   PenTool,
   ClipboardList,
   Shield,
@@ -396,6 +400,16 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const [viewModalReport, setViewModalReport] = useState<RelatorioTreinamentoPolicial | null>(null);
   const [viewModalOpReport, setViewModalOpReport] = useState<RelatorioOperacaoPolicial | null>(null);
   const [viewModalCatOpReport, setViewModalCatOpReport] = useState<RelatorioOperacaoCat | null>(null);
+  const [retornoBaseModal, setRetornoBaseModal] = useState<{
+    tipo: 'POLICIAL' | 'CAT';
+    reportId: string;
+    reportTitle: string;
+    dataSaidaBase?: string;
+    horaSaidaBase?: string;
+    initialData?: string;
+    initialHora?: string;
+    createdAt?: string;
+  } | null>(null);
   const [signingId, setSigningId] = useState<string | null>(null);
   const [signingOpId, setSigningOpId] = useState<string | null>(null);
   const [signingCatOpId, setSigningCatOpId] = useState<string | null>(null);
@@ -3557,6 +3571,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
+                                {rel.dataRetornoBase ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold">
+                                    Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                    Chegada na base pendente
+                                  </span>
+                                )}
                               </div>
 
                               <div className="text-[11px] text-slate-300">
@@ -3593,6 +3616,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>{signingCatOpId === rel.id ? 'Assinando...' : 'Assinar'}</span>
                                 </button>
                               )}
+
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                const isGeralUser = effectiveRole === 'Geral';
+                                if (!isGeralUser && !win.withinWindow) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        tipo: 'CAT',
+                                        reportId: rel.id,
+                                        reportTitle: `Operação CAT — ${formatDateBr(rel.dataOperacao)} (${rel.municipioOperacao}/${rel.estadoOperacao})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horarioSaidaBase || rel.horarioDecolagem,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold text-[11px] flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>
+                                      {rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}
+                                      {!isGeralUser ? ` (${win.remainingHours}h)` : ''}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
@@ -3830,6 +3884,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
+                                {rel.dataRetornoBase ? (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold">
+                                    Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                  </span>
+                                ) : (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                    Chegada na base pendente
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -3845,6 +3908,37 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>{signingOpId === rel.id ? 'Assinando...' : 'Assinar'}</span>
                                 </button>
                               )}
+
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                const isGeralUser = effectiveRole === 'Geral';
+                                if (!isGeralUser && !win.withinWindow) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        tipo: 'POLICIAL',
+                                        reportId: rel.id,
+                                        reportTitle: `Operação — ${formatDateBr(rel.dataOperacao)} (${rel.municipioOperacao}/${rel.estadoOperacao})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horaSaidaBase || rel.horaOperacao,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold text-[11px] flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>
+                                      {rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}
+                                      {!isGeralUser ? ` (${win.remainingHours}h)` : ''}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
@@ -4721,6 +4815,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
+                                {rel.dataRetornoBase ? (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold">
+                                    Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                  </span>
+                                ) : (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                    Chegada na base pendente
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -4736,6 +4839,38 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>{signingCatOpId === rel.id ? 'Assinando...' : 'Assinar'}</span>
                                 </button>
                               )}
+
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                const isGeralUser = effectiveRole === 'Geral';
+                                const isCitedOrMgr =
+                                  canViewUnitReports ||
+                                  rel.criadorId === currentUser.id ||
+                                  ops.some(o => o.userId === currentUser.id);
+                                if (!isCitedOrMgr || (!isGeralUser && !win.withinWindow)) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        tipo: 'CAT',
+                                        reportId: rel.id,
+                                        reportTitle: `Operação CAT — ${formatDateBr(rel.dataOperacao)} (${rel.municipioOperacao}/${rel.estadoOperacao})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horarioSaidaBase || rel.horarioDecolagem,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold text-[11px] flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>{rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}</span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
@@ -4916,6 +5051,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                     POP: {rel.popCodigo || rel.popId}
                                   </span>
                                 )}
+                                {rel.dataRetornoBase ? (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold">
+                                    Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                  </span>
+                                ) : (
+                                  <span className="ml-2 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                    Chegada na base pendente
+                                  </span>
+                                )}
                               </div>
                             </div>
 
@@ -4931,6 +5075,38 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                   <span>{signingOpId === rel.id ? 'Assinando...' : 'Assinar'}</span>
                                 </button>
                               )}
+
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                const isGeralUser = effectiveRole === 'Geral';
+                                const isCitedOrMgr =
+                                  canViewUnitReports ||
+                                  rel.criadorId === currentUser.id ||
+                                  ops.some(o => o.userId === currentUser.id);
+                                if (!isCitedOrMgr || (!isGeralUser && !win.withinWindow)) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        tipo: 'POLICIAL',
+                                        reportId: rel.id,
+                                        reportTitle: `Operação — ${formatDateBr(rel.dataOperacao)} (${rel.municipioOperacao}/${rel.estadoOperacao})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horaSaidaBase || rel.horaOperacao,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold text-[11px] flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>{rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}</span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
@@ -6320,6 +6496,30 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             </div>
           </div>
         </div>
+      )}
+
+      {retornoBaseModal && (
+        <OperacaoRetornoBaseModal
+          tipo={retornoBaseModal.tipo}
+          reportId={retornoBaseModal.reportId}
+          reportTitle={retornoBaseModal.reportTitle}
+          dataSaidaBase={retornoBaseModal.dataSaidaBase}
+          horaSaidaBase={retornoBaseModal.horaSaidaBase}
+          initialData={retornoBaseModal.initialData}
+          initialHora={retornoBaseModal.initialHora}
+          createdAt={retornoBaseModal.createdAt}
+          isGeral={effectiveRole === 'Geral'}
+          onClose={() => setRetornoBaseModal(null)}
+          onSaved={() => {
+            setRetornoBaseModal(null);
+            setLocalVersion(v => v + 1);
+            if (onRefresh) onRefresh();
+            setFeedback({
+              type: 'success',
+              message: 'Data e hora de chegada na base registradas com sucesso!'
+            });
+          }}
+        />
       )}
     </div>
   );

@@ -141,18 +141,26 @@ function resolveAlvoDistances(pop: PopOperacional, alvo: PopAlvoEndereco): {
 }
 
 function formatEquipeAlvoLabel(eq: PopAlvoEndereco['equipes'][number]): string {
+  const quotaTxt =
+    eq.quantidadePoliciais && eq.quantidadePoliciais > 0
+      ? ` (Qtd. exigida: ${eq.quantidadePoliciais} policial(is))`
+      : '';
+  const vtrTxt =
+    eq.viaturas && eq.viaturas.length > 0
+      ? ` — VTR: ${eq.viaturas.map(v => v.placa || v.descricao).filter(Boolean).join(', ')}`
+      : '';
   const members =
     eq.membros && eq.membros.length > 0
       ? ` — Policiais: ${eq.membros.map(m => (m.masp ? `${m.name} (MASP ${m.masp})` : m.name)).join(', ')}`
       : '';
   if (eq.origem === 'UNIDADE') {
     const base = `Unidade (${eq.equipeNome || eq.unitName || 'Própria'})`;
-    return base + members;
+    return base + quotaTxt + vtrTxt + members;
   }
   if (eq.origem === 'EXTERNO') {
-    return `Dept. Externo (${formatCoeLabelForReports(eq.departmentName || 'Externo')})${members}`;
+    return `Dept. Externo (${formatCoeLabelForReports(eq.departmentName || 'Externo')})${quotaTxt}${vtrTxt}${members}`;
   }
-  return `Departamento (${formatCoeLabelForReports(eq.unitName || eq.departmentName || '')})${members}`;
+  return `Departamento (${formatCoeLabelForReports(eq.unitName || eq.departmentName || '')})${quotaTxt}${vtrTxt}${members}`;
 }
 
 export function buildPopNavigationUrl(
@@ -269,6 +277,9 @@ export async function printPopDocument(
 
   const alvosQr = await Promise.all(
     (pop.alvos || []).map(async (alvo: PopAlvoEndereco) => {
+      if (alvo.sigiloso) {
+        return { item: alvo, url: '', qr: '' };
+      }
       const url = buildPopNavigationUrl(alvo.lat, alvo.lng, alvo.endereco);
       return { item: alvo, url, qr: await generatePopQrDataUrl(url) };
     })
@@ -278,9 +289,12 @@ export async function printPopDocument(
     pop.codigoUnico ||
     (pop.popReferenciaCodigo ? `Ref.: ${pop.popReferenciaCodigo}` : `POP-${pop.id.slice(-8)}`);
 
-  const cidadesOpText = pop.cidadeOperacaoDesconhecida
-    ? 'Cidade da operação não informada / sigilosa'
-    : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(' • ') || '-';
+  const cidadesOpText =
+    pop.cidadesOperacaoSigilosas || pop.alvosSigilosos
+      ? 'Sigilo operacional (liberação 30 min após o briefing)'
+      : pop.cidadeOperacaoDesconhecida
+      ? 'Cidade da operação não informada / sigilosa'
+      : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(' • ') || '-';
 
   const cidadesPernoiteText =
     (pop.cidadesPernoite || []).map(c => `${c.municipio}/${c.uf}`).join(' • ') || '-';
@@ -642,6 +656,40 @@ export async function printPopDocument(
     alvosQr.length > 0
       ? alvosQr
           .map(({ item: alvo, url, qr }, idx) => {
+            const equipesHtml =
+              (alvo.equipes || []).length > 0
+                ? `<div style="margin-top:6px;"><div class="field-lbl">Equipes Designadas</div>${alvo.equipes
+                    .map(eq => `<span class="tag">${escapeHtmlText(formatEquipeAlvoLabel(eq))}</span>`)
+                    .join('')}</div>`
+                : '';
+
+            if (alvo.sigiloso) {
+              const qtdAlvos = alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length;
+              const riscosHtml = (alvo.periculosidades || [])
+                .map(r => `<span class="risk-badge risk-${escapeHtmlText(r)}">Risco: ${escapeHtmlText(r)}</span>`)
+                .join(' ');
+              return `
+                <div class="alvo-sheet">
+                  <div class="alvo-sheet-header">
+                    <div>
+                      <div class="title" style="font-size:13px;">ENDEREÇO ALVO #${idx + 1} DE ${alvosQr.length} — SIGILO OPERACIONAL</div>
+                      <div class="subtitle">${escapeHtmlText(pop.tituloPop || 'Planejamento Operacional')} • ${escapeHtmlText(formatCoeLabelForReports(pop.unidadeCriadoraNome))}</div>
+                    </div>
+                    <div class="code-badge" style="padding:4px 10px;">
+                      <div class="code-label">POP</div>
+                      <div class="code-val" style="font-size:12px;">${escapeHtmlText(codeDisplay)}</div>
+                    </div>
+                  </div>
+                  <div class="alvo-box">
+                    <div class="qr-card-title">Dados sigilosos até 30 minutos após o horário do briefing</div>
+                    <div class="qr-meta" style="margin-top:6px;"><strong>Quantidade de alvos neste endereço:</strong> ${qtdAlvos}</div>
+                    <div class="qr-meta" style="margin-top:4px;"><strong>Periculosidade(s):</strong> ${riscosHtml || 'Não informada'}</div>
+                    ${equipesHtml}
+                  </div>
+                </div>
+              `;
+            }
+
             const possuiBusca = resolvePossuiMandadoBusca(alvo);
             const dists = resolveAlvoDistances(pop, alvo);
             const coordsText =
@@ -686,12 +734,6 @@ export async function printPopDocument(
                 )}</div></div>`
               : '';
 
-            const equipesHtml =
-              (alvo.equipes || []).length > 0
-                ? `<div style="margin-top:6px;"><div class="field-lbl">Equipes Designadas</div>${alvo.equipes
-                    .map(eq => `<span class="tag">${escapeHtmlText(formatEquipeAlvoLabel(eq))}</span>`)
-                    .join('')}</div>`
-                : '';
             const propPhotosHtml =
               (alvo.fotosImovel || []).length > 0
                 ? `<div style="margin-top:6px;"><div class="field-lbl">Fotos do Imóvel</div><div class="photos-row">${alvo.fotosImovel
@@ -920,9 +962,12 @@ export async function downloadPopPdf(
   if (pop.dataSaidaUnidade || pop.horaSaidaUnidade) {
     drawKeyValue('Saída da Unidade', `${formatDateBr(pop.dataSaidaUnidade)} às ${pop.horaSaidaUnidade || '-'}`);
   }
-  const cidadesOpText = pop.cidadeOperacaoDesconhecida
-    ? 'Não informada / sigilosa'
-    : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(', ') || '-';
+  const cidadesOpText =
+    pop.cidadesOperacaoSigilosas || pop.alvosSigilosos
+      ? 'Sigilo operacional (liberacao 30 min apos o briefing)'
+      : pop.cidadeOperacaoDesconhecida
+      ? 'Não informada / sigilosa'
+      : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(', ') || '-';
   drawKeyValue('Cidades da Operação', cidadesOpText);
   if ((pop.departamentosOperacao || []).length > 0) {
     drawKeyValue('Departamentos da Operação', pop.departamentosOperacao.map(formatCoeLabelForReports).join(', '));
@@ -1134,6 +1179,23 @@ export async function downloadPopPdf(
       );
 
       const alvo = pop.alvos[i];
+      if (alvo.sigiloso) {
+        const qtdAlvos = alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length;
+        drawKeyValue(
+          'Sigilo Operacional',
+          'Endereco, cidade, identificacao e fotos liberados automaticamente 30 minutos apos o horario do briefing.'
+        );
+        drawKeyValue('Quantidade de Alvos neste Endereco', String(qtdAlvos));
+        drawKeyValue(
+          'Periculosidade(s)',
+          (alvo.periculosidades || []).join(', ') || 'Nao informada'
+        );
+        if ((alvo.equipes || []).length > 0) {
+          drawKeyValue('Equipes', alvo.equipes.map(formatEquipeAlvoLabel).join('; '));
+        }
+        continue;
+      }
+
       const possuiBusca = resolvePossuiMandadoBusca(alvo);
       const dists = resolveAlvoDistances(pop, alvo);
       const extraLines: string[] = [];

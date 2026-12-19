@@ -885,7 +885,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   const [linkedPopObj, setLinkedPopObj] = useState<PopOperacional | null>(null);
   const [dataTerminoOperacao, setDataTerminoOperacao] = useState<string>(() => getTodayBrasilia());
   const [horaTerminoOperacao, setHoraTerminoOperacao] = useState<string>('');
-  const [dataRetornoBase, setDataRetornoBase] = useState<string>(() => getTodayBrasilia());
+  const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
@@ -1319,7 +1319,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setHorarioVooOperacao(rel.horarioVooOperacao || '07:00');
     setDataTerminoOperacao(String(rel.dataTerminoOperacao || rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
     setHoraTerminoOperacao(rel.horaTerminoOperacao || rel.horarioVooOperacao || '');
-    setDataRetornoBase(String(rel.dataRetornoBase || rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
+    setDataRetornoBase(rel.dataRetornoBase ? String(rel.dataRetornoBase).slice(0, 10) : '');
     setHoraRetornoBase(rel.horaRetornoBase || '');
     setLocalEncerramento(rel.localEncerramento || null);
     setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);
@@ -1415,7 +1415,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setDataOperacao(dataOp);
     setHorarioDecolagem(horaIni);
     setDataTerminoOperacao(dataOp);
-    setDataRetornoBase(dataOp);
+    setDataRetornoBase('');
+    setHoraRetornoBase('');
     if (Array.isArray(sourcePop.locaisEncerramento) && sourcePop.locaisEncerramento.length === 1) {
       setLocalEncerramento(sourcePop.locaisEncerramento[0]);
     } else {
@@ -1475,8 +1476,21 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       }
     }
 
-    const popVtrs = (sourcePop.viaturas || [])
-      .filter(v => v && v.placa)
+    const rawPopVtrs = [
+      ...(sourcePop.viaturas || []),
+      ...(sourcePop.alvos || []).flatMap(a =>
+        (a.equipes || []).flatMap(eq => eq.viaturas || [])
+      )
+    ];
+    const seenVtrPlates = new Set<string>();
+    const popVtrs = rawPopVtrs
+      .filter(v => {
+        if (!v || !v.placa) return false;
+        const key = String(v.placa).trim().toUpperCase();
+        if (seenVtrPlates.has(key)) return false;
+        seenVtrPlates.add(key);
+        return true;
+      })
       .map(v => ({
         id: v.id || `pop-vtr-${v.placa}`,
         placa: v.placa,

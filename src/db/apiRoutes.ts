@@ -20457,7 +20457,10 @@ async function ensureRelatoriosOperacoesCanilTable(pool: any): Promise<void> {
       ['DISTANCIA_SUGERIDA_KM', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DISTANCIA_SUGERIDA_KM` DOUBLE DEFAULT NULL'],
       ['DISTANCIA_DETALHES_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DISTANCIA_DETALHES_JSON` LONGTEXT DEFAULT NULL'],
       ['TEMPO_VIAGEM_INTEGRAL_MIN', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `TEMPO_VIAGEM_INTEGRAL_MIN` INT DEFAULT NULL'],
-      ['HORAS_DISPONIVEIS_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORAS_DISPONIVEIS_OPERACAO` VARCHAR(32) DEFAULT NULL']
+      ['HORAS_DISPONIVEIS_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORAS_DISPONIVEIS_OPERACAO` VARCHAR(32) DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_EM', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_EM` TIMESTAMP NULL DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_POR_ID', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_POR_ID` VARCHAR(64) DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_POR_NOME', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_POR_NOME` VARCHAR(200) DEFAULT NULL']
     ];
     for (const [colName, alterSql] of opColChecks) {
       const [colRows]: any = await pool.query(
@@ -20725,6 +20728,11 @@ function mapOperacaoRow(r: any) {
     horaTerminoOperacao: r.HORA_TERMINO_OPERACAO || undefined,
     dataRetornoBase: r.DATA_RETORNO_BASE || undefined,
     horaRetornoBase: r.HORA_RETORNO_BASE || undefined,
+    retornoBaseAtualizadoEm: r.RETORNO_BASE_ATUALIZADO_EM
+      ? new Date(r.RETORNO_BASE_ATUALIZADO_EM).toISOString()
+      : null,
+    retornoBaseAtualizadoPorId: r.RETORNO_BASE_ATUALIZADO_POR_ID || null,
+    retornoBaseAtualizadoPorNome: r.RETORNO_BASE_ATUALIZADO_POR_NOME || null,
     localEncerramento,
     distanciaPercorridaKm: r.DISTANCIA_PERCORRIDA_KM != null ? Number(r.DISTANCIA_PERCORRIDA_KM) : null,
     distanciaSugeridaKm: r.DISTANCIA_SUGERIDA_KM != null ? Number(r.DISTANCIA_SUGERIDA_KM) : null,
@@ -20770,6 +20778,9 @@ apiRouter.get('/relatorios-operacoes-canil', async (_req: Request, res: Response
         HORA_TERMINO_OPERACAO,
         DATA_RETORNO_BASE,
         HORA_RETORNO_BASE,
+        RETORNO_BASE_ATUALIZADO_EM,
+        RETORNO_BASE_ATUALIZADO_POR_ID,
+        RETORNO_BASE_ATUALIZADO_POR_NOME,
         LOCAL_ENCERRAMENTO_JSON,
         DISTANCIA_PERCORRIDA_KM,
         DISTANCIA_SUGERIDA_KM,
@@ -28701,6 +28712,18 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
       {
         name: 'HORAS_DISPONIVEIS_OPERACAO',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HORAS_DISPONIVEIS_OPERACAO` VARCHAR(32) DEFAULT NULL'
+      },
+      {
+        name: 'RETORNO_BASE_ATUALIZADO_EM',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_EM` TIMESTAMP NULL DEFAULT NULL'
+      },
+      {
+        name: 'RETORNO_BASE_ATUALIZADO_POR_ID',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_POR_ID` VARCHAR(64) DEFAULT NULL'
+      },
+      {
+        name: 'RETORNO_BASE_ATUALIZADO_POR_NOME',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_POR_NOME` VARCHAR(200) DEFAULT NULL'
       }
     ];
     for (const col of colsToCheck) {
@@ -29571,6 +29594,9 @@ function mapPolOpRow(r: any) {
     horaTerminoOperacao: r.horaTerminoOperacao || undefined,
     dataRetornoBase: r.dataRetornoBase || undefined,
     horaRetornoBase: r.horaRetornoBase || undefined,
+    retornoBaseAtualizadoEm: r.retornoBaseAtualizadoEm || null,
+    retornoBaseAtualizadoPorId: r.retornoBaseAtualizadoPorId || null,
+    retornoBaseAtualizadoPorNome: r.retornoBaseAtualizadoPorNome || null,
     localEncerramento: safeParse(r.localEncerramentoJson, null),
     distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
     distanciaSugeridaKm: r.distanciaSugeridaKm != null ? Number(r.distanciaSugeridaKm) : null,
@@ -29641,6 +29667,9 @@ const POL_OP_SELECT_COLS = `
   HORA_TERMINO_OPERACAO as horaTerminoOperacao,
   DATA_RETORNO_BASE as dataRetornoBase,
   HORA_RETORNO_BASE as horaRetornoBase,
+  DATE_FORMAT(RETORNO_BASE_ATUALIZADO_EM, '%Y-%m-%d %H:%i:%s') as retornoBaseAtualizadoEm,
+  RETORNO_BASE_ATUALIZADO_POR_ID as retornoBaseAtualizadoPorId,
+  RETORNO_BASE_ATUALIZADO_POR_NOME as retornoBaseAtualizadoPorNome,
   LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
   DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
   DISTANCIA_SUGERIDA_KM as distanciaSugeridaKm,
@@ -31334,7 +31363,10 @@ async function ensureRelatoriosOperacoesCatTable(pool: any): Promise<void> {
       ['DISTANCIA_SUGERIDA_KM', 'DOUBLE DEFAULT NULL'],
       ['DISTANCIA_DETALHES_JSON', 'LONGTEXT DEFAULT NULL'],
       ['TEMPO_VIAGEM_INTEGRAL_MIN', 'INT DEFAULT NULL'],
-      ['HORAS_DISPONIVEIS_OPERACAO', 'VARCHAR(32) DEFAULT NULL']
+      ['HORAS_DISPONIVEIS_OPERACAO', 'VARCHAR(32) DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_EM', 'TIMESTAMP NULL DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_POR_ID', 'VARCHAR(64) DEFAULT NULL'],
+      ['RETORNO_BASE_ATUALIZADO_POR_NOME', 'VARCHAR(200) DEFAULT NULL']
     ];
     for (const [col, def] of extraCols) {
       try {
@@ -31931,6 +31963,11 @@ function mapCatOpRow(r: any) {
     horaTerminoOperacao: r.horaTerminoOperacao || undefined,
     dataRetornoBase: r.dataRetornoBase || undefined,
     horaRetornoBase: r.horaRetornoBase || undefined,
+    retornoBaseAtualizadoEm: r.retornoBaseAtualizadoEm
+      ? new Date(r.retornoBaseAtualizadoEm).toISOString()
+      : null,
+    retornoBaseAtualizadoPorId: r.retornoBaseAtualizadoPorId || null,
+    retornoBaseAtualizadoPorNome: r.retornoBaseAtualizadoPorNome || null,
     localEncerramento: safeParse(r.localEncerramentoJson, null),
     distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
     distanciaSugeridaKm: r.distanciaSugeridaKm != null ? Number(r.distanciaSugeridaKm) : null,
@@ -31994,6 +32031,9 @@ const CAT_OP_SELECT_COLS = `
   HORA_TERMINO_OPERACAO as horaTerminoOperacao,
   DATA_RETORNO_BASE as dataRetornoBase,
   HORA_RETORNO_BASE as horaRetornoBase,
+  RETORNO_BASE_ATUALIZADO_EM as retornoBaseAtualizadoEm,
+  RETORNO_BASE_ATUALIZADO_POR_ID as retornoBaseAtualizadoPorId,
+  RETORNO_BASE_ATUALIZADO_POR_NOME as retornoBaseAtualizadoPorNome,
   LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
   DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
   DISTANCIA_SUGERIDA_KM as distanciaSugeridaKm,
@@ -33019,6 +33059,234 @@ registerPopRoutes(apiRouter, {
   getPool,
   insertAuditLog
 });
+
+// ============================================================================
+// ATUALIZAÇÃO DE DATA/HORA DE CHEGADA NA BASE EM ATÉ 96 HORAS APÓS SALVAR
+// (Policial, CAT e Canil — permitido aos usuários citados na operação/POP)
+// ============================================================================
+const BASE_ARRIVAL_WINDOW_MS = 96 * 60 * 60 * 1000;
+
+function computeRetornoBaseTravelServer(
+  dataSaida?: string | null,
+  horaSaida?: string | null,
+  dataRetorno?: string | null,
+  horaRetorno?: string | null
+): { minutes: number; hoursLabel: string } | null {
+  const ds = String(dataSaida || '').trim().slice(0, 10);
+  const hs = String(horaSaida || '').trim().slice(0, 5);
+  const dr = String(dataRetorno || '').trim().slice(0, 10);
+  const hr = String(horaRetorno || '').trim().slice(0, 5);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds) || !/^\d{2}:\d{2}$/.test(hs)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dr) || !/^\d{2}:\d{2}$/.test(hr)) return null;
+  const startMs = Date.parse(`${ds}T${hs}:00-03:00`);
+  const endMs = Date.parse(`${dr}T${hr}:00-03:00`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  const minutes = Math.round((endMs - startMs) / 60000);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return {
+    minutes,
+    hoursLabel: `${h}h ${String(m).padStart(2, '0')}min`
+  };
+}
+
+function parseReportCreatedMs(raw: any): number | null {
+  if (!raw) return null;
+  if (raw instanceof Date) return raw.getTime();
+  const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str)) {
+    const ms = Date.parse(str.replace(' ', 'T') + '-03:00');
+    if (Number.isFinite(ms)) return ms;
+  }
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+async function resolveActorForBaseArrival(pool: any, actorId: string) {
+  const [rows]: any = await pool.query(
+    `SELECT ID_USUARIOS AS id, NOME_USUARIOS AS name, PERFIL_USUARIOS AS role,
+            ROLES_USUARIOS AS rolesJson, UNIDADE_ID_USUARIOS AS unitId
+     FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+    [actorId]
+  );
+  const u = rows?.[0];
+  if (!u) return null;
+  const roleSet = new Set<string>();
+  if (u.role) roleSet.add(String(u.role).trim().toLowerCase());
+  try {
+    const arr = typeof u.rolesJson === 'string' ? JSON.parse(u.rolesJson) : u.rolesJson;
+    if (Array.isArray(arr)) {
+      for (const r of arr) {
+        if (r) roleSet.add(String(r).trim().toLowerCase());
+      }
+    }
+  } catch {}
+  return {
+    id: String(u.id),
+    name: String(u.name || ''),
+    unitId: String(u.unitId || ''),
+    isGeral: roleSet.has('geral'),
+    isUnitAdminOrArmeiro: roleSet.has('geral') || roleSet.has('administrador') || roleSet.has('armeiro')
+  };
+}
+
+async function handleBaseArrivalPatch(
+  tipo: 'POLICIAL' | 'CAT' | 'CANIL',
+  req: Request,
+  res: Response
+) {
+  try {
+    const pool = getPool();
+    const { id } = req.params;
+    const body = req.body || {};
+    const actor = body.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) {
+      return res.status(401).json({ error: 'Usuário não identificado.' });
+    }
+
+    const dataRetornoBase = String(body.dataRetornoBase || '').trim().slice(0, 10);
+    const horaRetornoBase = String(body.horaRetornoBase || '').trim().slice(0, 5);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRetornoBase) || !/^\d{2}:\d{2}$/.test(horaRetornoBase)) {
+      return res.status(400).json({ error: 'Informe uma data (AAAA-MM-DD) e hora (HH:mm) válidas de chegada na base.' });
+    }
+
+    const dbUser = await resolveActorForBaseArrival(pool, actorId);
+    if (!dbUser) {
+      return res.status(403).json({ error: 'Usuário não autorizado.' });
+    }
+
+    let report: any = null;
+    if (tipo === 'POLICIAL') {
+      await ensureRelatoriosOperacoesPolicialTable(pool);
+      const [rows]: any = await pool.query(
+        `SELECT ${POL_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_POLICIAL WHERE ID_REL_OP_POL = ? LIMIT 1`,
+        [id]
+      );
+      if (rows?.[0]) report = mapPolOpRow(rows[0]);
+    } else if (tipo === 'CAT') {
+      await ensureRelatoriosOperacoesCatTable(pool);
+      const [rows]: any = await pool.query(
+        `SELECT ${CAT_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_CAT WHERE ID_REL_OP_CAT = ? LIMIT 1`,
+        [id]
+      );
+      if (rows?.[0]) report = mapCatOpRow(rows[0]);
+    } else {
+      await ensureRelatoriosOperacoesCanilTable(pool);
+      const [rows]: any = await pool.query(
+        `SELECT * FROM RELATORIOS_OPERACOES_CANIL WHERE ID_REL_OPERACAO = ? LIMIT 1`,
+        [id]
+      );
+      if (rows?.[0]) report = mapOperacaoRow(rows[0]);
+    }
+
+    if (!report) {
+      return res.status(404).json({ error: 'Relatório de operação não encontrado.' });
+    }
+
+    // Verifica se usuário está citado na operação (criador, operador/condutor) ou é gestor da unidade / Geral
+    const isCitedInReport =
+      String(report.criadorId || '') === dbUser.id ||
+      (Array.isArray(report.operadores) &&
+        report.operadores.some((o: any) => String(o?.userId || o?.id || '') === dbUser.id));
+
+    const isUnitManager =
+      dbUser.isUnitAdminOrArmeiro &&
+      Boolean(report.unitId && dbUser.unitId && String(report.unitId) === dbUser.unitId);
+
+    if (!dbUser.isGeral && !isCitedInReport && !isUnitManager) {
+      return res.status(403).json({
+        error: 'Acesso negado: apenas usuários citados na operação (ou gestores da unidade) podem registrar a chegada na base.'
+      });
+    }
+
+    // Validação do prazo de 96 horas após salvar a sinopse/encerrar o POP
+    const createdMs = parseReportCreatedMs(report.createdAt);
+    if (!dbUser.isGeral && createdMs != null && Date.now() - createdMs > BASE_ARRIVAL_WINDOW_MS) {
+      return res.status(403).json({
+        error: 'Prazo encerrado: a data e hora de chegada na base só podem ser informadas em até 96 horas após o salvamento da sinopse.'
+      });
+    }
+
+    const startDate = report.dataSaidaBase || report.dataOperacao || '';
+    const startTime = report.horaSaidaBase || report.horarioSaidaBase || report.horaOperacao || report.horarioDecolagem || '';
+    const travel = computeRetornoBaseTravelServer(startDate, startTime, dataRetornoBase, horaRetornoBase);
+
+    const tableName =
+      tipo === 'POLICIAL'
+        ? 'RELATORIOS_OPERACOES_POLICIAL'
+        : tipo === 'CAT'
+        ? 'RELATORIOS_OPERACOES_CAT'
+        : 'RELATORIOS_OPERACOES_CANIL';
+    const pkCol =
+      tipo === 'POLICIAL'
+        ? 'ID_REL_OP_POL'
+        : tipo === 'CAT'
+        ? 'ID_REL_OP_CAT'
+        : 'ID_REL_OPERACAO';
+
+    await pool.query(
+      `UPDATE \`${tableName}\`
+       SET DATA_RETORNO_BASE = ?,
+           HORA_RETORNO_BASE = ?,
+           TEMPO_VIAGEM_INTEGRAL_MIN = COALESCE(?, TEMPO_VIAGEM_INTEGRAL_MIN),
+           HORAS_DISPONIVEIS_OPERACAO = COALESCE(?, HORAS_DISPONIVEIS_OPERACAO),
+           RETORNO_BASE_ATUALIZADO_EM = CURRENT_TIMESTAMP,
+           RETORNO_BASE_ATUALIZADO_POR_ID = ?,
+           RETORNO_BASE_ATUALIZADO_POR_NOME = ?
+       WHERE \`${pkCol}\` = ?`,
+      [
+        dataRetornoBase,
+        horaRetornoBase,
+        travel ? travel.minutes : null,
+        travel ? travel.hoursLabel : null,
+        dbUser.id,
+        dbUser.name,
+        id
+      ]
+    );
+
+    await insertAuditLog(
+      'Operações',
+      `Registrar Chegada na Base (${tipo})`,
+      `Chegada na base informada (${dataRetornoBase} ${horaRetornoBase}) na operação ${id} por ${dbUser.name}`,
+      actor,
+      req.ip
+    );
+
+    if (tipo === 'POLICIAL') {
+      const [refreshed]: any = await pool.query(
+        `SELECT ${POL_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_POLICIAL WHERE ID_REL_OP_POL = ? LIMIT 1`,
+        [id]
+      );
+      return res.json(mapPolOpRow(refreshed[0]));
+    } else if (tipo === 'CAT') {
+      const [refreshed]: any = await pool.query(
+        `SELECT ${CAT_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_CAT WHERE ID_REL_OP_CAT = ? LIMIT 1`,
+        [id]
+      );
+      return res.json(mapCatOpRow(refreshed[0]));
+    } else {
+      const [refreshed]: any = await pool.query(
+        `SELECT * FROM RELATORIOS_OPERACOES_CANIL WHERE ID_REL_OPERACAO = ? LIMIT 1`,
+        [id]
+      );
+      return res.json(mapOperacaoRow(refreshed[0]));
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao registrar chegada na base.' });
+  }
+}
+
+apiRouter.patch('/relatorios-operacoes-policial/:id/retorno-base', (req: Request, res: Response) =>
+  handleBaseArrivalPatch('POLICIAL', req, res)
+);
+apiRouter.patch('/relatorios-operacoes-cat/:id/retorno-base', (req: Request, res: Response) =>
+  handleBaseArrivalPatch('CAT', req, res)
+);
+apiRouter.patch('/relatorios-operacoes-canil/:id/retorno-base', (req: Request, res: Response) =>
+  handleBaseArrivalPatch('CANIL', req, res)
+);
 
 
 

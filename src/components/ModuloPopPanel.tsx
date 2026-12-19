@@ -47,6 +47,7 @@ import {
 } from '../data/estadosMunicipiosBR';
 import { TopLayerAlert } from './TopLayerAlert';
 import { PopMapPickerModal } from './PopMapPickerModal';
+import { PopDesignarEquipeUnidadeModal } from './PopDesignarEquipeUnidadeModal';
 import {
   buildPopNavigationUrl,
   generatePopQrDataUrl,
@@ -92,7 +93,8 @@ import {
   Map as MapIcon,
   Compass,
   Route,
-  Phone
+  Phone,
+  Lock
 } from 'lucide-react';
 
 export interface ModuloPopPanelProps {
@@ -622,6 +624,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   };
 
   const [viewingPop, setViewingPop] = useState<PopOperacional | null>(null);
+  const [designatingPop, setDesignatingPop] = useState<PopOperacional | null>(null);
   const [confirmClosePop, setConfirmClosePop] = useState<PopOperacional | null>(null);
   const [confirmDeletePopId, setConfirmDeletePopId] = useState<string | null>(null);
   const [isClosingPop, setIsClosingPop] = useState(false);
@@ -783,6 +786,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     try {
       const res = await storage.listPops({
         unitId: effectiveUnitId,
+        departmentId: effectiveDeptId,
         userId: currentUser.id,
         role: effectiveRole
       });
@@ -1397,6 +1401,151 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     });
   };
 
+  const applyRefPopToApoioForm = (refPop: PopOperacional, fallbackCode?: string) => {
+    const deptsSet = new Set<string>([
+      ...(refPop.departamentosOperacao || []),
+      ...(refPop.departamentoCriadorNome ? [formatCoeLabelForReports(refPop.departamentoCriadorNome)] : [])
+    ]);
+    const inheritedTipos = normalizePopTiposDemanda(refPop);
+    const normActiveDeptName = String(activeDeptName || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .trim();
+    const inheritedAlvos: PopAlvoEndereco[] = Array.isArray(refPop.alvos)
+      ? (JSON.parse(JSON.stringify(refPop.alvos)) as PopAlvoEndereco[]).map(alvo => ({
+          ...alvo,
+          equipes: (alvo.equipes || []).map(eq => {
+            const normEqDept = String(eq.departmentName || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toUpperCase()
+              .trim();
+            const isOwnDeptExternal =
+              eq.origem === 'EXTERNO' &&
+              ((effectiveDeptId && eq.departmentId === effectiveDeptId) ||
+                (normActiveDeptName && normEqDept && normEqDept === normActiveDeptName));
+            if (isOwnDeptExternal) {
+              return {
+                ...eq,
+                origem: 'DEPARTAMENTO',
+                departmentId: effectiveDeptId || eq.departmentId || '',
+                departmentName: activeDeptName || eq.departmentName || '',
+                unitId: eq.unitId || '',
+                unitName: eq.unitName || '',
+                quantidadePoliciais: eq.quantidadePoliciais || 4,
+                membros: Array.isArray(eq.membros) ? eq.membros : [],
+                viaturas: Array.isArray(eq.viaturas) ? eq.viaturas : []
+              };
+            }
+            return {
+              ...eq,
+              membros: Array.isArray(eq.membros) ? eq.membros : [],
+              viaturas: Array.isArray(eq.viaturas) ? eq.viaturas : []
+            };
+          })
+        }))
+      : [];
+
+    setForm(prev => ({
+      ...prev,
+      tipoPop: 'APOIO',
+      popReferenciaId: refPop.id,
+      popReferenciaCodigo: refPop.codigoUnico || fallbackCode || '',
+      tituloPop: prev.tituloPop || refPop.tituloPop || '',
+      dataBriefing: refPop.dataBriefing || prev.dataBriefing,
+      horaBriefing: refPop.horaBriefing || prev.horaBriefing,
+      estadoBriefing: refPop.estadoBriefing || prev.estadoBriefing,
+      cidadeBriefing: refPop.cidadeBriefing || prev.cidadeBriefing,
+      enderecoBriefing: refPop.enderecoBriefing || prev.enderecoBriefing,
+      briefingLat: refPop.briefingLat ?? prev.briefingLat,
+      briefingLng: refPop.briefingLng ?? prev.briefingLng,
+      cidadeOperacaoDesconhecida:
+        Boolean(refPop.cidadeOperacaoDesconhecida) || Boolean(refPop.cidadesOperacaoSigilosas),
+      cidadesOperacao:
+        Array.isArray(refPop.cidadesOperacao) && refPop.cidadesOperacao.length > 0
+          ? [...refPop.cidadesOperacao]
+          : prev.cidadesOperacao,
+      departamentosOperacao: Array.from(deptsSet),
+      cidadesPernoite:
+        Array.isArray(refPop.cidadesPernoite) && refPop.cidadesPernoite.length > 0
+          ? [...refPop.cidadesPernoite]
+          : prev.cidadesPernoite,
+      hospedagens:
+        Array.isArray(refPop.hospedagens) && refPop.hospedagens.length > 0
+          ? [...refPop.hospedagens]
+          : prev.hospedagens,
+      hospitais:
+        Array.isArray(refPop.hospitais) && refPop.hospitais.length > 0
+          ? [...refPop.hospitais]
+          : prev.hospitais,
+      clinicasVeterinarias:
+        Array.isArray(refPop.clinicasVeterinarias) && refPop.clinicasVeterinarias.length > 0
+          ? [...refPop.clinicasVeterinarias]
+          : prev.clinicasVeterinarias,
+      aeroportosHeliportos:
+        Array.isArray(refPop.aeroportosHeliportos) && refPop.aeroportosHeliportos.length > 0
+          ? [...refPop.aeroportosHeliportos]
+          : prev.aeroportosHeliportos,
+      tiposDemanda: inheritedTipos.length > 0 ? inheritedTipos : prev.tiposDemanda,
+      escoltaMaterialSubtipo:
+        (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
+      alvos: inheritedAlvos,
+      locaisEncerramento:
+        Array.isArray(refPop.locaisEncerramento) && refPop.locaisEncerramento.length > 0
+          ? JSON.parse(JSON.stringify(refPop.locaisEncerramento))
+          : prev.locaisEncerramento,
+      contatoLogistica: refPop.contatoLogistica
+        ? { ...refPop.contatoLogistica }
+        : prev.contatoLogistica,
+      informacoesComplementares:
+        refPop.informacoesComplementares || prev.informacoesComplementares
+    }));
+    return inheritedAlvos.length;
+  };
+
+  // Criar POP de Apoio diretamente a partir de um POP de Gerência visível ao departamento apoiador
+  const handleStartApoioFromGerencia = async (gerenciaPop: PopOperacional) => {
+    setEditingPop(null);
+    setForm(createEmptyForm('APOIO', nowBr.isoDate));
+    setRefLookupCode(gerenciaPop.codigoUnico || '');
+    setShowInheritBox(false);
+    setGoogleLodgingResults([]);
+    setHospitalResultsByCity({});
+    setVetResultsByCity({});
+    setGoogleAirportResults([]);
+    setGoogleHeliportResults([]);
+    setAddressCandidates({});
+    searchedCitiesRef.current.clear();
+    lastAutoLodgingCityRef.current = '';
+    setShowTypePicker(false);
+    setViewMode('FORM');
+
+    let sourcePop = gerenciaPop;
+    if (gerenciaPop.codigoUnico) {
+      setRefLookupBusy(true);
+      try {
+        const res = await storage.lookupPopByCodigo(gerenciaPop.codigoUnico, {
+          unitId: effectiveUnitId,
+          departmentId: effectiveDeptId,
+          userId: currentUser.id,
+          role: effectiveRole
+        });
+        if (res.success && res.pop) {
+          sourcePop = res.pop;
+        }
+      } finally {
+        setRefLookupBusy(false);
+      }
+    }
+
+    const alvoCount = applyRefPopToApoioForm(sourcePop, gerenciaPop.codigoUnico || '');
+    setFeedback({
+      type: 'success',
+      message: `POP de Apoio iniciado a partir de ${sourcePop.codigoUnico || 'POP de Gerência'} (${alvoCount} endereço(s) alvo). Selecione as unidades do seu departamento e a quantidade de policiais por alvo.`
+    });
+  };
+
   // Lookup POP de Gerência pelo código único para POP de Apoio
   const handleLookupRefPopForApoio = async () => {
     const clean = refLookupCode.trim().toUpperCase();
@@ -1417,106 +1566,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         return;
       }
       const refPop = res.pop;
-      const deptsSet = new Set<string>([
-        ...(refPop.departamentosOperacao || []),
-        ...(refPop.departamentoCriadorNome ? [formatCoeLabelForReports(refPop.departamentoCriadorNome)] : [])
-      ]);
-      const inheritedTipos = normalizePopTiposDemanda(refPop);
-      const normActiveDeptName = String(activeDeptName || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toUpperCase()
-        .trim();
-      const inheritedAlvos: PopAlvoEndereco[] = Array.isArray(refPop.alvos)
-        ? (JSON.parse(JSON.stringify(refPop.alvos)) as PopAlvoEndereco[]).map(alvo => ({
-            ...alvo,
-            equipes: (alvo.equipes || []).map(eq => {
-              const normEqDept = String(eq.departmentName || '')
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .toUpperCase()
-                .trim();
-              const isOwnDeptExternal =
-                eq.origem === 'EXTERNO' &&
-                ((effectiveDeptId && eq.departmentId === effectiveDeptId) ||
-                  (normActiveDeptName && normEqDept && normEqDept === normActiveDeptName));
-              if (isOwnDeptExternal) {
-                return {
-                  ...eq,
-                  origem: 'UNIDADE',
-                  departmentId: effectiveDeptId || eq.departmentId || '',
-                  departmentName: activeDeptName || eq.departmentName || '',
-                  unitId: effectiveUnitId || '',
-                  unitName: activeUnitName || '',
-                  equipeNome: eq.equipeNome || activeUnitName || activeDeptName || 'Equipe Designada',
-                  membros: Array.isArray(eq.membros) ? eq.membros : []
-                };
-              }
-              return {
-                ...eq,
-                membros: Array.isArray(eq.membros) ? eq.membros : []
-              };
-            })
-          }))
-        : [];
-      setForm(prev => ({
-        ...prev,
-        popReferenciaId: refPop.id,
-        popReferenciaCodigo: refPop.codigoUnico || clean,
-        tituloPop: prev.tituloPop || refPop.tituloPop || '',
-        dataBriefing: refPop.dataBriefing || prev.dataBriefing,
-        horaBriefing: refPop.horaBriefing || prev.horaBriefing,
-        estadoBriefing: refPop.estadoBriefing || prev.estadoBriefing,
-        cidadeBriefing: refPop.cidadeBriefing || prev.cidadeBriefing,
-        enderecoBriefing: refPop.enderecoBriefing || prev.enderecoBriefing,
-        briefingLat: refPop.briefingLat ?? prev.briefingLat,
-        briefingLng: refPop.briefingLng ?? prev.briefingLng,
-        cidadeOperacaoDesconhecida: Boolean(refPop.cidadeOperacaoDesconhecida),
-        cidadesOperacao:
-          Array.isArray(refPop.cidadesOperacao) && refPop.cidadesOperacao.length > 0
-            ? [...refPop.cidadesOperacao]
-            : prev.cidadesOperacao,
-        departamentosOperacao: Array.from(deptsSet),
-        cidadesPernoite:
-          Array.isArray(refPop.cidadesPernoite) && refPop.cidadesPernoite.length > 0
-            ? [...refPop.cidadesPernoite]
-            : prev.cidadesPernoite,
-        hospedagens:
-          Array.isArray(refPop.hospedagens) && refPop.hospedagens.length > 0
-            ? [...refPop.hospedagens]
-            : prev.hospedagens,
-        hospitais:
-          Array.isArray(refPop.hospitais) && refPop.hospitais.length > 0
-            ? [...refPop.hospitais]
-            : prev.hospitais,
-        clinicasVeterinarias:
-          Array.isArray(refPop.clinicasVeterinarias) && refPop.clinicasVeterinarias.length > 0
-            ? [...refPop.clinicasVeterinarias]
-            : prev.clinicasVeterinarias,
-        aeroportosHeliportos:
-          Array.isArray(refPop.aeroportosHeliportos) && refPop.aeroportosHeliportos.length > 0
-            ? [...refPop.aeroportosHeliportos]
-            : prev.aeroportosHeliportos,
-        tiposDemanda: inheritedTipos.length > 0 ? inheritedTipos : prev.tiposDemanda,
-        escoltaMaterialSubtipo:
-          (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
-        alvos: inheritedAlvos,
-        locaisEncerramento:
-          Array.isArray(refPop.locaisEncerramento) && refPop.locaisEncerramento.length > 0
-            ? JSON.parse(JSON.stringify(refPop.locaisEncerramento))
-            : prev.locaisEncerramento,
-        contatoLogistica: refPop.contatoLogistica
-          ? { ...refPop.contatoLogistica }
-          : prev.contatoLogistica,
-        informacoesComplementares:
-          refPop.informacoesComplementares || prev.informacoesComplementares
-      }));
+      const count = applyRefPopToApoioForm(refPop, clean);
       setFeedback({
         type: 'success',
         message: `POP de referência ${refPop.codigoUnico} importado! ${
           res.viewerHasAircraft
-            ? `Visão aérea ativa: ${inheritedAlvos.length} alvo(s) carregado(s) com distâncias e tempo estimado de voo.`
-            : `${inheritedAlvos.length} alvo(s) pertinente(s) à sua unidade/departamento carregado(s). Você pode designar os policiais que irão em cada alvo.`
+            ? `Visão aérea ativa: ${count} alvo(s) carregado(s) com distâncias e tempo estimado de voo.`
+            : `${count} alvo(s) pertinente(s) à sua unidade/departamento carregado(s). Defina as unidades participantes e a quantidade de policiais em cada alvo.`
         }`
       });
     } finally {
@@ -2280,6 +2336,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     [units, effectiveDeptId, effectiveUnitId]
   );
 
+  const sameDeptAllUnits = useMemo(
+    () =>
+      units
+        .filter(u => u.departmentId === effectiveDeptId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+    [units, effectiveDeptId]
+  );
+
+  const isSupportLockedRef =
+    form.tipoPop === 'APOIO' && Boolean(form.popReferenciaId || form.popReferenciaCodigo);
+
   const otherDepartments = useMemo(
     () =>
       departments
@@ -2297,8 +2364,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   }, [departments]);
 
   const renderPopCard = (pop: PopOperacional, showCloseAction: boolean) => {
-    const canEdit = pop.status === 'ABERTO' && (pop.unidadeCriadoraId === effectiveUnitId || isGeral);
-    const cidadesLabel = pop.cidadeOperacaoDesconhecida
+    const canEdit =
+      typeof pop.viewerCanEditFull === 'boolean'
+        ? pop.viewerCanEditFull
+        : pop.status === 'ABERTO' && (pop.unidadeCriadoraId === effectiveUnitId || isGeral);
+    const canCreateApoio = Boolean(pop.viewerCanCreateApoio) && pop.status === 'ABERTO';
+    const canDesignateUnitTeam = Boolean(pop.viewerCanDesignateUnitTeam) && pop.status === 'ABERTO';
+    const canClose =
+      typeof pop.viewerCanClosePop === 'boolean'
+        ? pop.viewerCanClosePop
+        : pop.status === 'ABERTO' && (pop.unidadeCriadoraId === effectiveUnitId || isGeral);
+    const isEmbargoed = Boolean(pop.alvosSigilosos || pop.cidadesOperacaoSigilosas);
+    const cidadesLabel = isEmbargoed
+      ? `Briefing: ${pop.cidadeBriefing || '-'}/${pop.estadoBriefing || 'MG'} • Destino sigiloso`
+      : pop.cidadeOperacaoDesconhecida
       ? 'Cidade sigilosa / não informada'
       : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(', ') ||
         (pop.cidadeBriefing ? `${pop.cidadeBriefing}/${pop.estadoBriefing || 'MG'}` : '-');
@@ -2344,6 +2423,12 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               >
                 {pop.status === 'ABERTO' ? 'Em Aberto' : 'Encerrado'}
               </span>
+              {pop.alvosSigilosos && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3" />
+                  <span>Sigilo ativo (libera 30 min após briefing)</span>
+                </span>
+              )}
               {pop.tipoPop === 'GERENCIA' && pop.status === 'ABERTO' && (pop.apoiosAbertosCount || 0) > 0 && (
                 <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
                   Aguardando {pop.apoiosAbertosCount} POP(s) de Apoio
@@ -2357,7 +2442,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             </div>
 
             <div className="text-sm font-bold text-slate-100 truncate">
-              {pop.tituloPop || `Operação em ${cidadesLabel}`}
+              {pop.tituloPop || `Operação — ${cidadesLabel}`}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
@@ -2407,6 +2492,26 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 <span>Editar</span>
               </button>
             )}
+            {canCreateApoio && (
+              <button
+                type="button"
+                onClick={() => handleStartApoioFromGerencia(pop)}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 shadow"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Criar POP de Apoio</span>
+              </button>
+            )}
+            {canDesignateUnitTeam && (
+              <button
+                type="button"
+                onClick={() => setDesignatingPop(pop)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 shadow"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Designar Equipe e Viatura</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => printPopDocument(pop, { isAircraftView: unitHasAircraft })}
@@ -2428,7 +2533,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               )}
               <span>PDF</span>
             </button>
-            {showCloseAction && pop.status === 'ABERTO' && (
+            {showCloseAction && pop.status === 'ABERTO' && canClose && (
               <button
                 type="button"
                 onClick={() => setConfirmClosePop(pop)}
@@ -2853,9 +2958,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
 
           {/* SEÇÃO 1: IDENTIFICAÇÃO, DATAS, BRIEFING E CIDADES */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
-              1. Identificação, Briefing e Cidades da Operação
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                1. Identificação, Briefing e Cidades da Operação
+              </h3>
+              {isSupportLockedRef && (
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Briefing, hospitais, veterinários e alvos bloqueados (herdados do POP de Gerência)</span>
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               <div className="md:col-span-2">
@@ -2922,18 +3035,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </label>
                 <input
                   type="date"
+                  disabled={isSupportLockedRef}
                   value={form.dataBriefing}
                   onChange={e => setForm(prev => ({ ...prev, dataBriefing: e.target.value }))}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-slate-400 font-semibold mb-1">Hora do Briefing</label>
                 <input
                   type="time"
+                  disabled={isSupportLockedRef}
                   value={form.horaBriefing}
                   onChange={e => setForm(prev => ({ ...prev, horaBriefing: e.target.value }))}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
             </div>
@@ -2943,11 +3058,12 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-semibold mb-1">UF Briefing</label>
                 <select
+                  disabled={isSupportLockedRef}
                   value={form.estadoBriefing}
                   onChange={e =>
                     setForm(prev => ({ ...prev, estadoBriefing: e.target.value, cidadeBriefing: '' }))
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {ESTADOS_BR.map(uf => (
                     <option key={uf.sigla} value={uf.sigla}>
@@ -2960,10 +3076,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 <label className="block text-slate-400 font-semibold mb-1">Cidade do Briefing</label>
                 <input
                   list="pop-briefing-cidades"
+                  disabled={isSupportLockedRef}
                   value={form.cidadeBriefing}
                   onChange={e => setForm(prev => ({ ...prev, cidadeBriefing: e.target.value }))}
                   placeholder="Selecione ou digite o município"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
                 <datalist id="pop-briefing-cidades">
                   {(municipiosCache[form.estadoBriefing] || []).map(m => (
@@ -2971,53 +3088,56 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   ))}
                 </datalist>
               </div>
-              <div className="md:col-span-4">
+              <div className={isSupportLockedRef ? 'md:col-span-7' : 'md:col-span-4'}>
                 <label className="block text-slate-400 font-semibold mb-1">
                   Endereço Completo / Local Exato do Briefing
                 </label>
                 <input
                   type="text"
+                  disabled={isSupportLockedRef}
                   value={form.enderecoBriefing}
                   onChange={e => setForm(prev => ({ ...prev, enderecoBriefing: e.target.value }))}
                   placeholder="Ex.: Av. Afonso Pena, 1500, Centro"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
-              <div className="md:col-span-3 flex gap-1.5">
-                <button
-                  type="button"
-                  disabled={geocodingKey === 'briefing'}
-                  onClick={handleGeocodeBriefing}
-                  className="flex-1 px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center justify-center gap-1"
-                  title="Localizar logradouro completo e coordenadas"
-                >
-                  {geocodingKey === 'briefing' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Search className="w-3.5 h-3.5" />
-                  )}
-                  <span>Localizar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMapPickerState({
-                      kind: 'briefing',
-                      title: 'Marcar Local Exato do Briefing no Mapa',
-                      initialAddress: form.enderecoBriefing,
-                      initialCity: form.cidadeBriefing || form.cidadesOperacao[0]?.municipio || '',
-                      initialUf: form.estadoBriefing || 'MG',
-                      initialLat: form.briefingLat,
-                      initialLng: form.briefingLng
-                    })
-                  }
-                  className="flex-1 px-2.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center justify-center gap-1"
-                  title="Abrir mapa interativo para marcar o ponto exato"
-                >
-                  <MapIcon className="w-3.5 h-3.5" />
-                  <span>Mapa</span>
-                </button>
-              </div>
+              {!isSupportLockedRef && (
+                <div className="md:col-span-3 flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={geocodingKey === 'briefing'}
+                    onClick={handleGeocodeBriefing}
+                    className="flex-1 px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center justify-center gap-1"
+                    title="Localizar logradouro completo e coordenadas"
+                  >
+                    {geocodingKey === 'briefing' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                    <span>Localizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapPickerState({
+                        kind: 'briefing',
+                        title: 'Marcar Local Exato do Briefing no Mapa',
+                        initialAddress: form.enderecoBriefing,
+                        initialCity: form.cidadeBriefing || form.cidadesOperacao[0]?.municipio || '',
+                        initialUf: form.estadoBriefing || 'MG',
+                        initialLat: form.briefingLat,
+                        initialLng: form.briefingLng
+                      })
+                    }
+                    className="flex-1 px-2.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center justify-center gap-1"
+                    title="Abrir mapa interativo para marcar o ponto exato"
+                  >
+                    <MapIcon className="w-3.5 h-3.5" />
+                    <span>Mapa</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {addressCandidates.briefing && addressCandidates.briefing.length > 0 && (
@@ -3080,23 +3200,25 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         {form.briefingLat.toFixed(6)}, {form.briefingLng.toFixed(6)}
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setMapPickerState({
-                          kind: 'briefing',
-                          title: 'Ajustar Local Exato do Briefing no Mapa',
-                          initialAddress: form.enderecoBriefing,
-                          initialCity: form.cidadeBriefing,
-                          initialUf: form.estadoBriefing || 'MG',
-                          initialLat: form.briefingLat,
-                          initialLng: form.briefingLng
-                        })
-                      }
-                      className="text-cyan-300 hover:underline font-bold inline-flex items-center gap-1"
-                    >
-                      <MapIcon className="w-3 h-3" /> Ajustar no mapa
-                    </button>
+                    {!isSupportLockedRef && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMapPickerState({
+                            kind: 'briefing',
+                            title: 'Ajustar Local Exato do Briefing no Mapa',
+                            initialAddress: form.enderecoBriefing,
+                            initialCity: form.cidadeBriefing,
+                            initialUf: form.estadoBriefing || 'MG',
+                            initialLat: form.briefingLat,
+                            initialLng: form.briefingLng
+                          })
+                        }
+                        className="text-cyan-300 hover:underline font-bold inline-flex items-center gap-1"
+                      >
+                        <MapIcon className="w-3 h-3" /> Ajustar no mapa
+                      </button>
+                    )}
                   </div>
                 </div>
                 <QrNavPreview
@@ -3112,25 +3234,47 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="font-bold text-slate-200">
-                  Cidade(s) da Operação (pode adicionar mais de uma)
+                  Cidade(s) da Operação {!isSupportLockedRef ? '(pode adicionar mais de uma)' : ''}
                 </label>
-                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.cidadeOperacaoDesconhecida}
-                    onChange={e =>
-                      setForm(prev => ({
-                        ...prev,
-                        cidadeOperacaoDesconhecida: e.target.checked,
-                        cidadesOperacao: e.target.checked ? [] : prev.cidadesOperacao
-                      }))
-                    }
-                  />
-                  <span>Cidade da operação não informada / desconhecida</span>
-                </label>
+                {!isSupportLockedRef && (
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.cidadeOperacaoDesconhecida}
+                      onChange={e =>
+                        setForm(prev => ({
+                          ...prev,
+                          cidadeOperacaoDesconhecida: e.target.checked,
+                          cidadesOperacao: e.target.checked ? [] : prev.cidadesOperacao
+                        }))
+                      }
+                    />
+                    <span>Cidade da operação não informada / desconhecida</span>
+                  </label>
+                )}
               </div>
 
-              {!form.cidadeOperacaoDesconhecida && (
+              {isSupportLockedRef ? (
+                form.alvos.some(a => a.sigiloso) || form.cidadesOperacao.length === 0 ? (
+                  <div className="px-3 py-2 rounded-xl bg-amber-950/25 border border-amber-500/40 text-amber-200 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      Cidade(s) da operação sob sigilo operacional (liberação automática 30 min após o horário do briefing).
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {form.cidadesOperacao.map((c, idx) => (
+                      <span
+                        key={`${c.uf}-${c.municipio}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold"
+                      >
+                        {c.municipio}/{c.uf}
+                      </span>
+                    ))}
+                  </div>
+                )
+              ) : !form.cidadeOperacaoDesconhecida && (
                 <>
                   <div className="flex flex-wrap gap-2">
                     <select
@@ -3556,7 +3700,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   Cobertura obrigatória para todas as cidades relacionadas na operação (selecione ao menos um hospital{unitHasCanil ? ' e uma clínica veterinária' : ''} em cada cidade).
                 </p>
               </div>
-              {form.cidadesOperacao.length > 0 && (
+              {!isSupportLockedRef && form.cidadesOperacao.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3577,9 +3721,21 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   </span>
                 </button>
               )}
+              {isSupportLockedRef && (
+                <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-amber-400" />
+                  <span>Somente leitura (definido pelo POP de Gerência)</span>
+                </span>
+              )}
             </div>
 
-            {form.cidadesOperacao.length === 0 ? (
+            {isSupportLockedRef ? (
+              form.hospitais.length === 0 && form.clinicasVeterinarias.length === 0 ? (
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400">
+                  Nenhum hospital ou clínica veterinária de referência cadastrado no POP de Gerência.
+                </div>
+              ) : null
+            ) : form.cidadesOperacao.length === 0 ? (
               <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400">
                 Adicione uma ou mais cidades na seção 1 para listar automaticamente hospitais{unitHasCanil ? ' e clínicas veterinárias' : ''} de cada município da operação.
               </div>
@@ -3841,13 +3997,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         <div className="text-[11px] text-slate-400">{h.endereco}</div>
                       </div>
                       <QrNavPreview lat={h.lat} lng={h.lng} address={h.endereco} compact />
-                      <button
-                        type="button"
-                        onClick={() => toggleLocalPonto('hospitais', h)}
-                        className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                      {!isSupportLockedRef && (
+                        <button
+                          type="button"
+                          onClick={() => toggleLocalPonto('hospitais', h)}
+                          className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -3882,13 +4040,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           <div className="text-[11px] text-slate-400">{v.endereco}</div>
                         </div>
                         <QrNavPreview lat={v.lat} lng={v.lng} address={v.endereco} compact />
-                        <button
-                          type="button"
-                          onClick={() => toggleLocalPonto('clinicasVeterinarias', v)}
-                          className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+                        {!isSupportLockedRef && (
+                          <button
+                            type="button"
+                            onClick={() => toggleLocalPonto('clinicasVeterinarias', v)}
+                            className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -4474,6 +4634,100 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           )}
                         </div>
 
+                        {/* Dados do Alvo: Sigiloso, Somente Leitura (POP de Apoio), ou Editável (POP de Gerência) */}
+                        {alvo.sigiloso ? (
+                          <div className="bg-amber-950/20 border border-amber-500/40 rounded-xl p-3.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-extrabold text-amber-300 inline-flex items-center gap-1.5">
+                                <Lock className="w-4 h-4" />
+                                <span>Endereço Alvo #{idx + 1} — Sigilo Operacional Ativo</span>
+                              </span>
+                              <span className="text-[11px] text-amber-200 font-semibold">
+                                Liberação automática 30 min após o horário do briefing
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-slate-200">
+                              <span>
+                                <strong>Quantidade de alvos neste endereço:</strong>{' '}
+                                {alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length}
+                              </span>
+                              {(alvo.periculosidades || []).length > 0 && (
+                                <span className="inline-flex flex-wrap items-center gap-1">
+                                  <strong>Periculosidade(s):</strong>
+                                  {(alvo.periculosidades || []).map((r, ri) => (
+                                    <span
+                                      key={`${alvo.id}-r-${ri}`}
+                                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${
+                                        r === 'ALTO' || r === 'EXTREMO'
+                                          ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                                          : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                      }`}
+                                    >
+                                      {r}
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : isSupportLockedRef ? (
+                          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                            <div className="flex flex-col sm:flex-row justify-between gap-3">
+                              <div className="space-y-1.5 flex-1">
+                                <div className="text-slate-100 font-bold">
+                                  {alvo.endereco || 'Endereço não informado'}
+                                  {alvo.cidade ? ` — ${alvo.cidade}${alvo.uf ? `/${alvo.uf}` : ''}` : ''}
+                                </div>
+                                {alvo.lat != null && alvo.lng != null && (
+                                  <div className="font-mono text-[11px] text-emerald-300">
+                                    Coord.: {Number(alvo.lat).toFixed(6)}, {Number(alvo.lng).toFixed(6)}
+                                  </div>
+                                )}
+                                {(alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
+                                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                    {alvo.distanciaBriefingKm != null && (
+                                      <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                        Briefing → Alvo: {alvo.distanciaBriefingKm} km (~{alvo.tempoBriefingMin ?? '-'} min)
+                                      </span>
+                                    )}
+                                    {nearestHosp && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
+                                        Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km
+                                      </span>
+                                    )}
+                                    {nearestVet && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
+                                        Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {(alvo.pessoas || []).length > 0 && (
+                                  <div className="space-y-1 pt-1">
+                                    {(alvo.pessoas || []).map((p, pIdx) => (
+                                      <div key={p.id} className="text-slate-300 text-[11px]">
+                                        <strong>
+                                          {idx + 1}.{pIdx + 1} {p.nome || 'Sem nome'}
+                                        </strong>
+                                        {p.cpf ? ` (${p.cpf})` : ''} — Risco:{' '}
+                                        <span className="text-amber-300 font-bold">{p.grauRisco}</span> —{' '}
+                                        <span>{formatPessoaMandadoLabel(p)}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {alvo.guia && (
+                                  <div className="text-cyan-300 font-semibold text-[11px]">
+                                    Guia: {alvo.guia.name}
+                                    {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
+                                  </div>
+                                )}
+                              </div>
+                              <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} compact />
+                            </div>
+                          </div>
+                        ) : (
+                        <>
                         {/* Endereço Completo + Cidade/UF + Localizar + Marcar no Mapa + QR */}
                         <div className="flex flex-col md:flex-row gap-3 items-start">
                           <div className="flex-1 space-y-2.5 w-full">
@@ -5120,6 +5374,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             </div>
                           )}
                         </div>
+                        </>
+                        )}
 
                         {/* Grupo Equipe por Alvo + Policiais Designados para este Alvo */}
                         <div className="space-y-3 pt-2 border-t border-slate-800">
@@ -5322,42 +5578,83 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               )}
 
                               {eq.origem === 'DEPARTAMENTO' && (
-                                <select
-                                  value={eq.unitId || ''}
-                                  onChange={e => {
-                                    const u = units.find(x => x.id === e.target.value);
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              equipes: a.equipes.map(x =>
-                                                x.id === eq.id
-                                                  ? {
-                                                      ...x,
-                                                      departmentId: effectiveDeptId,
-                                                      departmentName: activeDeptName,
-                                                      unitId: u?.id || '',
-                                                      unitName: u?.name || ''
-                                                    }
-                                                  : x
-                                              )
-                                            }
-                                          : a
-                                      )
-                                    }));
-                                  }}
-                                  className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                >
-                                  <option value="">Selecione unidade / divisão / coordenação...</option>
-                                  {sameDeptOtherUnits.map(u => (
-                                    <option key={u.id} value={u.id}>
-                                      {u.sigla ? `${u.sigla} — ` : ''}
-                                      {formatCoeLabelForReports(u.name)}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="flex-1 flex flex-wrap items-center gap-2 min-w-[260px]">
+                                  <select
+                                    value={eq.unitId || ''}
+                                    onChange={e => {
+                                      const u = units.find(x => x.id === e.target.value);
+                                      setForm(prev => ({
+                                        ...prev,
+                                        alvos: prev.alvos.map(a =>
+                                          a.id === alvo.id
+                                            ? {
+                                                ...a,
+                                                equipes: a.equipes.map(x =>
+                                                  x.id === eq.id
+                                                    ? {
+                                                        ...x,
+                                                        departmentId: effectiveDeptId,
+                                                        departmentName: activeDeptName,
+                                                        unitId: u?.id || '',
+                                                        unitName: u?.name || ''
+                                                      }
+                                                    : x
+                                                )
+                                              }
+                                            : a
+                                        )
+                                      }));
+                                    }}
+                                    className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                  >
+                                    <option value="">Selecione unidade / divisão / coordenação...</option>
+                                    {(form.tipoPop === 'APOIO' ? sameDeptAllUnits : sameDeptOtherUnits).map(u => (
+                                      <option key={u.id} value={u.id}>
+                                        {u.sigla ? `${u.sigla} — ` : ''}
+                                        {formatCoeLabelForReports(u.name)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <label className="inline-flex items-center gap-1.5 bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-bold">
+                                    <span>Qtd. Policiais:</span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={50}
+                                      value={eq.quantidadePoliciais ?? ''}
+                                      onChange={e => {
+                                        const val = e.target.value ? Math.max(1, Number(e.target.value)) : undefined;
+                                        setForm(prev => ({
+                                          ...prev,
+                                          alvos: prev.alvos.map(a =>
+                                            a.id === alvo.id
+                                              ? {
+                                                  ...a,
+                                                  equipes: a.equipes.map(x =>
+                                                    x.id === eq.id
+                                                      ? { ...x, quantidadePoliciais: val }
+                                                      : x
+                                                  )
+                                                }
+                                              : a
+                                          )
+                                        }));
+                                      }}
+                                      placeholder="Ex: 4"
+                                      className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-100 text-center font-mono"
+                                    />
+                                  </label>
+                                  {(eq.viaturas || []).length > 0 && (
+                                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 text-[10px] font-bold">
+                                      VTR: {(eq.viaturas || []).map(v => v.placa).filter(Boolean).join(', ')}
+                                    </span>
+                                  )}
+                                  {(eq.membros || []).length > 0 && (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-[10px] font-bold">
+                                      {(eq.membros || []).length} policial(is) designado(s)
+                                    </span>
+                                  )}
+                                </div>
                               )}
 
                               {eq.origem === 'EXTERNO' && (
@@ -6074,7 +6371,33 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   {viewingPop.criadorNome} ({viewingPop.criadorMasp || '-'})
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {viewingPop.viewerCanCreateApoio && viewingPop.status === 'ABERTO' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetPop = viewingPop;
+                      setViewingPop(null);
+                      handleStartApoioFromGerencia(targetPop);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Criar POP de Apoio
+                  </button>
+                )}
+                {viewingPop.viewerCanDesignateUnitTeam && viewingPop.status === 'ABERTO' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetPop = viewingPop;
+                      setViewingPop(null);
+                      setDesignatingPop(targetPop);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold inline-flex items-center gap-1"
+                  >
+                    <Users className="w-3.5 h-3.5" /> Designar Equipe e Viatura
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => printPopDocument(viewingPop, { isAircraftView: unitHasAircraft })}
@@ -6099,6 +6422,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
             </div>
 
+            {viewingPop.alvosSigilosos && (
+              <div className="bg-amber-950/35 border border-amber-500/50 rounded-xl p-3.5 flex items-start gap-2.5 text-amber-200">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-extrabold text-amber-300">
+                    Sigilo Operacional Ativo — Dados dos Alvos Protegidos
+                  </div>
+                  <p className="text-[11px] leading-relaxed">
+                    Somente a equipe e os guias da unidade criadora do POP de Gerência visualizam endereço, cidade, nome, CPF e fotos dos alvos antes do horário de liberação. Para sua visualização estão disponíveis o local do briefing, a quantidade de endereços ({(viewingPop.alvos || []).length}), a quantidade de alvos por endereço e suas periculosidades. As informações completas serão liberadas automaticamente 30 minutos após o horário do briefing.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Briefing + QR */}
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row justify-between gap-3">
               <div className="space-y-1">
@@ -6120,7 +6457,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </div>
                 <div>
                   <strong>Cidades da Operação:</strong>{' '}
-                  {viewingPop.cidadeOperacaoDesconhecida
+                  {viewingPop.cidadesOperacaoSigilosas || viewingPop.alvosSigilosos
+                    ? 'Sigilo operacional (liberação 30 min após o briefing)'
+                    : viewingPop.cidadeOperacaoDesconhecida
                     ? 'Não informada / sigilosa'
                     : (viewingPop.cidadesOperacao || [])
                         .map(c => `${c.municipio}/${c.uf}`)
@@ -6226,6 +6565,85 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   Grupo de Alvos ({viewingPop.alvos.length})
                 </div>
                 {viewingPop.alvos.map((rawAlvo, idx) => {
+                  const renderTeamChips = (equipesList: PopAlvoEquipe[]) => (
+                    <div className="space-y-1 pt-1">
+                      <strong className="text-slate-300">Equipes:</strong>
+                      <div className="flex flex-wrap gap-1.5">
+                        {equipesList.map(eq => {
+                          const baseLabel =
+                            eq.origem === 'UNIDADE'
+                              ? eq.equipeNome || eq.unitName || 'Unidade'
+                              : eq.origem === 'EXTERNO'
+                              ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
+                              : `${formatCoeLabelForReports(eq.departmentName || '')}${
+                                  eq.unitName ? ` / ${formatCoeLabelForReports(eq.unitName)}` : ''
+                                }`;
+                          const quotaTxt =
+                            eq.quantidadePoliciais && eq.quantidadePoliciais > 0
+                              ? ` • Exigido: ${eq.quantidadePoliciais} pol.`
+                              : '';
+                          const vtrTxt =
+                            eq.viaturas && eq.viaturas.length > 0
+                              ? ` • VTR: ${eq.viaturas.map(v => v.placa || v.descricao).filter(Boolean).join(', ')}`
+                              : '';
+                          const membersTxt =
+                            eq.membros && eq.membros.length > 0
+                              ? ` [${eq.membros.map(m => (m.masp ? `${m.name} (${m.masp})` : m.name)).join(', ')}]`
+                              : '';
+                          return (
+                            <span
+                              key={eq.id}
+                              className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]"
+                            >
+                              <strong className="text-cyan-300">{baseLabel}</strong>
+                              <span className="text-amber-300">{quotaTxt}</span>
+                              <span className="text-sky-300">{vtrTxt}</span>
+                              <span className="text-emerald-300">{membersTxt}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+
+                  if (rawAlvo.sigiloso) {
+                    const qtd = rawAlvo.quantidadeAlvosNoEndereco ?? (rawAlvo.pessoas || []).length;
+                    return (
+                      <div
+                        key={rawAlvo.id}
+                        className="bg-amber-950/20 border border-amber-500/40 rounded-xl p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-amber-300 inline-flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Endereço Alvo #{idx + 1} (Sigiloso até 30 min após o briefing)</span>
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 font-bold text-[11px]">
+                            {qtd} alvo(s) neste endereço
+                          </span>
+                        </div>
+                        {(rawAlvo.periculosidades || []).length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-slate-400 font-semibold">Periculosidade(s):</span>
+                            {(rawAlvo.periculosidades || []).map((r, ri) => (
+                              <span
+                                key={`${rawAlvo.id}-vr-${ri}`}
+                                className={`px-2 py-0.5 rounded text-[10px] font-black border ${
+                                  r === 'ALTO' || r === 'EXTREMO'
+                                    ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                                    : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                }`}
+                              >
+                                {r}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {(rawAlvo.equipes || []).length > 0 && renderTeamChips(rawAlvo.equipes)}
+                      </div>
+                    );
+                  }
+
                   const a = enrichAlvoDistances(
                     rawAlvo,
                     viewingPop.briefingLat,
@@ -6308,26 +6726,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               </span>
                             </div>
                           ))}
-                          {(a.equipes || []).length > 0 && (
-                            <div className="text-slate-400">
-                              <strong>Equipes:</strong>{' '}
-                              {a.equipes
-                                .map(eq => {
-                                  const baseLabel =
-                                    eq.origem === 'UNIDADE'
-                                      ? eq.equipeNome || eq.unitName || 'Unidade'
-                                      : eq.origem === 'EXTERNO'
-                                      ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
-                                      : `${formatCoeLabelForReports(eq.departmentName || '')} / ${formatCoeLabelForReports(eq.unitName || '')}`;
-                                  const membersTxt =
-                                    eq.membros && eq.membros.length > 0
-                                      ? ` [${eq.membros.map(m => (m.masp ? `${m.name} (${m.masp})` : m.name)).join(', ')}]`
-                                      : '';
-                                  return `${baseLabel}${membersTxt}`;
-                                })
-                                .join('; ')}
-                            </div>
-                          )}
+                          {(a.equipes || []).length > 0 && renderTeamChips(a.equipes)}
                         </div>
                         <QrNavPreview lat={a.lat} lng={a.lng} address={a.endereco} compact />
                       </div>
@@ -6480,6 +6879,28 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           initialLng={mapPickerState.initialLng}
           onClose={() => setMapPickerState(null)}
           onConfirm={handleMapPickerConfirm}
+        />
+      )}
+
+      {/* MODAL DE DESIGNAÇÃO DE EQUIPE E VIATURA PELA UNIDADE (POP DE APOIO) */}
+      {designatingPop && (
+        <PopDesignarEquipeUnidadeModal
+          pop={designatingPop}
+          unitId={effectiveUnitId}
+          unitName={activeUnitName}
+          unitUsers={unitUsers}
+          unitEquipes={unitEquipes}
+          unitViaturas={unitViaturas}
+          onClose={() => setDesignatingPop(null)}
+          onSaved={async () => {
+            setDesignatingPop(null);
+            await loadPops();
+            if (onRefresh) onRefresh();
+            setFeedback({
+              type: 'success',
+              message: 'Equipe e viatura(s) designadas com sucesso! As equipes já estão visíveis no POP de Gerência e para o departamento.'
+            });
+          }}
         />
       )}
     </div>

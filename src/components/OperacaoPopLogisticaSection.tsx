@@ -203,6 +203,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
       const res = await storage.listMyOpenCitedPops({
         userId: currentUser.id,
         unitId: activeUnit?.id || currentUser.unitId,
+        departmentId: activeUnit?.departmentId || currentUser.departmentId,
         role: effectiveRole
       });
       if (!res.success) {
@@ -569,7 +570,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-400 mb-1">
-              Data Retorno para a Base *
+              Data Retorno para a Base (Opcional)
             </label>
             <input
               type="date"
@@ -580,7 +581,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-400 mb-1">
-              Hora Retorno para a Base *
+              Hora Retorno para a Base (Opcional)
             </label>
             <input
               type="time"
@@ -590,11 +591,9 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
             />
           </div>
         </div>
-        {!travelInfo && (dataSaidaBase || dataRetornoBase) && (
-          <p className="text-[11px] text-slate-500">
-            Preencha data/hora de saída da base e retorno para a base para calcular automaticamente o tempo de viagem integral e horas disponíveis.
-          </p>
-        )}
+        <p className="text-[11px] text-slate-400">
+          Caso a equipe ainda não tenha chegado à base ao salvar a sinopse, deixe a Data/Hora de Retorno em branco e atualize em até <strong className="text-amber-300">96 horas</strong> no <strong className="text-slate-200">Histórico de Operações</strong>.
+        </p>
       </div>
 
       {/* 3. LOCAL DE ENCERRAMENTO (DELEGACIA / CENTRAL) */}
@@ -984,10 +983,19 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
                 </div>
               ) : (
                 filteredModalPops.map(pop => {
-                  const cidadesStr = pop.cidadeOperacaoDesconhecida
+                  const isEmbargo = Boolean(pop.alvosSigilosos || pop.cidadesOperacaoSigilosas);
+                  const cidadesStr = isEmbargo
+                    ? `Briefing: ${pop.cidadeBriefing || '-'}/${pop.estadoBriefing || 'MG'} • Destino sigiloso`
+                    : pop.cidadeOperacaoDesconhecida
                     ? 'Cidade sigilosa'
                     : (pop.cidadesOperacao || []).map(c => `${c.municipio}/${c.uf}`).join(', ') ||
                       (pop.cidadeBriefing ? `${pop.cidadeBriefing}/${pop.estadoBriefing || 'MG'}` : '-');
+                  const totalMembers = new Set([
+                    ...(pop.equipesUnidade || []).flatMap(eq => (eq.membros || []).map(m => m.userId)),
+                    ...(pop.alvos || []).flatMap(a =>
+                      (a.equipes || []).flatMap(eq => (eq.membros || []).map(m => m.userId))
+                    )
+                  ]).size;
                   return (
                     <div
                       key={pop.id}
@@ -1002,7 +1010,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
                                 : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                             }`}
                           >
-                            {pop.tipoPop === 'GERENCIA' ? 'Gerência' : 'Apoio'}
+                            {pop.tipoPop === 'GERENCIA' ? 'POP de Gerência' : 'POP de Apoio'}
                           </span>
                           {pop.codigoUnico && (
                             <span className="font-mono text-xs font-black text-amber-300">
@@ -1014,9 +1022,12 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
                               Ref.: {pop.popReferenciaCodigo}
                             </span>
                           )}
+                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 text-[10px] font-bold">
+                            {(pop.alvos || []).length} alvo(s) • {totalMembers} policial(is)
+                          </span>
                         </div>
                         <div className="text-xs font-bold text-slate-100">
-                          {pop.tituloPop || `Operação em ${cidadesStr}`}
+                          {pop.tituloPop || `Operação — ${cidadesStr}`}
                         </div>
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
                           <span className="inline-flex items-center gap-1">

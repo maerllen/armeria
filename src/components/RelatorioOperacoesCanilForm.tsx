@@ -180,7 +180,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [horaSaidaBase, setHoraSaidaBase] = useState<string>('06:00');
   const [dataTerminoOperacao, setDataTerminoOperacao] = useState<string>(getTodayIsoBr());
   const [horaTerminoOperacao, setHoraTerminoOperacao] = useState<string>('');
-  const [dataRetornoBase, setDataRetornoBase] = useState<string>(getTodayIsoBr());
+  const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
@@ -338,7 +338,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setHoraOperacao(editingReport.horaOperacao || '06:00');
       setDataTerminoOperacao(editingReport.dataTerminoOperacao || editingReport.dataOperacao || getTodayIsoBr());
       setHoraTerminoOperacao(editingReport.horaTerminoOperacao || '');
-      setDataRetornoBase(editingReport.dataRetornoBase || editingReport.dataOperacao || getTodayIsoBr());
+      setDataRetornoBase(editingReport.dataRetornoBase ? String(editingReport.dataRetornoBase).slice(0, 10) : '');
       setHoraRetornoBase(editingReport.horaRetornoBase || '');
       setLocalEncerramento(editingReport.localEncerramento || null);
       setDistanciaPercorridaKm(editingReport.distanciaPercorridaKm ?? null);
@@ -431,7 +431,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setDataOperacao(dataOp);
     setHoraOperacao(horaOp);
     setDataTerminoOperacao(dataOp);
-    setDataRetornoBase(dataOp);
+    setDataRetornoBase('');
+    setHoraRetornoBase('');
     if (Array.isArray(sourcePop.locaisEncerramento) && sourcePop.locaisEncerramento.length === 1) {
       setLocalEncerramento(sourcePop.locaisEncerramento[0]);
     } else {
@@ -471,8 +472,21 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDepartamentosApoio(deptsApoioPop);
     }
 
-    const mappedViaturas: ViaturaOperacaoCanil[] = (sourcePop.viaturas || [])
-      .filter(v => v && v.placa)
+    const rawPopVtrs = [
+      ...(sourcePop.viaturas || []),
+      ...(sourcePop.alvos || []).flatMap(a =>
+        (a.equipes || []).flatMap(eq => eq.viaturas || [])
+      )
+    ];
+    const seenVtrPlates = new Set<string>();
+    const mappedViaturas: ViaturaOperacaoCanil[] = rawPopVtrs
+      .filter(v => {
+        if (!v || !v.placa) return false;
+        const key = String(v.placa).trim().toUpperCase();
+        if (seenVtrPlates.has(key)) return false;
+        seenVtrPlates.add(key);
+        return true;
+      })
       .map(v => ({
         id: v.id || `pop-vtr-${v.placa}`,
         placa: v.placa,

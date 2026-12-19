@@ -46,6 +46,10 @@ import { RelatorioOperacoesCanilForm } from './RelatorioOperacoesCanilForm';
 import { RelatorioCanilAnimaisTab } from './RelatorioCanilAnimaisTab';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
 import { ModuloPopPanel } from './ModuloPopPanel';
+import {
+  OperacaoRetornoBaseModal,
+  getRetornoBaseRemainingHours
+} from './OperacaoRetornoBaseModal';
 import { PopOperacional, PopLocalEncerramento, OperacaoDistanciaTrecho } from '../types';
 import {
   Dog,
@@ -145,6 +149,15 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   );
   const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
+  const [retornoBaseModal, setRetornoBaseModal] = useState<{
+    reportId: string;
+    reportTitle: string;
+    dataSaidaBase?: string;
+    horaSaidaBase?: string;
+    initialData?: string;
+    initialHora?: string;
+    createdAt?: string;
+  } | null>(null);
 
   const effectiveRole = currentUser.activeRole || currentUser.role;
   const isGeral = effectiveRole === 'Geral';
@@ -3624,6 +3637,15 @@ ${infoTableHtml}
                                       POP: {rel.popCodigo || rel.popId}
                                     </span>
                                   )}
+                                  {rel.dataRetornoBase ? (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-bold">
+                                      Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                      Chegada na base pendente
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-xs text-slate-400">
                                   Relator: <strong className="text-slate-200">{rel.criadorNome}</strong> • Operadores:{' '}
@@ -3638,6 +3660,34 @@ ${infoTableHtml}
                             </button>
 
                             <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                if (!isGeral && !win.withinWindow) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        reportId: rel.id,
+                                        reportTitle: `Operação Canil — ${formatDateBr(rel.dataOperacao)} (${rel.comarca}/${rel.estadoOperacao || 'MG'})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horaSaidaBase || rel.horaOperacao,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold rounded-lg flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>
+                                      {rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}
+                                      {!isGeral ? ` (${win.remainingHours}h)` : ''}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => toggleExpandedReport(`meus-op-${rel.id}`)}
@@ -4469,6 +4519,15 @@ ${infoTableHtml}
                                       POP: {rel.popCodigo || rel.popId}
                                     </span>
                                   )}
+                                  {rel.dataRetornoBase ? (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-bold">
+                                      Chegada Base: {formatDateBr(rel.dataRetornoBase)} {rel.horaRetornoBase || ''}
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                      Chegada na base pendente
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="text-[11px] text-slate-400">
                                   Relator: <strong className="text-slate-200">{rel.criadorNome}</strong> • Operadores:{' '}
@@ -4483,6 +4542,35 @@ ${infoTableHtml}
                             </button>
 
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {(() => {
+                                const win = getRetornoBaseRemainingHours(rel.createdAt);
+                                const isCitedOrMgr =
+                                  canVerRelatoriosTodasEquipes ||
+                                  rel.criadorId === currentUser.id ||
+                                  (rel.operadores || []).some(op => op.userId === currentUser.id);
+                                if (!isCitedOrMgr || (!isGeral && !win.withinWindow)) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRetornoBaseModal({
+                                        reportId: rel.id,
+                                        reportTitle: `Operação Canil — ${formatDateBr(rel.dataOperacao)} (${rel.comarca}/${rel.estadoOperacao || 'MG'})`,
+                                        dataSaidaBase: rel.dataSaidaBase || rel.dataOperacao,
+                                        horaSaidaBase: rel.horaSaidaBase || rel.horaOperacao,
+                                        initialData: rel.dataRetornoBase,
+                                        initialHora: rel.horaRetornoBase,
+                                        createdAt: rel.createdAt
+                                      })
+                                    }
+                                    className="px-2.5 py-1 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 rounded text-[11px] font-bold inline-flex items-center space-x-1 transition"
+                                    title="Informar ou atualizar data/hora de chegada na base (até 96h)"
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    <span>{rel.dataRetornoBase ? 'Chegada Base' : 'Informar Chegada Base'}</span>
+                                  </button>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => toggleExpandedReport(`unid-op-${rel.id}`)}
@@ -5420,6 +5508,26 @@ ${infoTableHtml}
             </div>
           </div>
         </div>
+      )}
+
+      {retornoBaseModal && (
+        <OperacaoRetornoBaseModal
+          tipo="CANIL"
+          reportId={retornoBaseModal.reportId}
+          reportTitle={retornoBaseModal.reportTitle}
+          dataSaidaBase={retornoBaseModal.dataSaidaBase}
+          horaSaidaBase={retornoBaseModal.horaSaidaBase}
+          initialData={retornoBaseModal.initialData}
+          initialHora={retornoBaseModal.initialHora}
+          createdAt={retornoBaseModal.createdAt}
+          isGeral={isGeral}
+          onClose={() => setRetornoBaseModal(null)}
+          onSaved={() => {
+            setRetornoBaseModal(null);
+            notifySuccess('Data e hora de chegada na base registradas com sucesso!');
+            triggerRefresh();
+          }}
+        />
       )}
     </div>
   );

@@ -2673,6 +2673,9 @@ export interface RelatorioOperacaoCanil {
   horaTerminoOperacao?: string; // HH:mm
   dataRetornoBase?: string; // YYYY-MM-DD
   horaRetornoBase?: string; // HH:mm
+  retornoBaseAtualizadoEm?: string | null;
+  retornoBaseAtualizadoPorId?: string | null;
+  retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
@@ -3071,6 +3074,9 @@ export interface RelatorioOperacaoPolicial {
   horaTerminoOperacao?: string; // HH:mm
   dataRetornoBase?: string; // YYYY-MM-DD
   horaRetornoBase?: string; // HH:mm
+  retornoBaseAtualizadoEm?: string | null;
+  retornoBaseAtualizadoPorId?: string | null;
+  retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
@@ -3249,6 +3255,9 @@ export interface RelatorioOperacaoCat {
   horaTerminoOperacao?: string; // HH:mm
   dataRetornoBase?: string; // YYYY-MM-DD
   horaRetornoBase?: string; // HH:mm
+  retornoBaseAtualizadoEm?: string | null;
+  retornoBaseAtualizadoPorId?: string | null;
+  retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
@@ -4578,7 +4587,19 @@ export interface PopAlvoEquipe {
   departmentName?: string;
   unitId?: string;
   unitName?: string;
+  quantidadePoliciais?: number | null;
+  viaturas?: PopViaturaItem[];
   membros?: PopAlvoEquipeMembro[];
+  equipeDesignadaEm?: string | null;
+  equipeDesignadaPorId?: string | null;
+  equipeDesignadaPorNome?: string | null;
+  popApoioId?: string | null;
+}
+
+export interface PopDistanciaEntreAlvos {
+  alvoAId: string;
+  alvoBId: string;
+  distanciaKm: number;
 }
 
 export interface PopAlvoEndereco {
@@ -4593,6 +4614,10 @@ export interface PopAlvoEndereco {
   fotosImovel: string[];
   pessoas: PopAlvoPessoa[];
   equipes: PopAlvoEquipe[];
+  sigiloso?: boolean;
+  desbloqueioEm?: string | null;
+  quantidadeAlvosNoEndereco?: number;
+  periculosidades?: PopAlvoGrauRisco[];
   distanciaBriefingKm?: number | null;
   tempoBriefingMin?: number | null;
   distanciasHospitais?: PopDistanciaPonto[];
@@ -4753,6 +4778,16 @@ export interface PopOperacional {
   encerradoEm?: string | null;
   encerradoPorId?: string | null;
   encerradoPorNome?: string | null;
+  // Metadados dinâmicos calculados pelo servidor por visualizador
+  alvosSigilosos?: boolean;
+  desbloqueioSigiloEm?: string | null;
+  cidadesOperacaoSigilosas?: boolean;
+  distanciasEntreAlvos?: PopDistanciaEntreAlvos[];
+  gerenciaCriadoraUnidadeId?: string | null;
+  viewerCanEditFull?: boolean;
+  viewerCanCreateApoio?: boolean;
+  viewerCanDesignateUnitTeam?: boolean;
+  viewerCanClosePop?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
