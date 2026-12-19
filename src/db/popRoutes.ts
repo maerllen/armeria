@@ -494,10 +494,156 @@ function formatPriceLevelLabel(priceLevel?: string, priceRange?: any): string {
   }
 }
 
+let legacyGeocodeDenied = false;
+
 function getMapsApiKey(): string {
-  return String(
-    process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || ''
-  ).trim();
+  const candidates = [
+    process.env.GOOGLE_MAPS_API_KEY,
+    process.env.VITE_GOOGLE_MAPS_API_KEY,
+    process.env.MAPS_API_KEY,
+    process.env.GOOGLE_API_KEY
+  ];
+  for (const raw of candidates) {
+    const val = String(raw || '').trim();
+    if (
+      val.length >= 15 &&
+      !/^(your_|placeholder|changeme|example)/i.test(val)
+    ) {
+      return val;
+    }
+  }
+  return '';
+}
+
+async function geocodeViaNominatim(
+  address: string
+): Promise<{ lat: number; lng: number; formattedAddress: string } | null> {
+  const cleanAddr = String(address || '').trim().slice(0, 300);
+  if (!cleanAddr) return null;
+
+  const tryQuery = async (q: string) => {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=1&q=${encodeURIComponent(
+      q
+    )}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'ArmeriaPCMG-POP/1.0 (+https://efapp.com.br)',
+        'Accept-Language': 'pt-BR,pt;q=0.9'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return null;
+    const rows: any = await res.json().catch(() => []);
+    if (Array.isArray(rows) && rows.length > 0 && rows[0]?.lat != null && rows[0]?.lon != null) {
+      const lat = Number(rows[0].lat);
+      const lng = Number(rows[0].lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return {
+          lat,
+          lng,
+          formattedAddress: String(rows[0].display_name || q)
+        };
+      }
+    }
+    return null;
+  };
+
+  try {
+    const direct = await tryQuery(cleanAddr);
+    if (direct) return direct;
+
+    // Fallback simplificado removendo complementos/números muito específicos para localizar pelo logradouro/cidade
+    const simplified = cleanAddr
+      .replace(/\b(apt|apto|bloco|bl|sala|sl|casa|cs|fundos|andar|lote|lt|quadra|qd)\.?\s*[\w-]+/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (simplified && simplified !== cleanAddr) {
+      const retry = await tryQuery(simplified);
+      if (retry) return retry;
+    }
+  } catch (_) {
+    // Ignore transient network errors
+  }
+  return null;
+}
+
+async function searchPlacesViaNominatim(
+  category: string,
+  cidade: string,
+  uf: string,
+  customQuery?: string
+): Promise<any[]> {
+  const termsByCategory: Record<string, string[]> = {
+    lodging: [`hotel ${cidade} ${uf} Brasil`, `pousada ${cidade} ${uf} Brasil`],
+    hospital: [`hospital ${cidade} ${uf} Brasil`, `UPA pronto socorro ${cidade} ${uf} Brasil`],
+    veterinary: [`clinica veterinaria ${cidade} ${uf} Brasil`, `veterinario ${cidade} ${uf} Brasil`],
+    airport: [`aeroporto ${cidade} ${uf} Brasil`, `aerodromo ${cidade} ${uf} Brasil`],
+    heliport: [`heliporto ${cidade} ${uf} Brasil`, `heliponto ${cidade} ${uf} Brasil`]
+  };
+
+  const queries = customQuery
+    ? [customQuery]
+    : termsByCategory[category] || [`${category} ${cidade} ${uf} Brasil`];
+
+  const seen = new Set<string>();
+  const results: any[] = [];
+
+  for (const q of queries) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=8&q=${encodeURIComponent(
+        q
+      )}`;
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'ArmeriaPCMG-POP/1.0 (+https://efapp.com.br)',
+          'Accept-Language': 'pt-BR,pt;q=0.9'
+        },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!res.ok) continue;
+      const rows: any = await res.json().catch(() => []);
+      if (!Array.isArray(rows)) continue;
+
+      for (const row of rows) {
+        const lat = row?.lat != null ? Number(row.lat) : null;
+        const lng = row?.lon != null ? Number(row.lon) : null;
+        if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const key = `${row.place_id || ''}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const displayName = String(row.display_name || '');
+        const shortName = String(row.name || displayName.split(',')[0] || 'Local').trim();
+        const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+
+        results.push({
+          id: `osm-${row.place_id || Date.now()}-${results.length}`,
+          nome: shortName,
+          endereco: displayName,
+          cidade,
+          uf,
+          lat,
+          lng,
+          rating: null,
+          userRatingCount: null,
+          priceLevel: '',
+          precoEstimado: category === 'lodging' ? 'Consultar tarifa' : '',
+          telefone: '',
+          mapsUri: dirUrl,
+          directionsUri: dirUrl,
+          primaryType: String(row.type || category),
+          types: [String(row.type || category)],
+          manual: false
+        });
+        if (results.length >= 10) break;
+      }
+      if (results.length >= 10) break;
+    } catch (_) {
+      // Continue with next query
+    }
+  }
+
+  return results;
 }
 
 // ============================================================================
@@ -751,13 +897,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
   apiRouter.post('/pop/google-places', async (req: Request, res: Response) => {
     try {
       const apiKey = getMapsApiKey();
-      if (!apiKey) {
-        return res.status(503).json({
-          error: 'Chave da API do Google Maps não configurada no servidor.',
-          places: []
-        });
-      }
-
       const category = String(req.body?.category || 'lodging').trim().toLowerCase().slice(0, 40);
       const cidade = String(req.body?.cidade || '').trim().slice(0, 120);
       const uf = String(req.body?.uf || 'MG').trim().toUpperCase().slice(0, 4);
@@ -768,7 +907,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       const dedupKey = `places|${category}|${cidade.toLowerCase()}|${uf}|${customQuery.toLowerCase()}`;
-      const cachedHit = getDedupHit<{ places: any[]; quota?: MapsSkuQuotaStatus }>(dedupKey);
+      const cachedHit = getDedupHit<{ places: any[]; quota?: MapsSkuQuotaStatus; source?: string }>(dedupKey);
       if (cachedHit) {
         return res.json(cachedHit);
       }
@@ -778,138 +917,148 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const isLodgingEnterprise = category === 'lodging';
       const skuKey: MapsQuotaSkuKey = isLodgingEnterprise ? 'PLACES_ENTERPRISE' : 'PLACES_PRO';
 
-      const pool = getPool();
-      const quotaCheck = await reserveMapsQuota(pool, skuKey, 1);
-      if (!quotaCheck.allowed) {
-        return res.status(429).json({
-          error: `Proteção anti-custos ativada: a cota mensal gratuita de ${quotaCheck.quota.label} atingiu o limite de segurança (${quotaCheck.quota.used}/${quotaCheck.quota.safeLimit} neste mês). Utilize o cadastro manual ou aguarde a renovação automática no próximo mês.`,
-          places: [],
-          quotaBlocked: true,
-          quota: quotaCheck.quota
-        });
-      }
+      let quotaInfo: MapsSkuQuotaStatus | undefined;
+      let quotaBlocked = false;
 
-      let textQuery = customQuery;
-      let includedType: string | undefined;
-
-      if (!textQuery) {
-        if (category === 'lodging') {
-          textQuery = `hotel pousada hospedagem airbnb albergue em ${cidade}, ${uf}, Brasil`;
-          includedType = 'lodging';
-        } else if (category === 'hospital') {
-          textQuery = `hospital pronto socorro UPA clinica medica em ${cidade}, ${uf}, Brasil`;
-          includedType = 'hospital';
-        } else if (category === 'veterinary') {
-          textQuery = `clinica veterinaria hospital veterinario em ${cidade}, ${uf}, Brasil`;
-          includedType = 'veterinary_care';
-        } else if (category === 'airport') {
-          textQuery = `aeroporto aerodromo pista de pouso em ${cidade}, ${uf}, Brasil`;
-          includedType = 'airport';
-        } else if (category === 'heliport') {
-          textQuery = `heliporto heliponto em ${cidade}, ${uf}, Brasil`;
+      if (apiKey) {
+        const pool = getPool();
+        const quotaCheck = await reserveMapsQuota(pool, skuKey, 1);
+        quotaInfo = quotaCheck.quota;
+        if (!quotaCheck.allowed) {
+          quotaBlocked = true;
         } else {
-          textQuery = `${category} em ${cidade}, ${uf}, Brasil`;
+          let textQuery = customQuery;
+          let includedType: string | undefined;
+
+          if (!textQuery) {
+            if (category === 'lodging') {
+              textQuery = `hotel pousada hospedagem airbnb albergue em ${cidade}, ${uf}, Brasil`;
+              includedType = 'lodging';
+            } else if (category === 'hospital') {
+              textQuery = `hospital pronto socorro UPA clinica medica em ${cidade}, ${uf}, Brasil`;
+              includedType = 'hospital';
+            } else if (category === 'veterinary') {
+              textQuery = `clinica veterinaria hospital veterinario em ${cidade}, ${uf}, Brasil`;
+              includedType = 'veterinary_care';
+            } else if (category === 'airport') {
+              textQuery = `aeroporto aerodromo pista de pouso em ${cidade}, ${uf}, Brasil`;
+              includedType = 'airport';
+            } else if (category === 'heliport') {
+              textQuery = `heliporto heliponto em ${cidade}, ${uf}, Brasil`;
+            } else {
+              textQuery = `${category} em ${cidade}, ${uf}, Brasil`;
+            }
+          }
+
+          const payload: Record<string, any> = {
+            textQuery,
+            languageCode: 'pt-BR',
+            regionCode: 'BR',
+            maxResultCount: 10
+          };
+          if (includedType) {
+            payload.includedType = includedType;
+          }
+
+          const fieldMask = isLodgingEnterprise
+            ? [
+                'places.id',
+                'places.displayName',
+                'places.formattedAddress',
+                'places.location',
+                'places.rating',
+                'places.userRatingCount',
+                'places.priceLevel',
+                'places.priceRange',
+                'places.googleMapsUri',
+                'places.googleMapsLinks.directionsUri',
+                'places.nationalPhoneNumber',
+                'places.primaryType',
+                'places.types'
+              ].join(',')
+            : [
+                'places.id',
+                'places.displayName',
+                'places.formattedAddress',
+                'places.location',
+                'places.googleMapsUri',
+                'places.googleMapsLinks.directionsUri',
+                'places.primaryType',
+                'places.types'
+              ].join(',');
+
+          try {
+            const response = await fetch('https://places.googleapis.com/v1/places:searchText', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Goog-Api-Key': apiKey,
+                'X-Goog-FieldMask': fieldMask
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(10000)
+            });
+
+            const data: any = await response.json().catch(() => ({}));
+            if (response.ok) {
+              const rawPlaces = Array.isArray(data?.places) ? data.places : [];
+              const places = rawPlaces.map((p: any) => {
+                const lat = p?.location?.latitude != null ? Number(p.location.latitude) : null;
+                const lng = p?.location?.longitude != null ? Number(p.location.longitude) : null;
+                const fallbackDir =
+                  lat != null && lng != null
+                    ? `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+                    : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                        p?.formattedAddress || p?.displayName?.text || ''
+                      )}`;
+
+                return {
+                  id: String(p?.id || `gp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+                  nome: String(p?.displayName?.text || 'Local sem nome'),
+                  endereco: String(p?.formattedAddress || ''),
+                  cidade,
+                  uf,
+                  lat,
+                  lng,
+                  rating: p?.rating != null ? Number(p.rating) : null,
+                  userRatingCount: p?.userRatingCount != null ? Number(p.userRatingCount) : null,
+                  priceLevel: p?.priceLevel || '',
+                  precoEstimado: isLodgingEnterprise
+                    ? formatPriceLevelLabel(p?.priceLevel, p?.priceRange)
+                    : '',
+                  telefone: p?.nationalPhoneNumber || '',
+                  mapsUri: p?.googleMapsUri || fallbackDir,
+                  directionsUri: p?.googleMapsLinks?.directionsUri || fallbackDir,
+                  primaryType: p?.primaryType || '',
+                  types: Array.isArray(p?.types) ? p.types : [],
+                  manual: false
+                };
+              });
+
+              const responseBody = { places, quota: quotaInfo, source: 'google_places' };
+              setDedupHit(dedupKey, responseBody);
+              return res.json(responseBody);
+            }
+          } catch (_) {
+            // Falls through to free OpenStreetMap fallback below
+          }
         }
       }
 
-      const payload: Record<string, any> = {
-        textQuery,
-        languageCode: 'pt-BR',
-        regionCode: 'BR',
-        maxResultCount: 10
+      // Fallback gratuito via OpenStreetMap Nominatim (sem custos e sem chave de API)
+      const osmPlaces = await searchPlacesViaNominatim(category, cidade, uf, customQuery);
+      const fallbackBody = {
+        places: osmPlaces,
+        quotaBlocked,
+        quota: quotaInfo,
+        source: 'openstreetmap'
       };
-      if (includedType) {
-        payload.includedType = includedType;
+      if (osmPlaces.length > 0) {
+        setDedupHit(dedupKey, fallbackBody);
       }
-
-      const fieldMask = isLodgingEnterprise
-        ? [
-            'places.id',
-            'places.displayName',
-            'places.formattedAddress',
-            'places.location',
-            'places.rating',
-            'places.userRatingCount',
-            'places.priceLevel',
-            'places.priceRange',
-            'places.googleMapsUri',
-            'places.googleMapsLinks.directionsUri',
-            'places.nationalPhoneNumber',
-            'places.primaryType',
-            'places.types'
-          ].join(',')
-        : [
-            'places.id',
-            'places.displayName',
-            'places.formattedAddress',
-            'places.location',
-            'places.googleMapsUri',
-            'places.googleMapsLinks.directionsUri',
-            'places.primaryType',
-            'places.types'
-          ].join(',');
-
-      const response = await fetch('https://places.googleapis.com/v1/places:searchText', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': apiKey,
-          'X-Goog-FieldMask': fieldMask
-        },
-        body: JSON.stringify(payload)
-      });
-
-      const data: any = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const msg =
-          data?.error?.message ||
-          `Erro HTTP ${response.status} ao consultar Google Places API.`;
-        return res.status(response.status === 429 ? 429 : 502).json({
-          error: msg,
-          places: [],
-          quota: quotaCheck.quota
-        });
-      }
-
-      const rawPlaces = Array.isArray(data?.places) ? data.places : [];
-      const places = rawPlaces.map((p: any) => {
-        const lat = p?.location?.latitude != null ? Number(p.location.latitude) : null;
-        const lng = p?.location?.longitude != null ? Number(p.location.longitude) : null;
-        const fallbackDir =
-          lat != null && lng != null
-            ? `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
-            : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                p?.formattedAddress || p?.displayName?.text || ''
-              )}`;
-
-        return {
-          id: String(p?.id || `gp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
-          nome: String(p?.displayName?.text || 'Local sem nome'),
-          endereco: String(p?.formattedAddress || ''),
-          cidade,
-          uf,
-          lat,
-          lng,
-          rating: p?.rating != null ? Number(p.rating) : null,
-          userRatingCount: p?.userRatingCount != null ? Number(p.userRatingCount) : null,
-          priceLevel: p?.priceLevel || '',
-          precoEstimado: isLodgingEnterprise
-            ? formatPriceLevelLabel(p?.priceLevel, p?.priceRange)
-            : '',
-          telefone: p?.nationalPhoneNumber || '',
-          mapsUri: p?.googleMapsUri || fallbackDir,
-          directionsUri: p?.googleMapsLinks?.directionsUri || fallbackDir,
-          primaryType: p?.primaryType || '',
-          types: Array.isArray(p?.types) ? p.types : [],
-          manual: false
-        };
-      });
-
-      const responseBody = { places, quota: quotaCheck.quota };
-      setDedupHit(dedupKey, responseBody);
-      return res.json(responseBody);
+      return res.json(fallbackBody);
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Erro interno na busca Google Places.', places: [] });
+      return res.status(500).json({ error: err?.message || 'Erro interno na busca de locais.', places: [] });
     }
   });
 
@@ -920,9 +1069,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       if (!address) {
         return res.status(400).json({ error: 'Informe um endereço para geocodificação.' });
       }
-      if (!apiKey) {
-        return res.status(503).json({ error: 'Chave da API do Google Maps não configurada.' });
-      }
 
       const dedupKey = `geocode|${address.toLowerCase()}`;
       const cachedHit = getDedupHit<any>(dedupKey);
@@ -931,67 +1077,104 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       const pool = getPool();
-      const geoQuota = await reserveMapsQuota(pool, 'GEOCODING', 1);
-      if (!geoQuota.allowed) {
-        return res.status(429).json({
-          error: `Proteção anti-custos ativada: o limite mensal gratuito de Geocodificação (${geoQuota.quota.used}/${geoQuota.quota.safeLimit}) foi atingido. Salve o endereço normalmente — o QR Code e o link "Navegar" continuam funcionando sem custos.`,
-          quotaBlocked: true,
-          quota: geoQuota.quota
-        });
+      let quotaInfo: MapsSkuQuotaStatus | undefined;
+      let quotaBlocked = false;
+
+      if (apiKey) {
+        // 1. Tenta Google Geocoding API (somente se ainda não foi negada no projeto e houver cota gratuita)
+        if (!legacyGeocodeDenied) {
+          const geoQuota = await reserveMapsQuota(pool, 'GEOCODING', 1);
+          quotaInfo = geoQuota.quota;
+          if (!geoQuota.allowed) {
+            quotaBlocked = true;
+          } else {
+            try {
+              const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
+                address
+              )}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
+              const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+              const data: any = await response.json().catch(() => ({}));
+
+              if (data?.status === 'REQUEST_DENIED') {
+                legacyGeocodeDenied = true;
+              } else if (data?.status === 'OK' && Array.isArray(data?.results) && data.results.length > 0) {
+                const first = data.results[0];
+                const resultBody = {
+                  lat: Number(first.geometry?.location?.lat),
+                  lng: Number(first.geometry?.location?.lng),
+                  formattedAddress: String(first.formatted_address || address),
+                  source: 'google_geocoding',
+                  quota: geoQuota.quota
+                };
+                setDedupHit(dedupKey, resultBody);
+                return res.json(resultBody);
+              }
+            } catch (_) {
+              // Fall through to Places Pro / Nominatim
+            }
+          }
+        }
+
+        // 2. Fallback via Places API (New) Text Search Pro (somente dentro da cota gratuita)
+        const placesFallbackQuota = await reserveMapsQuota(pool, 'PLACES_PRO', 1);
+        quotaInfo = placesFallbackQuota.quota;
+        if (!placesFallbackQuota.allowed) {
+          quotaBlocked = true;
+        } else {
+          try {
+            const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Goog-Api-Key': apiKey,
+                'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location'
+              },
+              body: JSON.stringify({
+                textQuery: address,
+                languageCode: 'pt-BR',
+                regionCode: 'BR',
+                maxResultCount: 1
+              }),
+              signal: AbortSignal.timeout(8000)
+            });
+            const placesData: any = await placesRes.json().catch(() => ({}));
+            const firstPlace = Array.isArray(placesData?.places) ? placesData.places[0] : null;
+            if (firstPlace?.location?.latitude != null && firstPlace?.location?.longitude != null) {
+              const resultBody = {
+                lat: Number(firstPlace.location.latitude),
+                lng: Number(firstPlace.location.longitude),
+                formattedAddress: String(firstPlace.formattedAddress || address),
+                source: 'google_places',
+                quota: placesFallbackQuota.quota
+              };
+              setDedupHit(dedupKey, resultBody);
+              return res.json(resultBody);
+            }
+          } catch (_) {
+            // Fall through to free OpenStreetMap Nominatim
+          }
+        }
       }
 
-      const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
-        address
-      )}&region=br&language=pt-BR&key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(url);
-      const data: any = await response.json().catch(() => ({}));
-
-      if (data?.status === 'OK' && Array.isArray(data?.results) && data.results.length > 0) {
-        const first = data.results[0];
+      // 3. Fallback gratuito OpenStreetMap Nominatim (funciona mesmo sem chave Google Maps ou com cota pausada)
+      const osmHit = await geocodeViaNominatim(address);
+      if (osmHit) {
         const resultBody = {
-          lat: Number(first.geometry?.location?.lat),
-          lng: Number(first.geometry?.location?.lng),
-          formattedAddress: String(first.formatted_address || address),
-          quota: geoQuota.quota
+          lat: osmHit.lat,
+          lng: osmHit.lng,
+          formattedAddress: osmHit.formattedAddress,
+          source: 'openstreetmap',
+          quotaBlocked,
+          quota: quotaInfo
         };
         setDedupHit(dedupKey, resultBody);
         return res.json(resultBody);
       }
 
-      // Fallback via Places API (New) Text Search Pro (somente se cota Pro também estiver disponível)
-      const placesFallbackQuota = await reserveMapsQuota(pool, 'PLACES_PRO', 1);
-      if (placesFallbackQuota.allowed) {
-        const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Goog-Api-Key': apiKey,
-            'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location'
-          },
-          body: JSON.stringify({
-            textQuery: address,
-            languageCode: 'pt-BR',
-            regionCode: 'BR',
-            maxResultCount: 1
-          })
-        });
-        const placesData: any = await placesRes.json().catch(() => ({}));
-        const firstPlace = Array.isArray(placesData?.places) ? placesData.places[0] : null;
-        if (firstPlace?.location?.latitude != null && firstPlace?.location?.longitude != null) {
-          const resultBody = {
-            lat: Number(firstPlace.location.latitude),
-            lng: Number(firstPlace.location.longitude),
-            formattedAddress: String(firstPlace.formattedAddress || address),
-            quota: placesFallbackQuota.quota
-          };
-          setDedupHit(dedupKey, resultBody);
-          return res.json(resultBody);
-        }
-      }
-
       return res.status(404).json({
-        error: data?.error_message || 'Endereço não localizado no Google Maps.',
-        quota: geoQuota.quota
+        error: 'Endereço não localizado. Verifique o logradouro/cidade ou informe as coordenadas manualmente.',
+        quotaBlocked,
+        quota: quotaInfo
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao geocodificar endereço.' });
