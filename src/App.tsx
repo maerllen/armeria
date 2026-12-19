@@ -15,6 +15,7 @@ import { AmmunitionModule } from './components/ModuloMunicao';
 import { WeaponModule } from './components/ModuloArmas';
 import { ModuloExplosivos } from './components/ModuloExplosivos';
 import { MovementModule } from './components/ModuloMovimentacoes';
+import { ModuloOperacoes } from './components/ModuloOperacoes';
 import { ReportModule } from './components/ModuloRelatorios';
 import { MaterialModule } from './components/ModuloMateriais';
 import { AcademyModule } from './components/ModuloAcademia';
@@ -62,6 +63,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'ensino-continuado': 'CCT',
   'certificados': 'Verificação de Certificados',
   'veterinario': 'CANIL',
+  'operacoes': 'Operações',
   'relatorio': 'Relatórios e Consultas',
   'whatsapp': 'WhatsApp',
   'manual': 'Manual do Policial'
@@ -1105,6 +1107,16 @@ export default function App() {
               departments={departments}
               units={units}
               allUsers={allUsers}
+              onRefresh={refreshData}
+            />
+          )}
+
+          {activeModule === 'operacoes' && effectiveUser && (
+            <ModuloOperacoes
+              currentUser={effectiveUser}
+              departments={departments}
+              units={units}
+              users={allUsers}
               onRefresh={refreshData}
             />
           )}

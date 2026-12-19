@@ -104,6 +104,7 @@ interface RelatorioPolicialUnidadePanelProps {
   activeDeptName: string;
   onRefresh?: () => void;
   dataVersion?: number;
+  sectionMode?: 'OPERACOES' | 'RELATORIOS';
 }
 
 type PolicialSubTab = 'TREINAMENTO' | 'OPERACOES' | 'POP' | 'MEUS_RELATORIOS' | 'MEUS_INDICES' | 'RELATORIOS_UNIDADE';
@@ -260,8 +261,10 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   activeDeptId,
   activeDeptName,
   onRefresh,
-  dataVersion = 0
+  dataVersion = 0,
+  sectionMode = 'RELATORIOS'
 }) => {
+  const isOperationsMode = sectionMode === 'OPERACOES';
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveDeptId = activeDeptId || currentUser.departmentId || '';
   const effectiveRole = currentUser.activeRole || currentUser.role;
@@ -284,7 +287,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const canViewUnitReports =
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 
-  const [subTab, setSubTab] = useState<PolicialSubTab>('OPERACOES');
+  const [subTab, setSubTab] = useState<PolicialSubTab>(() => (isOperationsMode ? 'POP' : 'TREINAMENTO'));
   const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -293,12 +296,18 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     setFeedbackState(fb ? { ...fb, id: Date.now() + Math.random() } : null);
   };
 
-  // Reset tab if role does not permit RELATORIOS_UNIDADE
+  // Reset tab if role does not permit RELATORIOS_UNIDADE or if tab is outside current sectionMode
   useEffect(() => {
     if (!canViewUnitReports && subTab === 'RELATORIOS_UNIDADE') {
-      setSubTab('OPERACOES');
+      setSubTab(isOperationsMode ? 'POP' : 'TREINAMENTO');
+      return;
     }
-  }, [canViewUnitReports, subTab]);
+    if (isOperationsMode && (subTab === 'TREINAMENTO' || subTab === 'MEUS_INDICES')) {
+      setSubTab('POP');
+    } else if (!isOperationsMode && (subTab === 'POP' || subTab === 'OPERACOES')) {
+      setSubTab('TREINAMENTO');
+    }
+  }, [canViewUnitReports, subTab, isOperationsMode]);
 
   // Countdown until end of day (Brasília timezone) + nowMs for 3-day operation countdown
   const [editCountdown, setEditCountdown] = useState(() => getRemainingSecondsTodayBrasilia());
@@ -338,7 +347,9 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const [confirmDeleteCatOpListId, setConfirmDeleteCatOpListId] = useState<string | null>(null);
 
   // Meus Relatórios state
-  const [myCategoryFilter, setMyCategoryFilter] = useState<MyCategoryFilter>('TODOS');
+  const [myCategoryFilter, setMyCategoryFilter] = useState<MyCategoryFilter>(() =>
+    isOperationsMode ? 'OPERACOES' : 'TREINAMENTO'
+  );
   const [myFilter, setMyFilter] = useState<MyReportFilter>('TODOS');
   const [myYearFilter, setMyYearFilter] = useState<string>('TODOS');
   const [mySearch, setMySearch] = useState<string>('');
@@ -349,7 +360,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const [openYearGroups, setOpenYearGroups] = useState<Record<string, boolean>>({});
 
   // Relatórios da Unidade state (Armeiro / Administrador / Geral) — tudo inicia oculto
-  const [unitCategoryFilter, setUnitCategoryFilter] = useState<MyCategoryFilter>('TODOS');
+  const [unitCategoryFilter, setUnitCategoryFilter] = useState<MyCategoryFilter>(() =>
+    isOperationsMode ? 'OPERACOES' : 'TREINAMENTO'
+  );
+
+  useEffect(() => {
+    const lockedCat: MyCategoryFilter = isOperationsMode ? 'OPERACOES' : 'TREINAMENTO';
+    setMyCategoryFilter(lockedCat);
+    setUnitCategoryFilter(lockedCat);
+  }, [isOperationsMode]);
   const [unitYearFilter, setUnitYearFilter] = useState<string>('TODOS');
   const [unitSearch, setUnitSearch] = useState<string>('');
   const [unitDateStart, setUnitDateStart] = useState<string>('');
@@ -1215,7 +1234,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       unitOperatorId ||
       unitViaturaFilter ||
       (isCatUnit && unitAeronaveFilter) ||
-      unitCategoryFilter !== 'TODOS'
+      unitCategoryFilter !== (isOperationsMode ? 'OPERACOES' : 'TREINAMENTO')
   );
 
   const clearUnitFilters = () => {
@@ -1229,7 +1248,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
     setUnitOperatorId('');
     setUnitViaturaFilter('');
     setUnitAeronaveFilter('');
-    setUnitCategoryFilter('TODOS');
+    setUnitCategoryFilter(isOperationsMode ? 'OPERACOES' : 'TREINAMENTO');
   };
 
   const handlePrintUnitHistory = () => {
@@ -2116,109 +2135,166 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
   return (
     <div className="space-y-5">
-      {/* Navegação das 3 guias do Policial (unidades não-COC) */}
+      {/* Navegação das guias conforme o módulo (Operações ou Relatórios) */}
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
-        <button
-          type="button"
-          onClick={() => setSubTab('OPERACOES')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'OPERACOES'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Shield className="w-4 h-4" />
-          <span>RELATÓRIO DE OPERAÇÕES</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('POP')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'POP'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          <span>POP</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('TREINAMENTO')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'TREINAMENTO'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PenTool className="w-4 h-4" />
-          <span>RELATÓRIO DE TREINAMENTO</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('MEUS_RELATORIOS')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'MEUS_RELATORIOS'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <ClipboardList className="w-4 h-4" />
-          <span>MEUS RELATÓRIOS</span>
-          <span
-            className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
-              subTab === 'MEUS_RELATORIOS'
-                ? 'bg-slate-950/20 text-slate-950'
-                : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            {totalMyReportsCount}
-          </span>
-          {totalPendingSignatureCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-500 text-white">
-              {totalPendingSignatureCount} pendente{totalPendingSignatureCount > 1 ? 's' : ''}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('MEUS_INDICES')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'MEUS_INDICES'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <BarChart3 className="w-4 h-4" />
-          <span>MEUS ÍNDICES DE DESEMPENHO</span>
-        </button>
-
-        {canViewUnitReports && (
-          <button
-            type="button"
-            onClick={() => setSubTab('RELATORIOS_UNIDADE')}
-            className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-              subTab === 'RELATORIOS_UNIDADE'
-                ? 'bg-amber-500 text-slate-950 shadow'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Building2 className="w-4 h-4" />
-            <span>RELATÓRIOS DA UNIDADE</span>
-            <span
-              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
-                subTab === 'RELATORIOS_UNIDADE'
-                  ? 'bg-slate-950/20 text-slate-950'
-                  : 'bg-slate-800 text-slate-300'
+        {isOperationsMode ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('POP')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'POP'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              {totalUnitReportsCount}
-            </span>
-          </button>
+              <FileText className="w-4 h-4" />
+              <span>POP</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('OPERACOES')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'OPERACOES'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Shield className="w-4 h-4" />
+              <span>OPERAÇÕES</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('MEUS_RELATORIOS')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'MEUS_RELATORIOS'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>MEU HISTÓRICO DE OPERAÇÕES</span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
+                  subTab === 'MEUS_RELATORIOS'
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {totalMyOpsCount}
+              </span>
+              {pendingOpSignatureCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-500 text-white">
+                  {pendingOpSignatureCount} pendente{pendingOpSignatureCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </button>
+
+            {canViewUnitReports && (
+              <button
+                type="button"
+                onClick={() => setSubTab('RELATORIOS_UNIDADE')}
+                className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                  subTab === 'RELATORIOS_UNIDADE'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+                <span>OPERAÇÕES DA UNIDADE</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
+                    subTab === 'RELATORIOS_UNIDADE'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {totalUnitOpsCount}
+                </span>
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('TREINAMENTO')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'TREINAMENTO'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <PenTool className="w-4 h-4" />
+              <span>RELATÓRIO DE TREINAMENTO</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('MEUS_RELATORIOS')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'MEUS_RELATORIOS'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>MEUS RELATÓRIOS</span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
+                  subTab === 'MEUS_RELATORIOS'
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {myReports.length}
+              </span>
+              {pendingSignatureCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-500 text-white">
+                  {pendingSignatureCount} pendente{pendingSignatureCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('MEUS_INDICES')}
+              className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                subTab === 'MEUS_INDICES'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>MEUS ÍNDICES DE DESEMPENHO</span>
+            </button>
+
+            {canViewUnitReports && (
+              <button
+                type="button"
+                onClick={() => setSubTab('RELATORIOS_UNIDADE')}
+                className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
+                  subTab === 'RELATORIOS_UNIDADE'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+                <span>RELATÓRIOS DA UNIDADE</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold ${
+                    subTab === 'RELATORIOS_UNIDADE'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {unitScopedTrainReports.length}
+                </span>
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -2935,10 +3011,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             <div>
               <h2 className="text-sm font-black text-slate-100 uppercase tracking-wider flex items-center space-x-2">
                 <ClipboardList className="w-4 h-4 text-amber-400" />
-                <span>Meus Relatórios • {activeUnitName}</span>
+                <span>
+                  {isOperationsMode ? 'Meu Histórico de Operações' : 'Meus Relatórios'} • {activeUnitName}
+                </span>
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Consulte, assine, edite (dentro do prazo) e imprima seus relatórios de treinamento e operações.
+                {isOperationsMode
+                  ? 'Exibe exclusivamente as operações em que você está citado, com assinatura, edição (dentro do prazo) e impressão.'
+                  : 'Consulte, assine, edite (dentro do prazo) e imprima seus relatórios de treinamento.'}
               </p>
             </div>
 
@@ -2954,31 +3034,8 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             </div>
           </div>
 
-          {/* Filtro por Tipo de Relatório + Status */}
+          {/* Filtro por Status */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'TODOS', label: `Todos os Tipos (${totalMyReportsCount})` },
-                  { id: 'TREINAMENTO', label: `Treinamento (${myReports.length})` },
-                  { id: 'OPERACOES', label: `Operações (${totalMyOpsCount})` }
-                ] as Array<{ id: MyCategoryFilter; label: string }>
-              ).map(cat => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setMyCategoryFilter(cat.id)}
-                  className={`px-3 py-1.5 rounded-xl font-bold border transition ${
-                    myCategoryFilter === cat.id
-                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-600 hover:text-slate-200'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
             <div className="flex flex-wrap items-center gap-1.5">
               {(() => {
                 const trainCreated = myReports.filter(r => r.operadorId === currentUser.id).length;
@@ -2999,7 +3056,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                   myCategoryFilter === 'TREINAMENTO'
                     ? myReports.length
                     : myCategoryFilter === 'OPERACOES'
-                    ? myOpReports.length
+                    ? totalMyOpsCount
                     : totalMyReportsCount;
                 const countCriados =
                   myCategoryFilter === 'TREINAMENTO'
@@ -4128,10 +4185,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             <div>
               <h2 className="text-sm font-black text-slate-100 uppercase tracking-wider flex items-center space-x-2">
                 <Building2 className="w-4 h-4 text-amber-400" />
-                <span>Relatórios da Unidade • {activeUnitName}</span>
+                <span>
+                  {isOperationsMode ? 'Operações da Unidade' : 'Relatórios da Unidade'} • {activeUnitName}
+                </span>
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Consulte, filtre e imprima o histórico de relatórios de treinamento e de operações da unidade {activeUnitName}.
+                {isOperationsMode
+                  ? `Consulte, filtre e imprima todo o histórico de operações da unidade ${activeUnitName}.`
+                  : `Consulte, filtre e imprima o histórico de relatórios de treinamento da unidade ${activeUnitName}.`}
               </p>
             </div>
 
@@ -4171,18 +4232,6 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
           {/* Filtros avançados do histórico da unidade */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-slate-950/60 border border-slate-800 rounded-xl p-3.5">
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Tipo de Relatório</label>
-              <select
-                value={unitCategoryFilter}
-                onChange={e => setUnitCategoryFilter(e.target.value as MyCategoryFilter)}
-                className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-amber-500"
-              >
-                <option value="TODOS">Todos ({totalUnitReportsCount})</option>
-                <option value="TREINAMENTO">Treinamento ({unitScopedTrainReports.length})</option>
-                <option value="OPERACOES">Operações ({totalUnitOpsCount})</option>
-              </select>
-            </div>
 
             <div>
               <label className="block text-[10px] font-bold uppercase text-amber-300 mb-1">Ano</label>

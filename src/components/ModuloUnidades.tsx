@@ -38,10 +38,13 @@ import {
   GitBranch,
   ArrowUpDown,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  Loader2,
+  Map as MapIcon
 } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
+import { PopMapPickerModal } from './PopMapPickerModal';
 
 interface UnitModuleProps {
   currentUser: User;
@@ -87,8 +90,13 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [unitModalType, setUnitModalType] = useState<UnitOrgType>('UNIDADE');
   const [unitName, setUnitName] = useState('');
   const [unitSigla, setUnitSigla] = useState('');
+  const [unitEndereco, setUnitEndereco] = useState('');
   const [unitCidade, setUnitCidade] = useState('');
   const [unitEstado, setUnitEstado] = useState('MG');
+  const [unitLat, setUnitLat] = useState<number | null>(null);
+  const [unitLng, setUnitLng] = useState<number | null>(null);
+  const [geocodingUnitAddr, setGeocodingUnitAddr] = useState(false);
+  const [showUnitMapPicker, setShowUnitMapPicker] = useState(false);
   const [unitPossuiAeronaves, setUnitPossuiAeronaves] = useState(false);
   const [unitPossuiCanil, setUnitPossuiCanil] = useState(false);
   const [selectedDeptId, setSelectedDeptId] = useState('');
@@ -293,8 +301,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitModalType(unit.tipoUnidade || 'UNIDADE');
       setUnitName(unit.name);
       setUnitSigla(unit.sigla || '');
+      setUnitEndereco(unit.endereco || '');
       setUnitCidade(unit.cidade || '');
       setUnitEstado(unit.estado || 'MG');
+      setUnitLat(unit.lat != null ? Number(unit.lat) : null);
+      setUnitLng(unit.lng != null ? Number(unit.lng) : null);
       setUnitPossuiAeronaves(Boolean(unit.possuiAeronaves));
       setUnitPossuiCanil(Boolean(unit.possuiCanil));
       setSelectedDeptId(unit.departmentId);
@@ -341,8 +352,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitModalType(initialType);
       setUnitName('');
       setUnitSigla('');
+      setUnitEndereco('');
       setUnitCidade(initialDept?.cidade || '');
       setUnitEstado(initialDept?.estado || 'MG');
+      setUnitLat(null);
+      setUnitLng(null);
       setUnitPossuiAeronaves(false);
       setUnitPossuiCanil(false);
       setSelectedDeptId(initialDeptId);
@@ -519,8 +533,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       tipoUnidade: unitModalType,
       parentUnitId: isTopLevelSubdivision ? null : selectedParentUnitId || null,
       sigla: unitSigla.trim(),
-      cidade: unitModalType === 'UNIDADE' ? unitCidade.trim() : undefined,
-      estado: unitModalType === 'UNIDADE' ? unitEstado.trim().toUpperCase() : undefined,
+      endereco: unitEndereco.trim() || undefined,
+      cidade: unitCidade.trim() || undefined,
+      estado: unitEstado.trim().toUpperCase() || undefined,
+      lat: unitLat,
+      lng: unitLng,
       possuiAeronaves: targetDept?.possuiAeronaves ? unitPossuiAeronaves : false,
       possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false,
       ...(parsedOrdem !== undefined ? { ordemExibicao: parsedOrdem } : {})
@@ -2696,42 +2713,111 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </p>
               </div>
 
-              {/* Cidade e Estado (para Unidades fora da Academia) */}
-              {unitModalType === 'UNIDADE' && !modalSelectedDeptIsAcadepol && (
+              {/* Endereço Completo da Unidade (Base) + Coordenadas */}
+              <div className="p-3.5 bg-slate-950/70 border border-slate-700/80 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5" />
+                    Endereço Completo da Base / Unidade
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={geocodingUnitAddr || (!unitEndereco.trim() && !unitCidade.trim())}
+                      onClick={async () => {
+                        setErrorMsg('');
+                        setGeocodingUnitAddr(true);
+                        try {
+                          const query = unitEndereco.trim() || `${unitCidade.trim()}, ${unitEstado}`;
+                          const res = await storage.geocodeAddressForPop(query, {
+                            cidade: unitCidade.trim(),
+                            uf: unitEstado
+                          });
+                          if (res.success && res.lat != null && res.lng != null) {
+                            setUnitLat(res.lat);
+                            setUnitLng(res.lng);
+                            if (res.formattedAddress) setUnitEndereco(res.formattedAddress);
+                            const topCandidate = res.candidates?.[0];
+                            if (topCandidate?.city) setUnitCidade(topCandidate.city);
+                            if (topCandidate?.state && topCandidate.state.length === 2) {
+                              setUnitEstado(topCandidate.state.toUpperCase());
+                            }
+                          } else {
+                            setErrorMsg(res.error || 'Não foi possível localizar o endereço informado. Use "Marcar no Mapa".');
+                          }
+                        } finally {
+                          setGeocodingUnitAddr(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                    >
+                      {geocodingUnitAddr ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
+                      Localizar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowUnitMapPicker(true)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <MapIcon className="w-3 h-3" />
+                      Marcar no Mapa
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <input
+                    type="text"
+                    value={unitEndereco}
+                    onChange={(e) => setUnitEndereco(e.target.value)}
+                    placeholder="Ex: Rua Exemplo, 123, Bairro Centro, Belo Horizonte - MG, CEP 30000-000"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Este endereço é utilizado como ponto de saída e retorno à base no cálculo de distâncias das operações.
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
                       Cidade da Unidade{' '}
-                      {(modalSelectedDeptStructure === 'REGIONAL' ||
-                        modalSelectedDeptStructure === 'DIVISAO') &&
+                      {unitModalType === 'UNIDADE' &&
+                        !modalSelectedDeptIsAcadepol &&
+                        (modalSelectedDeptStructure === 'REGIONAL' ||
+                          modalSelectedDeptStructure === 'DIVISAO') &&
                         '*'}
                     </label>
                     <input
                       type="text"
                       value={unitCidade}
                       onChange={(e) => setUnitCidade(e.target.value)}
-                      placeholder="Ex: Uberlândia"
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                      placeholder="Ex: Belo Horizonte"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
                       required={
-                        modalSelectedDeptStructure === 'REGIONAL' ||
-                        modalSelectedDeptStructure === 'DIVISAO'
+                        unitModalType === 'UNIDADE' &&
+                        !modalSelectedDeptIsAcadepol &&
+                        (modalSelectedDeptStructure === 'REGIONAL' ||
+                          modalSelectedDeptStructure === 'DIVISAO')
                       }
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
                       Estado (UF){' '}
-                      {(modalSelectedDeptStructure === 'REGIONAL' ||
-                        modalSelectedDeptStructure === 'DIVISAO') &&
+                      {unitModalType === 'UNIDADE' &&
+                        !modalSelectedDeptIsAcadepol &&
+                        (modalSelectedDeptStructure === 'REGIONAL' ||
+                          modalSelectedDeptStructure === 'DIVISAO') &&
                         '*'}
                     </label>
                     <select
                       value={unitEstado}
                       onChange={(e) => setUnitEstado(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100"
                       required={
-                        modalSelectedDeptStructure === 'REGIONAL' ||
-                        modalSelectedDeptStructure === 'DIVISAO'
+                        unitModalType === 'UNIDADE' &&
+                        !modalSelectedDeptIsAcadepol &&
+                        (modalSelectedDeptStructure === 'REGIONAL' ||
+                          modalSelectedDeptStructure === 'DIVISAO')
                       }
                     >
                       {BRAZILIAN_STATES.map((uf) => (
@@ -2742,7 +2828,24 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     </select>
                   </div>
                 </div>
-              )}
+                {unitLat != null && unitLng != null && (
+                  <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <span>
+                      Coordenadas da base: <strong>{unitLat.toFixed(6)}, {unitLng.toFixed(6)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnitLat(null);
+                        setUnitLng(null);
+                      }}
+                      className="text-slate-400 hover:text-red-300 text-[10px] underline"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {/* Pergunta sobre Aeronaves (todas as unidades/estruturas, liberada somente se o Departamento / Coordenadoria / Academia possuir aeronaves) */}
               {modalSelectedDept?.possuiAeronaves ? (
@@ -3234,6 +3337,27 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Interactive Map Picker for Unit Base Address */}
+      {showUnitMapPicker && (
+        <PopMapPickerModal
+          title="Selecionar Localização Exata da Base / Unidade"
+          initialAddress={unitEndereco}
+          initialCity={unitCidade}
+          initialUf={unitEstado}
+          initialLat={unitLat}
+          initialLng={unitLng}
+          onClose={() => setShowUnitMapPicker(false)}
+          onConfirm={(res) => {
+            setUnitLat(res.lat);
+            setUnitLng(res.lng);
+            if (res.formattedAddress) setUnitEndereco(res.formattedAddress);
+            if (res.cidade) setUnitCidade(res.cidade);
+            if (res.uf) setUnitEstado(res.uf);
+            setShowUnitMapPicker(false);
+          }}
+        />
       )}
 
       {/* Confirm Delete Modal */}

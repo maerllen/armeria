@@ -55,6 +55,8 @@ export async function ensurePopTables(pool: any): Promise<void> {
         \`HOSPITAIS_JSON\` LONGTEXT DEFAULT NULL,
         \`CLINICAS_VETERINARIAS_JSON\` LONGTEXT DEFAULT NULL,
         \`AEROPORTOS_HELIPORTOS_JSON\` LONGTEXT DEFAULT NULL,
+        \`LOCAIS_ENCERRAMENTO_JSON\` LONGTEXT DEFAULT NULL,
+        \`CONTATO_LOGISTICA_JSON\` LONGTEXT DEFAULT NULL,
         \`PREVE_APOIO\` TINYINT(1) NOT NULL DEFAULT 0,
         \`APOIO_MESMO_DEPARTAMENTO\` TINYINT(1) NOT NULL DEFAULT 0,
         \`APOIO_OUTROS_DEPARTAMENTOS\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -73,6 +75,7 @@ export async function ensurePopTables(pool: any): Promise<void> {
         \`OBSERVACOES\` TEXT DEFAULT NULL,
         \`RELATORIO_OPERACAO_ID\` VARCHAR(64) DEFAULT NULL,
         \`RELATORIO_OPERACAO_TIPO\` VARCHAR(32) DEFAULT NULL,
+        \`OPERACAO_CONCLUIDA\` TINYINT(1) NOT NULL DEFAULT 0,
         \`ENCERRADO_EM\` DATETIME DEFAULT NULL,
         \`ENCERRADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`ENCERRADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
@@ -115,16 +118,30 @@ export async function ensurePopTables(pool: any): Promise<void> {
       const [colRows]: any = await pool.query(
         `SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH
          FROM INFORMATION_SCHEMA.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'POPS_OPERACIONAIS'
-           AND COLUMN_NAME IN ('TIPOS_DEMANDA_JSON', 'TIPO_DEMANDA')`
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'POPS_OPERACIONAIS'`
       );
-      const hasTiposJson = (colRows || []).some((c: any) => c.COLUMN_NAME === 'TIPOS_DEMANDA_JSON');
-      if (!hasTiposJson) {
+      const existingPopCols = new Set((colRows || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+      if (!existingPopCols.has('TIPOS_DEMANDA_JSON')) {
         await pool.query(
           'ALTER TABLE `POPS_OPERACIONAIS` ADD COLUMN `TIPOS_DEMANDA_JSON` LONGTEXT DEFAULT NULL AFTER `TIPO_DEMANDA`'
         );
       }
-      const tipoCol = (colRows || []).find((c: any) => c.COLUMN_NAME === 'TIPO_DEMANDA');
+      if (!existingPopCols.has('LOCAIS_ENCERRAMENTO_JSON')) {
+        await pool.query(
+          'ALTER TABLE `POPS_OPERACIONAIS` ADD COLUMN `LOCAIS_ENCERRAMENTO_JSON` LONGTEXT DEFAULT NULL AFTER `AEROPORTOS_HELIPORTOS_JSON`'
+        );
+      }
+      if (!existingPopCols.has('CONTATO_LOGISTICA_JSON')) {
+        await pool.query(
+          'ALTER TABLE `POPS_OPERACIONAIS` ADD COLUMN `CONTATO_LOGISTICA_JSON` LONGTEXT DEFAULT NULL AFTER `LOCAIS_ENCERRAMENTO_JSON`'
+        );
+      }
+      if (!existingPopCols.has('OPERACAO_CONCLUIDA')) {
+        await pool.query(
+          'ALTER TABLE `POPS_OPERACIONAIS` ADD COLUMN `OPERACAO_CONCLUIDA` TINYINT(1) NOT NULL DEFAULT 0 AFTER `RELATORIO_OPERACAO_TIPO`'
+        );
+      }
+      const tipoCol = (colRows || []).find((c: any) => String(c.COLUMN_NAME || '').toUpperCase() === 'TIPO_DEMANDA');
       if (tipoCol && Number(tipoCol.CHARACTER_MAXIMUM_LENGTH || 0) < 500) {
         await pool.query(
           'ALTER TABLE `POPS_OPERACIONAIS` MODIFY COLUMN `TIPO_DEMANDA` VARCHAR(500) DEFAULT NULL'
@@ -147,15 +164,35 @@ export async function ensurePopTables(pool: any): Promise<void> {
         );
         if (Number(tblRows?.[0]?.cnt || 0) === 0) continue;
 
-        for (const [col, def] of [
+        const baseExtraCols: Array<[string, string]> = [
           ['POP_ID', 'VARCHAR(64) DEFAULT NULL'],
-          ['POP_CODIGO', 'VARCHAR(40) DEFAULT NULL']
-        ] as const) {
-          const [colRows]: any = await pool.query(
-            `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-            [tbl, col]
+          ['POP_CODIGO', 'VARCHAR(40) DEFAULT NULL'],
+          ['DATA_TERMINO_OPERACAO', 'VARCHAR(10) DEFAULT NULL'],
+          ['HORA_TERMINO_OPERACAO', 'VARCHAR(5) DEFAULT NULL'],
+          ['DATA_RETORNO_BASE', 'VARCHAR(10) DEFAULT NULL'],
+          ['HORA_RETORNO_BASE', 'VARCHAR(5) DEFAULT NULL'],
+          ['LOCAL_ENCERRAMENTO_JSON', 'LONGTEXT DEFAULT NULL'],
+          ['DISTANCIA_PERCORRIDA_KM', 'DOUBLE DEFAULT NULL'],
+          ['DISTANCIA_SUGERIDA_KM', 'DOUBLE DEFAULT NULL'],
+          ['DISTANCIA_DETALHES_JSON', 'LONGTEXT DEFAULT NULL'],
+          ['TEMPO_VIAGEM_INTEGRAL_MIN', 'INT DEFAULT NULL'],
+          ['HORAS_DISPONIVEIS_OPERACAO', 'VARCHAR(32) DEFAULT NULL']
+        ];
+        if (tbl === 'RELATORIOS_OPERACOES_CANIL') {
+          baseExtraCols.push(
+            ['DATA_SAIDA_BASE', 'VARCHAR(10) DEFAULT NULL'],
+            ['HORA_SAIDA_BASE', 'VARCHAR(5) DEFAULT NULL']
           );
-          if (Number(colRows?.[0]?.cnt || 0) === 0) {
+        }
+
+        const [existingCols]: any = await pool.query(
+          `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+          [tbl]
+        );
+        const colSet = new Set((existingCols || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase()));
+
+        for (const [col, def] of baseExtraCols) {
+          if (!colSet.has(col)) {
             await pool.query(`ALTER TABLE \`${tbl}\` ADD COLUMN \`${col}\` ${def}`);
           }
         }
@@ -290,6 +327,8 @@ function mapPopRow(r: any) {
     hospitais: safeJsonParse(r.HOSPITAIS_JSON, []),
     clinicasVeterinarias: safeJsonParse(r.CLINICAS_VETERINARIAS_JSON, []),
     aeroportosHeliportos: safeJsonParse(r.AEROPORTOS_HELIPORTOS_JSON, []),
+    locaisEncerramento: safeJsonParse(r.LOCAIS_ENCERRAMENTO_JSON, []),
+    contatoLogistica: safeJsonParse(r.CONTATO_LOGISTICA_JSON, null),
     preveApoio: Boolean(r.PREVE_APOIO),
     apoioMesmoDepartamento: Boolean(r.APOIO_MESMO_DEPARTAMENTO),
     apoioOutrosDepartamentos: Boolean(r.APOIO_OUTROS_DEPARTAMENTOS),
@@ -320,6 +359,7 @@ function mapPopRow(r: any) {
     aeronaves: safeJsonParse(r.AERONAVES_JSON, []),
     informacoesComplementares: r.INFORMACOES_COMPLEMENTARES || '',
     observacoes: r.OBSERVACOES || '',
+    operacaoConcluida: Boolean(r.OPERACAO_CONCLUIDA),
     relatorioOperacaoId: r.RELATORIO_OPERACAO_ID || null,
     relatorioOperacaoTipo: r.RELATORIO_OPERACAO_TIPO || null,
     encerradoEm: r.ENCERRADO_EM ? new Date(r.ENCERRADO_EM).toISOString() : null,
@@ -451,6 +491,7 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
   const cleanUser = String(userId || '').trim();
   if (!cleanUser) return false;
   if (pop.criadorId === cleanUser) return true;
+  if (pop.contatoLogistica?.userId && String(pop.contatoLogistica.userId) === cleanUser) return true;
   if (
     Array.isArray(pop.equipesUnidade) &&
     pop.equipesUnidade.some(
@@ -473,6 +514,156 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
     return true;
   }
   return false;
+}
+
+export async function closePopByOperationReport(
+  pool: any,
+  popId: string,
+  relatorioOperacaoTipo: 'POLICIAL' | 'CAT' | 'CANIL',
+  relatorioOperacaoId: string,
+  actor?: any
+): Promise<{
+  closed: boolean;
+  parentGerenciaClosed?: boolean;
+  waitingSupportCount?: number;
+  pendingSupportUnits?: string[];
+  pop?: any;
+  message?: string;
+}> {
+  const cleanPopId = String(popId || '').trim();
+  if (!cleanPopId) return { closed: false };
+
+  await ensurePopTables(pool);
+  const [rows]: any = await pool.query(
+    'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+    [cleanPopId]
+  );
+  if (!rows || rows.length === 0) return { closed: false };
+
+  const pop = mapPopRow(rows[0]);
+  const actorId = String(actor?.id || '').trim() || null;
+  const actorName = String(actor?.name || '').trim() || null;
+
+  if (pop.tipoPop === 'GERENCIA') {
+    const [openApoios]: any = await pool.query(
+      `SELECT ID_POP, UNIDADE_CRIADORA_NOME, TITULO_POP
+       FROM POPS_OPERACIONAIS
+       WHERE TIPO_POP = 'APOIO'
+         AND STATUS_POP = 'ABERTO'
+         AND (POP_REFERENCIA_ID = ? OR (POP_REFERENCIA_CODIGO IS NOT NULL AND ? IS NOT NULL AND UPPER(POP_REFERENCIA_CODIGO) = UPPER(?)))`,
+      [pop.id, pop.codigoUnico || null, pop.codigoUnico || null]
+    );
+    const pendingList: string[] = (openApoios || []).map(
+      (r: any) => String(r.UNIDADE_CRIADORA_NOME || r.TITULO_POP || r.ID_POP)
+    );
+
+    if (pendingList.length > 0) {
+      await pool.query(
+        `UPDATE POPS_OPERACIONAIS
+         SET RELATORIO_OPERACAO_ID = ?,
+             RELATORIO_OPERACAO_TIPO = ?,
+             OPERACAO_CONCLUIDA = 1
+         WHERE ID_POP = ?`,
+        [relatorioOperacaoId, relatorioOperacaoTipo, pop.id]
+      );
+      const [refreshed]: any = await pool.query(
+        'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+        [pop.id]
+      );
+      return {
+        closed: false,
+        waitingSupportCount: pendingList.length,
+        pendingSupportUnits: pendingList,
+        pop: refreshed?.[0] ? mapPopRow(refreshed[0]) : pop,
+        message: `Relatório de operação vinculado ao POP de Gerência (${pop.codigoUnico || pop.id}). O POP de Gerência permanecerá aberto até o encerramento de ${pendingList.length} POP(s) de Apoio pendente(s): ${pendingList.join(', ')}.`
+      };
+    }
+
+    await pool.query(
+      `UPDATE POPS_OPERACIONAIS
+       SET STATUS_POP = 'ENCERRADO',
+           OPERACAO_CONCLUIDA = 1,
+           RELATORIO_OPERACAO_ID = ?,
+           RELATORIO_OPERACAO_TIPO = ?,
+           ENCERRADO_EM = CURRENT_TIMESTAMP,
+           ENCERRADO_POR_ID = ?,
+           ENCERRADO_POR_NOME = ?
+       WHERE ID_POP = ?`,
+      [relatorioOperacaoId, relatorioOperacaoTipo, actorId, actorName, pop.id]
+    );
+    const [refreshed]: any = await pool.query(
+      'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+      [pop.id]
+    );
+    return {
+      closed: true,
+      pop: refreshed?.[0] ? mapPopRow(refreshed[0]) : pop,
+      message: `POP de Gerência ${pop.codigoUnico || pop.id} encerrado automaticamente.`
+    };
+  }
+
+  // TIPO_POP === 'APOIO': encerra este POP de apoio e verifica se todos os apoios do POP de Gerência foram encerrados
+  await pool.query(
+    `UPDATE POPS_OPERACIONAIS
+     SET STATUS_POP = 'ENCERRADO',
+         OPERACAO_CONCLUIDA = 1,
+         RELATORIO_OPERACAO_ID = ?,
+         RELATORIO_OPERACAO_TIPO = ?,
+         ENCERRADO_EM = CURRENT_TIMESTAMP,
+         ENCERRADO_POR_ID = ?,
+         ENCERRADO_POR_NOME = ?
+     WHERE ID_POP = ?`,
+    [relatorioOperacaoId, relatorioOperacaoTipo, actorId, actorName, pop.id]
+  );
+
+  let parentGerenciaClosed = false;
+  if (pop.popReferenciaId || pop.popReferenciaCodigo) {
+    const [parentRows]: any = await pool.query(
+      `SELECT * FROM POPS_OPERACIONAIS
+       WHERE TIPO_POP = 'GERENCIA'
+         AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+       LIMIT 1`,
+      [pop.popReferenciaId || '', pop.popReferenciaCodigo || null, pop.popReferenciaCodigo || null]
+    );
+    if (parentRows && parentRows[0]) {
+      const parentPop = mapPopRow(parentRows[0]);
+      if (parentPop.status === 'ABERTO') {
+        const [remainingRows]: any = await pool.query(
+          `SELECT COUNT(*) AS cnt
+           FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'APOIO'
+             AND STATUS_POP = 'ABERTO'
+             AND (POP_REFERENCIA_ID = ? OR (POP_REFERENCIA_CODIGO IS NOT NULL AND ? IS NOT NULL AND UPPER(POP_REFERENCIA_CODIGO) = UPPER(?)))`,
+          [parentPop.id, parentPop.codigoUnico || null, parentPop.codigoUnico || null]
+        );
+        if (Number(remainingRows?.[0]?.cnt || 0) === 0) {
+          await pool.query(
+            `UPDATE POPS_OPERACIONAIS
+             SET STATUS_POP = 'ENCERRADO',
+                 ENCERRADO_EM = CURRENT_TIMESTAMP,
+                 ENCERRADO_POR_ID = ?,
+                 ENCERRADO_POR_NOME = ?
+             WHERE ID_POP = ?`,
+            [actorId, actorName, parentPop.id]
+          );
+          parentGerenciaClosed = true;
+        }
+      }
+    }
+  }
+
+  const [refreshed]: any = await pool.query(
+    'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+    [pop.id]
+  );
+  return {
+    closed: true,
+    parentGerenciaClosed,
+    pop: refreshed?.[0] ? mapPopRow(refreshed[0]) : pop,
+    message: parentGerenciaClosed
+      ? `POP de Apoio encerrado. Como todos os POPs de Apoio foram concluídos, o POP de Gerência (${pop.popReferenciaCodigo || ''}) também foi encerrado automaticamente.`
+      : `POP de Apoio encerrado automaticamente.`
+  };
 }
 
 function enrichTargetsWithFlightMetrics(pop: any): any[] {
@@ -1657,6 +1848,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const viewerUnitId = String(req.query.unitId || '').trim();
       const viewerUserId = String(req.query.userId || '').trim();
       const viewerRole = String(req.query.role || '').trim();
+      const citedOnly = String(req.query.citedOnly || '').trim() === '1' || String(req.query.citedOnly || '').trim() === 'true';
+      const statusFilter = String(req.query.status || '').trim().toUpperCase();
       const isGeral = viewerRole === 'Geral';
 
       const caps = await resolveUnitCapabilities(pool, viewerUnitId);
@@ -1664,10 +1857,64 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const [rows]: any = await pool.query(
         `SELECT * FROM POPS_OPERACIONAIS ORDER BY ANO_REFERENCIA DESC, MES_REFERENCIA DESC, DATA_CRIACAO DESC`
       );
-      const allPops = (rows || []).map(mapPopRow);
+      const rawPops = (rows || []).map(mapPopRow);
+
+      // Map parent Gerência POPs by ID and by CODIGO_UNICO for inheritance & open-support counts
+      const gerenciaById = new Map<string, any>();
+      const gerenciaByCode = new Map<string, any>();
+      const openApoiosByGerenciaId = new Map<string, number>();
+
+      for (const p of rawPops) {
+        if (p.tipoPop === 'GERENCIA') {
+          gerenciaById.set(p.id, p);
+          if (p.codigoUnico) gerenciaByCode.set(String(p.codigoUnico).toUpperCase(), p);
+        }
+      }
+
+      for (const p of rawPops) {
+        if (p.tipoPop === 'APOIO' && p.status === 'ABERTO') {
+          const parent =
+            (p.popReferenciaId && gerenciaById.get(p.popReferenciaId)) ||
+            (p.popReferenciaCodigo && gerenciaByCode.get(String(p.popReferenciaCodigo).toUpperCase())) ||
+            null;
+          if (parent) {
+            openApoiosByGerenciaId.set(parent.id, (openApoiosByGerenciaId.get(parent.id) || 0) + 1);
+          }
+        }
+      }
+
+      const allPops = rawPops.map((p: any) => {
+        if (p.tipoPop === 'GERENCIA') {
+          return {
+            ...p,
+            apoiosAbertosCount: openApoiosByGerenciaId.get(p.id) || 0
+          };
+        }
+        // POP de Apoio herda contatoLogistica e locaisEncerramento do POP de Gerência se não preenchidos localmente
+        const parent =
+          (p.popReferenciaId && gerenciaById.get(p.popReferenciaId)) ||
+          (p.popReferenciaCodigo && gerenciaByCode.get(String(p.popReferenciaCodigo).toUpperCase())) ||
+          null;
+        if (!parent) return p;
+        return {
+          ...p,
+          contatoLogistica: p.contatoLogistica || parent.contatoLogistica || null,
+          locaisEncerramento:
+            Array.isArray(p.locaisEncerramento) && p.locaisEncerramento.length > 0
+              ? p.locaisEncerramento
+              : Array.isArray(parent.locaisEncerramento)
+              ? parent.locaisEncerramento
+              : []
+        };
+      });
 
       const visible = allPops
         .filter((pop: any) => {
+          if (statusFilter && pop.status !== statusFilter) return false;
+          if (citedOnly) {
+            if (!viewerUserId) return false;
+            return isUserParticipantInPop(pop, viewerUserId);
+          }
           if (isGeral) return true;
           if ((viewerUnitId || caps.departmentId) && isUnitLinkedToPop(pop, viewerUnitId, caps.departmentId)) {
             return true;
@@ -1790,6 +2037,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? String(b.popReferenciaCodigo).trim().toUpperCase()
         : null;
 
+      let inheritedLocaisEncerramento: any[] = Array.isArray(b.locaisEncerramento) ? b.locaisEncerramento : [];
+      let inheritedContatoLogistica: any = b.contatoLogistica || null;
+
       if (tipoPop === 'APOIO' && popReferenciaCodigo) {
         const [refRows]: any = await pool.query(
           'SELECT * FROM POPS_OPERACIONAIS WHERE UPPER(CODIGO_UNICO) = ? LIMIT 1',
@@ -1808,6 +2058,12 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             });
           }
           popReferenciaId = refPop.id;
+          if (inheritedLocaisEncerramento.length === 0 && Array.isArray(refPop.locaisEncerramento)) {
+            inheritedLocaisEncerramento = refPop.locaisEncerramento;
+          }
+          if (!inheritedContatoLogistica && refPop.contatoLogistica) {
+            inheritedContatoLogistica = refPop.contatoLogistica;
+          }
         }
       }
 
@@ -1833,6 +2089,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           DATA_SAIDA_UNIDADE, HORA_SAIDA_UNIDADE, CIDADE_OPERACAO_DESCONHECIDA,
           CIDADES_OPERACAO_JSON, DEPARTAMENTOS_OPERACAO_JSON, CIDADES_PERNOITE_JSON,
           HOSPEDAGENS_JSON, HOSPITAIS_JSON, CLINICAS_VETERINARIAS_JSON, AEROPORTOS_HELIPORTOS_JSON,
+          LOCAIS_ENCERRAMENTO_JSON, CONTATO_LOGISTICA_JSON,
           PREVE_APOIO, APOIO_MESMO_DEPARTAMENTO, APOIO_OUTROS_DEPARTAMENTOS,
           UNIDADES_APOIO_JSON, DEPARTAMENTOS_APOIO_JSON, ALVOS_JSON,
           ORIGEM_DEMANDA, ORIGEM_DEMANDA_DESCRICAO, TIPO_DEMANDA, TIPOS_DEMANDA_JSON, ESCOLTA_MATERIAL_SUBTIPO,
@@ -1850,6 +2107,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?, ?,
+          ?, ?,
           ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?, ?, ?,
@@ -1892,6 +2150,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           JSON.stringify(Array.isArray(b.hospitais) ? b.hospitais : []),
           JSON.stringify(Array.isArray(b.clinicasVeterinarias) ? b.clinicasVeterinarias : []),
           JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : []),
+          JSON.stringify(inheritedLocaisEncerramento),
+          inheritedContatoLogistica ? JSON.stringify(inheritedContatoLogistica) : null,
           b.preveApoio ? 1 : 0,
           b.apoioMesmoDepartamento ? 1 : 0,
           b.apoioOutrosDepartamentos ? 1 : 0,
@@ -1912,7 +2172,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       );
 
       await insertAuditLog(
-        'Relatórios',
+        'Operações',
         `Criar POP (${tipoPop})`,
         `POP ${codigoUnico || id} criado pela unidade ${unidadeCriadoraNome}`,
         actor,
@@ -1989,6 +2249,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           HOSPITAIS_JSON = ?,
           CLINICAS_VETERINARIAS_JSON = ?,
           AEROPORTOS_HELIPORTOS_JSON = ?,
+          LOCAIS_ENCERRAMENTO_JSON = ?,
+          CONTATO_LOGISTICA_JSON = ?,
           PREVE_APOIO = ?,
           APOIO_MESMO_DEPARTAMENTO = ?,
           APOIO_OUTROS_DEPARTAMENTOS = ?,
@@ -2046,6 +2308,14 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           JSON.stringify(Array.isArray(b.hospitais) ? b.hospitais : existing.hospitais),
           JSON.stringify(Array.isArray(b.clinicasVeterinarias) ? b.clinicasVeterinarias : existing.clinicasVeterinarias),
           JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : existing.aeroportosHeliportos),
+          JSON.stringify(Array.isArray(b.locaisEncerramento) ? b.locaisEncerramento : existing.locaisEncerramento || []),
+          b.contatoLogistica !== undefined
+            ? b.contatoLogistica
+              ? JSON.stringify(b.contatoLogistica)
+              : null
+            : existing.contatoLogistica
+            ? JSON.stringify(existing.contatoLogistica)
+            : null,
           b.preveApoio !== undefined ? (b.preveApoio ? 1 : 0) : existing.preveApoio ? 1 : 0,
           b.apoioMesmoDepartamento !== undefined
             ? b.apoioMesmoDepartamento
@@ -2079,7 +2349,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       );
 
       await insertAuditLog(
-        'Relatórios',
+        'Operações',
         'Atualizar POP',
         `POP ${existing.codigoUnico || id} atualizado`,
         actor,
@@ -2110,16 +2380,75 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       if (!rows || rows.length === 0) {
         return res.status(404).json({ error: 'POP não encontrado.' });
       }
+      const existingPop = mapPopRow(rows[0]);
+
+      // Regra estrita: NÃO é possível encerrar POP de Gerência antes de encerrar todos os POPs de Apoio vinculados
+      if (existingPop.tipoPop === 'GERENCIA') {
+        const [openApoios]: any = await pool.query(
+          `SELECT ID_POP, UNIDADE_CRIADORA_NOME, TITULO_POP
+           FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'APOIO'
+             AND STATUS_POP = 'ABERTO'
+             AND (POP_REFERENCIA_ID = ? OR (POP_REFERENCIA_CODIGO IS NOT NULL AND ? IS NOT NULL AND UPPER(POP_REFERENCIA_CODIGO) = UPPER(?)))`,
+          [existingPop.id, existingPop.codigoUnico || null, existingPop.codigoUnico || null]
+        );
+        if (openApoios && openApoios.length > 0) {
+          const pendingNames = openApoios
+            .map((r: any) => String(r.UNIDADE_CRIADORA_NOME || r.TITULO_POP || r.ID_POP))
+            .join(', ');
+          return res.status(400).json({
+            error: `Não é possível encerrar este POP de Gerência antes de encerrar todos os POPs de Apoio vinculados (${openApoios.length} pendente(s): ${pendingNames}).`,
+            pendingSupportCount: openApoios.length,
+            pendingSupportUnits: openApoios.map((r: any) => String(r.UNIDADE_CRIADORA_NOME || r.ID_POP))
+          });
+        }
+      }
 
       await pool.query(
         `UPDATE POPS_OPERACIONAIS
          SET STATUS_POP = 'ENCERRADO',
+             OPERACAO_CONCLUIDA = 1,
              ENCERRADO_EM = CURRENT_TIMESTAMP,
              ENCERRADO_POR_ID = ?,
              ENCERRADO_POR_NOME = ?
          WHERE ID_POP = ?`,
         [String(actor.id || '').trim() || null, String(actor.name || '').trim() || null, id]
       );
+
+      // Se era um POP de Apoio, verificar se todos os POPs de Apoio do POP de Gerência foram encerrados
+      let parentGerenciaClosed = false;
+      if (existingPop.tipoPop === 'APOIO' && (existingPop.popReferenciaId || existingPop.popReferenciaCodigo)) {
+        const [parentRows]: any = await pool.query(
+          `SELECT * FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'GERENCIA'
+             AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+           LIMIT 1`,
+          [existingPop.popReferenciaId || '', existingPop.popReferenciaCodigo || null, existingPop.popReferenciaCodigo || null]
+        );
+        if (parentRows && parentRows[0]) {
+          const parentPop = mapPopRow(parentRows[0]);
+          if (parentPop.status === 'ABERTO') {
+            const [remaining]: any = await pool.query(
+              `SELECT COUNT(*) AS cnt FROM POPS_OPERACIONAIS
+               WHERE TIPO_POP = 'APOIO' AND STATUS_POP = 'ABERTO'
+                 AND (POP_REFERENCIA_ID = ? OR (POP_REFERENCIA_CODIGO IS NOT NULL AND ? IS NOT NULL AND UPPER(POP_REFERENCIA_CODIGO) = UPPER(?)))`,
+              [parentPop.id, parentPop.codigoUnico || null, parentPop.codigoUnico || null]
+            );
+            if (Number(remaining?.[0]?.cnt || 0) === 0) {
+              await pool.query(
+                `UPDATE POPS_OPERACIONAIS
+                 SET STATUS_POP = 'ENCERRADO',
+                     ENCERRADO_EM = CURRENT_TIMESTAMP,
+                     ENCERRADO_POR_ID = ?,
+                     ENCERRADO_POR_NOME = ?
+                 WHERE ID_POP = ?`,
+                [String(actor.id || '').trim() || null, String(actor.name || '').trim() || null, parentPop.id]
+              );
+              parentGerenciaClosed = true;
+            }
+          }
+        }
+      }
 
       const [updated]: any = await pool.query(
         'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
@@ -2128,14 +2457,14 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const pop = mapPopRow(updated[0]);
 
       await insertAuditLog(
-        'Relatórios',
+        'Operações',
         'Encerrar POP',
-        `POP ${pop.codigoUnico || pop.id} encerrado para geração de relatório de operação`,
+        `POP ${pop.codigoUnico || pop.id} encerrado${parentGerenciaClosed ? ' (POP de Gerência vinculado encerrado automaticamente)' : ''}`,
         actor,
         req.ip
       );
 
-      return res.json(pop);
+      return res.json({ ...pop, parentGerenciaClosed });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao encerrar POP.' });
     }

@@ -11,6 +11,8 @@ import {
   ViaturaUnidade,
   ViaturaOperacaoCanil,
   PopOperacional,
+  PopLocalEncerramento,
+  OperacaoDistanciaTrecho,
   RelatorioOperacaoCanil,
   formatCoeLabelForReports
 } from '../types';
@@ -23,6 +25,7 @@ import {
 } from '../data/estadosMunicipiosBR';
 import { formatMasp, formatPlacaViatura, isValidPlacaViatura } from '../utils/masks';
 import { storage } from '../services/storage';
+import { OperacaoPopLogisticaSection } from './OperacaoPopLogisticaSection';
 import {
   Dog,
   Search,
@@ -78,6 +81,18 @@ interface RelatorioOperacoesCanilFormProps {
       detalhamento: string;
       popId?: string;
       popCodigo?: string;
+      dataSaidaBase?: string;
+      horaSaidaBase?: string;
+      dataTerminoOperacao?: string;
+      horaTerminoOperacao?: string;
+      dataRetornoBase?: string;
+      horaRetornoBase?: string;
+      localEncerramento?: PopLocalEncerramento | null;
+      distanciaPercorridaKm?: number | null;
+      distanciaSugeridaKm?: number | null;
+      distanciaDetalhes?: OperacaoDistanciaTrecho[];
+      tempoViagemIntegralMin?: number | null;
+      horasDisponiveisOperacao?: number | null;
     },
     andPrint: boolean
   ) => Promise<boolean>;
@@ -154,6 +169,25 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       cachorros: defaultDogs.length > 0 ? [toDogItem(defaultDogs[0])] : []
     };
   };
+
+  const activeUnitObj = useMemo(
+    () => units.find(u => u.id === effectiveUnitId) || null,
+    [units, effectiveUnitId]
+  );
+
+  const [linkedPopObj, setLinkedPopObj] = useState<PopOperacional | null>(null);
+  const [dataSaidaBase, setDataSaidaBase] = useState<string>(getTodayIsoBr());
+  const [horaSaidaBase, setHoraSaidaBase] = useState<string>('06:00');
+  const [dataTerminoOperacao, setDataTerminoOperacao] = useState<string>(getTodayIsoBr());
+  const [horaTerminoOperacao, setHoraTerminoOperacao] = useState<string>('');
+  const [dataRetornoBase, setDataRetornoBase] = useState<string>(getTodayIsoBr());
+  const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
+  const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
+  const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
+  const [distanciaSugeridaKm, setDistanciaSugeridaKm] = useState<number | null>(null);
+  const [distanciaDetalhes, setDistanciaDetalhes] = useState<OperacaoDistanciaTrecho[]>([]);
+  const [tempoViagemIntegralMin, setTempoViagemIntegralMin] = useState<number | null>(null);
+  const [horasDisponiveisOperacao, setHorasDisponiveisOperacao] = useState<number | null>(null);
 
   const [dataOperacao, setDataOperacao] = useState<string>(getTodayIsoBr());
   const [horaOperacao, setHoraOperacao] = useState<string>('06:00');
@@ -297,8 +331,21 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     if (editingReport) {
       setLinkedPopId(editingReport.popId || '');
       setLinkedPopCodigo(editingReport.popCodigo || '');
+      setLinkedPopObj(null);
+      setDataSaidaBase(editingReport.dataSaidaBase || editingReport.dataOperacao || getTodayIsoBr());
+      setHoraSaidaBase(editingReport.horaSaidaBase || editingReport.horaOperacao || '06:00');
       setDataOperacao(editingReport.dataOperacao || getTodayIsoBr());
       setHoraOperacao(editingReport.horaOperacao || '06:00');
+      setDataTerminoOperacao(editingReport.dataTerminoOperacao || editingReport.dataOperacao || getTodayIsoBr());
+      setHoraTerminoOperacao(editingReport.horaTerminoOperacao || '');
+      setDataRetornoBase(editingReport.dataRetornoBase || editingReport.dataOperacao || getTodayIsoBr());
+      setHoraRetornoBase(editingReport.horaRetornoBase || '');
+      setLocalEncerramento(editingReport.localEncerramento || null);
+      setDistanciaPercorridaKm(editingReport.distanciaPercorridaKm ?? null);
+      setDistanciaSugeridaKm(editingReport.distanciaSugeridaKm ?? null);
+      setDistanciaDetalhes(Array.isArray(editingReport.distanciaDetalhes) ? editingReport.distanciaDetalhes : []);
+      setTempoViagemIntegralMin(editingReport.tempoViagemIntegralMin ?? null);
+      setHorasDisponiveisOperacao(editingReport.horasDisponiveisOperacao ?? null);
       setEstadoOperacao((editingReport.estadoOperacao || 'MG').toUpperCase());
       setComarca(editingReport.comarca || '');
       setComarcaOpen(false);
@@ -333,6 +380,19 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     } else if (!popPrefill) {
       setLinkedPopId('');
       setLinkedPopCodigo('');
+      setLinkedPopObj(null);
+      setDataSaidaBase(getTodayIsoBr());
+      setHoraSaidaBase('06:00');
+      setDataTerminoOperacao(getTodayIsoBr());
+      setHoraTerminoOperacao('');
+      setDataRetornoBase(getTodayIsoBr());
+      setHoraRetornoBase('');
+      setLocalEncerramento(null);
+      setDistanciaPercorridaKm(null);
+      setDistanciaSugeridaKm(null);
+      setDistanciaDetalhes([]);
+      setTempoViagemIntegralMin(null);
+      setHorasDisponiveisOperacao(null);
       setDataOperacao(getTodayIsoBr());
       setHoraOperacao('06:00');
       setEstadoOperacao('MG');
@@ -355,45 +415,55 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     }
   }, [editingReport?.id, currentUser.id]);
 
-  // Prefill operational Canil report directly from closed POP
-  useEffect(() => {
-    if (!popPrefill) return;
-    const popCode = popPrefill.codigoUnico || popPrefill.popReferenciaCodigo || popPrefill.id;
-    setLinkedPopId(popPrefill.id);
+  const applyPopToForm = (sourcePop: PopOperacional) => {
+    const popCode = sourcePop.codigoUnico || sourcePop.popReferenciaCodigo || sourcePop.id;
+    setLinkedPopId(sourcePop.id);
     setLinkedPopCodigo(popCode);
+    setLinkedPopObj(sourcePop);
     setLocalError(null);
 
-    const dataOp = String(popPrefill.dataBriefing || popPrefill.dataSaidaUnidade || getTodayIsoBr()).slice(0, 10);
-    const horaOp = String(popPrefill.horaBriefing || popPrefill.horaSaidaUnidade || '06:00').slice(0, 5);
+    const dataOp = String(sourcePop.dataBriefing || sourcePop.dataSaidaUnidade || getTodayIsoBr()).slice(0, 10);
+    const dataSaida = String(sourcePop.dataSaidaUnidade || dataOp).slice(0, 10);
+    const horaSaida = String(sourcePop.horaSaidaUnidade || sourcePop.horaBriefing || '06:00').slice(0, 5);
+    const horaOp = String(sourcePop.horaBriefing || sourcePop.horaSaidaUnidade || '06:00').slice(0, 5);
+    setDataSaidaBase(dataSaida);
+    setHoraSaidaBase(horaSaida);
     setDataOperacao(dataOp);
     setHoraOperacao(horaOp);
+    setDataTerminoOperacao(dataOp);
+    setDataRetornoBase(dataOp);
+    if (Array.isArray(sourcePop.locaisEncerramento) && sourcePop.locaisEncerramento.length === 1) {
+      setLocalEncerramento(sourcePop.locaisEncerramento[0]);
+    } else {
+      setLocalEncerramento(null);
+    }
 
-    const firstCity = (popPrefill.cidadesOperacao || []).find(c => c && c.municipio);
+    const firstCity = (sourcePop.cidadesOperacao || []).find(c => c && c.municipio);
     if (firstCity) {
       setEstadoOperacao(String(firstCity.uf || 'MG').toUpperCase());
       setComarca(firstCity.municipio);
-    } else if (popPrefill.cidadeBriefing) {
-      setEstadoOperacao(String(popPrefill.ufBriefing || 'MG').toUpperCase());
-      setComarca(popPrefill.cidadeBriefing);
+    } else if (sourcePop.cidadeBriefing) {
+      setEstadoOperacao(String(sourcePop.estadoBriefing || (sourcePop as any).ufBriefing || 'MG').toUpperCase());
+      setComarca(sourcePop.cidadeBriefing);
     }
 
-    if (popPrefill.origemDemanda === 'CEPOLC') {
+    if (sourcePop.origemDemanda === 'CEPOLC') {
       setSolicitacaoTipo('CEPOLC');
       setSolicitacaoOutrosDetalhes('');
-    } else if (popPrefill.origemDemanda === 'SEI') {
+    } else if (sourcePop.origemDemanda === 'SEI') {
       setSolicitacaoTipo('SEI');
       setSolicitacaoOutrosDetalhes('');
-    } else if (popPrefill.origemDemanda) {
+    } else if (sourcePop.origemDemanda) {
       setSolicitacaoTipo('Outros');
       setSolicitacaoOutrosDetalhes(
-        `${popPrefill.origemDemanda}${popPrefill.origemDemandaDescricao ? `: ${popPrefill.origemDemandaDescricao}` : ''}`.slice(0, 200)
+        `${sourcePop.origemDemanda}${sourcePop.origemDemandaDescricao ? `: ${sourcePop.origemDemandaDescricao}` : ''}`.slice(0, 200)
       );
     }
 
     const deptsApoioPop = Array.from(
       new Set([
-        ...(popPrefill.departamentosOperacao || []),
-        ...(popPrefill.departamentosApoio || []).map(d => d.departmentName || d.departmentCode || '').filter(Boolean)
+        ...(sourcePop.departamentosOperacao || []),
+        ...(sourcePop.departamentosApoio || []).map(d => d.departmentName || (d as any).departmentCode || '').filter(Boolean)
       ])
     );
     if (deptsApoioPop.length > 0) {
@@ -401,7 +471,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDepartamentosApoio(deptsApoioPop);
     }
 
-    const mappedViaturas: ViaturaOperacaoCanil[] = (popPrefill.viaturas || [])
+    const mappedViaturas: ViaturaOperacaoCanil[] = (sourcePop.viaturas || [])
       .filter(v => v && v.placa)
       .map(v => ({
         id: v.id || `pop-vtr-${v.placa}`,
@@ -412,38 +482,55 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
 
     const opsMap = new Map<string, OperadorOperacaoCanil>();
     opsMap.set(currentUser.id, buildInitialCreatorOperator());
-    for (const eq of popPrefill.equipesParticipantes || []) {
-      for (const m of eq.membros || []) {
-        if (!m.userId || opsMap.has(m.userId)) continue;
-        const foundUser = allUsers.find(u => u.id === m.userId);
-        const userDogs = getDefaultDogsForUser(m.userId);
-        opsMap.set(m.userId, {
-          userId: m.userId,
-          name: foundUser?.name || m.name,
-          masp: foundUser?.masp || m.masp || '',
-          cargo: foundUser?.cargo || m.cargo || '',
-          isCreator: false,
-          cachorros: userDogs.length > 0 ? [toDogItem(userDogs[0])] : []
-        });
+    const addMember = (m?: { userId?: string; name?: string; masp?: string; cargo?: string }) => {
+      if (!m?.userId || opsMap.has(m.userId)) return;
+      const foundUser = allUsers.find(u => u.id === m.userId);
+      const userDogs = getDefaultDogsForUser(m.userId);
+      opsMap.set(m.userId, {
+        userId: m.userId,
+        name: foundUser?.name || m.name || '',
+        masp: foundUser?.masp || m.masp || '',
+        cargo: foundUser?.cargo || m.cargo || '',
+        isCreator: false,
+        cachorros: userDogs.length > 0 ? [toDogItem(userDogs[0])] : []
+      });
+    };
+    const popTeamList = [
+      ...(sourcePop.equipesUnidade || []),
+      ...((sourcePop as any).equipesParticipantes || [])
+    ];
+    for (const eq of popTeamList) {
+      for (const m of eq.membros || []) addMember(m);
+    }
+    for (const a of sourcePop.alvos || []) {
+      if (a.guia) addMember(a.guia);
+      for (const eq of a.equipes || []) {
+        for (const m of eq.membros || []) addMember(m);
       }
     }
     setOperadores(Array.from(opsMap.values()));
 
     const demandaLabel =
-      Array.isArray(popPrefill.tiposDemanda) && popPrefill.tiposDemanda.length > 0
-        ? popPrefill.tiposDemanda.join(', ')
-        : popPrefill.tipoDemanda || '';
-    const popTitle = popPrefill.tituloPop || (popPrefill as any).titulo || '';
+      Array.isArray(sourcePop.tiposDemanda) && sourcePop.tiposDemanda.length > 0
+        ? sourcePop.tiposDemanda.join(', ')
+        : sourcePop.tipoDemanda || '';
+    const popTitle = sourcePop.tituloPop || (sourcePop as any).titulo || '';
     const detParts = [
       popTitle ? `Operação (${popCode}): ${popTitle}.` : `Operação vinculada ao POP ${popCode}.`,
       demandaLabel ? `Demanda(s): ${demandaLabel}.` : '',
-      popPrefill.observacoes || '',
-      popPrefill.informacoesComplementares || ''
+      sourcePop.observacoes || '',
+      sourcePop.informacoesComplementares || ''
     ]
       .map(s => s.trim())
       .filter(Boolean);
     setDetalhamento(detParts.join(' ').slice(0, 1000));
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Prefill operational Canil report directly from closed POP
+  useEffect(() => {
+    if (!popPrefill) return;
+    applyPopToForm(popPrefill);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [popPrefill?.id]);
 
@@ -871,7 +958,19 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         viaturas: selectedViaturas,
         detalhamento: cleanDetalhamento,
         popId: linkedPopId || undefined,
-        popCodigo: linkedPopCodigo || undefined
+        popCodigo: linkedPopCodigo || undefined,
+        dataSaidaBase: dataSaidaBase || undefined,
+        horaSaidaBase: horaSaidaBase || undefined,
+        dataTerminoOperacao: dataTerminoOperacao || undefined,
+        horaTerminoOperacao: horaTerminoOperacao || undefined,
+        dataRetornoBase: dataRetornoBase || undefined,
+        horaRetornoBase: horaRetornoBase || undefined,
+        localEncerramento: localEncerramento || null,
+        distanciaPercorridaKm: distanciaPercorridaKm ?? null,
+        distanciaSugeridaKm: distanciaSugeridaKm ?? null,
+        distanciaDetalhes,
+        tempoViagemIntegralMin: tempoViagemIntegralMin ?? null,
+        horasDisponiveisOperacao: horasDisponiveisOperacao ?? null
       },
       andPrint
     );
@@ -879,6 +978,19 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     if (ok && !editingReport) {
       setLinkedPopId('');
       setLinkedPopCodigo('');
+      setLinkedPopObj(null);
+      setDataSaidaBase(getTodayIsoBr());
+      setHoraSaidaBase('06:00');
+      setDataTerminoOperacao(getTodayIsoBr());
+      setHoraTerminoOperacao('');
+      setDataRetornoBase(getTodayIsoBr());
+      setHoraRetornoBase('');
+      setLocalEncerramento(null);
+      setDistanciaPercorridaKm(null);
+      setDistanciaSugeridaKm(null);
+      setDistanciaDetalhes([]);
+      setTempoViagemIntegralMin(null);
+      setHorasDisponiveisOperacao(null);
       if (onClearPopPrefill) onClearPopPrefill();
       setDataOperacao(getTodayIsoBr());
       setHoraOperacao('06:00');
@@ -1049,6 +1161,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                 onClick={() => {
                   setLinkedPopId('');
                   setLinkedPopCodigo('');
+                  setLinkedPopObj(null);
                   if (onClearPopPrefill) onClearPopPrefill();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
@@ -1058,6 +1171,52 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
             )}
           </div>
         )}
+
+        <OperacaoPopLogisticaSection
+          currentUser={currentUser}
+          activeUnit={activeUnitObj}
+          linkedPop={linkedPopObj}
+          onSelectPop={applyPopToForm}
+          onUnlinkPop={() => {
+            setLinkedPopId('');
+            setLinkedPopCodigo('');
+            setLinkedPopObj(null);
+            if (onClearPopPrefill) onClearPopPrefill();
+          }}
+          showSaidaBaseInputs
+          dataSaidaBase={dataSaidaBase}
+          horaSaidaBase={horaSaidaBase}
+          onChangeSaidaBase={(d, h) => {
+            setDataSaidaBase(d);
+            setHoraSaidaBase(h);
+          }}
+          dataTerminoOperacao={dataTerminoOperacao}
+          horaTerminoOperacao={horaTerminoOperacao}
+          onChangeTermino={(d, h) => {
+            setDataTerminoOperacao(d);
+            setHoraTerminoOperacao(h);
+          }}
+          dataRetornoBase={dataRetornoBase}
+          horaRetornoBase={horaRetornoBase}
+          onChangeRetorno={(d, h) => {
+            setDataRetornoBase(d);
+            setHoraRetornoBase(h);
+          }}
+          localEncerramento={localEncerramento}
+          onChangeLocalEncerramento={setLocalEncerramento}
+          distanciaPercorridaKm={distanciaPercorridaKm}
+          distanciaSugeridaKm={distanciaSugeridaKm}
+          distanciaDetalhes={distanciaDetalhes}
+          onChangeDistancia={(perc, sug, det) => {
+            setDistanciaPercorridaKm(perc);
+            setDistanciaSugeridaKm(sug);
+            setDistanciaDetalhes(det);
+          }}
+          onChangeTempo={(mins, hrs) => {
+            setTempoViagemIntegralMin(mins);
+            setHorasDisponiveisOperacao(hrs);
+          }}
+        />
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div className="flex items-center space-x-3">
             <div

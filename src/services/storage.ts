@@ -1476,8 +1476,11 @@ class StorageService {
     parentUnitId?: string | null;
     tipoUnidade?: Unit['tipoUnidade'];
     sigla?: string;
+    endereco?: string;
     cidade?: string;
     estado?: string;
+    lat?: number | null;
+    lng?: number | null;
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
     ordemExibicao?: number;
@@ -1502,8 +1505,11 @@ class StorageService {
       parentUnitId?: string | null;
       tipoUnidade?: Unit['tipoUnidade'];
       sigla?: string;
+      endereco?: string;
       cidade?: string;
       estado?: string;
+      lat?: number | null;
+      lng?: number | null;
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
       ordemExibicao?: number;
@@ -8929,12 +8935,16 @@ class StorageService {
     unitId?: string;
     userId?: string;
     role?: string;
+    citedOnly?: boolean;
+    status?: 'ABERTO' | 'ENCERRADO';
   }): Promise<{ success: boolean; data: PopOperacional[]; error?: string }> {
     try {
       const qs = new URLSearchParams();
       if (params.unitId) qs.set('unitId', params.unitId);
       if (params.userId) qs.set('userId', params.userId);
       if (params.role) qs.set('role', params.role);
+      if (params.citedOnly) qs.set('citedOnly', '1');
+      if (params.status) qs.set('status', params.status);
       const res = await fetch(`/api/pops?${qs.toString()}`, {
         headers: { 'x-skip-preloader': 'true' }
       });
@@ -8944,6 +8954,20 @@ class StorageService {
     } catch (err: any) {
       return { success: false, data: [], error: err?.message || 'Erro de conexão ao carregar POPs.' };
     }
+  }
+
+  public async listMyOpenCitedPops(params: {
+    userId: string;
+    unitId?: string;
+    role?: string;
+  }): Promise<{ success: boolean; data: PopOperacional[]; error?: string }> {
+    return this.listPops({
+      userId: params.userId,
+      unitId: params.unitId,
+      role: params.role,
+      citedOnly: true,
+      status: 'ABERTO'
+    });
   }
 
   public async lookupPopByCodigo(
@@ -8997,7 +9021,7 @@ class StorageService {
 
   public async encerrarPop(
     popId: string
-  ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
+  ): Promise<{ success: boolean; data?: PopOperacional & { parentGerenciaClosed?: boolean }; error?: string }> {
     try {
       const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/encerrar`, {
         method: 'POST',

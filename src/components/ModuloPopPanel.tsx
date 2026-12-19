@@ -28,6 +28,10 @@ import {
   PopEquipeParticipante,
   PopViaturaItem,
   PopAeronaveItem,
+  PopLocalEncerramento,
+  PopLocalEncerramentoTipo,
+  POP_LOCAL_ENCERRAMENTO_TIPOS,
+  PopContatoLogistica,
   canOrgNodeHaveAircraft,
   canOrgNodeHaveCanil,
   isCatUnitName,
@@ -87,7 +91,8 @@ import {
   Flag,
   Map as MapIcon,
   Compass,
-  Route
+  Route,
+  Phone
 } from 'lucide-react';
 
 export interface ModuloPopPanelProps {
@@ -427,6 +432,8 @@ interface PopFormState {
   equipesUnidade: PopEquipeParticipante[];
   viaturas: PopViaturaItem[];
   aeronaves: PopAeronaveItem[];
+  locaisEncerramento: PopLocalEncerramento[];
+  contatoLogistica: PopContatoLogistica | null;
   informacoesComplementares: string;
   observacoes: string;
 }
@@ -467,6 +474,8 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   equipesUnidade: [],
   viaturas: [],
   aeronaves: [],
+  locaisEncerramento: [],
+  contatoLogistica: null,
   informacoesComplementares: '',
   observacoes: ''
 });
@@ -536,6 +545,10 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     equipesUnidade: Array.isArray(pop.equipesUnidade) ? JSON.parse(JSON.stringify(pop.equipesUnidade)) : [],
     viaturas: Array.isArray(pop.viaturas) ? [...pop.viaturas] : [],
     aeronaves: Array.isArray(pop.aeronaves) ? [...pop.aeronaves] : [],
+    locaisEncerramento: Array.isArray(pop.locaisEncerramento)
+      ? JSON.parse(JSON.stringify(pop.locaisEncerramento))
+      : [],
+    contatoLogistica: pop.contatoLogistica ? { ...pop.contatoLogistica } : null,
     informacoesComplementares: pop.informacoesComplementares || '',
     observacoes: pop.observacoes || ''
   };
@@ -641,8 +654,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [geocodingKey, setGeocodingKey] = useState<string | null>(null);
   const [addressCandidates, setAddressCandidates] = useState<Record<string, PopGeocodeCandidate[]>>({});
   const [mapPickerState, setMapPickerState] = useState<{
-    kind: 'briefing' | 'alvo' | 'manual_lodging';
+    kind: 'briefing' | 'alvo' | 'manual_lodging' | 'local_encerramento';
     alvoId?: string;
+    localEncerramentoId?: string;
     title: string;
     initialAddress?: string;
     initialCity?: string;
@@ -650,6 +664,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     initialLat?: number | null;
     initialLng?: number | null;
   } | null>(null);
+  const [logisticsSearchTerm, setLogisticsSearchTerm] = useState('');
   const [manualPointCity, setManualPointCity] = useState<{
     field: 'hospitais' | 'clinicasVeterinarias';
     municipio: string;
@@ -1202,6 +1217,104 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setFeedback({ type: 'success', message: 'Local exato do alvo marcado no mapa!' });
     } else if (state.kind === 'manual_lodging') {
       setManualLodgingEndereco(result.formattedAddress);
+    } else if (state.kind === 'local_encerramento' && state.localEncerramentoId) {
+      const cleanLat = Number(result.lat.toFixed(6));
+      const cleanLng = Number(result.lng.toFixed(6));
+      setForm(prev => ({
+        ...prev,
+        locaisEncerramento: prev.locaisEncerramento.map(loc =>
+          loc.id === state.localEncerramentoId
+            ? {
+                ...loc,
+                endereco: result.formattedAddress || loc.endereco,
+                cidade: result.cidade || loc.cidade,
+                uf: result.uf && result.uf.length === 2 ? result.uf.toUpperCase() : loc.uf,
+                lat: cleanLat,
+                lng: cleanLng
+              }
+            : loc
+        )
+      }));
+      setFeedback({ type: 'success', message: 'Local de encerramento marcado no mapa!' });
+    }
+  };
+
+  const addLocalEncerramento = () => {
+    const defaultCity = form.cidadesOperacao[0]?.municipio || form.cidadeBriefing || '';
+    const defaultUf = form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG';
+    setForm(prev => ({
+      ...prev,
+      locaisEncerramento: [
+        ...prev.locaisEncerramento,
+        {
+          id: makeId('enc'),
+          nome: '',
+          endereco: '',
+          cidade: defaultCity,
+          uf: defaultUf,
+          lat: null,
+          lng: null,
+          tipoDescricao: 'Todos',
+          observacao: ''
+        }
+      ]
+    }));
+  };
+
+  const updateLocalEncerramento = (id: string, patch: Partial<PopLocalEncerramento>) => {
+    setForm(prev => ({
+      ...prev,
+      locaisEncerramento: prev.locaisEncerramento.map(loc =>
+        loc.id === id ? { ...loc, ...patch } : loc
+      )
+    }));
+  };
+
+  const removeLocalEncerramento = (id: string) => {
+    setForm(prev => ({
+      ...prev,
+      locaisEncerramento: prev.locaisEncerramento.filter(loc => loc.id !== id)
+    }));
+  };
+
+  const handleGeocodeLocalEncerramento = async (locId: string) => {
+    const loc = form.locaisEncerramento.find(x => x.id === locId);
+    const query = (loc?.endereco || loc?.nome || '').trim();
+    if (!query) {
+      setFeedback({ type: 'error', message: 'Informe o endereço ou nome do local de encerramento.' });
+      return;
+    }
+    setGeocodingKey(`enc:${locId}`);
+    try {
+      const res = await storage.geocodeAddressForPop(query, {
+        cidade: loc?.cidade || form.cidadesOperacao[0]?.municipio || form.cidadeBriefing || '',
+        uf: loc?.uf || form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
+        limit: 5
+      });
+      if (res.quota) refreshMapsQuota();
+      if (!res.success || res.lat == null || res.lng == null) {
+        setFeedback({
+          type: 'error',
+          message:
+            res.error ||
+            'Local de encerramento não localizado. Use "Marcar no Mapa" para definir o ponto exato.'
+        });
+        return;
+      }
+      const candidates = res.candidates && res.candidates.length > 0 ? res.candidates : [];
+      if (candidates.length > 1) {
+        setAddressCandidates(prev => ({ ...prev, [`enc:${locId}`]: candidates }));
+      }
+      updateLocalEncerramento(locId, {
+        endereco: res.formattedAddress || loc?.endereco || query,
+        cidade: candidates[0]?.city || loc?.cidade,
+        uf: candidates[0]?.state || loc?.uf,
+        lat: Number(res.lat.toFixed(6)),
+        lng: Number(res.lng.toFixed(6))
+      });
+      setFeedback({ type: 'success', message: 'Endereço e coordenadas do local de encerramento obtidos!' });
+    } finally {
+      setGeocodingKey(null);
     }
   };
 
@@ -1264,6 +1377,10 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       departamentosApoio: Array.isArray(source.departamentosApoio) ? [...source.departamentosApoio] : [],
       tiposDemanda: normalizePopTiposDemanda(source),
       escoltaMaterialSubtipo: (source.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || '',
+      locaisEncerramento: Array.isArray(source.locaisEncerramento)
+        ? JSON.parse(JSON.stringify(source.locaisEncerramento))
+        : [],
+      contatoLogistica: source.contatoLogistica ? { ...source.contatoLogistica } : prev.contatoLogistica,
       informacoesComplementares: source.informacoesComplementares || '',
       observacoes: source.observacoes || '',
       // NÃO herda alvos, datas nem equipes conforme requisito
@@ -1345,6 +1462,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         escoltaMaterialSubtipo:
           (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
         alvos: Array.isArray(refPop.alvos) ? JSON.parse(JSON.stringify(refPop.alvos)) : [],
+        locaisEncerramento:
+          Array.isArray(refPop.locaisEncerramento) && refPop.locaisEncerramento.length > 0
+            ? JSON.parse(JSON.stringify(refPop.locaisEncerramento))
+            : prev.locaisEncerramento,
+        contatoLogistica: refPop.contatoLogistica
+          ? { ...refPop.contatoLogistica }
+          : prev.contatoLogistica,
         informacoesComplementares:
           refPop.informacoesComplementares || prev.informacoesComplementares
       }));
@@ -1930,7 +2054,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       } else {
         setFeedback({
           type: 'success',
-          message: `POP ${closedPop.codigoUnico || ''} encerrado com sucesso.`
+          message: closedPop.parentGerenciaClosed
+            ? `POP ${closedPop.codigoUnico || ''} encerrado com sucesso! Todos os POPs de Apoio foram concluídos e o POP de Gerência vinculado também foi encerrado automaticamente.`
+            : `POP ${closedPop.codigoUnico || ''} encerrado com sucesso.`
         });
       }
     } finally {
@@ -1992,7 +2118,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           a.guia?.userId === currentUser.id ||
           (a.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id))
       );
-      return inUnitTeams || inTargetTeams;
+      const isLogisticsContact = p.contatoLogistica?.userId === currentUser.id;
+      return inUnitTeams || inTargetTeams || isLogisticsContact;
     });
   }, [pops, historyTipoTab, isGeral, isUnitManager, currentUser.id]);
 
@@ -2108,6 +2235,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               >
                 {pop.status === 'ABERTO' ? 'Em Aberto' : 'Encerrado'}
               </span>
+              {pop.tipoPop === 'GERENCIA' && pop.status === 'ABERTO' && (pop.apoiosAbertosCount || 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
+                  Aguardando {pop.apoiosAbertosCount} POP(s) de Apoio
+                </span>
+              )}
+              {pop.tipoPop === 'GERENCIA' && pop.status === 'ABERTO' && pop.operacaoConcluida && (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold">
+                  Operação Gerência Concluída
+                </span>
+              )}
             </div>
 
             <div className="text-sm font-bold text-slate-100 truncate">
@@ -2131,6 +2268,14 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 <Building2 className="w-3.5 h-3.5 text-slate-400" />
                 {formatCoeLabelForReports(pop.unidadeCriadoraNome)}
               </span>
+              {pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone) && (
+                <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                  <Phone className="w-3.5 h-3.5 text-sky-400" />
+                  Logística: {pop.contatoLogistica.cargo ? `${pop.contatoLogistica.cargo} ` : ''}
+                  {pop.contatoLogistica.name}
+                  {pop.contatoLogistica.telefone ? ` • ${pop.contatoLogistica.telefone}` : ''}
+                </span>
+              )}
             </div>
           </div>
 
@@ -5055,6 +5200,325 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             </div>
           )}
 
+          {/* CONTATO PARA LOGÍSTICA */}
+          <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-extrabold uppercase tracking-wider text-sky-400 flex items-center gap-2">
+                  <Phone className="w-4 h-4" />
+                  <span>Contato para Logística</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Todos os usuários vinculados ao POP de Gerência ou Apoio visualizarão Cargo, Nome e Telefone do policial selecionado.
+                </p>
+              </div>
+              {form.contatoLogistica && (
+                <button
+                  type="button"
+                  onClick={() => setForm(prev => ({ ...prev, contatoLogistica: null }))}
+                  className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-[11px] font-bold"
+                >
+                  Remover Contato
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-400 font-semibold mb-1">
+                  Filtrar policial (nome, MASP ou cargo)
+                </label>
+                <input
+                  type="text"
+                  value={logisticsSearchTerm}
+                  onChange={e => setLogisticsSearchTerm(e.target.value)}
+                  placeholder="Digite para filtrar a lista..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 font-semibold mb-1">
+                  Selecionar Policial para Logística
+                </label>
+                <select
+                  value={form.contatoLogistica?.userId || ''}
+                  onChange={e => {
+                    const uid = e.target.value;
+                    if (!uid) {
+                      setForm(prev => ({ ...prev, contatoLogistica: null }));
+                      return;
+                    }
+                    const u = allUsers.find(x => x.id === uid);
+                    if (!u) return;
+                    const unitObj = units.find(un => un.id === u.unitId);
+                    setForm(prev => ({
+                      ...prev,
+                      contatoLogistica: {
+                        userId: u.id,
+                        name: u.name,
+                        cargo: u.cargo || '',
+                        telefone: u.phone || '',
+                        masp: u.masp || '',
+                        unitName: unitObj?.name || ''
+                      }
+                    }));
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                >
+                  <option value="">-- Nenhum selecionado --</option>
+                  {allUsers
+                    .filter(u => {
+                      const q = logisticsSearchTerm.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`
+                        .toLowerCase()
+                        .includes(q);
+                    })
+                    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                    .map(u => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                        {u.cargo ? ` — ${u.cargo}` : ''}
+                        {u.phone ? ` (${u.phone})` : ''}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+
+            {form.contatoLogistica && (
+              <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Cargo</label>
+                  <input
+                    type="text"
+                    value={form.contatoLogistica.cargo}
+                    onChange={e =>
+                      setForm(prev =>
+                        prev.contatoLogistica
+                          ? { ...prev, contatoLogistica: { ...prev.contatoLogistica, cargo: e.target.value } }
+                          : prev
+                      )
+                    }
+                    placeholder="Cargo do policial"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Nome</label>
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-100 font-bold">
+                    {form.contatoLogistica.name}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Telefone</label>
+                  <input
+                    type="text"
+                    value={form.contatoLogistica.telefone}
+                    onChange={e =>
+                      setForm(prev =>
+                        prev.contatoLogistica
+                          ? { ...prev, contatoLogistica: { ...prev.contatoLogistica, telefone: e.target.value } }
+                          : prev
+                      )
+                    }
+                    placeholder="(31) 99999-9999"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* LOCAIS DE ENCERRAMENTO (DELEGACIAS / CENTRAIS DE PLANTÃO) */}
+          <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                  <Flag className="w-4 h-4" />
+                  <span>Locais de Encerramento ({form.locaisEncerramento.length})</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Defina um ou mais locais de encerramento (delegacias/centrais) e o tipo de atendimento. Usado pelas equipes no Relatório de Operações para selecionar onde encerraram e calcular a quilometragem.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addLocalEncerramento}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-extrabold inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar Local de Encerramento</span>
+              </button>
+            </div>
+
+            {form.locaisEncerramento.length === 0 ? (
+              <p className="text-[11px] text-slate-500 italic">
+                Nenhum local de encerramento adicionado. Clique em "Adicionar Local de Encerramento" para incluir delegacias ou pontos de encerramento.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {form.locaisEncerramento.map((loc, idx) => {
+                  const candKey = `enc:${loc.id}`;
+                  const cands = addressCandidates[candKey] || [];
+                  return (
+                    <div
+                      key={loc.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-emerald-300 uppercase">
+                          Local de Encerramento #{idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeLocalEncerramento(loc.id)}
+                          className="p-1 text-red-400 hover:bg-red-500/10 rounded-lg"
+                          title="Remover local"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-slate-400 font-semibold mb-1">
+                            Nome do Local / Delegacia
+                          </label>
+                          <input
+                            type="text"
+                            value={loc.nome}
+                            onChange={e => updateLocalEncerramento(loc.id, { nome: e.target.value })}
+                            placeholder="Ex.: Central de Flagrantes / DEPLAN / Delegacia Regional"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-400 font-semibold mb-1">
+                            Descrição do Encerramento
+                          </label>
+                          <select
+                            value={loc.tipoDescricao}
+                            onChange={e =>
+                              updateLocalEncerramento(loc.id, {
+                                tipoDescricao: e.target.value as PopLocalEncerramentoTipo
+                              })
+                            }
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 font-semibold"
+                          >
+                            {POP_LOCAL_ENCERRAMENTO_TIPOS.map(opt => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-semibold mb-1">
+                          Endereço Completo
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={loc.endereco}
+                            onChange={e => updateLocalEncerramento(loc.id, { endereco: e.target.value })}
+                            placeholder="Logradouro, número, bairro, cidade - UF"
+                            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={geocodingKey === candKey}
+                            onClick={() => handleGeocodeLocalEncerramento(loc.id)}
+                            className="px-3 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                          >
+                            {geocodingKey === candKey ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Search className="w-3.5 h-3.5" />
+                            )}
+                            <span>Localizar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMapPickerState({
+                                kind: 'local_encerramento',
+                                localEncerramentoId: loc.id,
+                                title: `Marcar Local de Encerramento #${idx + 1}`,
+                                initialAddress: loc.endereco || loc.nome,
+                                initialCity: loc.cidade || form.cidadesOperacao[0]?.municipio || form.cidadeBriefing,
+                                initialUf: loc.uf || form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
+                                initialLat: loc.lat,
+                                initialLng: loc.lng
+                              })
+                            }
+                            className="px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                          >
+                            <MapIcon className="w-3.5 h-3.5" />
+                            <span>Marcar no Mapa</span>
+                          </button>
+                        </div>
+
+                        {cands.length > 1 && (
+                          <div className="mt-2 bg-slate-900 border border-cyan-500/30 rounded-lg p-2 space-y-1">
+                            <div className="text-[10px] font-bold uppercase text-cyan-300">
+                              Selecione o endereço exato:
+                            </div>
+                            {cands.map((cand, cIdx) => (
+                              <button
+                                key={cIdx}
+                                type="button"
+                                onClick={() => {
+                                  updateLocalEncerramento(loc.id, {
+                                    endereco: cand.formattedAddress,
+                                    cidade: cand.city || loc.cidade,
+                                    uf: cand.state || loc.uf,
+                                    lat: Number(cand.lat.toFixed(6)),
+                                    lng: Number(cand.lng.toFixed(6))
+                                  });
+                                  setAddressCandidates(prev => {
+                                    const next = { ...prev };
+                                    delete next[candKey];
+                                    return next;
+                                  });
+                                }}
+                                className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-[11px] text-slate-200"
+                              >
+                                {cand.formattedAddress}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                        <div className="flex-1 w-full space-y-1">
+                          <input
+                            type="text"
+                            value={loc.observacao || ''}
+                            onChange={e => updateLocalEncerramento(loc.id, { observacao: e.target.value })}
+                            placeholder="Observação adicional (opcional)"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200"
+                          />
+                          {loc.lat != null && loc.lng != null && (
+                            <div className="font-mono text-[10px] text-emerald-300">
+                              Coordenadas: {Number(loc.lat).toFixed(6)}, {Number(loc.lng).toFixed(6)}
+                            </div>
+                          )}
+                        </div>
+                        {(loc.lat != null || loc.endereco) && (
+                          <QrNavPreview lat={loc.lat} lng={loc.lng} address={loc.endereco || loc.nome} compact />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* INFORMAÇÕES COMPLEMENTARES E OBSERVAÇÕES */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
             <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
@@ -5313,6 +5777,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <p className="text-xs text-slate-300 leading-relaxed">
               Ao confirmar, este POP será encerrado (não poderá mais ser alterado) e você será direcionado diretamente para o <strong>Relatório de Operações</strong> já preenchido com os dados herdados do POP.
             </p>
+            {confirmClosePop.tipoPop === 'GERENCIA' && (confirmClosePop.apoiosAbertosCount || 0) > 0 && (
+              <div className="bg-red-950/60 border border-red-500/40 rounded-xl p-3 text-xs text-red-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>
+                  Não é possível encerrar este POP de Gerência agora: ainda existem{' '}
+                  <strong>{confirmClosePop.apoiosAbertosCount}</strong> POP(s) de Apoio em aberto.
+                  Encerre todos os POPs de Apoio primeiro (ou conclua as operações das equipes de apoio).
+                </span>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -5324,16 +5798,19 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isClosingPop}
+                disabled={
+                  isClosingPop ||
+                  (confirmClosePop.tipoPop === 'GERENCIA' && (confirmClosePop.apoiosAbertosCount || 0) > 0)
+                }
                 onClick={handleConfirmClosePop}
-                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
               >
                 {isClosingPop ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                <span>Confirmar e Ir para Relatório</span>
+                <span>Confirmar e Ir para Operação</span>
               </button>
             </div>
           </div>
@@ -5433,6 +5910,33 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 />
               )}
             </div>
+
+            {/* Contato para Logística (visível para todos os vinculados ao POP de Gerência ou Apoio) */}
+            {viewingPop.contatoLogistica &&
+              (viewingPop.contatoLogistica.name || viewingPop.contatoLogistica.telefone) && (
+                <div className="bg-sky-950/30 border border-sky-500/40 rounded-xl p-4">
+                  <div className="font-bold text-sky-400 uppercase flex items-center gap-1.5 mb-2">
+                    <Phone className="w-4 h-4" />
+                    <span>Contato para Logística</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-200">
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Cargo</span>
+                      <span className="font-bold">{viewingPop.contatoLogistica.cargo || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
+                      <span className="font-bold">{viewingPop.contatoLogistica.name || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
+                      <span className="font-bold text-sky-300">
+                        {viewingPop.contatoLogistica.telefone || '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
             {/* Demanda e Apoio Previsto */}
             {(normalizePopTiposDemanda(viewingPop).length > 0 ||
@@ -5666,6 +6170,47 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </div>
               ))}
 
+            {/* Locais de Encerramento */}
+            {(viewingPop.locaisEncerramento || []).length > 0 && (
+              <div className="space-y-2">
+                <div className="font-bold text-emerald-400 uppercase flex items-center gap-1.5">
+                  <Flag className="w-4 h-4" />
+                  <span>Locais de Encerramento ({viewingPop.locaisEncerramento!.length})</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {viewingPop.locaisEncerramento!.map(loc => (
+                    <div
+                      key={loc.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-100">
+                            {loc.nome || 'Local de Encerramento'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                            {loc.tipoDescricao}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`}
+                        </div>
+                        {loc.observacao && (
+                          <div className="text-[10px] text-slate-500">Obs.: {loc.observacao}</div>
+                        )}
+                      </div>
+                      <QrNavPreview
+                        lat={loc.lat}
+                        lng={loc.lng}
+                        address={loc.endereco || loc.nome}
+                        compact
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {(viewingPop.informacoesComplementares || viewingPop.observacoes) && (
               <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
                 {viewingPop.informacoesComplementares && (
@@ -5693,7 +6238,6 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       {/* MODAL INTERATIVO DE MAPA (MARCAÇÃO EXATA DE ENDEREÇO — ZERO CUSTO) */}
       {mapPickerState && (
         <PopMapPickerModal
-          isOpen={Boolean(mapPickerState)}
           title={mapPickerState.title}
           initialAddress={mapPickerState.initialAddress}
           initialCity={mapPickerState.initialCity}

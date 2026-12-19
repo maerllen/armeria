@@ -10,7 +10,7 @@ import {
   registerCftpAdequacaoRoutes,
   runTransactionalCftpRangeAdaptation
 } from './cftpAdequacaoRoutes';
-import { registerPopRoutes, ensurePopTables } from './popRoutes';
+import { registerPopRoutes, ensurePopTables, closePopByOperationReport } from './popRoutes';
 import {
   analyzeLessonSchedulePdfWithGemini,
   fetchAcadepolMeafWeapons
@@ -1262,6 +1262,120 @@ apiRouter.delete('/departments/:id', async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
+function sanitizeCoordServer(val: any, min: number, max: number): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < min || n > max) return null;
+  return Math.round(n * 1000000) / 1000000;
+}
+
+function computeTravelMinutesServer(
+  startDate?: string | null,
+  startTime?: string | null,
+  endDate?: string | null,
+  endTime?: string | null
+): { totalMinutes: number | null; formatted: string | null } {
+  const sd = String(startDate || '').trim();
+  const st = String(startTime || '').trim();
+  const ed = String(endDate || '').trim();
+  const et = String(endTime || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sd) || !/^\d{2}:\d{2}$/.test(st) || !/^\d{4}-\d{2}-\d{2}$/.test(ed) || !/^\d{2}:\d{2}$/.test(et)) {
+    return { totalMinutes: null, formatted: null };
+  }
+  const startMs = Date.parse(`${sd}T${st}:00-03:00`);
+  const endMs = Date.parse(`${ed}T${et}:00-03:00`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return { totalMinutes: null, formatted: null };
+  }
+  const mins = Math.round((endMs - startMs) / 60000);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return { totalMinutes: mins, formatted: `${h}h ${String(m).padStart(2, '0')}min` };
+}
+
+function sanitizeOperationLogisticsServer(
+  body: any,
+  fallbackStartDate?: string | null,
+  fallbackStartTime?: string | null
+) {
+  const cleanDate = (v: any): string | null => {
+    const s = String(v || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  };
+  const cleanTime = (v: any): string | null => {
+    const s = String(v || '').trim().slice(0, 5);
+    return /^\d{2}:\d{2}$/.test(s) ? s : null;
+  };
+  const dataSaidaBase = cleanDate(body?.dataSaidaBase) || cleanDate(fallbackStartDate);
+  const horaSaidaBase = cleanTime(body?.horaSaidaBase || body?.horarioSaidaBase) || cleanTime(fallbackStartTime);
+  const dataTerminoOperacao = cleanDate(body?.dataTerminoOperacao);
+  const horaTerminoOperacao = cleanTime(body?.horaTerminoOperacao);
+  const dataRetornoBase = cleanDate(body?.dataRetornoBase);
+  const horaRetornoBase = cleanTime(body?.horaRetornoBase);
+
+  const rawLocal = body?.localEncerramento;
+  const localEncerramento =
+    rawLocal && typeof rawLocal === 'object' && (rawLocal.nome || rawLocal.endereco)
+      ? {
+          id: String(rawLocal.id || `enc-${Date.now()}`).slice(0, 64),
+          nome: String(rawLocal.nome || '').trim().slice(0, 200),
+          endereco: String(rawLocal.endereco || '').trim().slice(0, 400),
+          cidade: rawLocal.cidade ? String(rawLocal.cidade).trim().slice(0, 120) : undefined,
+          uf: rawLocal.uf ? String(rawLocal.uf).trim().toUpperCase().slice(0, 4) : undefined,
+          lat: sanitizeCoordServer(rawLocal.lat, -90, 90),
+          lng: sanitizeCoordServer(rawLocal.lng, -180, 180),
+          descricaoTipo: String(rawLocal.descricaoTipo || 'Todos').trim().slice(0, 60),
+          observacao: rawLocal.observacao ? String(rawLocal.observacao).trim().slice(0, 300) : undefined
+        }
+      : null;
+
+  const parseKm = (v: any): number | null => {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 100000) return null;
+    return Math.round(n * 10) / 10;
+  };
+  const distanciaSugeridaKm = parseKm(body?.distanciaSugeridaKm);
+  const distanciaPercorridaKm = parseKm(body?.distanciaPercorridaKm) ?? distanciaSugeridaKm;
+  const distanciaDetalhes = Array.isArray(body?.distanciaDetalhes)
+    ? body.distanciaDetalhes
+        .filter((d: any) => d && (d.origem || d.destino))
+        .slice(0, 20)
+        .map((d: any) => ({
+          origem: String(d.origem || '').trim().slice(0, 160),
+          destino: String(d.destino || '').trim().slice(0, 160),
+          distanciaKm: parseKm(d.distanciaKm) ?? 0,
+          tempoMin: d.tempoMin != null && Number.isFinite(Number(d.tempoMin)) ? Math.max(0, Math.round(Number(d.tempoMin))) : null
+        }))
+    : [];
+
+  const computedTravel = computeTravelMinutesServer(dataSaidaBase, horaSaidaBase, dataRetornoBase, horaRetornoBase);
+  const tempoViagemIntegralMin =
+    computedTravel.totalMinutes !== null
+      ? computedTravel.totalMinutes
+      : body?.tempoViagemIntegralMin != null && Number.isFinite(Number(body.tempoViagemIntegralMin))
+      ? Math.max(0, Math.round(Number(body.tempoViagemIntegralMin)))
+      : null;
+  const horasDisponiveisOperacao =
+    computedTravel.formatted ||
+    (body?.horasDisponiveisOperacao ? String(body.horasDisponiveisOperacao).trim().slice(0, 32) : null);
+
+  return {
+    dataSaidaBase,
+    horaSaidaBase,
+    dataTerminoOperacao,
+    horaTerminoOperacao,
+    dataRetornoBase,
+    horaRetornoBase,
+    localEncerramento,
+    distanciaPercorridaKm,
+    distanciaSugeridaKm,
+    distanciaDetalhes,
+    tempoViagemIntegralMin,
+    horasDisponiveisOperacao
+  };
+}
+
 // UNITS (Unidades, Regionais, Divisões, Coordenações e Sede Dept)
 // -------------------------------------------------------------
 apiRouter.get('/units', async (req: Request, res: Response) => {
@@ -1276,8 +1390,11 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
         PARENT_UNIDADE_ID as parentUnitId,
         TIPO_UNIDADE as tipoUnidade,
         SIGLA_UNIDADES as sigla,
+        ENDERECO_UNIDADES as endereco,
         CIDADE_UNIDADES as cidade,
         ESTADO_UNIDADES as estado,
+        LAT_UNIDADES as lat,
+        LNG_UNIDADES as lng,
         POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
         POSSUI_CANIL_UNIDADES as possuiCanil,
         COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) as ordemExibicao,
@@ -1293,8 +1410,11 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
       parentUnitId: r.parentUnitId || null,
       tipoUnidade: sanitizeUnitOrgTypeServer(r.tipoUnidade),
       sigla: r.sigla || '',
+      endereco: r.endereco || '',
       cidade: r.cidade || '',
       estado: r.estado || '',
+      lat: r.lat != null ? Number(r.lat) : null,
+      lng: r.lng != null ? Number(r.lng) : null,
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
       ordemExibicao: Number(r.ordemExibicao ?? 0),
@@ -1315,8 +1435,11 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       parentUnitId,
       tipoUnidade,
       sigla,
+      endereco,
       cidade,
       estado,
+      lat,
+      lng,
       possuiAeronaves,
       possuiCanil,
       ordemExibicao,
@@ -1420,8 +1543,11 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
     }
 
     const cleanSigla = String(sigla || '').trim().slice(0, 64) || null;
+    const cleanEndereco = String(endereco || '').trim().slice(0, 400) || null;
     const cleanCidade = String(cidade || '').trim().slice(0, 120) || null;
     const cleanEstado = sanitizeUfServer(estado);
+    const cleanLat = sanitizeCoordServer(lat, -90, 90);
+    const cleanLng = sanitizeCoordServer(lng, -180, 180);
     const cleanPossuiAeronaves =
       isCatUnitNameServer(cleanName) || isCatUnitNameServer(cleanSigla)
         ? 1
@@ -1451,9 +1577,10 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
     await pool.query(
       `INSERT INTO UNIDADES (
         ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
-        NOME_UNIDADES, SIGLA_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
+        NOME_UNIDADES, SIGLA_UNIDADES, ENDERECO_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
+        LAT_UNIDADES, LNG_UNIDADES,
         POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, ORDEM_EXIBICAO_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         cleanDeptId,
@@ -1461,8 +1588,11 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         cleanTipo,
         cleanName,
         cleanSigla,
+        cleanEndereco,
         cleanCidade,
         cleanEstado,
+        cleanLat,
+        cleanLng,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
         cleanOrdemExibicao,
@@ -1494,8 +1624,11 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       parentUnitId: cleanParentId,
       tipoUnidade: cleanTipo,
       sigla: cleanSigla || '',
+      endereco: cleanEndereco || '',
       cidade: cleanCidade || '',
       estado: cleanEstado || '',
+      lat: cleanLat,
+      lng: cleanLng,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
       ordemExibicao: cleanOrdemExibicao,
@@ -1598,8 +1731,11 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       parentUnitId,
       tipoUnidade,
       sigla,
+      endereco,
       cidade,
       estado,
+      lat,
+      lng,
       possuiAeronaves,
       possuiCanil,
       ordemExibicao,
@@ -1721,10 +1857,16 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
 
     const cleanSigla =
       sigla !== undefined ? String(sigla || '').trim().slice(0, 64) || null : existing.SIGLA_UNIDADES || null;
+    const cleanEndereco =
+      endereco !== undefined ? String(endereco || '').trim().slice(0, 400) || null : existing.ENDERECO_UNIDADES || null;
     const cleanCidade =
       cidade !== undefined ? String(cidade || '').trim().slice(0, 120) || null : existing.CIDADE_UNIDADES || null;
     const cleanEstado =
       estado !== undefined ? sanitizeUfServer(estado) : existing.ESTADO_UNIDADES || null;
+    const cleanLat =
+      lat !== undefined ? sanitizeCoordServer(lat, -90, 90) : (existing.LAT_UNIDADES != null ? Number(existing.LAT_UNIDADES) : null);
+    const cleanLng =
+      lng !== undefined ? sanitizeCoordServer(lng, -180, 180) : (existing.LNG_UNIDADES != null ? Number(existing.LNG_UNIDADES) : null);
     const requestedHasAircraft =
       possuiAeronaves !== undefined ? Boolean(possuiAeronaves) : Boolean(existing.POSSUI_AERONAVES_UNIDADES);
     const cleanPossuiAeronaves =
@@ -1755,8 +1897,11 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
            PARENT_UNIDADE_ID = ?,
            TIPO_UNIDADE = ?,
            SIGLA_UNIDADES = ?,
+           ENDERECO_UNIDADES = ?,
            CIDADE_UNIDADES = ?,
            ESTADO_UNIDADES = ?,
+           LAT_UNIDADES = ?,
+           LNG_UNIDADES = ?,
            POSSUI_AERONAVES_UNIDADES = ?,
            POSSUI_CANIL_UNIDADES = ?,
            ORDEM_EXIBICAO_UNIDADES = ?,
@@ -1768,8 +1913,11 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         cleanParentId,
         cleanTipo,
         cleanSigla,
+        cleanEndereco,
         cleanCidade,
         cleanEstado,
+        cleanLat,
+        cleanLng,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
         cleanOrdemExibicao,
@@ -1802,8 +1950,11 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       parentUnitId: cleanParentId,
       tipoUnidade: cleanTipo,
       sigla: cleanSigla || '',
+      endereco: cleanEndereco || '',
       cidade: cleanCidade || '',
       estado: cleanEstado || '',
+      lat: cleanLat,
+      lng: cleanLng,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
       ordemExibicao: cleanOrdemExibicao,
@@ -20294,7 +20445,19 @@ async function ensureRelatoriosOperacoesCanilTable(pool: any): Promise<void> {
       ['APOIO_OUTRO_DEPARTAMENTO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `APOIO_OUTRO_DEPARTAMENTO` TINYINT(1) NOT NULL DEFAULT 0 AFTER `SOLICITACAO_OUTROS_DETALHES`'],
       ['DEPARTAMENTOS_APOIO_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DEPARTAMENTOS_APOIO_JSON` LONGTEXT DEFAULT NULL AFTER `APOIO_OUTRO_DEPARTAMENTO`'],
       ['POP_ID', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `POP_ID` VARCHAR(64) DEFAULT NULL'],
-      ['POP_CODIGO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `POP_CODIGO` VARCHAR(40) DEFAULT NULL']
+      ['POP_CODIGO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `POP_CODIGO` VARCHAR(40) DEFAULT NULL'],
+      ['DATA_SAIDA_BASE', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DATA_SAIDA_BASE` VARCHAR(10) DEFAULT NULL'],
+      ['HORA_SAIDA_BASE', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORA_SAIDA_BASE` VARCHAR(5) DEFAULT NULL'],
+      ['DATA_TERMINO_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DATA_TERMINO_OPERACAO` VARCHAR(10) DEFAULT NULL'],
+      ['HORA_TERMINO_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORA_TERMINO_OPERACAO` VARCHAR(5) DEFAULT NULL'],
+      ['DATA_RETORNO_BASE', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DATA_RETORNO_BASE` VARCHAR(10) DEFAULT NULL'],
+      ['HORA_RETORNO_BASE', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORA_RETORNO_BASE` VARCHAR(5) DEFAULT NULL'],
+      ['LOCAL_ENCERRAMENTO_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `LOCAL_ENCERRAMENTO_JSON` LONGTEXT DEFAULT NULL'],
+      ['DISTANCIA_PERCORRIDA_KM', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DISTANCIA_PERCORRIDA_KM` DOUBLE DEFAULT NULL'],
+      ['DISTANCIA_SUGERIDA_KM', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DISTANCIA_SUGERIDA_KM` DOUBLE DEFAULT NULL'],
+      ['DISTANCIA_DETALHES_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `DISTANCIA_DETALHES_JSON` LONGTEXT DEFAULT NULL'],
+      ['TEMPO_VIAGEM_INTEGRAL_MIN', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `TEMPO_VIAGEM_INTEGRAL_MIN` INT DEFAULT NULL'],
+      ['HORAS_DISPONIVEIS_OPERACAO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORAS_DISPONIVEIS_OPERACAO` VARCHAR(32) DEFAULT NULL']
     ];
     for (const [colName, alterSql] of opColChecks) {
       const [colRows]: any = await pool.query(
@@ -20519,6 +20682,19 @@ function mapOperacaoRow(r: any) {
   } catch {
     departamentosApoio = [];
   }
+  let localEncerramento: any = null;
+  let distanciaDetalhes: any[] = [];
+  try {
+    localEncerramento = r.LOCAL_ENCERRAMENTO_JSON ? JSON.parse(r.LOCAL_ENCERRAMENTO_JSON) : null;
+  } catch {
+    localEncerramento = null;
+  }
+  try {
+    const parsedDist = r.DISTANCIA_DETALHES_JSON ? JSON.parse(r.DISTANCIA_DETALHES_JSON) : [];
+    distanciaDetalhes = Array.isArray(parsedDist) ? parsedDist : [];
+  } catch {
+    distanciaDetalhes = [];
+  }
   const estadoOperacao = String(r.ESTADO_OPERACAO || 'MG').trim().toUpperCase() || 'MG';
   return {
     id: r.ID_REL_OPERACAO,
@@ -20543,6 +20719,18 @@ function mapOperacaoRow(r: any) {
     unitId: r.UNIDADE_ID || '',
     popId: r.POP_ID || undefined,
     popCodigo: r.POP_CODIGO || undefined,
+    dataSaidaBase: r.DATA_SAIDA_BASE || undefined,
+    horaSaidaBase: r.HORA_SAIDA_BASE || undefined,
+    dataTerminoOperacao: r.DATA_TERMINO_OPERACAO || undefined,
+    horaTerminoOperacao: r.HORA_TERMINO_OPERACAO || undefined,
+    dataRetornoBase: r.DATA_RETORNO_BASE || undefined,
+    horaRetornoBase: r.HORA_RETORNO_BASE || undefined,
+    localEncerramento,
+    distanciaPercorridaKm: r.DISTANCIA_PERCORRIDA_KM != null ? Number(r.DISTANCIA_PERCORRIDA_KM) : null,
+    distanciaSugeridaKm: r.DISTANCIA_SUGERIDA_KM != null ? Number(r.DISTANCIA_SUGERIDA_KM) : null,
+    distanciaDetalhes,
+    tempoViagemIntegralMin: r.TEMPO_VIAGEM_INTEGRAL_MIN != null ? Number(r.TEMPO_VIAGEM_INTEGRAL_MIN) : null,
+    horasDisponiveisOperacao: r.HORAS_DISPONIVEIS_OPERACAO || undefined,
     createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : new Date().toISOString(),
     updatedAt: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
   };
@@ -20576,6 +20764,18 @@ apiRouter.get('/relatorios-operacoes-canil', async (_req: Request, res: Response
         UNIDADE_ID,
         POP_ID,
         POP_CODIGO,
+        DATA_SAIDA_BASE,
+        HORA_SAIDA_BASE,
+        DATA_TERMINO_OPERACAO,
+        HORA_TERMINO_OPERACAO,
+        DATA_RETORNO_BASE,
+        HORA_RETORNO_BASE,
+        LOCAL_ENCERRAMENTO_JSON,
+        DISTANCIA_PERCORRIDA_KM,
+        DISTANCIA_SUGERIDA_KM,
+        DISTANCIA_DETALHES_JSON,
+        TEMPO_VIAGEM_INTEGRAL_MIN,
+        HORAS_DISPONIVEIS_OPERACAO,
         DATA_CRIACAO,
         DATA_ATUALIZACAO
       FROM RELATORIOS_OPERACOES_CANIL
@@ -20680,6 +20880,7 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
 
     const popId = b.popId ? String(b.popId).trim().slice(0, 64) : null;
     const popCodigo = b.popCodigo ? String(b.popCodigo).trim().slice(0, 40) : null;
+    const opLog = sanitizeOperationLogisticsServer(b, dataOperacao, horaOperacao);
 
     await pool.query(
       `INSERT INTO RELATORIOS_OPERACOES_CANIL (
@@ -20689,8 +20890,13 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         MATERIAL_ENCONTRADO, MATERIAIS_ENCONTRADOS_JSON,
         OPERADORES_JSON, VIATURAS_JSON, DETALHAMENTO,
         CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
-        DEPARTAMENTO_ID, UNIDADE_ID, POP_ID, POP_CODIGO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        DEPARTAMENTO_ID, UNIDADE_ID, POP_ID, POP_CODIGO,
+        DATA_SAIDA_BASE, HORA_SAIDA_BASE,
+        DATA_TERMINO_OPERACAO, HORA_TERMINO_OPERACAO,
+        DATA_RETORNO_BASE, HORA_RETORNO_BASE,
+        LOCAL_ENCERRAMENTO_JSON, DISTANCIA_PERCORRIDA_KM, DISTANCIA_SUGERIDA_KM,
+        DISTANCIA_DETALHES_JSON, TEMPO_VIAGEM_INTEGRAL_MIN, HORAS_DISPONIVEIS_OPERACAO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         dataOperacao,
@@ -20713,22 +20919,31 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         departmentId,
         unitId,
         popId,
-        popCodigo
+        popCodigo,
+        opLog.dataSaidaBase,
+        opLog.horaSaidaBase,
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao
       ]
     );
 
+    let popClosureResult: any = null;
     if (popId) {
       try {
-        await ensurePopTables(pool);
-        await pool.query(
-          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'CANIL' WHERE ID_POP = ?`,
-          [id, popId]
-        );
+        popClosureResult = await closePopByOperationReport(pool, popId, 'CANIL', id, actor);
       } catch (_) {}
     }
 
     await insertAuditLog(
-      'Relatórios',
+      'Operações',
       'Criar Relatório de Operação Canil',
       `Relatório de operação ${id} em ${comarca}/${estadoOperacao} (${dataOperacao} ${horaOperacao}) com ${operadores.length} operador(es) e ${viaturas.length} viatura(s)`,
       actor,
@@ -20739,7 +20954,7 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
       'SELECT * FROM RELATORIOS_OPERACOES_CANIL WHERE ID_REL_OPERACAO = ? LIMIT 1',
       [id]
     );
-    return res.status(201).json(
+    const createdObj =
       createdRows && createdRows[0]
         ? mapOperacaoRow(createdRows[0])
         : {
@@ -20764,8 +20979,8 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
             departmentId: departmentId || '',
             unitId: unitId || '',
             createdAt: new Date().toISOString()
-          }
-    );
+          };
+    return res.status(201).json(popClosureResult ? { ...createdObj, popClosureResult } : createdObj);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -20885,6 +21100,7 @@ apiRouter.put('/relatorios-operacoes-canil/:id', async (req: Request, res: Respo
     }
 
     const viaturas = sanitizeViaturasOperacao(b.viaturas);
+    const opLog = sanitizeOperationLogisticsServer(b, dataOperacao, horaOperacao);
 
     await pool.query(
       `UPDATE RELATORIOS_OPERACOES_CANIL SET
@@ -20900,7 +21116,19 @@ apiRouter.put('/relatorios-operacoes-canil/:id', async (req: Request, res: Respo
         MATERIAIS_ENCONTRADOS_JSON = ?,
         OPERADORES_JSON = ?,
         VIATURAS_JSON = ?,
-        DETALHAMENTO = ?
+        DETALHAMENTO = ?,
+        DATA_SAIDA_BASE = ?,
+        HORA_SAIDA_BASE = ?,
+        DATA_TERMINO_OPERACAO = ?,
+        HORA_TERMINO_OPERACAO = ?,
+        DATA_RETORNO_BASE = ?,
+        HORA_RETORNO_BASE = ?,
+        LOCAL_ENCERRAMENTO_JSON = ?,
+        DISTANCIA_PERCORRIDA_KM = ?,
+        DISTANCIA_SUGERIDA_KM = ?,
+        DISTANCIA_DETALHES_JSON = ?,
+        TEMPO_VIAGEM_INTEGRAL_MIN = ?,
+        HORAS_DISPONIVEIS_OPERACAO = ?
       WHERE ID_REL_OPERACAO = ?`,
       [
         dataOperacao,
@@ -20916,6 +21144,18 @@ apiRouter.put('/relatorios-operacoes-canil/:id', async (req: Request, res: Respo
         JSON.stringify(operadores),
         JSON.stringify(viaturas),
         detalhamento,
+        opLog.dataSaidaBase,
+        opLog.horaSaidaBase,
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao,
         id
       ]
     );
@@ -28421,6 +28661,46 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
       {
         name: 'POP_CODIGO',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `POP_CODIGO` VARCHAR(40) DEFAULT NULL'
+      },
+      {
+        name: 'DATA_TERMINO_OPERACAO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_TERMINO_OPERACAO` VARCHAR(10) DEFAULT NULL'
+      },
+      {
+        name: 'HORA_TERMINO_OPERACAO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HORA_TERMINO_OPERACAO` VARCHAR(5) DEFAULT NULL'
+      },
+      {
+        name: 'DATA_RETORNO_BASE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DATA_RETORNO_BASE` VARCHAR(10) DEFAULT NULL'
+      },
+      {
+        name: 'HORA_RETORNO_BASE',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HORA_RETORNO_BASE` VARCHAR(5) DEFAULT NULL'
+      },
+      {
+        name: 'LOCAL_ENCERRAMENTO_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `LOCAL_ENCERRAMENTO_JSON` LONGTEXT DEFAULT NULL'
+      },
+      {
+        name: 'DISTANCIA_PERCORRIDA_KM',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DISTANCIA_PERCORRIDA_KM` DOUBLE DEFAULT NULL'
+      },
+      {
+        name: 'DISTANCIA_SUGERIDA_KM',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DISTANCIA_SUGERIDA_KM` DOUBLE DEFAULT NULL'
+      },
+      {
+        name: 'DISTANCIA_DETALHES_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `DISTANCIA_DETALHES_JSON` LONGTEXT DEFAULT NULL'
+      },
+      {
+        name: 'TEMPO_VIAGEM_INTEGRAL_MIN',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `TEMPO_VIAGEM_INTEGRAL_MIN` INT DEFAULT NULL'
+      },
+      {
+        name: 'HORAS_DISPONIVEIS_OPERACAO',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HORAS_DISPONIVEIS_OPERACAO` VARCHAR(32) DEFAULT NULL'
       }
     ];
     for (const col of colsToCheck) {
@@ -29287,6 +29567,16 @@ function mapPolOpRow(r: any) {
     unitName: r.unitName || undefined,
     popId: r.popId || undefined,
     popCodigo: r.popCodigo || undefined,
+    dataTerminoOperacao: r.dataTerminoOperacao || undefined,
+    horaTerminoOperacao: r.horaTerminoOperacao || undefined,
+    dataRetornoBase: r.dataRetornoBase || undefined,
+    horaRetornoBase: r.horaRetornoBase || undefined,
+    localEncerramento: safeParse(r.localEncerramentoJson, null),
+    distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
+    distanciaSugeridaKm: r.distanciaSugeridaKm != null ? Number(r.distanciaSugeridaKm) : null,
+    distanciaDetalhes: Array.isArray(safeParse(r.distanciaDetalhesJson, [])) ? safeParse(r.distanciaDetalhesJson, []) : [],
+    tempoViagemIntegralMin: r.tempoViagemIntegralMin != null ? Number(r.tempoViagemIntegralMin) : null,
+    horasDisponiveisOperacao: r.horasDisponiveisOperacao || undefined,
     createdAt: createdAtStr,
     updatedAt: r.updatedAt || undefined
   };
@@ -29347,6 +29637,16 @@ const POL_OP_SELECT_COLS = `
   UNIDADE_NOME as unitName,
   POP_ID as popId,
   POP_CODIGO as popCodigo,
+  DATA_TERMINO_OPERACAO as dataTerminoOperacao,
+  HORA_TERMINO_OPERACAO as horaTerminoOperacao,
+  DATA_RETORNO_BASE as dataRetornoBase,
+  HORA_RETORNO_BASE as horaRetornoBase,
+  LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
+  DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
+  DISTANCIA_SUGERIDA_KM as distanciaSugeridaKm,
+  DISTANCIA_DETALHES_JSON as distanciaDetalhesJson,
+  TEMPO_VIAGEM_INTEGRAL_MIN as tempoViagemIntegralMin,
+  HORAS_DISPONIVEIS_OPERACAO as horasDisponiveisOperacao,
   DATE_FORMAT(DATA_CRIACAO, '%Y-%m-%d %H:%i:%s') as createdAt,
   DATE_FORMAT(DATA_ATUALIZACAO, '%Y-%m-%d %H:%i:%s') as updatedAt
 `;
@@ -29781,6 +30081,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     const armasEletricas = utilizouArmaEletrica ? sanitizePolOpArmasEletricas(body.armasEletricas) : [];
 
     const id = `rel-oppol-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const opLog = sanitizeOperationLogisticsServer(body, dataSaidaBase, horaSaidaBase);
 
     await pool.query(
       `INSERT INTO RELATORIOS_OPERACOES_POLICIAL (
@@ -29827,8 +30128,18 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         UNIDADE_NOME,
         POP_ID,
         POP_CODIGO,
+        DATA_TERMINO_OPERACAO,
+        HORA_TERMINO_OPERACAO,
+        DATA_RETORNO_BASE,
+        HORA_RETORNO_BASE,
+        LOCAL_ENCERRAMENTO_JSON,
+        DISTANCIA_PERCORRIDA_KM,
+        DISTANCIA_SUGERIDA_KM,
+        DISTANCIA_DETALHES_JSON,
+        TEMPO_VIAGEM_INTEGRAL_MIN,
+        HORAS_DISPONIVEIS_OPERACAO,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         dataSaidaBase,
@@ -29872,17 +30183,24 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         unitId,
         unitName,
         body.popId ? String(body.popId).trim().slice(0, 64) : null,
-        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null
+        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null,
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao
       ]
     );
 
+    let popClosureResult: any = null;
     if (body.popId) {
       try {
-        await ensurePopTables(pool);
-        await pool.query(
-          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'POLICIAL' WHERE ID_POP = ?`,
-          [id, String(body.popId).trim()]
-        );
+        popClosureResult = await closePopByOperationReport(pool, String(body.popId).trim(), 'POLICIAL', id, dbActor);
       } catch (_) {}
     }
 
@@ -29896,14 +30214,15 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     );
 
     await insertAuditLog(
-      'Relatórios',
+      'Operações',
       'Relatório de Operação Policial',
       `Criada sinopse de operação policial em ${municipioOperacao}/${estadoOperacao} (${tipoAtendimento}) por ${dbActor.name}`,
       actor,
       req.ip
     );
 
-    return res.json(createdRows && createdRows.length > 0 ? mapPolOpRow(createdRows[0]) : { id });
+    const createdObj = createdRows && createdRows.length > 0 ? mapPolOpRow(createdRows[0]) : { id };
+    return res.json(popClosureResult ? { ...createdObj, popClosureResult } : createdObj);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -30179,6 +30498,8 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     const utilizouArmaEletrica = utilizouArma && Boolean(body.utilizouArmaEletrica);
     const armasEletricas = utilizouArmaEletrica ? sanitizePolOpArmasEletricas(body.armasEletricas) : [];
 
+    const opLog = sanitizeOperationLogisticsServer(body, dataSaidaBase, horaSaidaBase);
+
     await pool.query(
       `UPDATE RELATORIOS_OPERACOES_POLICIAL
        SET DATA_SAIDA_BASE = ?,
@@ -30213,7 +30534,17 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            QUANTIDADE_OBITOS = ?,
            MESMA_SINOPSE_OBITO = ?,
            SINOPSE_OBITO = ?,
-           SINOPSES_OBITOS_JSON = ?
+           SINOPSES_OBITOS_JSON = ?,
+           DATA_TERMINO_OPERACAO = ?,
+           HORA_TERMINO_OPERACAO = ?,
+           DATA_RETORNO_BASE = ?,
+           HORA_RETORNO_BASE = ?,
+           LOCAL_ENCERRAMENTO_JSON = ?,
+           DISTANCIA_PERCORRIDA_KM = ?,
+           DISTANCIA_SUGERIDA_KM = ?,
+           DISTANCIA_DETALHES_JSON = ?,
+           TEMPO_VIAGEM_INTEGRAL_MIN = ?,
+           HORAS_DISPONIVEIS_OPERACAO = ?
        WHERE ID_REL_OP_POL = ?`,
       [
         dataSaidaBase,
@@ -30249,6 +30580,16 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
         mesmaSinopseObito ? 1 : 0,
         sinopseObito || null,
         sinopsesObitos.length > 0 ? JSON.stringify(sinopsesObitos) : null,
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao,
         id
       ]
     );
@@ -30983,7 +31324,17 @@ async function ensureRelatoriosOperacoesCatTable(pool: any): Promise<void> {
       ['MESMO_DETALHAMENTO_OBITOS', 'TINYINT(1) NOT NULL DEFAULT 1'],
       ['OBITOS_DETALHAMENTOS_JSON', 'LONGTEXT DEFAULT NULL'],
       ['POP_ID', 'VARCHAR(64) DEFAULT NULL'],
-      ['POP_CODIGO', 'VARCHAR(40) DEFAULT NULL']
+      ['POP_CODIGO', 'VARCHAR(40) DEFAULT NULL'],
+      ['DATA_TERMINO_OPERACAO', 'VARCHAR(10) DEFAULT NULL'],
+      ['HORA_TERMINO_OPERACAO', 'VARCHAR(5) DEFAULT NULL'],
+      ['DATA_RETORNO_BASE', 'VARCHAR(10) DEFAULT NULL'],
+      ['HORA_RETORNO_BASE', 'VARCHAR(5) DEFAULT NULL'],
+      ['LOCAL_ENCERRAMENTO_JSON', 'LONGTEXT DEFAULT NULL'],
+      ['DISTANCIA_PERCORRIDA_KM', 'DOUBLE DEFAULT NULL'],
+      ['DISTANCIA_SUGERIDA_KM', 'DOUBLE DEFAULT NULL'],
+      ['DISTANCIA_DETALHES_JSON', 'LONGTEXT DEFAULT NULL'],
+      ['TEMPO_VIAGEM_INTEGRAL_MIN', 'INT DEFAULT NULL'],
+      ['HORAS_DISPONIVEIS_OPERACAO', 'VARCHAR(32) DEFAULT NULL']
     ];
     for (const [col, def] of extraCols) {
       try {
@@ -31576,6 +31927,16 @@ function mapCatOpRow(r: any) {
     unitName: r.unitName || '',
     popId: r.popId || undefined,
     popCodigo: r.popCodigo || undefined,
+    dataTerminoOperacao: r.dataTerminoOperacao || undefined,
+    horaTerminoOperacao: r.horaTerminoOperacao || undefined,
+    dataRetornoBase: r.dataRetornoBase || undefined,
+    horaRetornoBase: r.horaRetornoBase || undefined,
+    localEncerramento: safeParse(r.localEncerramentoJson, null),
+    distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
+    distanciaSugeridaKm: r.distanciaSugeridaKm != null ? Number(r.distanciaSugeridaKm) : null,
+    distanciaDetalhes: Array.isArray(safeParse(r.distanciaDetalhesJson, [])) ? safeParse(r.distanciaDetalhesJson, []) : [],
+    tempoViagemIntegralMin: r.tempoViagemIntegralMin != null ? Number(r.tempoViagemIntegralMin) : null,
+    horasDisponiveisOperacao: r.horasDisponiveisOperacao || undefined,
     createdAt: r.createdAt ? new Date(r.createdAt).toISOString() : new Date().toISOString(),
     updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : undefined
   };
@@ -31629,6 +31990,16 @@ const CAT_OP_SELECT_COLS = `
   UNIDADE_NOME as unitName,
   POP_ID as popId,
   POP_CODIGO as popCodigo,
+  DATA_TERMINO_OPERACAO as dataTerminoOperacao,
+  HORA_TERMINO_OPERACAO as horaTerminoOperacao,
+  DATA_RETORNO_BASE as dataRetornoBase,
+  HORA_RETORNO_BASE as horaRetornoBase,
+  LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
+  DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
+  DISTANCIA_SUGERIDA_KM as distanciaSugeridaKm,
+  DISTANCIA_DETALHES_JSON as distanciaDetalhesJson,
+  TEMPO_VIAGEM_INTEGRAL_MIN as tempoViagemIntegralMin,
+  HORAS_DISPONIVEIS_OPERACAO as horasDisponiveisOperacao,
   DATA_CRIACAO as createdAt,
   DATA_ATUALIZACAO as updatedAt
 `;
@@ -31869,6 +32240,7 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
     );
 
     const id = `ROCAT-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const opLog = sanitizeOperationLogisticsServer(body, dataSaidaBase, horarioSaidaBase);
     await pool.query(
       `INSERT INTO RELATORIOS_OPERACOES_CAT (
         ID_REL_OP_CAT, COM_EMPREGO_AERONAVE, DATA_SAIDA_BASE, HORARIO_SAIDA_BASE, DATA_OPERACAO,
@@ -31885,8 +32257,11 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         TEVE_OBITO, QTD_OBITOS, MESMO_DETALHAMENTO_OBITOS, OBITOS_DETALHAMENTOS_JSON,
         SINOPSE_VOO, OPERADORES_JSON,
         CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
-        DEPARTAMENTO_ID, UNIDADE_ID, UNIDADE_NOME, POP_ID, POP_CODIGO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        DEPARTAMENTO_ID, UNIDADE_ID, UNIDADE_NOME, POP_ID, POP_CODIGO,
+        DATA_TERMINO_OPERACAO, HORA_TERMINO_OPERACAO, DATA_RETORNO_BASE, HORA_RETORNO_BASE,
+        LOCAL_ENCERRAMENTO_JSON, DISTANCIA_PERCORRIDA_KM, DISTANCIA_SUGERIDA_KM,
+        DISTANCIA_DETALHES_JSON, TEMPO_VIAGEM_INTEGRAL_MIN, HORAS_DISPONIVEIS_OPERACAO
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         comEmpregoAeronave ? 1 : 0,
@@ -31934,17 +32309,24 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         targetUnitId || null,
         targetUnitName || 'CAT',
         body.popId ? String(body.popId).trim().slice(0, 64) : null,
-        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null
+        body.popCodigo ? String(body.popCodigo).trim().slice(0, 40) : null,
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao
       ]
     );
 
+    let popClosureResult: any = null;
     if (body.popId) {
       try {
-        await ensurePopTables(pool);
-        await pool.query(
-          `UPDATE POPS_OPERACIONAIS SET RELATORIO_OPERACAO_ID = ?, RELATORIO_OPERACAO_TIPO = 'CAT' WHERE ID_POP = ?`,
-          [id, String(body.popId).trim()]
-        );
+        popClosureResult = await closePopByOperationReport(pool, String(body.popId).trim(), 'CAT', id, dbActor);
       } catch (_) {}
     }
 
@@ -31953,7 +32335,7 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
     }
 
     await insertAuditLog(
-      'Relatórios',
+      'Operações',
       'Criar Relatório de Operação CAT',
       `Criado relatório de operação CAT ${id} em ${municipioOperacao}/${estadoOperacao} (${comEmpregoAeronave ? `${aeronaves.length} aeronave(s) — ${horasTotaisVoo}` : 'sem emprego de aeronave'})`,
       dbActor,
@@ -31964,7 +32346,8 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
       `SELECT ${CAT_OP_SELECT_COLS} FROM RELATORIOS_OPERACOES_CAT WHERE ID_REL_OP_CAT = ? LIMIT 1`,
       [id]
     );
-    return res.status(201).json(createdRows?.[0] ? mapCatOpRow(createdRows[0]) : { id });
+    const createdObj = createdRows?.[0] ? mapCatOpRow(createdRows[0]) : { id };
+    return res.status(201).json(popClosureResult ? { ...createdObj, popClosureResult } : createdObj);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -32212,6 +32595,8 @@ apiRouter.put('/relatorios-operacoes-cat/:id', async (req: Request, res: Respons
       if (Array.isArray(parsed)) oldDisparos = parsed;
     } catch {}
 
+    const opLog = sanitizeOperationLogisticsServer(body, dataSaidaBase, horarioSaidaBase);
+
     await pool.query(
       `UPDATE RELATORIOS_OPERACOES_CAT SET
         COM_EMPREGO_AERONAVE = ?,
@@ -32250,7 +32635,17 @@ apiRouter.put('/relatorios-operacoes-cat/:id', async (req: Request, res: Respons
         MESMO_DETALHAMENTO_OBITOS = ?,
         OBITOS_DETALHAMENTOS_JSON = ?,
         SINOPSE_VOO = ?,
-        OPERADORES_JSON = ?
+        OPERADORES_JSON = ?,
+        DATA_TERMINO_OPERACAO = ?,
+        HORA_TERMINO_OPERACAO = ?,
+        DATA_RETORNO_BASE = ?,
+        HORA_RETORNO_BASE = ?,
+        LOCAL_ENCERRAMENTO_JSON = ?,
+        DISTANCIA_PERCORRIDA_KM = ?,
+        DISTANCIA_SUGERIDA_KM = ?,
+        DISTANCIA_DETALHES_JSON = ?,
+        TEMPO_VIAGEM_INTEGRAL_MIN = ?,
+        HORAS_DISPONIVEIS_OPERACAO = ?
       WHERE ID_REL_OP_CAT = ?`,
       [
         comEmpregoAeronave ? 1 : 0,
@@ -32290,6 +32685,16 @@ apiRouter.put('/relatorios-operacoes-cat/:id', async (req: Request, res: Respons
         JSON.stringify(teveObito ? obitosDetalhamentos.slice(0, mesmoDetalhamentoObitos ? 1 : quantidadeObitos) : []),
         sinopseVoo,
         JSON.stringify(operadores),
+        opLog.dataTerminoOperacao,
+        opLog.horaTerminoOperacao,
+        opLog.dataRetornoBase,
+        opLog.horaRetornoBase,
+        opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
+        opLog.distanciaPercorridaKm,
+        opLog.distanciaSugeridaKm,
+        opLog.distanciaDetalhes.length > 0 ? JSON.stringify(opLog.distanciaDetalhes) : null,
+        opLog.tempoViagemIntegralMin,
+        opLog.horasDisponiveisOperacao,
         id
       ]
     );

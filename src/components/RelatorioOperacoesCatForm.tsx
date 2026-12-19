@@ -18,6 +18,8 @@ import {
   CapturaLocalizacaoCatItem,
   MunicipioOperacaoPolicial,
   PopOperacional,
+  PopLocalEncerramento,
+  OperacaoDistanciaTrecho,
   RelatorioOperacaoCat,
   getSystemLogo,
   getUserCatHabilitacoes,
@@ -45,6 +47,7 @@ import {
   isPolOpOperatorEffectivelySigned
 } from './RelatorioOperacoesPolicialForm';
 import { TopLayerAlert } from './TopLayerAlert';
+import { OperacaoPopLogisticaSection } from './OperacaoPopLogisticaSection';
 import {
   Plane,
   Calendar,
@@ -770,6 +773,66 @@ export function printRelatorioOperacaoCat(
               </div>`
             : ''
         }
+        ${
+          rel.dataTerminoOperacao || rel.dataRetornoBase || rel.tempoViagemIntegralMin != null
+            ? `<div class="info-box">
+                <div class="info-label">Término / Retorno à Base</div>
+                <div class="info-value">${
+                  rel.dataTerminoOperacao
+                    ? `Término: ${escapeHtmlText(formatDateBr(rel.dataTerminoOperacao))} ${escapeHtmlText(rel.horaTerminoOperacao || '')}`
+                    : ''
+                }${
+                  rel.dataRetornoBase
+                    ? `${rel.dataTerminoOperacao ? ' • ' : ''}Retorno Base: ${escapeHtmlText(formatDateBr(rel.dataRetornoBase))} ${escapeHtmlText(rel.horaRetornoBase || '')}`
+                    : ''
+                }</div>
+              </div>
+              <div class="info-box">
+                <div class="info-label">Tempo Integral Disponível</div>
+                <div class="info-value">${
+                  rel.tempoViagemIntegralMin != null
+                    ? `${Math.floor(rel.tempoViagemIntegralMin / 60)}h ${String(rel.tempoViagemIntegralMin % 60).padStart(2, '0')}min (${Number(rel.horasDisponiveisOperacao ?? rel.tempoViagemIntegralMin / 60).toFixed(2).replace('.', ',')} h)`
+                    : '-'
+                }</div>
+              </div>`
+            : ''
+        }
+        ${
+          rel.localEncerramento
+            ? `<div class="info-box full">
+                <div class="info-label">Local de Encerramento</div>
+                <div class="info-value">${escapeHtmlText(rel.localEncerramento.nome || 'Local de Encerramento')} (${escapeHtmlText(rel.localEncerramento.tipoDescricao)})${
+                  rel.localEncerramento.endereco ? ` — ${escapeHtmlText(rel.localEncerramento.endereco)}` : ''
+                }</div>
+              </div>`
+            : ''
+        }
+        ${
+          rel.distanciaPercorridaKm != null || (rel.distanciaDetalhes || []).length > 0
+            ? `<div class="info-box full">
+                <div class="info-label">Distância Percorrida (km)</div>
+                <div class="info-value">${
+                  rel.distanciaPercorridaKm != null
+                    ? `${Number(rel.distanciaPercorridaKm).toFixed(1).replace('.', ',')} km`
+                    : '-'
+                }${
+                  rel.distanciaSugeridaKm != null
+                    ? ` (Sugerida pelo trajeto: ${Number(rel.distanciaSugeridaKm).toFixed(1).replace('.', ',')} km)`
+                    : ''
+                }</div>
+                ${
+                  (rel.distanciaDetalhes || []).length > 0
+                    ? `<div style="margin-top:4px;font-size:10px;color:#334155;">${(rel.distanciaDetalhes || [])
+                        .map(
+                          t =>
+                            `${escapeHtmlText(t.origem)} → ${escapeHtmlText(t.destino)}: <strong>${Number(t.distanciaKm).toFixed(1).replace('.', ',')} km</strong>`
+                        )
+                        .join(' | ')}</div>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
       </div>
 
       ${aeronavesHtml}
@@ -819,6 +882,21 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   const [editingReport, setEditingReport] = useState<RelatorioOperacaoCat | null>(null);
   const [linkedPopId, setLinkedPopId] = useState<string>('');
   const [linkedPopCodigo, setLinkedPopCodigo] = useState<string>('');
+  const [linkedPopObj, setLinkedPopObj] = useState<PopOperacional | null>(null);
+  const [dataTerminoOperacao, setDataTerminoOperacao] = useState<string>(() => getTodayBrasilia());
+  const [horaTerminoOperacao, setHoraTerminoOperacao] = useState<string>('');
+  const [dataRetornoBase, setDataRetornoBase] = useState<string>(() => getTodayBrasilia());
+  const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
+  const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
+  const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
+  const [distanciaSugeridaKm, setDistanciaSugeridaKm] = useState<number | null>(null);
+  const [distanciaDetalhes, setDistanciaDetalhes] = useState<OperacaoDistanciaTrecho[]>([]);
+  const [tempoViagemIntegralMin, setTempoViagemIntegralMin] = useState<number | null>(null);
+  const [horasDisponiveisOperacao, setHorasDisponiveisOperacao] = useState<number | null>(null);
+  const activeUnitObj = useMemo(
+    () => units.find(u => u.id === effectiveUnitId) || null,
+    [units, effectiveUnitId]
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedbackState] = useState<{ id: number; type: 'success' | 'error'; message: string } | null>(null);
   const setFeedback = (fb: { type: 'success' | 'error'; message: string } | null) => {
@@ -1232,12 +1310,23 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setEditingReport(rel);
     setLinkedPopId(rel.popId || '');
     setLinkedPopCodigo(rel.popCodigo || '');
+    setLinkedPopObj(null);
     setComEmpregoAeronave(Boolean(rel.comEmpregoAeronave));
     setDataSaidaBase(String(rel.dataSaidaBase || getTodayBrasilia()).slice(0, 10));
     setHorarioSaidaBase(rel.horarioSaidaBase || rel.horarioDecolagem || '06:00');
     setDataOperacao(String(rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
     setHorarioDecolagem(rel.horarioDecolagem || '06:00');
     setHorarioVooOperacao(rel.horarioVooOperacao || '07:00');
+    setDataTerminoOperacao(String(rel.dataTerminoOperacao || rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
+    setHoraTerminoOperacao(rel.horaTerminoOperacao || rel.horarioVooOperacao || '');
+    setDataRetornoBase(String(rel.dataRetornoBase || rel.dataOperacao || getTodayBrasilia()).slice(0, 10));
+    setHoraRetornoBase(rel.horaRetornoBase || '');
+    setLocalEncerramento(rel.localEncerramento || null);
+    setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);
+    setDistanciaSugeridaKm(rel.distanciaSugeridaKm ?? null);
+    setDistanciaDetalhes(Array.isArray(rel.distanciaDetalhes) ? rel.distanciaDetalhes : []);
+    setTempoViagemIntegralMin(rel.tempoViagemIntegralMin ?? null);
+    setHorasDisponiveisOperacao(rel.horasDisponiveisOperacao ?? null);
     setEstadoOperacao(rel.estadoOperacao || 'MG');
     setMunicipioOperacao(rel.municipioOperacao || '');
     setApenasUmMunicipio(Boolean(rel.apenasUmMunicipio));
@@ -1310,24 +1399,30 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingReportExternal?.id]);
 
-  // Prefill operational CAT report directly from closed POP
-  useEffect(() => {
-    if (!popPrefill) return;
+  const applyPopToForm = (sourcePop: PopOperacional) => {
     setEditingReport(null);
-    const popCode = popPrefill.codigoUnico || popPrefill.popReferenciaCodigo || popPrefill.id;
-    setLinkedPopId(popPrefill.id);
+    const popCode = sourcePop.codigoUnico || sourcePop.popReferenciaCodigo || sourcePop.id;
+    setLinkedPopId(sourcePop.id);
     setLinkedPopCodigo(popCode);
+    setLinkedPopObj(sourcePop);
 
-    const dataOp = String(popPrefill.dataBriefing || popPrefill.dataSaidaUnidade || getTodayBrasilia()).slice(0, 10);
-    const dataSaida = String(popPrefill.dataSaidaUnidade || dataOp).slice(0, 10);
-    const horaSaida = String(popPrefill.horaSaidaUnidade || popPrefill.horaBriefing || '06:00').slice(0, 5);
-    const horaIni = String(popPrefill.horaBriefing || popPrefill.horaSaidaUnidade || '06:00').slice(0, 5);
+    const dataOp = String(sourcePop.dataBriefing || sourcePop.dataSaidaUnidade || getTodayBrasilia()).slice(0, 10);
+    const dataSaida = String(sourcePop.dataSaidaUnidade || dataOp).slice(0, 10);
+    const horaSaida = String(sourcePop.horaSaidaUnidade || sourcePop.horaBriefing || '06:00').slice(0, 5);
+    const horaIni = String(sourcePop.horaBriefing || sourcePop.horaSaidaUnidade || '06:00').slice(0, 5);
     setDataSaidaBase(dataSaida);
     setHorarioSaidaBase(horaSaida);
     setDataOperacao(dataOp);
     setHorarioDecolagem(horaIni);
+    setDataTerminoOperacao(dataOp);
+    setDataRetornoBase(dataOp);
+    if (Array.isArray(sourcePop.locaisEncerramento) && sourcePop.locaisEncerramento.length === 1) {
+      setLocalEncerramento(sourcePop.locaisEncerramento[0]);
+    } else {
+      setLocalEncerramento(null);
+    }
 
-    const validCities = (popPrefill.cidadesOperacao || []).filter(c => c && c.municipio);
+    const validCities = (sourcePop.cidadesOperacao || []).filter(c => c && c.municipio);
     if (validCities.length > 0) {
       const uf0 = String(validCities[0].uf || 'MG').toUpperCase();
       setEstadoOperacao(uf0);
@@ -1342,19 +1437,19 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
         setApenasUmMunicipio(true);
         setOutrosMunicipios([]);
       }
-    } else if (popPrefill.cidadeBriefing) {
-      const ufB = String(popPrefill.ufBriefing || 'MG').toUpperCase();
+    } else if (sourcePop.cidadeBriefing) {
+      const ufB = String(sourcePop.estadoBriefing || (sourcePop as any).ufBriefing || 'MG').toUpperCase();
       setEstadoOperacao(ufB);
       ensureMunicipiosForUF(ufB);
-      setMunicipioOperacao(popPrefill.cidadeBriefing);
+      setMunicipioOperacao(sourcePop.cidadeBriefing);
       setApenasUmMunicipio(true);
       setOutrosMunicipios([]);
     }
 
     const deptsApoioPop = Array.from(
       new Set([
-        ...(popPrefill.departamentosOperacao || []),
-        ...(popPrefill.departamentosApoio || []).map(d => d.departmentName || d.departmentCode || '').filter(Boolean)
+        ...(sourcePop.departamentosOperacao || []),
+        ...(sourcePop.departamentosApoio || []).map(d => d.departmentName || (d as any).departmentCode || '').filter(Boolean)
       ])
     );
     if (deptsApoioPop.length > 0) {
@@ -1362,7 +1457,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       setDepartamentosApoio(deptsApoioPop);
     }
 
-    const popAircrafts = popPrefill.aeronaves || [];
+    const popAircrafts = sourcePop.aeronaves || [];
     if (popAircrafts.length > 0) {
       setComEmpregoAeronave(true);
       const firstAir = popAircrafts[0];
@@ -1380,7 +1475,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       }
     }
 
-    const popVtrs = (popPrefill.viaturas || [])
+    const popVtrs = (sourcePop.viaturas || [])
       .filter(v => v && v.placa)
       .map(v => ({
         id: v.id || `pop-vtr-${v.placa}`,
@@ -1392,15 +1487,15 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setViaturasSelecionadas(popVtrs);
 
     const demandaLabel =
-      Array.isArray(popPrefill.tiposDemanda) && popPrefill.tiposDemanda.length > 0
-        ? popPrefill.tiposDemanda.join(', ')
-        : popPrefill.tipoDemanda || '';
-    const popTitle = popPrefill.tituloPop || (popPrefill as any).titulo || '';
+      Array.isArray(sourcePop.tiposDemanda) && sourcePop.tiposDemanda.length > 0
+        ? sourcePop.tiposDemanda.join(', ')
+        : sourcePop.tipoDemanda || '';
+    const popTitle = sourcePop.tituloPop || (sourcePop as any).titulo || '';
     const sinopseParts = [
       popTitle ? `Operação (${popCode}): ${popTitle}.` : `Operação vinculada ao POP ${popCode}.`,
       demandaLabel ? `Demanda(s): ${demandaLabel}.` : '',
-      popPrefill.observacoes || '',
-      popPrefill.informacoesComplementares || ''
+      sourcePop.observacoes || '',
+      sourcePop.informacoesComplementares || ''
     ]
       .map(s => s.trim())
       .filter(Boolean);
@@ -1408,9 +1503,15 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
 
     setFeedback({
       type: 'success',
-      message: `Dados herdados do POP ${popCode}. Revise e finalize o Relatório de Operação.`
+      message: `Dados herdados do POP ${popCode}. Revise os campos editáveis, informe término e retorno à base e finalize a operação.`
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Prefill operational CAT report directly from closed POP
+  useEffect(() => {
+    if (!popPrefill) return;
+    applyPopToForm(popPrefill);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [popPrefill?.id]);
 
@@ -1418,6 +1519,17 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setEditingReport(null);
     setLinkedPopId('');
     setLinkedPopCodigo('');
+    setLinkedPopObj(null);
+    setDataTerminoOperacao(getTodayBrasilia());
+    setHoraTerminoOperacao('');
+    setDataRetornoBase(getTodayBrasilia());
+    setHoraRetornoBase('');
+    setLocalEncerramento(null);
+    setDistanciaPercorridaKm(null);
+    setDistanciaSugeridaKm(null);
+    setDistanciaDetalhes([]);
+    setTempoViagemIntegralMin(null);
+    setHorasDisponiveisOperacao(null);
     if (onClearPopPrefill) onClearPopPrefill();
     if (onClearExternalEdit) onClearExternalEdit();
     setComEmpregoAeronave(true);
@@ -2301,7 +2413,17 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       unitId: effectiveUnitId,
       unitName: activeUnitName,
       popId: linkedPopId || undefined,
-      popCodigo: linkedPopCodigo || undefined
+      popCodigo: linkedPopCodigo || undefined,
+      dataTerminoOperacao: dataTerminoOperacao || undefined,
+      horaTerminoOperacao: horaTerminoOperacao || horarioVooOperacao || undefined,
+      dataRetornoBase: dataRetornoBase || undefined,
+      horaRetornoBase: horaRetornoBase || undefined,
+      localEncerramento: localEncerramento || null,
+      distanciaPercorridaKm: distanciaPercorridaKm ?? null,
+      distanciaSugeridaKm: distanciaSugeridaKm ?? null,
+      distanciaDetalhes,
+      tempoViagemIntegralMin: tempoViagemIntegralMin ?? null,
+      horasDisponiveisOperacao: horasDisponiveisOperacao ?? null
     };
 
     setIsSubmitting(true);
@@ -2322,11 +2444,14 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
         : res.data?.id;
       const savedReport =
         res.data || storage.getRelatoriosOperacoesCat().find(r => r.id === savedId);
+      const popClosureMsg = (res.data as any)?.popClosureResult?.message;
 
       setFeedback({
         type: 'success',
         message: editingReport
           ? 'Relatório de operação CAT atualizado com sucesso!'
+          : popClosureMsg
+          ? `Operação CAT registrada com sucesso! ${popClosureMsg}`
           : 'Relatório de operação CAT registrado com sucesso!'
       });
 
@@ -2540,6 +2665,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                 onClick={() => {
                   setLinkedPopId('');
                   setLinkedPopCodigo('');
+                  setLinkedPopObj(null);
                   if (onClearPopPrefill) onClearPopPrefill();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
@@ -2549,6 +2675,47 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             )}
           </div>
         )}
+
+        <OperacaoPopLogisticaSection
+          currentUser={currentUser}
+          activeUnit={activeUnitObj}
+          linkedPop={linkedPopObj}
+          onSelectPop={applyPopToForm}
+          onUnlinkPop={() => {
+            setLinkedPopId('');
+            setLinkedPopCodigo('');
+            setLinkedPopObj(null);
+            if (onClearPopPrefill) onClearPopPrefill();
+          }}
+          dataSaidaBase={dataSaidaBase}
+          horaSaidaBase={comEmpregoAeronave ? horarioSaidaBase : horarioDecolagem}
+          dataTerminoOperacao={dataTerminoOperacao}
+          horaTerminoOperacao={horaTerminoOperacao}
+          onChangeTermino={(d, h) => {
+            setDataTerminoOperacao(d);
+            setHoraTerminoOperacao(h);
+          }}
+          dataRetornoBase={dataRetornoBase}
+          horaRetornoBase={horaRetornoBase}
+          onChangeRetorno={(d, h) => {
+            setDataRetornoBase(d);
+            setHoraRetornoBase(h);
+          }}
+          localEncerramento={localEncerramento}
+          onChangeLocalEncerramento={setLocalEncerramento}
+          distanciaPercorridaKm={distanciaPercorridaKm}
+          distanciaSugeridaKm={distanciaSugeridaKm}
+          distanciaDetalhes={distanciaDetalhes}
+          onChangeDistancia={(perc, sug, det) => {
+            setDistanciaPercorridaKm(perc);
+            setDistanciaSugeridaKm(sug);
+            setDistanciaDetalhes(det);
+          }}
+          onChangeTempo={(mins, hrs) => {
+            setTempoViagemIntegralMin(mins);
+            setHorasDisponiveisOperacao(hrs);
+          }}
+        />
 
         {/* =============================================================== */}
         {/* BLOCO 1 (TOPO ANTES DE DATA E HORA): EMPREGO DE AERONAVE         */}

@@ -215,6 +215,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       visible: allowedModules.includes('veterinario')
     },
     {
+      id: 'operacoes',
+      label: 'Operações',
+      icon: Shield,
+      visible: allowedModules.includes('operacoes')
+    },
+    {
       id: 'relatorio',
       label: 'Relatórios',
       icon: FileText,

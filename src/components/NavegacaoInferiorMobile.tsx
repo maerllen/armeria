@@ -1,6 +1,6 @@
 import React from 'react';
 import { Department, ModuleType, Unit, User as UserType, getAllowedModulesForUser } from '../types';
-import { User, Crosshair, ArrowRightLeft, Smartphone, Menu, Bomb, Disc, Package, BookOpen } from 'lucide-react';
+import { User, Crosshair, ArrowRightLeft, Smartphone, Menu, Bomb, Disc, Package, BookOpen, Shield } from 'lucide-react';
 
 interface MobileBottomNavProps {
   currentUser?: UserType | null;
@@ -78,6 +78,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       id: 'iniciar-aula-mobile',
       label: 'Aula',
       icon: Smartphone
+    },
+    {
+      id: 'operacoes',
+      label: 'Operações',
+      icon: Shield
     },
     {
       id: 'manual',

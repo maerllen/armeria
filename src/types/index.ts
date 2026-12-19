@@ -13,6 +13,7 @@ export type ModuleType =
   | 'explosivos'
   | 'materiais'
   | 'movimentacoes' 
+  | 'operacoes'
   | 'relatorio'
   | 'manual'
   | 'cursos'
@@ -721,8 +722,11 @@ export interface Unit {
   tipoUnidade?: UnitOrgType;
   parentUnitId?: string | null;
   sigla?: string;
+  endereco?: string;
   cidade?: string;
   estado?: string;
+  lat?: number | null;
+  lng?: number | null;
   possuiAeronaves?: boolean;
   possuiCanil?: boolean;
   ordemExibicao?: number;
@@ -2663,6 +2667,18 @@ export interface RelatorioOperacaoCanil {
   unitId?: string;
   popId?: string;
   popCodigo?: string;
+  dataSaidaBase?: string; // YYYY-MM-DD
+  horaSaidaBase?: string; // HH:mm
+  dataTerminoOperacao?: string; // YYYY-MM-DD
+  horaTerminoOperacao?: string; // HH:mm
+  dataRetornoBase?: string; // YYYY-MM-DD
+  horaRetornoBase?: string; // HH:mm
+  localEncerramento?: PopLocalEncerramento | null;
+  distanciaPercorridaKm?: number | null;
+  distanciaSugeridaKm?: number | null;
+  distanciaDetalhes?: OperacaoDistanciaTrecho[];
+  tempoViagemIntegralMin?: number | null;
+  horasDisponiveisOperacao?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -3051,6 +3067,16 @@ export interface RelatorioOperacaoPolicial {
   unitName?: string;
   popId?: string;
   popCodigo?: string;
+  dataTerminoOperacao?: string; // YYYY-MM-DD
+  horaTerminoOperacao?: string; // HH:mm
+  dataRetornoBase?: string; // YYYY-MM-DD
+  horaRetornoBase?: string; // HH:mm
+  localEncerramento?: PopLocalEncerramento | null;
+  distanciaPercorridaKm?: number | null;
+  distanciaSugeridaKm?: number | null;
+  distanciaDetalhes?: OperacaoDistanciaTrecho[];
+  tempoViagemIntegralMin?: number | null;
+  horasDisponiveisOperacao?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -3219,6 +3245,16 @@ export interface RelatorioOperacaoCat {
   unitName?: string;
   popId?: string;
   popCodigo?: string;
+  dataTerminoOperacao?: string; // YYYY-MM-DD
+  horaTerminoOperacao?: string; // HH:mm
+  dataRetornoBase?: string; // YYYY-MM-DD
+  horaRetornoBase?: string; // HH:mm
+  localEncerramento?: PopLocalEncerramento | null;
+  distanciaPercorridaKm?: number | null;
+  distanciaSugeridaKm?: number | null;
+  distanciaDetalhes?: OperacaoDistanciaTrecho[];
+  tempoViagemIntegralMin?: number | null;
+  horasDisponiveisOperacao?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -3548,6 +3584,7 @@ export const getAllowedModulesForUser = (
       'permutas-aulas',
       'certificados',
       'veterinario',
+      'operacoes',
       'relatorio',
       'whatsapp',
       'qr-code',
@@ -3571,6 +3608,7 @@ export const getAllowedModulesForUser = (
       'movimentacoes',
       'materiais',
       'permutas-aulas',
+      'operacoes',
       'relatorio',
       'manual'
     ]);
@@ -3599,6 +3637,7 @@ export const getAllowedModulesForUser = (
       'calendario',
       'certificados',
       'veterinario',
+      'operacoes',
       'relatorio',
       'whatsapp',
       'qr-code',
@@ -3618,6 +3657,7 @@ export const getAllowedModulesForUser = (
       'materiais',
       'unidade',
       'cofre',
+      'operacoes',
       'relatorio',
       'manual'
     ]);
@@ -3628,6 +3668,7 @@ export const getAllowedModulesForUser = (
     return appendCoordinatorModules([
       'meu-perfil',
       'veterinario',
+      'operacoes',
       'relatorio',
       'manual'
     ]);
@@ -3640,6 +3681,7 @@ export const getAllowedModulesForUser = (
       'cautela-armas',
       'cautela-municoes',
       'cautela-materiais',
+      'operacoes',
       'relatorio',
       'manual'
     ];
@@ -4600,6 +4642,55 @@ export interface PopAeronaveItem {
   descricao: string;
 }
 
+export type PopLocalEncerramentoTipo =
+  | 'Com conduzidos'
+  | 'Sem conduzidos'
+  | 'Com material'
+  | 'Sem material'
+  | 'Com menores'
+  | 'Todos'
+  | 'Somente REDS';
+
+export const POP_LOCAL_ENCERRAMENTO_TIPOS: PopLocalEncerramentoTipo[] = [
+  'Com conduzidos',
+  'Sem conduzidos',
+  'Com material',
+  'Sem material',
+  'Com menores',
+  'Todos',
+  'Somente REDS'
+];
+
+export interface PopLocalEncerramento {
+  id: string;
+  nome: string;
+  endereco: string;
+  cidade?: string;
+  uf?: string;
+  lat?: number | null;
+  lng?: number | null;
+  descricaoTipo?: PopLocalEncerramentoTipo;
+  tipoDescricao?: PopLocalEncerramentoTipo;
+  observacao?: string;
+}
+
+export interface PopContatoLogistica {
+  userId: string;
+  name: string;
+  cargo: string;
+  telefone: string;
+  masp?: string;
+  unitName?: string;
+}
+
+export interface OperacaoDistanciaTrecho {
+  origem: string;
+  destino: string;
+  distanciaKm: number;
+  tempoMin?: number | null;
+  source?: 'routes' | 'estimate' | string;
+}
+
 export interface PopOperacional {
   id: string;
   tipoPop: PopTipo;
@@ -4637,6 +4728,8 @@ export interface PopOperacional {
   hospitais: PopLocalPonto[];
   clinicasVeterinarias: PopLocalPonto[];
   aeroportosHeliportos: PopAerodromo[];
+  locaisEncerramento?: PopLocalEncerramento[];
+  contatoLogistica?: PopContatoLogistica | null;
   preveApoio: boolean;
   apoioMesmoDepartamento: boolean;
   apoioOutrosDepartamentos: boolean;
@@ -4653,6 +4746,8 @@ export interface PopOperacional {
   aeronaves: PopAeronaveItem[];
   informacoesComplementares?: string;
   observacoes?: string;
+  operacaoConcluida?: boolean;
+  apoiosAbertosCount?: number;
   relatorioOperacaoId?: string | null;
   relatorioOperacaoTipo?: 'POLICIAL' | 'CAT' | 'CANIL' | null;
   encerradoEm?: string | null;
@@ -4661,6 +4756,7 @@ export interface PopOperacional {
   createdAt: string;
   updatedAt?: string;
 }
+
 
 
 
