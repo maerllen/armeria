@@ -860,9 +860,13 @@ export async function printPopDocument(
       ? `<div class="section">
           <div class="section-title">Locais de Encerramento (${encerramentoQr.length})</div>
           ${encerramentoQr
-            .map(({ item: loc, url, qr }) =>
-              renderQrCardHtml(
-                `${loc.nome || 'Local de Encerramento'} — [${loc.tipoDescricao}]`,
+            .map(({ item: loc, url, qr }) => {
+              const tiposLabel =
+                Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+                  ? loc.tiposDescricao.join(' • ')
+                  : loc.tipoDescricao || loc.descricaoTipo || 'Todos';
+              return renderQrCardHtml(
+                `${loc.nome || 'Local de Encerramento'} — [${tiposLabel}]`,
                 loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`,
                 `${
                   loc.lat != null && loc.lng != null
@@ -871,8 +875,8 @@ export async function printPopDocument(
                 }${loc.observacao ? `<div class="qr-meta">Obs.: ${escapeHtmlText(loc.observacao)}</div>` : ''}`,
                 qr,
                 url
-              )
-            )
+              );
+            })
             .join('')}
         </div>`
       : ''
@@ -1587,7 +1591,11 @@ export async function downloadPopPdf(
   } else if ((pop.locaisEncerramento || []).length > 0) {
     drawSectionHeader(`Locais de Encerramento (${pop.locaisEncerramento.length})`);
     for (const loc of pop.locaisEncerramento) {
-      const extra: string[] = [`Tipo: ${loc.tipoDescricao}`];
+      const tiposLabel =
+        Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+          ? loc.tiposDescricao.join(', ')
+          : loc.tipoDescricao || loc.descricaoTipo || 'Todos';
+      const extra: string[] = [`Descrição: ${tiposLabel}`];
       if (loc.lat != null && loc.lng != null) {
         extra.push(`Coordenadas: ${Number(loc.lat).toFixed(6)}, ${Number(loc.lng).toFixed(6)}`);
       }
@@ -1905,3 +1913,432 @@ export function printConsolidatedDepartmentPop(
 
   printDocumentInPage(html, docTitle);
 }
+
+function formatCurrencyBrl(value?: number | null): string {
+  const n = Number(value || 0);
+  return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function formatFlightMinutesPrint(min?: number | null): string {
+  const m = Math.max(0, Math.round(Number(min || 0)));
+  if (m === 0) return '0h 00min';
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return `${h}h ${String(rem).padStart(2, '0')}min`;
+}
+
+const MATERIAL_CAT_PRINT_LABEL: Record<string, string> = {
+  ARMA_FOGO: 'Arma de Fogo',
+  MUNICAO: 'Munição',
+  DROGA: 'Entorpecente / Droga',
+  VEICULO: 'Veículo',
+  ELETRONICO: 'Eletrônico',
+  DINHEIRO: 'Valores / Espécie',
+  DOCUMENTO: 'Documento',
+  OUTRO: 'Outro Material'
+};
+
+const PRISAO_TIPO_PRINT_LABEL: Record<string, string> = {
+  MANDADO: 'Cumprimento de Mandado',
+  FLAGRANTE: 'Prisão em Flagrante',
+  MENOR_APREENDIDO: 'Apreensão de Menor',
+  OUTRO: 'Outro'
+};
+
+export function printPopLogisticaFinancasReport(pop: PopOperacional): void {
+  const logo = getSystemLogo();
+  const resumo = pop.resumoEncerramento;
+  const codeDisplay = pop.codigoUnico || pop.id;
+  const opName = pop.tituloPop || 'Operação Policial';
+  const docTitle = buildStandardDocumentTitle('Relatorio_Logistica_Financas', codeDisplay, opName);
+
+  const distPorUnidade = resumo?.distanciasPorUnidade || [];
+  const hospResumo = resumo?.hospedagensResumo || [];
+
+  const unitsRowsHtml =
+    distPorUnidade.length > 0
+      ? distPorUnidade
+          .map(
+            u => `
+            <tr>
+              <td><strong>${escapeHtmlText(formatCoeLabelForReports(u.unidadeNome))}</strong></td>
+              <td>${u.popTipo === 'GERENCIA' ? 'Gerência' : 'Apoio'}</td>
+              <td class="num">${Number(u.distanciaKm || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km</td>
+              <td class="num">${formatFlightMinutesPrint(u.tempoVooMin)}</td>
+              <td class="num">${Number(u.policiais || 0)}</td>
+              <td class="num">${Number(u.viaturas || 0)}</td>
+              <td class="num">${Number(u.aeronaves || 0)}</td>
+              <td class="num">${Number(u.animais || 0)}</td>
+            </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="8" style="text-align:center;color:#64748b;">Sem detalhamento por unidade registrado.</td></tr>`;
+
+  const hospRowsHtml =
+    hospResumo.length > 0
+      ? hospResumo
+          .map(
+            h => `
+            <tr>
+              <td>${escapeHtmlText(h.grupoOuLocal || '-')}</td>
+              <td>${escapeHtmlText(h.cidade || '-')}</td>
+              <td class="num">${Number(h.policiaisHospedados || 0)}</td>
+              <td class="num">${Number(h.diarias || 1)}</td>
+              <td class="num">${formatCurrencyBrl(h.diariaUnitaria)}</td>
+              <td class="num"><strong>${formatCurrencyBrl(h.subtotal)}</strong></td>
+            </tr>`
+          )
+          .join('')
+      : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlText(docTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm 14mm 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 11px; line-height: 1.45; margin: 0; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
+    .header-left { display: flex; align-items: center; gap: 10px; }
+    .logo { height: 48px; width: auto; object-fit: contain; }
+    .title { font-size: 15px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; }
+    .sub { font-size: 10.5px; color: #334155; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; background: #f8fafc; }
+    .kpi-lbl { font-size: 9px; text-transform: uppercase; font-weight: 700; color: #475569; }
+    .kpi-val { font-size: 14px; font-weight: 800; color: #0f172a; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .section { margin-bottom: 14px; page-break-inside: avoid; }
+    .section-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; background: #0f172a; color: #fff; padding: 5px 10px; border-radius: 4px; margin-bottom: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th { background: #f1f5f9; font-weight: 700; font-size: 9.5px; text-transform: uppercase; color: #334155; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .total-row td { background: #e2e8f0; font-weight: 800; font-size: 11.5px; }
+    .sinopse-box { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
+    .footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #cbd5e1; font-size: 9.5px; color: #64748b; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-left">
+      ${logo ? `<img src="${logo}" class="logo" alt="Brasão" />` : ''}
+      <div>
+        <div class="title">Relatório de Logística e Finanças</div>
+        <div class="sub"><strong>${escapeHtmlText(opName)}</strong> • POP ${escapeHtmlText(codeDisplay)}</div>
+        <div class="sub">${escapeHtmlText(formatCoeLabelForReports(pop.unidadeCriadoraNome))} • Briefing: ${formatDateBr(pop.dataBriefing)} ${escapeHtmlText(pop.horaBriefing || '')}</div>
+      </div>
+    </div>
+    <div style="text-align:right;font-size:10px;">
+      <div><strong>Status:</strong> ${escapeHtmlText(pop.status)}</div>
+      <div><strong>Encerrado em:</strong> ${pop.encerradoEm ? escapeHtmlText(new Date(pop.encerradoEm).toLocaleString('pt-BR')) : '-'}</div>
+      <div><strong>Encerrado por:</strong> ${escapeHtmlText(pop.encerradoPorNome || '-')}</div>
+    </div>
+  </div>
+
+  ${
+    pop.sinopseEncerramento || resumo?.sinopse
+      ? `<div class="sinopse-box"><strong>Sinopse da Operação:</strong> ${escapeHtmlText(
+          pop.sinopseEncerramento || resumo?.sinopse || ''
+        )}</div>`
+      : ''
+  }
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-lbl">Policiais</div><div class="kpi-val">${Number(resumo?.totalPoliciais || 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Viaturas</div><div class="kpi-val">${Number(resumo?.totalViaturas || 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Aeronaves</div><div class="kpi-val">${Number(resumo?.totalAeronaves || 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Animais (Cães)</div><div class="kpi-val">${Number(resumo?.totalAnimais || 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Distância Total</div><div class="kpi-val">${Number(resumo?.distanciaTotalKm || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km</div></div>
+    <div class="kpi"><div class="kpi-lbl">Tempo de Voo</div><div class="kpi-val">${formatFlightMinutesPrint(resumo?.tempoVooTotalMin)}</div></div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">1. Emprego Logístico e Distâncias por Unidade</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Unidade</th>
+          <th>Papel</th>
+          <th class="num">Distância (km)</th>
+          <th class="num">Tempo de Voo</th>
+          <th class="num">Policiais</th>
+          <th class="num">Viaturas</th>
+          <th class="num">Aeronaves</th>
+          <th class="num">Animais</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${unitsRowsHtml}
+      </tbody>
+    </table>
+  </div>
+
+  ${
+    hospRowsHtml
+      ? `<div class="section">
+          <div class="section-title">2. Detalhamento de Hospedagens e Pernoite</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Grupo / Local de Hospedagem</th>
+                <th>Cidade</th>
+                <th class="num">Policiais</th>
+                <th class="num">Diárias</th>
+                <th class="num">Valor Diária</th>
+                <th class="num">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>${hospRowsHtml}</tbody>
+          </table>
+        </div>`
+      : ''
+  }
+
+  <div class="section">
+    <div class="section-title">${hospRowsHtml ? '3' : '2'}. Consolidado Financeiro Estimado da Operação</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Rubrica / Categoria de Custo</th>
+          <th>Referência Operacional</th>
+          <th class="num">Valor Estimado (R$)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Hospedagens / Pernoite</strong></td>
+          <td>${hospResumo.length > 0 ? `${hospResumo.length} grupo(s) / local(is)` : 'Sem pernoite registrado'}</td>
+          <td class="num">${formatCurrencyBrl(resumo?.gastoHospedagem)}</td>
+        </tr>
+        <tr>
+          <td><strong>Possível Gasto com Alimentação / Diárias</strong></td>
+          <td>${Number(resumo?.totalPoliciais || 0)} policial(is) participante(s)${resumo?.valorDiariaAlimentacaoRef ? ` (ref. ${formatCurrencyBrl(resumo.valorDiariaAlimentacaoRef)}/policial)` : ''}</td>
+          <td class="num">${formatCurrencyBrl(resumo?.gastoAlimentacao)}</td>
+        </tr>
+        <tr>
+          <td><strong>Deslocamento Terrestre / Combustível</strong></td>
+          <td>${Number(resumo?.distanciaTotalKm || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km percorridos (${Number(resumo?.totalViaturas || 0)} viatura(s))</td>
+          <td class="num">${formatCurrencyBrl(resumo?.gastoCombustivel)}</td>
+        </tr>
+        <tr>
+          <td><strong>Emprego Aerotático / Horas de Voo</strong></td>
+          <td>${Number(resumo?.totalAeronaves || 0)} aeronave(s) • ${formatFlightMinutesPrint(resumo?.tempoVooTotalMin)}</td>
+          <td class="num">${formatCurrencyBrl(resumo?.gastoVoo)}</td>
+        </tr>
+        <tr>
+          <td><strong>Outros Gastos Operacionais</strong></td>
+          <td>Despesas complementares / insumos / apoio canino</td>
+          <td class="num">${formatCurrencyBrl(resumo?.outrosGastos)}</td>
+        </tr>
+        <tr class="total-row">
+          <td colspan="2">CUSTO TOTAL ESTIMADO DA OPERAÇÃO</td>
+          <td class="num">${formatCurrencyBrl(resumo?.custoTotalEstimado)}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="footer">
+    <span>POP ${escapeHtmlText(codeDisplay)} • Arquivo de Operações — Logística e Finanças</span>
+    <span>Emitido em ${escapeHtmlText(new Date().toLocaleString('pt-BR'))}</span>
+  </div>
+</body>
+</html>`;
+
+  printDocumentInPage(html, docTitle);
+}
+
+export function printPopEfetividadeReport(pop: PopOperacional): void {
+  const logo = getSystemLogo();
+  const resumo = pop.resumoEncerramento;
+  const codeDisplay = pop.codigoUnico || pop.id;
+  const opName = pop.tituloPop || 'Operação Policial';
+  const docTitle = buildStandardDocumentTitle('Relatorio_Efetividade_Operacao', codeDisplay, opName);
+
+  const alvosResultados = resumo?.alvosResultados || [];
+  const presosDetalhes = resumo?.presosDetalhes || [];
+  const materiais = resumo?.materiaisApreendidos || [];
+  const totalPresos = Math.max(Number(resumo?.totalPresos || 0), presosDetalhes.length);
+  const totalPrevistos = Number(resumo?.totalAlvosPrevistos ?? alvosResultados.length);
+  const totalCumpridos = Number(
+    resumo?.totalAlvosCumpridos ?? alvosResultados.filter(a => a.cumprido).length
+  );
+  const taxaSucesso = Number(resumo?.taxaSucessoPercent ?? (totalPrevistos > 0 ? Math.round((totalCumpridos / totalPrevistos) * 1000) / 10 : 100));
+
+  const alvosRowsHtml =
+    alvosResultados.length > 0
+      ? alvosResultados
+          .map(
+            (a, idx) => `
+            <tr>
+              <td class="num">${idx + 1}</td>
+              <td>
+                <strong>${escapeHtmlText(a.label || `Alvo #${idx + 1}`)}</strong>
+                ${a.endereco ? `<div style="font-size:9.5px;color:#475569;">${escapeHtmlText(a.endereco)}${a.cidade ? ` — ${escapeHtmlText(a.cidade)}` : ''}</div>` : ''}
+              </td>
+              <td style="text-align:center;font-weight:800;color:${a.cumprido ? '#047857' : '#b91c1c'};">
+                ${a.cumprido ? 'CUMPRIDO' : 'NÃO CUMPRIDO'}
+              </td>
+              <td class="num">${Number(a.presosNoAlvo || 0)}</td>
+              <td>${escapeHtmlText(a.materiaisNoAlvo || '-')}</td>
+              <td>${escapeHtmlText(a.observacao || '-')}</td>
+            </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="6" style="text-align:center;color:#64748b;">Nenhum alvo cadastrado nesta operação.</td></tr>`;
+
+  const presosRowsHtml =
+    presosDetalhes.length > 0
+      ? presosDetalhes
+          .map(
+            (p, idx) => `
+            <tr>
+              <td class="num">${idx + 1}</td>
+              <td><strong>${escapeHtmlText(p.nome || 'Conduzido')}</strong></td>
+              <td>${escapeHtmlText(p.cpf || '-')}</td>
+              <td>${escapeHtmlText(PRISAO_TIPO_PRINT_LABEL[p.tipoPrisao || 'MANDADO'] || p.tipoPrisao || '-')}</td>
+              <td>${escapeHtmlText(p.alvoLabel || '-')}</td>
+              <td>${escapeHtmlText(p.observacao || '-')}</td>
+            </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="6" style="text-align:center;color:#64748b;">${totalPresos > 0 ? `Total consolidado: ${totalPresos} preso(s) (sem detalhamento nominal individual).` : 'Nenhuma prisão / condução registrada.'}</td></tr>`;
+
+  const matRowsHtml =
+    materiais.length > 0
+      ? materiais
+          .map(
+            (m, idx) => `
+            <tr>
+              <td class="num">${idx + 1}</td>
+              <td>${escapeHtmlText(MATERIAL_CAT_PRINT_LABEL[m.categoria] || m.categoria || 'Outro')}</td>
+              <td><strong>${escapeHtmlText(m.descricao || '-')}</strong></td>
+              <td class="num">${Number(m.quantidade || 1)} ${escapeHtmlText(m.unidadeMedida || 'un')}</td>
+              <td>${escapeHtmlText(m.alvoLabel || '-')}</td>
+            </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="5" style="text-align:center;color:#64748b;">Nenhum material apreendido registrado.</td></tr>`;
+
+  const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlText(docTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm 14mm 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 11px; line-height: 1.45; margin: 0; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
+    .header-left { display: flex; align-items: center; gap: 10px; }
+    .logo { height: 48px; width: auto; object-fit: contain; }
+    .title { font-size: 15px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; }
+    .sub { font-size: 10.5px; color: #334155; }
+    .sinopse-box { border: 1.5px solid #0f172a; background: #f8fafc; border-radius: 6px; padding: 10px 12px; margin-bottom: 14px; }
+    .section { margin-bottom: 14px; page-break-inside: avoid; }
+    .section-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; background: #0f172a; color: #fff; padding: 5px 10px; border-radius: 4px; margin-bottom: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 700; font-size: 9.5px; text-transform: uppercase; color: #334155; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .success-banner { border: 2px solid #0f172a; border-radius: 8px; padding: 14px 16px; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; margin-top: 16px; page-break-inside: avoid; }
+    .success-rate { font-size: 28px; font-weight: 900; color: ${taxaSucesso >= 70 ? '#047857' : taxaSucesso >= 40 ? '#b45309' : '#b91c1c'}; font-variant-numeric: tabular-nums; }
+    .footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #cbd5e1; font-size: 9.5px; color: #64748b; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-left">
+      ${logo ? `<img src="${logo}" class="logo" alt="Brasão" />` : ''}
+      <div>
+        <div class="title">Relatório de Efetividade da Operação</div>
+        <div class="sub"><strong>${escapeHtmlText(opName)}</strong> • POP ${escapeHtmlText(codeDisplay)}</div>
+        <div class="sub">${escapeHtmlText(formatCoeLabelForReports(pop.unidadeCriadoraNome))} • Briefing: ${formatDateBr(pop.dataBriefing)} ${escapeHtmlText(pop.horaBriefing || '')}</div>
+      </div>
+    </div>
+    <div style="text-align:right;font-size:10px;">
+      <div><strong>Policiais:</strong> ${Number(resumo?.totalPoliciais || 0)} • <strong>Viaturas:</strong> ${Number(resumo?.totalViaturas || 0)}</div>
+      <div><strong>Aeronaves:</strong> ${Number(resumo?.totalAeronaves || 0)} • <strong>Animais:</strong> ${Number(resumo?.totalAnimais || 0)}</div>
+      <div><strong>Encerrado em:</strong> ${pop.encerradoEm ? escapeHtmlText(new Date(pop.encerradoEm).toLocaleString('pt-BR')) : '-'}</div>
+    </div>
+  </div>
+
+  <div class="sinopse-box">
+    <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#475569;margin-bottom:4px;">Sinopse de Encerramento</div>
+    <div style="font-size:12px;font-weight:600;color:#0f172a;">${escapeHtmlText(pop.sinopseEncerramento || resumo?.sinopse || 'Não informada.')}</div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">1. Resultado por Alvo (${totalCumpridos}/${totalPrevistos} Cumpridos)</div>
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Alvo / Endereço</th>
+          <th style="text-align:center;">Situação</th>
+          <th class="num">Presos</th>
+          <th>Materiais no Alvo</th>
+          <th>Observações</th>
+        </tr>
+      </thead>
+      <tbody>${alvosRowsHtml}</tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">2. Relação Completa de Presos / Conduzidos (${totalPresos})</div>
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Nome</th>
+          <th>CPF</th>
+          <th>Tipo de Prisão</th>
+          <th>Alvo / Município</th>
+          <th>Observação</th>
+        </tr>
+      </thead>
+      <tbody>${presosRowsHtml}</tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">3. Relação Completa de Materiais Apreendidos (${materiais.length} item(ns))</div>
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Categoria</th>
+          <th>Descrição do Material</th>
+          <th class="num">Quantidade</th>
+          <th>Alvo / Origem</th>
+        </tr>
+      </thead>
+      <tbody>${matRowsHtml}</tbody>
+    </table>
+  </div>
+
+  <div class="success-banner">
+    <div>
+      <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;color:#334155;">Taxa de Sucesso da Operação</div>
+      <div style="font-size:11px;color:#475569;margin-top:3px;">
+        <strong>${totalCumpridos}</strong> de <strong>${totalPrevistos}</strong> alvo(s) cumprido(s) •
+        <strong>${totalPresos}</strong> preso(s) •
+        <strong>${materiais.length}</strong> registro(s) de material apreendido
+      </div>
+    </div>
+    <div class="success-rate">${taxaSucesso.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%</div>
+  </div>
+
+  <div class="footer">
+    <span>POP ${escapeHtmlText(codeDisplay)} • Arquivo de Operações — Relatório de Efetividade</span>
+    <span>Emitido em ${escapeHtmlText(new Date().toLocaleString('pt-BR'))}</span>
+  </div>
+</body>
+</html>`;
+
+  printDocumentInPage(html, docTitle);
+}
+

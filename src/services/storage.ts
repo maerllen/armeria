@@ -9160,14 +9160,49 @@ class StorageService {
     }
   }
 
-  public async encerrarPop(
+  public async getPopEncerramentoResumo(
     popId: string
-  ): Promise<{ success: boolean; data?: PopOperacional & { parentGerenciaClosed?: boolean }; error?: string }> {
+  ): Promise<{ success: boolean; data?: any; error?: string }> {
+    try {
+      const user = this.state.currentUser;
+      const params = new URLSearchParams();
+      if (user?.id) params.set('userId', user.id);
+      if (user?.unitId) params.set('unitId', user.unitId);
+      if (user?.departmentId) params.set('departmentId', user.departmentId);
+      const role = user?.activeRole || user?.role;
+      if (role) params.set('role', role);
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/encerramento-resumo?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao carregar consolidação de encerramento.' };
+      }
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao carregar consolidação de encerramento.' };
+    }
+  }
+
+  public async encerrarPop(
+    popId: string,
+    payload?: { sinopseEncerramento?: string; resumoEncerramento?: any }
+  ): Promise<{
+    success: boolean;
+    data?: PopOperacional & { parentGerenciaClosed?: boolean; allSupportsClosed?: boolean };
+    error?: string;
+  }> {
     try {
       const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/encerrar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor: this.state.currentUser })
+        body: JSON.stringify({
+          actor: this.state.currentUser,
+          ...(payload?.sinopseEncerramento !== undefined
+            ? { sinopseEncerramento: payload.sinopseEncerramento }
+            : {}),
+          ...(payload?.resumoEncerramento !== undefined
+            ? { resumoEncerramento: payload.resumoEncerramento }
+            : {})
+        })
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data?.error || 'Erro ao encerrar POP.' };

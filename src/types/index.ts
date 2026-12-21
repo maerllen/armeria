@@ -4809,21 +4809,35 @@ export interface PopUnidadeApoio {
   hasAircraft?: boolean;
   distanciaBriefingKm?: number | null;
   tempoVooBriefingMin?: number | null;
+  grupoHospedagemId?: string | null;
 }
 
 export interface PopDepartamentoApoio {
   departmentId: string;
   departmentName: string;
   departmentSigla?: string;
+  grupoHospedagemId?: string | null;
 }
 
 export type PopPernoiteModo = 'UNICO' | 'POR_DEPARTAMENTO';
+
+export interface PopGrupoHospedagem {
+  id: string;
+  nome: string;
+  cidade: PopCidadeItem;
+  hospedagens: PopHospedagem[];
+  custoEstimadoDiaria?: number | null;
+  quantidadeDiarias?: number | null;
+  observacoes?: string;
+}
 
 export interface PopPernoiteDepartamento {
   departmentId: string;
   departmentName: string;
   departmentSigla?: string;
-  cidade: PopCidadeItem;
+  grupoHospedagemId?: string | null;
+  cidade?: PopCidadeItem;
+  cidadesPernoite?: PopCidadeItem[];
   hospedagens: PopHospedagem[];
 }
 
@@ -5170,6 +5184,7 @@ export interface PopLocalEncerramento {
   lng?: number | null;
   descricaoTipo?: PopLocalEncerramentoTipo;
   tipoDescricao?: PopLocalEncerramentoTipo;
+  tiposDescricao?: PopLocalEncerramentoTipo[];
   observacao?: string;
 }
 
@@ -5219,6 +5234,7 @@ export interface PopOperacional {
   cidadeBriefing?: string;
   estadoBriefing?: string;
   enderecoBriefing?: string;
+  briefingNaPropriaUnidade?: boolean;
   briefingLat?: number | null;
   briefingLng?: number | null;
   dataSaidaUnidade?: string;
@@ -5227,6 +5243,7 @@ export interface PopOperacional {
   cidadesOperacao: PopCidadeItem[];
   departamentosOperacao: string[];
   pernoiteModo?: PopPernoiteModo;
+  gruposHospedagem?: PopGrupoHospedagem[];
   pernoitePorDepartamento?: PopPernoiteDepartamento[];
   cidadesPernoite: PopCidadeItem[];
   hospedagens: PopHospedagem[];
@@ -5267,6 +5284,8 @@ export interface PopOperacional {
   encerradoEm?: string | null;
   encerradoPorId?: string | null;
   encerradoPorNome?: string | null;
+  sinopseEncerramento?: string | null;
+  resumoEncerramento?: PopResumoEncerramento | null;
   // Metadados dinâmicos calculados pelo servidor por visualizador
   alvosSigilosos?: boolean;
   desbloqueioSigiloEm?: string | null;
@@ -5306,6 +5325,104 @@ export interface PopConsolidadoDepartamentoResponse {
   totalApoios: number;
   totalApoiosAbertos: number;
   totalApoiosEncerrados: number;
+}
+
+export type PopEncerramentoMaterialCategoria =
+  | 'ARMA_FOGO'
+  | 'MUNICAO'
+  | 'DROGA'
+  | 'VEICULO'
+  | 'ELETRONICO'
+  | 'DINHEIRO'
+  | 'DOCUMENTO'
+  | 'OUTRO';
+
+export interface PopEncerramentoPreso {
+  id: string;
+  nome: string;
+  cpf?: string;
+  tipoPrisao?: 'MANDADO' | 'FLAGRANTE' | 'MENOR_APREENDIDO' | 'OUTRO';
+  alvoLabel?: string;
+  observacao?: string;
+}
+
+export interface PopEncerramentoMaterialApreendido {
+  id: string;
+  categoria: PopEncerramentoMaterialCategoria;
+  descricao: string;
+  quantidade: number;
+  unidadeMedida?: string;
+  alvoLabel?: string;
+}
+
+export interface PopEncerramentoAlvoResultado {
+  alvoId: string;
+  label: string;
+  endereco?: string;
+  cidade?: string;
+  cumprido: boolean;
+  presosNoAlvo?: number;
+  materiaisNoAlvo?: string;
+  observacao?: string;
+}
+
+export interface PopEncerramentoUnidadeLogistica {
+  unidadeNome: string;
+  popTipo: 'GERENCIA' | 'APOIO';
+  distanciaKm: number;
+  tempoVooMin?: number;
+  policiais: number;
+  viaturas: number;
+  aeronaves: number;
+  animais: number;
+  relatorioId?: string | null;
+  relatorioTipo?: string | null;
+}
+
+export interface PopEncerramentoHospedagemResumo {
+  grupoOuLocal: string;
+  cidade?: string;
+  diariaUnitaria: number;
+  diarias: number;
+  policiaisHospedados: number;
+  subtotal: number;
+}
+
+export interface PopResumoEncerramento {
+  sinopse: string;
+  totalPresos: number;
+  presosDetalhes: PopEncerramentoPreso[];
+  materiaisApreendidos: PopEncerramentoMaterialApreendido[];
+  totalPoliciais: number;
+  totalViaturas: number;
+  totalAeronaves: number;
+  totalAnimais: number;
+  tempoVooTotalMin: number;
+  distanciaTotalKm: number;
+  distanciasPorUnidade: PopEncerramentoUnidadeLogistica[];
+  gastoHospedagem: number;
+  gastoAlimentacao: number;
+  gastoCombustivel: number;
+  gastoVoo: number;
+  outrosGastos: number;
+  custoTotalEstimado: number;
+  hospedagensResumo?: PopEncerramentoHospedagemResumo[];
+  valorDiariaAlimentacaoRef?: number;
+  alvosResultados: PopEncerramentoAlvoResultado[];
+  totalAlvosPrevistos: number;
+  totalAlvosCumpridos: number;
+  taxaSucessoPercent: number;
+  relatoriosVinculadosCount: number;
+  popsApoioEncerradosCount: number;
+  geradoEm: string;
+}
+
+export interface PopEncerramentoPreviewResponse {
+  pop: PopOperacional;
+  canClose: boolean;
+  pendingSupportCount: number;
+  pendingSupportUnits: string[];
+  resumoSugerido: PopResumoEncerramento;
 }
 
 

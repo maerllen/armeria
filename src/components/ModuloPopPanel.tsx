@@ -38,6 +38,7 @@ import {
   PopGestorAuxiliar,
   PopConsolidadoDepartamentoResponse,
   PopPernoiteModo,
+  PopGrupoHospedagem,
   PopPernoiteDepartamento,
   PopLocalAereo,
   PopPontoTaticoAereo,
@@ -62,12 +63,15 @@ import { PopAerotaticoMapModal } from './PopAerotaticoMapModal';
 import { PopDesignarEquipeUnidadeModal } from './PopDesignarEquipeUnidadeModal';
 import { PopAlvosBlocosEditor } from './PopAlvosBlocosEditor';
 import { PopConsolidadoDepartamentoModal } from './PopConsolidadoDepartamentoModal';
+import { PopEncerrarGerenciaModal } from './PopEncerrarGerenciaModal';
 import {
   buildPopNavigationUrl,
   generatePopQrDataUrl,
   printPopDocument,
   downloadPopPdf,
-  printConsolidatedDepartmentPop
+  printConsolidatedDepartmentPop,
+  printPopLogisticaFinancasReport,
+  printPopEfetividadeReport
 } from '../utils/popPdfExport';
 import { buildPopWhatsAppUrl, PopWhatsAppViewerContext } from '../utils/whatsappHelper';
 import {
@@ -457,6 +461,7 @@ interface PopFormState {
   estadoBriefing: string;
   cidadeBriefing: string;
   enderecoBriefing: string;
+  briefingNaPropriaUnidade: boolean;
   briefingLat: number | null;
   briefingLng: number | null;
   dataSaidaUnidade: string;
@@ -465,6 +470,7 @@ interface PopFormState {
   cidadesOperacao: PopCidadeItem[];
   departamentosOperacao: string[];
   pernoiteModo: PopPernoiteModo;
+  gruposHospedagem: PopGrupoHospedagem[];
   pernoitePorDepartamento: PopPernoiteDepartamento[];
   cidadesPernoite: PopCidadeItem[];
   hospedagens: PopHospedagem[];
@@ -510,6 +516,7 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   estadoBriefing: 'MG',
   cidadeBriefing: '',
   enderecoBriefing: '',
+  briefingNaPropriaUnidade: false,
   briefingLat: null,
   briefingLng: null,
   dataSaidaUnidade: todayIso,
@@ -518,6 +525,7 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   cidadesOperacao: [],
   departamentosOperacao: [],
   pernoiteModo: 'UNICO',
+  gruposHospedagem: [],
   pernoitePorDepartamento: [],
   cidadesPernoite: [],
   hospedagens: [],
@@ -596,6 +604,7 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     estadoBriefing: pop.estadoBriefing || 'MG',
     cidadeBriefing: pop.cidadeBriefing || '',
     enderecoBriefing: pop.enderecoBriefing || '',
+    briefingNaPropriaUnidade: Boolean(pop.briefingNaPropriaUnidade),
     briefingLat: pop.briefingLat ?? null,
     briefingLng: pop.briefingLng ?? null,
     dataSaidaUnidade: pop.dataSaidaUnidade || '',
@@ -604,6 +613,9 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     cidadesOperacao: Array.isArray(pop.cidadesOperacao) ? [...pop.cidadesOperacao] : [],
     departamentosOperacao: Array.isArray(pop.departamentosOperacao) ? [...pop.departamentosOperacao] : [],
     pernoiteModo: pop.pernoiteModo === 'POR_DEPARTAMENTO' ? 'POR_DEPARTAMENTO' : 'UNICO',
+    gruposHospedagem: Array.isArray(pop.gruposHospedagem)
+      ? JSON.parse(JSON.stringify(pop.gruposHospedagem))
+      : [],
     pernoitePorDepartamento: Array.isArray(pop.pernoitePorDepartamento)
       ? JSON.parse(JSON.stringify(pop.pernoitePorDepartamento))
       : [],
@@ -632,7 +644,15 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     viaturas: Array.isArray(pop.viaturas) ? [...pop.viaturas] : [],
     aeronaves: Array.isArray(pop.aeronaves) ? [...pop.aeronaves] : [],
     locaisEncerramento: Array.isArray(pop.locaisEncerramento)
-      ? JSON.parse(JSON.stringify(pop.locaisEncerramento))
+      ? JSON.parse(JSON.stringify(pop.locaisEncerramento)).map((loc: PopLocalEncerramento) => {
+          const tipos =
+            Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+              ? loc.tiposDescricao
+              : loc.tipoDescricao || loc.descricaoTipo
+              ? [(loc.tipoDescricao || loc.descricaoTipo) as PopLocalEncerramentoTipo]
+              : (['Todos'] as PopLocalEncerramentoTipo[]);
+          return { ...loc, tiposDescricao: tipos, tipoDescricao: tipos[0], descricaoTipo: tipos[0] };
+        })
       : [],
     localEncerramentoSelecionadoId: pop.localEncerramentoSelecionadoId || '',
     contatoLogistica: pop.contatoLogistica ? { ...pop.contatoLogistica } : null,
@@ -662,6 +682,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const isUnitManager =
     isGeral || effectiveRole === 'Administrador' || effectiveRole === 'Armeiro';
   const userCanManagePops = canUserManagePops(currentUser);
+  const supportCanAssignDepartmentUnits = useMemo(() => {
+    if (isGeral) return true;
+    if (!userCanManagePops) return false;
+    const normOcup = String(currentUser.ocupacaoEstrategica || '').toLowerCase().trim();
+    const unitOnlyRoles = new Set([
+      'subinspetor',
+      'sub inspetor',
+      'chefe de equipe',
+      '2º chefe de equipe',
+      '2o chefe de equipe',
+      'delegado titular'
+    ]);
+    return !unitOnlyRoles.has(normOcup);
+  }, [isGeral, userCanManagePops, currentUser.ocupacaoEstrategica]);
 
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveUnitObj = useMemo(
@@ -793,6 +827,12 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [newOpCityName, setNewOpCityName] = useState('');
   const [newPernCityUf, setNewPernCityUf] = useState('MG');
   const [newPernCityName, setNewPernCityName] = useState('');
+  const [newLodgingGroupName, setNewLodgingGroupName] = useState('');
+  const [newLodgingGroupUf, setNewLodgingGroupUf] = useState('MG');
+  const [newLodgingGroupCity, setNewLodgingGroupCity] = useState('');
+  const [newLodgingGroupDiaria, setNewLodgingGroupDiaria] = useState('');
+  const [newLodgingGroupDiarias, setNewLodgingGroupDiarias] = useState('1');
+  const [activeLodgingGroupId, setActiveLodgingGroupId] = useState<string>('');
   const [deptOpSelect, setDeptOpSelect] = useState('');
 
   // Google Places live results (agrupados por cidade da operação)
@@ -838,9 +878,6 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [guideSearchByAlvo, setGuideSearchByAlvo] = useState<Record<string, string>>({});
   const [guideExternalMode, setGuideExternalMode] = useState<Record<string, boolean>>({});
   const [collapsedAlvos, setCollapsedAlvos] = useState<Record<string, boolean>>({});
-  const [activePernoiteDeptId, setActivePernoiteDeptId] = useState<string>('');
-  const [deptPernUf, setDeptPernUf] = useState('MG');
-  const [deptPernCity, setDeptPernCity] = useState('');
   const [manualPointCity, setManualPointCity] = useState<{
     field: 'hospitais' | 'clinicasVeterinarias';
     municipio: string;
@@ -1536,6 +1573,62 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     }
   };
 
+  const handleToggleBriefingNaPropriaUnidade = (checked: boolean) => {
+    if (!checked) {
+      setForm(prev => ({ ...prev, briefingNaPropriaUnidade: false }));
+      return;
+    }
+    const unitAddr = String(effectiveUnitObj?.endereco || '').trim();
+    const unitCity = String(effectiveUnitObj?.cidade || '').trim();
+    const unitUf = String(effectiveUnitObj?.uf || 'MG').trim().toUpperCase() || 'MG';
+    const unitLat =
+      effectiveUnitObj?.lat != null && Number.isFinite(Number(effectiveUnitObj.lat))
+        ? Number(effectiveUnitObj.lat)
+        : null;
+    const unitLng =
+      effectiveUnitObj?.lng != null && Number.isFinite(Number(effectiveUnitObj.lng))
+        ? Number(effectiveUnitObj.lng)
+        : null;
+
+    if (!unitAddr && !unitCity && unitLat == null) {
+      setFeedback({
+        type: 'error',
+        message:
+          'Sua unidade vinculada ainda não possui endereço cadastrado. Preencha o endereço manualmente ou cadastre o endereço da unidade em Gestão de Unidades.'
+      });
+    } else {
+      setFeedback({
+        type: 'success',
+        message: `Endereço do briefing herdado da unidade ${effectiveUnitObj?.sigla || effectiveUnitObj?.name || activeUnitName}.`
+      });
+    }
+
+    ensureUfLoaded(unitUf);
+    setForm(prev => ({
+      ...prev,
+      briefingNaPropriaUnidade: true,
+      estadoBriefing: unitUf,
+      cidadeBriefing: unitCity || prev.cidadeBriefing,
+      enderecoBriefing: unitAddr || (effectiveUnitObj?.name ? `${effectiveUnitObj.name}${unitCity ? ` - ${unitCity}/${unitUf}` : ''}` : prev.enderecoBriefing),
+      briefingLat: unitLat,
+      briefingLng: unitLng,
+      hospedagens:
+        unitLat != null && unitLng != null
+          ? prev.hospedagens.map(h => {
+              if (h.lat == null || h.lng == null) return h;
+              const est = estimateRoadDistance(Number(h.lat), Number(h.lng), unitLat, unitLng);
+              return { ...h, distanciaBriefingKm: est.distanciaKm, tempoBriefingMin: est.tempoMin };
+            })
+          : prev.hospedagens,
+      alvos:
+        unitLat != null && unitLng != null
+          ? prev.alvos.map(a =>
+              enrichAlvoDistances(a, unitLat, unitLng, prev.hospitais, prev.clinicasVeterinarias)
+            )
+          : prev.alvos
+    }));
+  };
+
   const addLocalEncerramento = () => {
     const defaultCity = form.cidadesOperacao[0]?.municipio || form.cidadeBriefing || '';
     const defaultUf = form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG';
@@ -1552,9 +1645,36 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           lat: null,
           lng: null,
           tipoDescricao: 'Todos',
+          tiposDescricao: ['Todos'],
           observacao: ''
         }
       ]
+    }));
+  };
+
+  const toggleLocalEncerramentoTipo = (locId: string, tipo: PopLocalEncerramentoTipo) => {
+    setForm(prev => ({
+      ...prev,
+      locaisEncerramento: prev.locaisEncerramento.map(loc => {
+        if (loc.id !== locId) return loc;
+        const current =
+          Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+            ? loc.tiposDescricao
+            : loc.tipoDescricao
+            ? [loc.tipoDescricao]
+            : [];
+        const exists = current.includes(tipo);
+        const nextList = exists
+          ? current.filter(t => t !== tipo)
+          : [...current, tipo];
+        const finalList = nextList.length > 0 ? nextList : [tipo];
+        return {
+          ...loc,
+          tiposDescricao: finalList,
+          tipoDescricao: finalList[0],
+          descricaoTipo: finalList[0]
+        };
+      })
     }));
   };
 
@@ -2576,13 +2696,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setConfirmClosePop(null);
       await loadPops();
       if (onRefresh) onRefresh();
-      if (onClosePopToOperationReport) {
+      if (onClosePopToOperationReport && closedPop.tipoPop === 'APOIO') {
         onClosePopToOperationReport(closedPop);
       } else {
         setFeedback({
           type: 'success',
-          message: closedPop.parentGerenciaClosed
-            ? `POP ${closedPop.codigoUnico || ''} encerrado com sucesso! Todos os POPs de Apoio foram concluídos e o POP de Gerência vinculado também foi encerrado automaticamente.`
+          message: closedPop.allSupportsClosed
+            ? `POP de Apoio encerrado! Todos os POPs de Apoio foram concluídos — o POP de Gerência vinculado já está liberado para encerramento final com sinopse (máx. 200 caracteres).`
             : `POP ${closedPop.codigoUnico || ''} encerrado com sucesso.`
         });
       }
@@ -2635,7 +2755,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const historyPopsForUser = useMemo(() => {
     return pops.filter(p => {
       if (p.tipoPop !== historyTipoTab) return false;
-      if (isGeral || isUnitManager) return true;
+      if (isGeral || userCanManagePops || p.viewerIsFullPowerManager) return true;
       if (p.criadorId === currentUser.id) return true;
       const inUnitTeams = (p.equipesUnidade || []).some(eq =>
         (eq.membros || []).some(m => m.userId === currentUser.id)
@@ -2643,12 +2763,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       const inTargetTeams = (p.alvos || []).some(
         a =>
           a.guia?.userId === currentUser.id ||
-          (a.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id))
+          (a.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id)) ||
+          (a.enderecosAdicionais || []).some(
+            addr =>
+              addr.guia?.userId === currentUser.id ||
+              (addr.equipes || []).some(eq => (eq.membros || []).some(m => m.userId === currentUser.id))
+          )
       );
       const isLogisticsContact = p.contatoLogistica?.userId === currentUser.id;
       return inUnitTeams || inTargetTeams || isLogisticsContact;
     });
-  }, [pops, historyTipoTab, isGeral, isUnitManager, currentUser.id]);
+  }, [pops, historyTipoTab, isGeral, userCanManagePops, currentUser.id]);
 
   // Separação automática por Ano Atual (Mês Atual aberto + Meses Anteriores recolhidos) e Anos Anteriores recolhidos
   const historyBuckets = useMemo(() => {
@@ -2924,6 +3049,28 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               )}
               <span>PDF</span>
             </button>
+            {pop.status === 'ENCERRADO' && pop.tipoPop === 'GERENCIA' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => printPopLogisticaFinancasReport(pop)}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 text-xs font-bold inline-flex items-center gap-1"
+                  title="Imprimir Relatório de Logística e Finanças"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Logística e Finanças</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printPopEfetividadeReport(pop)}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold inline-flex items-center gap-1"
+                  title="Imprimir Relatório de Efetividade e Taxa de Sucesso"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Efetividade</span>
+                </button>
+              </>
+            )}
             {showCloseAction && pop.status === 'ABERTO' && canClose && (
               <button
                 type="button"
@@ -2946,6 +3093,23 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             )}
           </div>
         </div>
+
+        {pop.status === 'ENCERRADO' && pop.tipoPop === 'GERENCIA' && (pop.sinopseEncerramento || pop.resumoEncerramento) && (
+          <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+            <div className="text-slate-300 min-w-0">
+              <span className="font-bold text-slate-400 uppercase mr-1.5">Sinopse:</span>
+              <span>{pop.sinopseEncerramento || pop.resumoEncerramento?.sinopse || '-'}</span>
+            </div>
+            {pop.resumoEncerramento && (
+              <div className="text-slate-400 tabular-nums shrink-0">
+                Presos: <strong className="text-slate-100">{pop.resumoEncerramento.totalPresos}</strong> · Policiais:{' '}
+                <strong className="text-slate-100">{pop.resumoEncerramento.totalPoliciais}</strong> · Viaturas:{' '}
+                <strong className="text-slate-100">{pop.resumoEncerramento.totalViaturas}</strong> · Sucesso:{' '}
+                <strong className="text-emerald-400">{pop.resumoEncerramento.taxaSucessoPercent}%</strong>
+              </div>
+            )}
+          </div>
+        )}
 
         {confirmDeletePopId === pop.id && (
           <div className="bg-red-950/50 border border-red-500/40 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3746,14 +3910,33 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </datalist>
               </div>
               <div className={isSupportLockedRef ? 'md:col-span-7' : 'md:col-span-4'}>
-                <label className="block text-slate-400 font-semibold mb-1">
-                  Endereço Completo / Local Exato do Briefing
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-slate-400 font-semibold">
+                    Endereço Completo / Local Exato do Briefing
+                  </label>
+                  {!isSupportLockedRef && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.briefingNaPropriaUnidade}
+                        onChange={e => handleToggleBriefingNaPropriaUnidade(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      <span>Na própria unidade</span>
+                    </label>
+                  )}
+                </div>
                 <input
                   type="text"
                   disabled={isSupportLockedRef}
                   value={form.enderecoBriefing}
-                  onChange={e => setForm(prev => ({ ...prev, enderecoBriefing: e.target.value }))}
+                  onChange={e =>
+                    setForm(prev => ({
+                      ...prev,
+                      enderecoBriefing: e.target.value,
+                      briefingNaPropriaUnidade: false
+                    }))
+                  }
                   placeholder="Ex.: Av. Afonso Pena, 1500, Centro"
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
@@ -4119,190 +4302,225 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
             )}
 
-            {/* Modo POR_DEPARTAMENTO (somente Gerência) */}
+            {/* Modo POR_DEPARTAMENTO em 2 Etapas (somente Gerência): Etapa 1 = Criar Grupos de Hospedagem; Etapa 2 = Destinar na seção de Apoio */}
             {form.tipoPop === 'GERENCIA' && form.pernoiteModo === 'POR_DEPARTAMENTO' && (
               <div className="bg-slate-950/70 border border-cyan-500/30 rounded-xl p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] text-cyan-200 font-semibold">
-                    Cada departamento apoiador visualizará exclusivamente sua própria cidade e hospedagens de pernoite.
+                <div className="space-y-1">
+                  <div className="text-[11px] text-cyan-200 font-bold">
+                    Etapa 1 — Crie os Grupos de Hospedagem (sem precisar vincular departamentos agora)
                   </div>
-                  <select
-                    value={activePernoiteDeptId}
-                    onChange={e => setActivePernoiteDeptId(e.target.value)}
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
-                  >
-                    <option value="">+ Selecionar departamento para configurar pernoite...</option>
-                    {departments
-                      .slice()
-                      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
-                      .map(d => (
-                        <option key={d.id} value={d.id}>
-                          {getShortDeptSigla(d.name)} — {formatCoeLabelForReports(d.name)}
-                        </option>
-                      ))}
-                  </select>
+                  <p className="text-[11px] text-slate-400">
+                    Crie um ou mais grupos de cidades/hotéis abaixo. Na seção <strong>Previsão de Apoio</strong>, você destinará qual unidade ou departamento externo ficará em cada grupo (sigilo absoluto entre apoiadores).
+                  </p>
                 </div>
 
-                {activePernoiteDeptId && (
-                  <div className="flex flex-wrap gap-2 items-center bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end bg-slate-900 border border-slate-800 rounded-xl p-3">
+                  <div className="md:col-span-3">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Nome do Grupo</label>
+                    <input
+                      type="text"
+                      value={newLodgingGroupName}
+                      onChange={e => setNewLodgingGroupName(e.target.value)}
+                      placeholder={`Ex.: Grupo ${form.gruposHospedagem.length + 1} — Região Norte`}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">UF</label>
                     <select
-                      value={deptPernUf}
+                      value={newLodgingGroupUf}
                       onChange={e => {
-                        setDeptPernUf(e.target.value);
+                        setNewLodgingGroupUf(e.target.value);
                         ensureUfLoaded(e.target.value);
-                        setDeptPernCity('');
+                        setNewLodgingGroupCity('');
                       }}
-                      className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
                     >
                       {ESTADOS_BR.map(uf => (
-                        <option key={uf.sigla} value={uf.sigla}>{uf.sigla}</option>
+                        <option key={uf.sigla} value={uf.sigla}>
+                          {uf.sigla}
+                        </option>
                       ))}
                     </select>
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Cidade de Pernoite</label>
                     <input
                       list="pop-dept-pern-cidades"
-                      value={deptPernCity}
-                      onChange={e => setDeptPernCity(e.target.value)}
-                      placeholder="Cidade de pernoite exclusiva deste departamento"
-                      className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                      value={newLodgingGroupCity}
+                      onChange={e => setNewLodgingGroupCity(e.target.value)}
+                      placeholder="Digite ou selecione a cidade"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                     />
                     <datalist id="pop-dept-pern-cidades">
-                      {(municipiosCache[deptPernUf] || []).map(m => (
+                      {(municipiosCache[newLodgingGroupUf] || []).map(m => (
                         <option key={m} value={m} />
                       ))}
                     </datalist>
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Diária Est. (R$)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={newLodgingGroupDiaria}
+                      onChange={e => setNewLodgingGroupDiaria(e.target.value)}
+                      placeholder="Ex.: 220"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 tabular-nums"
+                    />
+                  </div>
+                  <div className="md:col-span-1">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Noites</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={newLodgingGroupDiarias}
+                      onChange={e => setNewLodgingGroupDiarias(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 tabular-nums"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
                     <button
                       type="button"
                       onClick={() => {
-                        const city = deptPernCity.trim();
-                        const deptObj = departments.find(d => d.id === activePernoiteDeptId);
-                        if (!city || !deptObj) return;
-                        setForm(prev => {
-                          const existing = prev.pernoitePorDepartamento.find(x => x.departmentId === deptObj.id);
-                          const nextList = existing
-                            ? prev.pernoitePorDepartamento.map(x =>
-                                x.departmentId === deptObj.id
-                                  ? {
-                                      ...x,
-                                      cidadesPernoite: x.cidadesPernoite.some(
-                                        c => c.uf === deptPernUf && c.municipio.toLowerCase() === city.toLowerCase()
-                                      )
-                                        ? x.cidadesPernoite
-                                        : [...x.cidadesPernoite, { uf: deptPernUf, municipio: city }]
-                                    }
-                                  : x
-                              )
-                            : [
-                                ...prev.pernoitePorDepartamento,
-                                {
-                                  departmentId: deptObj.id,
-                                  departmentName: deptObj.name,
-                                  cidadesPernoite: [{ uf: deptPernUf, municipio: city }],
-                                  hospedagens: []
-                                }
-                              ];
-                          return { ...prev, pernoitePorDepartamento: nextList };
-                        });
-                        runGooglePlacesSearch('lodging', city, deptPernUf);
-                        setDeptPernCity('');
+                        const city = newLodgingGroupCity.trim();
+                        if (!city) {
+                          setFeedback({ type: 'error', message: 'Informe a cidade do grupo de hospedagem.' });
+                          return;
+                        }
+                        const grpId = makeId('grphosp');
+                        const grpName =
+                          newLodgingGroupName.trim() || `Grupo ${form.gruposHospedagem.length + 1} (${city}/${newLodgingGroupUf})`;
+                        const newGroup: PopGrupoHospedagem = {
+                          id: grpId,
+                          nome: grpName,
+                          cidade: { uf: newLodgingGroupUf, municipio: city },
+                          hospedagens: [],
+                          custoEstimadoDiaria: newLodgingGroupDiaria ? Number(newLodgingGroupDiaria) : null,
+                          quantidadeDiarias: Math.max(1, Number(newLodgingGroupDiarias || 1))
+                        };
+                        setForm(prev => ({
+                          ...prev,
+                          gruposHospedagem: [...prev.gruposHospedagem, newGroup]
+                        }));
+                        setActiveLodgingGroupId(grpId);
+                        runGooglePlacesSearch('lodging', city, newLodgingGroupUf);
+                        setNewLodgingGroupName('');
+                        setNewLodgingGroupCity('');
+                        setNewLodgingGroupDiaria('');
+                        setNewLodgingGroupDiarias('1');
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold"
+                      className="w-full px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold"
                     >
-                      + Definir Cidade
+                      + Criar Grupo
                     </button>
                   </div>
-                )}
+                </div>
 
-                {form.pernoitePorDepartamento.length > 0 && (
-                  <div className="space-y-2">
-                    {form.pernoitePorDepartamento.map(entry => (
-                      <div
-                        key={entry.departmentId}
-                        className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-extrabold text-cyan-300">
-                            {getShortDeptSigla(entry.departmentName)}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {entry.cidadesPernoite.map((c, idx) => (
-                              <span
-                                key={`${entry.departmentId}-${c.municipio}-${idx}`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-semibold"
-                              >
-                                {c.municipio}/{c.uf}
-                                <button
-                                  type="button"
-                                  onClick={() => runGooglePlacesSearch('lodging', c.municipio, c.uf)}
-                                  className="text-amber-400 hover:text-amber-300"
-                                  title="Buscar hotéis nesta cidade"
-                                >
-                                  <Search className="w-3 h-3" />
-                                </button>
+                {form.gruposHospedagem.length > 0 && (
+                  <div className="space-y-2.5">
+                    {form.gruposHospedagem.map(grp => {
+                      const isActiveGrp = activeLodgingGroupId === grp.id;
+                      return (
+                        <div
+                          key={grp.id}
+                          className={`bg-slate-900 border rounded-xl p-3 space-y-2 ${
+                            isActiveGrp ? 'border-cyan-500/60' : 'border-slate-800'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-extrabold text-cyan-300">{grp.nome}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-200 font-semibold">
+                                {grp.cidade.municipio}/{grp.cidade.uf}
                               </span>
-                            ))}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm(prev => ({
-                                  ...prev,
-                                  pernoitePorDepartamento: prev.pernoitePorDepartamento.filter(
-                                    x => x.departmentId !== entry.departmentId
-                                  )
-                                }))
-                              }
-                              className="text-red-400 hover:text-red-300 p-1"
-                              title="Remover departamento"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                              {grp.custoEstimadoDiaria != null && grp.custoEstimadoDiaria > 0 && (
+                                <span className="text-slate-400 tabular-nums">
+                                  · R$ {grp.custoEstimadoDiaria}/noite ({grp.quantidadeDiarias || 1} noite(s))
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveLodgingGroupId(grp.id);
+                                  runGooglePlacesSearch('lodging', grp.cidade.municipio, grp.cidade.uf);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Search className="w-3 h-3" /> Buscar Hotéis
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm(prev => ({
+                                    ...prev,
+                                    gruposHospedagem: prev.gruposHospedagem.filter(g => g.id !== grp.id),
+                                    departamentosApoio: prev.departamentosApoio.map(d =>
+                                      d.grupoHospedagemId === grp.id ? { ...d, grupoHospedagemId: null } : d
+                                    ),
+                                    unidadesApoio: prev.unidadesApoio.map(u =>
+                                      u.grupoHospedagemId === grp.id ? { ...u, grupoHospedagemId: null } : u
+                                    )
+                                  }))
+                                }
+                                className="text-red-400 hover:text-red-300 p-1"
+                                title="Remover grupo de hospedagem"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
+
+                          {isActiveGrp && googleLodgingResults.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {googleLodgingResults.slice(0, 8).map(place => {
+                                const hasH = (grp.hospedagens || []).some(h => h.id === place.id);
+                                return (
+                                  <button
+                                    key={`${grp.id}-${place.id}`}
+                                    type="button"
+                                    onClick={() =>
+                                      setForm(prev => ({
+                                        ...prev,
+                                        gruposHospedagem: prev.gruposHospedagem.map(g =>
+                                          g.id === grp.id
+                                            ? {
+                                                ...g,
+                                                hospedagens: hasH
+                                                  ? (g.hospedagens || []).filter(h => h.id !== place.id)
+                                                  : [...(g.hospedagens || []), place]
+                                              }
+                                            : g
+                                        )
+                                      }))
+                                    }
+                                    className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition ${
+                                      hasH
+                                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                        : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                                    }`}
+                                  >
+                                    {hasH ? '✓ ' : '+ '}
+                                    {place.nome}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {(grp.hospedagens || []).length > 0 && (
+                            <div className="text-[11px] text-emerald-300">
+                              Hospedagens vinculadas ({grp.hospedagens.length}):{' '}
+                              {grp.hospedagens.map(h => h.nome).join(' · ')}
+                            </div>
+                          )}
                         </div>
-
-                        {googleLodgingResults.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {googleLodgingResults.slice(0, 6).map(place => {
-                              const hasH = entry.hospedagens.some(h => h.id === place.id);
-                              return (
-                                <button
-                                  key={`${entry.departmentId}-${place.id}`}
-                                  type="button"
-                                  onClick={() =>
-                                    setForm(prev => ({
-                                      ...prev,
-                                      pernoitePorDepartamento: prev.pernoitePorDepartamento.map(x =>
-                                        x.departmentId === entry.departmentId
-                                          ? {
-                                              ...x,
-                                              hospedagens: hasH
-                                                ? x.hospedagens.filter(h => h.id !== place.id)
-                                                : [...x.hospedagens, place]
-                                            }
-                                          : x
-                                      )
-                                    }))
-                                  }
-                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition ${
-                                    hasH
-                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
-                                  }`}
-                                >
-                                  {hasH ? '✓ ' : '+ '}
-                                  {place.nome}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {entry.hospedagens.length > 0 && (
-                          <div className="text-[11px] text-emerald-300">
-                            Hospedagens vinculadas ({entry.hospedagens.length}):{' '}
-                            {entry.hospedagens.map(h => h.nome).join(' • ')}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -5610,7 +5828,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   </div>
 
                   {form.apoioMesmoDepartamento && (
-                    <div className="space-y-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                    <div className="space-y-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                       <div className="font-bold text-amber-300">
                         Unidades de {getShortDeptSigla(activeDeptName)} (siglas):
                       </div>
@@ -5634,11 +5852,53 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           );
                         })}
                       </div>
+
+                      {form.pernoiteModo === 'POR_DEPARTAMENTO' &&
+                        form.gruposHospedagem.length > 0 &&
+                        form.unidadesApoio.length > 0 && (
+                          <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                            <div className="text-[11px] font-bold text-cyan-300">
+                              Destinação de Hospedagem por Unidade Selecionada (Etapa 2):
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {form.unidadesApoio.map(u => (
+                                <div
+                                  key={`hosp-unit-${u.unitId}`}
+                                  className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                >
+                                  <span className="font-semibold text-slate-200 truncate">
+                                    {u.unitSigla || formatCoeLabelForReports(u.unitName)}
+                                  </span>
+                                  <select
+                                    value={u.grupoHospedagemId || ''}
+                                    onChange={e => {
+                                      const gid = e.target.value || null;
+                                      setForm(prev => ({
+                                        ...prev,
+                                        unidadesApoio: prev.unidadesApoio.map(item =>
+                                          item.unitId === u.unitId ? { ...item, grupoHospedagemId: gid } : item
+                                        )
+                                      }));
+                                    }}
+                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 max-w-[200px]"
+                                  >
+                                    <option value="">Sem hospedagem</option>
+                                    {form.gruposHospedagem.map(g => (
+                                      <option key={g.id} value={g.id}>
+                                        {g.nome} ({g.cidade.municipio}/{g.cidade.uf})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                     </div>
                   )}
 
                   {form.apoioOutrosDepartamentos && (
-                    <div className="space-y-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                    <div className="space-y-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                       <div className="font-bold text-cyan-300">
                         Departamentos externos apoiadores (siglas):
                       </div>
@@ -5662,6 +5922,50 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           );
                         })}
                       </div>
+
+                      {form.pernoiteModo === 'POR_DEPARTAMENTO' &&
+                        form.gruposHospedagem.length > 0 &&
+                        form.departamentosApoio.length > 0 && (
+                          <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                            <div className="text-[11px] font-bold text-cyan-300">
+                              Destinação de Hospedagem por Departamento Externo (Etapa 2):
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {form.departamentosApoio.map(d => (
+                                <div
+                                  key={`hosp-dept-${d.departmentId}`}
+                                  className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                >
+                                  <span className="font-semibold text-cyan-200 truncate">
+                                    {d.departmentSigla || getShortDeptSigla(d.departmentName)}
+                                  </span>
+                                  <select
+                                    value={d.grupoHospedagemId || ''}
+                                    onChange={e => {
+                                      const gid = e.target.value || null;
+                                      setForm(prev => ({
+                                        ...prev,
+                                        departamentosApoio: prev.departamentosApoio.map(item =>
+                                          item.departmentId === d.departmentId
+                                            ? { ...item, grupoHospedagemId: gid }
+                                            : item
+                                        )
+                                      }));
+                                    }}
+                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 max-w-[210px]"
+                                  >
+                                    <option value="">Sem hospedagem definida</option>
+                                    {form.gruposHospedagem.map(g => (
+                                      <option key={g.id} value={g.id}>
+                                        {g.nome} ({g.cidade.municipio}/{g.cidade.uf})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                     </div>
                   )}
                 </div>
@@ -5940,6 +6244,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 alvos={enrichedFormAlvos}
                 mode="edit"
                 supportMode={isSupportLockedRef}
+                supportCanAssignDepartmentUnits={supportCanAssignDepartmentUnits}
                 operationName={form.tituloPop || editingPop?.codigoUnico || 'Operação Policial'}
                 viewerContext={viewerWhatsAppCtx}
                 defaultCity={form.cidadesOperacao[0]?.municipio || form.cidadeBriefing || ''}
@@ -6419,7 +6724,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                 #{idx + 1} {loc.nome || 'Local de Encerramento'}
                               </span>
                               <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                                {loc.tipoDescricao}
+                                {Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+                                  ? loc.tiposDescricao.join(' · ')
+                                  : loc.tipoDescricao || 'Todos'}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-400">
@@ -6481,23 +6788,34 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         </div>
                         <div>
                           <label className="block text-slate-400 font-semibold mb-1">
-                            Descrição do Encerramento
+                            Descrição do Encerramento (selecione uma ou mais opções)
                           </label>
-                          <select
-                            value={loc.tipoDescricao}
-                            onChange={e =>
-                              updateLocalEncerramento(loc.id, {
-                                tipoDescricao: e.target.value as PopLocalEncerramentoTipo
-                              })
-                            }
-                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 font-semibold"
-                          >
-                            {POP_LOCAL_ENCERRAMENTO_TIPOS.map(opt => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="flex flex-wrap gap-1.5">
+                            {POP_LOCAL_ENCERRAMENTO_TIPOS.map(opt => {
+                              const selectedTipos =
+                                Array.isArray(loc.tiposDescricao) && loc.tiposDescricao.length > 0
+                                  ? loc.tiposDescricao
+                                  : loc.tipoDescricao
+                                  ? [loc.tipoDescricao]
+                                  : [];
+                              const isChecked = selectedTipos.includes(opt);
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => toggleLocalEncerramentoTipo(loc.id, opt)}
+                                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${
+                                    isChecked
+                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {isChecked ? '✓ ' : ''}
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
 
@@ -6852,8 +7170,24 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         </div>
       )}
 
-      {/* MODAL DE CONFIRMAÇÃO: ENCERRAR POP -> RELATÓRIO DE OPERAÇÃO */}
-      {confirmClosePop && (
+      {/* MODAL DE ENCERRAMENTO: GERÊNCIA (SISTÊMICO + SINOPSE <= 200 CHARS) vs APOIO */}
+      {confirmClosePop && confirmClosePop.tipoPop === 'GERENCIA' && (
+        <PopEncerrarGerenciaModal
+          pop={confirmClosePop}
+          onClose={() => setConfirmClosePop(null)}
+          onClosedSuccess={async closedPop => {
+            setConfirmClosePop(null);
+            await loadPops();
+            if (onRefresh) onRefresh();
+            setFeedback({
+              type: 'success',
+              message: `POP de Gerência ${closedPop.codigoUnico || ''} encerrado e arquivado com consolidação sistêmica! Os relatórios de Logística e Finanças e de Efetividade estão prontos para impressão no Arquivo.`
+            });
+          }}
+        />
+      )}
+
+      {confirmClosePop && confirmClosePop.tipoPop !== 'GERENCIA' && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center gap-3">
@@ -6862,7 +7196,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-extrabold text-slate-100">
-                  Encerrar POP e Gerar Relatório de Operação
+                  Encerrar POP de Apoio e Gerar Relatório
                 </h3>
                 <p className="text-xs text-slate-400">
                   {confirmClosePop.codigoUnico || confirmClosePop.tituloPop || 'POP selecionado'}
@@ -6870,18 +7204,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Ao confirmar, este POP será encerrado (não poderá mais ser alterado) e você será direcionado diretamente para o <strong>Relatório de Operações</strong> já preenchido com os dados herdados do POP.
+              Ao confirmar, este POP de Apoio será encerrado (não poderá mais ser alterado) e você será direcionado para o <strong>Relatório de Operações</strong> já preenchido com os dados herdados do POP.
             </p>
-            {confirmClosePop.tipoPop === 'GERENCIA' && (confirmClosePop.apoiosAbertosCount || 0) > 0 && (
-              <div className="bg-red-950/60 border border-red-500/40 rounded-xl p-3 text-xs text-red-200 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                <span>
-                  Não é possível encerrar este POP de Gerência agora: ainda existem{' '}
-                  <strong>{confirmClosePop.apoiosAbertosCount}</strong> POP(s) de Apoio em aberto.
-                  Encerre todos os POPs de Apoio primeiro (ou conclua as operações das equipes de apoio).
-                </span>
-              </div>
-            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -6893,10 +7217,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </button>
               <button
                 type="button"
-                disabled={
-                  isClosingPop ||
-                  (confirmClosePop.tipoPop === 'GERENCIA' && (confirmClosePop.apoiosAbertosCount || 0) > 0)
-                }
+                disabled={isClosingPop}
                 onClick={handleConfirmClosePop}
                 className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
               >
@@ -6991,6 +7312,24 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     <Users className="w-3.5 h-3.5" /> Designar Equipe e Viatura
                   </button>
                 )}
+                {viewingPop.status === 'ENCERRADO' && viewingPop.tipoPop === 'GERENCIA' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => printPopLogisticaFinancasReport(viewingPop)}
+                      className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-extrabold inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Logística e Finanças
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => printPopEfetividadeReport(viewingPop)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-extrabold inline-flex items-center gap-1"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Relatório de Efetividade
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -7019,6 +7358,84 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {viewingPop.status === 'ENCERRADO' &&
+              viewingPop.tipoPop === 'GERENCIA' &&
+              (viewingPop.sinopseEncerramento || viewingPop.resumoEncerramento) && (
+                <div className="bg-slate-950 border border-emerald-500/35 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      <span>Encerramento Sistêmico do POP de Gerência</span>
+                    </div>
+                    {typeof viewingPop.resumoEncerramento?.taxaSucessoPercent === 'number' && (
+                      <span className="px-2.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold tabular-nums">
+                        Taxa de Sucesso: {viewingPop.resumoEncerramento.taxaSucessoPercent.toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  {viewingPop.sinopseEncerramento && (
+                    <p className="text-xs text-slate-200 leading-relaxed bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">
+                      {viewingPop.sinopseEncerramento}
+                    </p>
+                  )}
+                  {viewingPop.resumoEncerramento && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Presos</div>
+                        <div className="text-sm font-extrabold text-amber-300 tabular-nums">
+                          {viewingPop.resumoEncerramento.totalPresos}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Materiais</div>
+                        <div className="text-sm font-extrabold text-emerald-300 tabular-nums">
+                          {(viewingPop.resumoEncerramento.materiaisApreendidos || []).length}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Policiais</div>
+                        <div className="text-sm font-extrabold text-slate-100 tabular-nums">
+                          {viewingPop.resumoEncerramento.totalPoliciais}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Viaturas</div>
+                        <div className="text-sm font-extrabold text-slate-100 tabular-nums">
+                          {viewingPop.resumoEncerramento.totalViaturas}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Aeronaves</div>
+                        <div className="text-sm font-extrabold text-sky-300 tabular-nums">
+                          {viewingPop.resumoEncerramento.totalAeronaves}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Animais</div>
+                        <div className="text-sm font-extrabold text-indigo-300 tabular-nums">
+                          {viewingPop.resumoEncerramento.totalAnimais}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Distância</div>
+                        <div className="text-sm font-extrabold text-cyan-300 tabular-nums">
+                          {(viewingPop.resumoEncerramento.distanciaTotalKm || 0).toFixed(1)} km
+                        </div>
+                      </div>
+                      <div className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-2">
+                        <div className="text-[9px] uppercase text-slate-500 font-bold">Custo Est.</div>
+                        <div className="text-sm font-extrabold text-amber-300 tabular-nums">
+                          {(viewingPop.resumoEncerramento.custoTotalEstimado || 0).toLocaleString('pt-BR', {
+                            style: 'currency',
+                            currency: 'BRL'
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
             {viewingPop.alvosSigilosos && (
               <div className="bg-amber-950/35 border border-amber-500/50 rounded-xl p-3.5 flex items-start gap-2.5 text-amber-200">
@@ -7490,9 +7907,19 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             <span className="font-bold text-slate-100">
                               {loc.nome || 'Local de Encerramento'}
                             </span>
-                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                              {loc.tipoDescricao}
-                            </span>
+                            {(loc.tiposDescricao && loc.tiposDescricao.length > 0
+                              ? loc.tiposDescricao
+                              : loc.tipoDescricao
+                              ? [loc.tipoDescricao]
+                              : []
+                            ).map(td => (
+                              <span
+                                key={td}
+                                className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold"
+                              >
+                                {td}
+                              </span>
+                            ))}
                           </div>
                           <div className="text-[11px] text-slate-400">
                             {loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`}
