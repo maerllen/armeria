@@ -10,6 +10,9 @@ import {
   PopAlvoMandadoTipo,
   PopDistanciaPonto,
   PopLocalEncerramento,
+  PopAlvoInteligenciaTatica,
+  PopAlvoVeiculo,
+  PopConsolidadoDepartamentoResponse,
   getSystemLogo,
   formatCoeLabelForReports
 } from '../types';
@@ -18,6 +21,96 @@ import {
   escapeHtmlText,
   buildStandardDocumentTitle
 } from './printHelper';
+import {
+  buildPopWhatsAppUrl,
+  PopWhatsAppViewerContext
+} from './whatsappHelper';
+
+const TIPO_IMOVEL_PDF_LABEL: Record<string, string> = {
+  CASA: 'Casa',
+  CASA_GEMINADA: 'Casa Geminada',
+  PREDIO: 'Prédio / Apartamento',
+  COMERCIO: 'Comércio / Galpão',
+  SITIO_CHACARA: 'Sítio / Chácara',
+  OUTRO: 'Outro'
+};
+
+const APREENSAO_PDF_LABEL: Record<string, string> = {
+  ELETRONICOS: 'Eletrônicos',
+  ARMAS: 'Armas',
+  INSTRUMENTOS_DIVERSOS: 'Instrumentos diversos'
+};
+
+function renderWhatsAppHtml(
+  phone?: string | null,
+  viewer?: PopWhatsAppViewerContext | null,
+  opName?: string | null
+): string {
+  const clean = String(phone || '').trim();
+  if (!clean) return '-';
+  const waUrl = buildPopWhatsAppUrl(clean, viewer, opName);
+  if (!waUrl) return escapeHtmlText(clean);
+  return `<a href="${escapeHtmlText(waUrl)}" class="wa-link" target="_blank" rel="noopener noreferrer">${escapeHtmlText(clean)} (WhatsApp)</a>`;
+}
+
+function formatTacticalIntelLines(intel?: PopAlvoInteligenciaTatica | null): string[] {
+  if (!intel) return [];
+  const lines: string[] = [];
+  if (intel.possuiArma) {
+    const nivel = intel.armaNivel === 'CERTEZA' ? 'CERTEZA' : 'SUSPEITA';
+    lines.push(`Armamento: Possui arma (${nivel})${intel.armaDescricao ? ` — ${intel.armaDescricao}` : ''}`);
+  }
+  if (Array.isArray(intel.interesseApreensao) && intel.interesseApreensao.length > 0) {
+    const itens = intel.interesseApreensao.map((a) =>
+      a === 'INSTRUMENTOS_DIVERSOS' && intel.apreensaoInstrumentosDescricao
+        ? `Instrumentos diversos (${intel.apreensaoInstrumentosDescricao})`
+        : APREENSAO_PDF_LABEL[a] || a
+    );
+    lines.push(`Interesse em Apreensão: ${itens.join(', ')}`);
+  }
+  const vuln: string[] = [];
+  if (intel.presencaCriancas) vuln.push('Crianças');
+  if (intel.presencaIdosos) vuln.push('Idosos');
+  if (intel.presencaPcd) vuln.push('PCD');
+  if (intel.presencaAnimais) {
+    vuln.push(`Animais${intel.animaisDescricao ? ` (${intel.animaisDescricao})` : ''}`);
+  }
+  if (intel.cercaEletrica) vuln.push('Cerca elétrica');
+  if (intel.portaoDificilAcesso) vuln.push('Portão de difícil acesso');
+  if (vuln.length > 0 || intel.observacoesVulneraveis) {
+    lines.push(
+      `Vulneráveis / Barreiras: ${vuln.join(', ') || 'Obs.'}${
+        intel.observacoesVulneraveis ? ` — ${intel.observacoesVulneraveis}` : ''
+      }`
+    );
+  }
+  const propParts: string[] = [];
+  if (intel.tipoImovel) propParts.push(`Tipo: ${TIPO_IMOVEL_PDF_LABEL[intel.tipoImovel] || intel.tipoImovel}`);
+  if (intel.andar) propParts.push(`Andar: ${intel.andar}`);
+  if (intel.acessoDiferenciado) propParts.push(`Acesso: ${intel.acessoDiferenciado}`);
+  if (propParts.length > 0) lines.push(`Imóvel: ${propParts.join(' • ')}`);
+
+  const taticParts: string[] = [];
+  if (intel.possuiRotasFuga) {
+    taticParts.push(`Rotas de fuga${intel.rotasFugaDescricao ? ` (${intel.rotasFugaDescricao})` : ''}`);
+  }
+  if (intel.precisaDrones) taticParts.push('Necessário uso de drones');
+  if (intel.precisaPerimetro) taticParts.push('Necessário fazer perímetro');
+  if (taticParts.length > 0) lines.push(`Emprego Tático: ${taticParts.join(' • ')}`);
+  return lines;
+}
+
+function formatVehiclesLine(veiculos?: PopAlvoVeiculo[] | null): string {
+  if (!Array.isArray(veiculos) || veiculos.length === 0) return '';
+  return veiculos
+    .map(
+      (v) =>
+        `${v.placa || 'S/ Placa'}${v.modeloMarca ? ` — ${v.modeloMarca}` : ''}${v.cor ? ` (${v.cor})` : ''}${
+          v.observacao ? ` [${v.observacao}]` : ''
+        }`
+    )
+    .join('; ');
+}
 
 function resolveTiposDemanda(pop: PopOperacional): string[] {
   if (Array.isArray(pop.tiposDemanda) && pop.tiposDemanda.length > 0) {
@@ -224,10 +317,12 @@ const renderQrCardHtml = (
 
 export async function printPopDocument(
   pop: PopOperacional,
-  options?: { isAircraftView?: boolean }
+  options?: { isAircraftView?: boolean; viewer?: PopWhatsAppViewerContext | null }
 ): Promise<void> {
   const logo = getSystemLogo();
   const isAircraftView = Boolean(options?.isAircraftView);
+  const viewer = options?.viewer || null;
+  const opName = pop.tituloPop || pop.codigoUnico || 'Operação Policial';
 
   // Pré-gera todos os QR Codes em paralelo
   const briefingNavUrl =
@@ -290,10 +385,17 @@ export async function printPopDocument(
   const alvosQr = await Promise.all(
     (pop.alvos || []).map(async (alvo: PopAlvoEndereco) => {
       if (alvo.sigiloso) {
-        return { item: alvo, url: '', qr: '' };
+        return { item: alvo, url: '', qr: '', extraQrs: [] as Array<{ addr: any; url: string; qr: string }> };
       }
       const url = buildPopNavigationUrl(alvo.lat, alvo.lng, alvo.endereco);
-      return { item: alvo, url, qr: await generatePopQrDataUrl(url) };
+      const extraQrs = await Promise.all(
+        (alvo.enderecosAdicionais || []).map(async (addr) => {
+          if (addr.sigiloso) return { addr, url: '', qr: '' };
+          const aUrl = buildPopNavigationUrl(addr.lat, addr.lng, addr.endereco);
+          return { addr, url: aUrl, qr: await generatePopQrDataUrl(aUrl) };
+        })
+      );
+      return { item: alvo, url, qr: await generatePopQrDataUrl(url), extraQrs };
     })
   );
 
@@ -347,6 +449,7 @@ export async function printPopDocument(
     .qr-box { display: flex; flex-direction: column; align-items: center; min-width: 82px; }
     .qr-img { width: 76px; height: 76px; border: 1px solid #cbd5e1; background: #fff; padding: 2px; }
     .nav-link { display: inline-block; margin-top: 4px; font-size: 10px; font-weight: 800; color: #1d4ed8; text-decoration: underline; text-transform: uppercase; }
+    .wa-link { color: #047857; font-weight: 800; text-decoration: underline; }
     .alvo-box { border: 1.5px solid #334155; border-radius: 6px; padding: 10px; margin-bottom: 10px; page-break-inside: avoid; }
     .pessoa-card { border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 9px; margin-top: 6px; background: #fff; }
     .risk-badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; text-transform: uppercase; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
@@ -429,8 +532,35 @@ export async function printPopDocument(
           <div class="grid-3">
             <div><div class="field-lbl">Cargo</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.cargo || '-')}</div></div>
             <div><div class="field-lbl">Nome</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.name || '-')}${pop.autoridadeResponsavel.masp ? ` (MASP ${escapeHtmlText(pop.autoridadeResponsavel.masp)})` : ''}</div></div>
-            <div><div class="field-lbl">Telefone</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.telefone || '-')}</div></div>
+            <div><div class="field-lbl">Telefone / WhatsApp</div><div class="field-val">${renderWhatsAppHtml(pop.autoridadeResponsavel.telefone, viewer, opName)}</div></div>
           </div>
+          ${
+            Array.isArray(pop.gestoresAuxiliares) && pop.gestoresAuxiliares.length > 0
+              ? `<div style="margin-top:8px; border-top:1px solid #e2e8f0; padding-top:6px;">
+                  <div class="field-lbl" style="margin-bottom:4px;">Gestores Auxiliares com Plenos Poderes</div>
+                  ${pop.gestoresAuxiliares
+                    .map(
+                      (g) =>
+                        `<div style="margin-top:2px;"><strong>${escapeHtmlText(g.cargo ? `${g.cargo} — ` : '')}${escapeHtmlText(g.name)}</strong>${
+                          g.masp ? ` (MASP ${escapeHtmlText(g.masp)})` : ''
+                        }${g.telefone ? ` • ${renderWhatsAppHtml(g.telefone, viewer, opName)}` : ''}</div>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>`
+      : Array.isArray(pop.gestoresAuxiliares) && pop.gestoresAuxiliares.length > 0
+      ? `<div class="section">
+          <div class="section-title">Gestores Auxiliares com Plenos Poderes</div>
+          ${pop.gestoresAuxiliares
+            .map(
+              (g) =>
+                `<div style="margin-top:2px;"><strong>${escapeHtmlText(g.cargo ? `${g.cargo} — ` : '')}${escapeHtmlText(g.name)}</strong>${
+                  g.masp ? ` (MASP ${escapeHtmlText(g.masp)})` : ''
+                }${g.telefone ? ` • ${renderWhatsAppHtml(g.telefone, viewer, opName)}` : ''}</div>`
+            )
+            .join('')}
         </div>`
       : ''
   }
@@ -445,7 +575,7 @@ export async function printPopDocument(
               ? `<div class="grid-3">
                   <div><div class="field-lbl">Cargo (Gerência)</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.cargo || '-')}</div></div>
                   <div><div class="field-lbl">Nome</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.name || '-')}</div></div>
-                  <div><div class="field-lbl">Telefone</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.telefone || '-')}</div></div>
+                  <div><div class="field-lbl">Telefone / WhatsApp</div><div class="field-val">${renderWhatsAppHtml(pop.contatoLogistica.telefone, viewer, opName)}</div></div>
                 </div>`
               : ''
           }
@@ -465,7 +595,7 @@ export async function printPopDocument(
                           : 'Chefe de Equipe';
                       return `<div style="margin-top:2px;"><strong>${escapeHtmlText(fnLbl)}:</strong> ${escapeHtmlText(
                         `${c.cargo ? `${c.cargo} ` : ''}${c.name || '-'}`
-                      )}${c.telefone ? ` • Tel.: ${escapeHtmlText(c.telefone)}` : ''}${
+                      )}${c.telefone ? ` • ${renderWhatsAppHtml(c.telefone, viewer, opName)}` : ''}${
                         c.unitName ? ` (${escapeHtmlText(formatCoeLabelForReports(c.unitName))})` : ''
                       }</div>`;
                     })
@@ -850,10 +980,22 @@ export async function printPopDocument(
                 }</div><div class="field-val">${escapeHtmlText(
                   `${alvo.guia.cargo ? `${alvo.guia.cargo} — ` : ''}${alvo.guia.name}${
                     alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''
-                  }${alvo.guia.telefone ? ` • Tel.: ${alvo.guia.telefone}` : ''}${
-                    alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
-                  }`
-                )}</div></div>`
+                  }${alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''}`
+                )}${alvo.guia.telefone ? ` • ${renderWhatsAppHtml(alvo.guia.telefone, viewer, opName)}` : ''}</div></div>`
+              : '';
+
+            const tacticalLines = formatTacticalIntelLines(alvo.inteligenciaTatica);
+            const tacticalHtml =
+              tacticalLines.length > 0
+                ? `<div style="margin-top:6px; border:1px solid #fde68a; background:#fffbeb; border-radius:5px; padding:6px 8px;">
+                    <div class="field-lbl" style="color:#92400e;">Inteligência Tática e Características do Imóvel</div>
+                    ${tacticalLines.map((l) => `<div class="qr-meta">${escapeHtmlText(l)}</div>`).join('')}
+                  </div>`
+                : '';
+
+            const vehLine = formatVehiclesLine(alvo.veiculos);
+            const vehiclesHtml = vehLine
+              ? `<div style="margin-top:6px;"><div class="field-lbl">Veículos Alvo</div><div class="field-val">${escapeHtmlText(vehLine)}</div></div>`
               : '';
 
             const alvoExtraInfoHtml = alvo.informacoesComplementares
@@ -883,7 +1025,13 @@ export async function printPopDocument(
                   </div>
                   <div class="qr-meta"><strong>Mandado (Indivíduo):</strong> ${escapeHtmlText(
                     formatMandadoPessoa(p)
-                  )}</div>
+                  )}${p.possuiMandadoBusca ? ' • Com Mandado de Busca' : ''}${
+                    p.possuiArma
+                      ? ` • Arma: ${p.armaNivel === 'CERTEZA' ? 'CERTEZA' : 'SUSPEITA'}${
+                          p.armaDescricao ? ` (${escapeHtmlText(p.armaDescricao)})` : ''
+                        }`
+                      : ''
+                  }</div>
                   ${
                     (p.fotosAlvo || []).length > 0
                       ? `<div class="photos-row">${p.fotosAlvo
@@ -896,11 +1044,52 @@ export async function printPopDocument(
               )
               .join('');
 
+            const extraAddrsHtml = (alvosQr[idx]?.extraQrs || [])
+              .map(({ addr, url: aUrl, qr: aQr }, aIdx) => {
+                const aTacLines = formatTacticalIntelLines(addr.inteligenciaTatica);
+                const aVeh = formatVehiclesLine(addr.veiculos);
+                const aGuia = addr.guia
+                  ? `<div class="qr-meta"><strong>Guia:</strong> ${escapeHtmlText(
+                      `${addr.guia.cargo ? `${addr.guia.cargo} — ` : ''}${addr.guia.name}`
+                    )}${addr.guia.telefone ? ` • ${renderWhatsAppHtml(addr.guia.telefone, viewer, opName)}` : ''}</div>`
+                  : '';
+                const aEquipes =
+                  Array.isArray(addr.equipes) && addr.equipes.length > 0
+                    ? `<div class="qr-meta"><strong>Equipes:</strong> ${escapeHtmlText(
+                        addr.equipes.map(formatEquipeAlvoLabel).join('; ')
+                      )}</div>`
+                    : '';
+                return `
+                  <div style="margin-top:8px; border:1px dashed #64748b; border-radius:6px; padding:8px;">
+                    ${renderQrCardHtml(
+                      `${addr.rotulo || `Endereço Adicional #${aIdx + 2}`} — ${
+                        addr.possuiMandadoBusca ? 'COM MANDADO DE BUSCA' : 'SEM MANDADO DE BUSCA'
+                      }`,
+                      addr.endereco || '-',
+                      `${
+                        addr.lat != null && addr.lng != null
+                          ? `<div class="qr-meta">Coordenadas: ${Number(addr.lat).toFixed(6)}, ${Number(addr.lng).toFixed(6)}</div>`
+                          : ''
+                      }${aGuia}${aEquipes}${aVeh ? `<div class="qr-meta"><strong>Veículos:</strong> ${escapeHtmlText(aVeh)}</div>` : ''}${
+                        aTacLines.length > 0
+                          ? `<div class="qr-meta"><strong>Tática:</strong> ${escapeHtmlText(aTacLines.join(' | '))}</div>`
+                          : ''
+                      }`,
+                      aQr,
+                      aUrl
+                    )}
+                  </div>
+                `;
+              })
+              .join('');
+
+            const prioridadeLbl = alvo.prioridadeAlvo === 'PESSOA' ? 'PRIORIDADE: PESSOA' : 'PRIORIDADE: IMÓVEL';
+
             return `
               <div class="alvo-sheet">
                 <div class="alvo-sheet-header">
                   <div>
-                    <div class="title" style="font-size:13px;">ALVO #${idx + 1} DE ${alvosQr.length}${
+                    <div class="title" style="font-size:13px;">ALVO #${idx + 1} DE ${alvosQr.length} (${prioridadeLbl})${
                       isAircraftView ? ' — APOIO AÉREO' : ''
                     }</div>
                     <div class="subtitle">${escapeHtmlText(pop.tituloPop || 'Planejamento Operacional')} • ${escapeHtmlText(formatCoeLabelForReports(pop.unidadeCriadoraNome))}</div>
@@ -921,11 +1110,14 @@ export async function printPopDocument(
                     url
                   )}
                   ${caninoTagHtml}
+                  ${tacticalHtml}
+                  ${vehiclesHtml}
                   ${alvoExtraInfoHtml}
                   ${propPhotosHtml}
                   ${pessoasHtml}
                   ${guiaHtml}
                   ${equipesHtml}
+                  ${extraAddrsHtml}
                 </div>
               </div>
             `;
@@ -947,7 +1139,7 @@ export async function printPopDocument(
 
 export async function downloadPopPdf(
   pop: PopOperacional,
-  options?: { isAircraftView?: boolean }
+  options?: { isAircraftView?: boolean; viewer?: PopWhatsAppViewerContext | null }
 ): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -955,6 +1147,26 @@ export async function downloadPopPdf(
   const margin = 12;
   const contentWidth = pageWidth - margin * 2;
   let y = 14;
+  const viewer = options?.viewer || null;
+  const opName = pop.tituloPop || pop.codigoUnico || 'Operação Policial';
+
+  const drawWhatsAppLinkLine = (label: string, phone?: string | null) => {
+    const clean = String(phone || '').trim();
+    if (!clean) return;
+    const waUrl = buildPopWhatsAppUrl(clean, viewer, opName);
+    if (!waUrl) return;
+    ensureSpace(6);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(4, 120, 87);
+    const linkText = `${label}: ${clean} (Abrir WhatsApp)`;
+    doc.textWithLink(linkText, margin + 2, y, { url: waUrl });
+    const w = doc.getTextWidth(linkText);
+    doc.setDrawColor(4, 120, 87);
+    doc.line(margin + 2, y + 0.6, margin + 2 + w, y + 0.6);
+    doc.setTextColor(15, 23, 42);
+    y += 4.8;
+  };
 
   const codeDisplay =
     pop.codigoUnico ||
@@ -1134,10 +1346,20 @@ export async function downloadPopPdf(
       'Autoridade',
       `${pop.autoridadeResponsavel.cargo ? `${pop.autoridadeResponsavel.cargo} — ` : ''}${
         pop.autoridadeResponsavel.name || '-'
-      }${pop.autoridadeResponsavel.masp ? ` (MASP ${pop.autoridadeResponsavel.masp})` : ''} | Tel.: ${
-        pop.autoridadeResponsavel.telefone || '-'
-      }`
+      }${pop.autoridadeResponsavel.masp ? ` (MASP ${pop.autoridadeResponsavel.masp})` : ''}`
     );
+    drawWhatsAppLinkLine('WhatsApp Autoridade', pop.autoridadeResponsavel.telefone);
+  }
+
+  if (Array.isArray(pop.gestoresAuxiliares) && pop.gestoresAuxiliares.length > 0 && !pop.autoridadeSigilosa) {
+    drawSectionHeader('Gestores Auxiliares com Plenos Poderes');
+    for (const g of pop.gestoresAuxiliares) {
+      drawKeyValue(
+        'Gestor Auxiliar',
+        `${g.cargo ? `${g.cargo} — ` : ''}${g.name}${g.masp ? ` (MASP ${g.masp})` : ''}`
+      );
+      drawWhatsAppLinkLine(`WhatsApp ${g.name}`, g.telefone);
+    }
   }
 
   if (
@@ -1148,8 +1370,9 @@ export async function downloadPopPdf(
     if (pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)) {
       drawKeyValue(
         'Logistica (Gerencia)',
-        `${pop.contatoLogistica.cargo ? `${pop.contatoLogistica.cargo} — ` : ''}${pop.contatoLogistica.name || '-'} | Telefone: ${pop.contatoLogistica.telefone || '-'}`
+        `${pop.contatoLogistica.cargo ? `${pop.contatoLogistica.cargo} — ` : ''}${pop.contatoLogistica.name || '-'}`
       );
+      drawWhatsAppLinkLine('WhatsApp Logistica', pop.contatoLogistica.telefone);
     }
     for (const c of pop.contatosLogisticaApoio || []) {
       const fnLbl =
@@ -1162,10 +1385,11 @@ export async function downloadPopPdf(
           : 'Chefe de Equipe';
       drawKeyValue(
         fnLbl,
-        `${c.cargo ? `${c.cargo} — ` : ''}${c.name || '-'}${c.telefone ? ` | Tel.: ${c.telefone}` : ''}${
+        `${c.cargo ? `${c.cargo} — ` : ''}${c.name || '-'}${
           c.unitName ? ` (${formatCoeLabelForReports(c.unitName)})` : ''
         }`
       );
+      drawWhatsAppLinkLine(`WhatsApp ${c.name || fnLbl}`, c.telefone);
     }
   }
 
@@ -1403,11 +1627,12 @@ export async function downloadPopPdf(
       );
       doc.setTextColor(15, 23, 42);
 
+      const alvo = pop.alvos[i];
+      const prioridadeLbl = alvo.prioridadeAlvo === 'PESSOA' ? 'PRIORIDADE: PESSOA' : 'PRIORIDADE: IMOVEL';
       drawSectionHeader(
-        `Alvo #${i + 1} de ${pop.alvos.length}${options?.isAircraftView ? ' — Apoio Aéreo' : ''}`
+        `Alvo #${i + 1} de ${pop.alvos.length} (${prioridadeLbl})${options?.isAircraftView ? ' — Apoio Aereo' : ''}`
       );
 
-      const alvo = pop.alvos[i];
       if (alvo.sigiloso) {
         const qtdAlvos = alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length;
         drawKeyValue(
@@ -1464,8 +1689,8 @@ export async function downloadPopPdf(
           `Guia de Navegacao${alvo.guia.externo ? ' [Externo]' : ''}: ${
             alvo.guia.cargo ? `${alvo.guia.cargo} — ` : ''
           }${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
-            alvo.guia.telefone ? ` | Tel.: ${alvo.guia.telefone}` : ''
-          }${alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''}`
+            alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
+          }`
         );
       }
       if ((alvo.equipes || []).length > 0) {
@@ -1479,16 +1704,204 @@ export async function downloadPopPdf(
         alvo.lng
       );
 
+      if (alvo.guia?.telefone) {
+        drawWhatsAppLinkLine(`WhatsApp Guia (${alvo.guia.name})`, alvo.guia.telefone);
+      }
+
+      const tacticalLinesPdf = formatTacticalIntelLines(alvo.inteligenciaTatica);
+      for (const tl of tacticalLinesPdf) {
+        drawKeyValue('Tatica / Imovel', tl);
+      }
+
+      const vehLinePdf = formatVehiclesLine(alvo.veiculos);
+      if (vehLinePdf) {
+        drawKeyValue('Veiculos Alvo', vehLinePdf);
+      }
+
       for (let j = 0; j < (alvo.pessoas || []).length; j++) {
         const p = alvo.pessoas[j];
+        const armaTxt = p.possuiArma
+          ? ` | Arma: ${p.armaNivel === 'CERTEZA' ? 'CERTEZA' : 'SUSPEITA'}${p.armaDescricao ? ` (${p.armaDescricao})` : ''}`
+          : '';
         drawKeyValue(
           `  Individuo ${i + 1}.${j + 1}`,
-          `${p.nome || 'Nao identificado'} | CPF: ${p.cpf || '-'} | Risco: ${p.grauRisco} | Mandado: ${formatMandadoPessoa(p)}`
+          `${p.nome || 'Nao identificado'} | CPF: ${p.cpf || '-'} | Risco: ${p.grauRisco} | Mandado: ${formatMandadoPessoa(p)}${
+            p.possuiMandadoBusca ? ' | Mandado de Busca' : ''
+          }${armaTxt}`
         );
+      }
+
+      // Endereços Adicionais (ex.: Prioridade Pessoa com múltiplos endereços)
+      for (let k = 0; k < (alvo.enderecosAdicionais || []).length; k++) {
+        const addr = alvo.enderecosAdicionais![k];
+        const aExtra: string[] = [];
+        if (addr.lat != null && addr.lng != null) {
+          aExtra.push(`Coord.: ${Number(addr.lat).toFixed(6)}, ${Number(addr.lng).toFixed(6)}`);
+        }
+        if (addr.guia) {
+          aExtra.push(`Guia: ${addr.guia.cargo ? `${addr.guia.cargo} — ` : ''}${addr.guia.name}`);
+        }
+        if ((addr.equipes || []).length > 0) {
+          aExtra.push(`Equipes: ${addr.equipes.map(formatEquipeAlvoLabel).join('; ')}`);
+        }
+        const aVeh = formatVehiclesLine(addr.veiculos);
+        if (aVeh) aExtra.push(`Veiculos: ${aVeh}`);
+        await drawLocationCardWithQr(
+          `${addr.rotulo || `Endereco Adicional #${k + 2}`} — ${
+            addr.possuiMandadoBusca ? 'COM MANDADO DE BUSCA' : 'SEM MANDADO DE BUSCA'
+          }`,
+          addr.endereco || '-',
+          aExtra,
+          addr.lat,
+          addr.lng
+        );
+        if (addr.guia?.telefone) {
+          drawWhatsAppLinkLine(`WhatsApp Guia (${addr.guia.name})`, addr.guia.telefone);
+        }
+        for (const tl of formatTacticalIntelLines(addr.inteligenciaTatica)) {
+          drawKeyValue('Tatica / Imovel', tl);
+        }
       }
     }
   }
 
   const safeFile = `POP_${(pop.codigoUnico || pop.id).replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
   doc.save(safeFile);
+}
+
+export function printConsolidatedDepartmentPop(
+  data: PopConsolidadoDepartamentoResponse,
+  viewer?: PopWhatsAppViewerContext | null
+): void {
+  const logo = getSystemLogo();
+  const gerencia = data.gerenciaPop;
+  const opName = gerencia.tituloPop || gerencia.codigoUnico || 'Operação Policial';
+  const codeDisplay = gerencia.codigoUnico || gerencia.id;
+  const scopeLabel =
+    data.scope === 'ALL_DEPARTMENTS'
+      ? 'CONSOLIDADO GERAL — TODAS AS UNIDADES'
+      : `CONSOLIDADO DO DEPARTAMENTO — ${data.departmentName || 'DEPARTAMENTO'}`;
+  const docTitle = buildStandardDocumentTitle(`POP CONSOLIDADO ${codeDisplay}`);
+
+  const unitsHtml = (data.apoiosPorUnidade || [])
+    .map(
+      (grp) => `
+      <div class="unit-block">
+        <div class="unit-header">
+          <div><strong>${escapeHtmlText(formatCoeLabelForReports(grp.unitName))}</strong>${
+        grp.departmentName ? ` • ${escapeHtmlText(formatCoeLabelForReports(grp.departmentName))}` : ''
+      }</div>
+          <div>${grp.pops.length} POP(s) de Apoio</div>
+        </div>
+        ${grp.pops
+          .map(
+            (ap) => `
+            <div class="pop-card">
+              <div class="meta-row">
+                <strong>${escapeHtmlText(ap.id)}</strong> • Status: <strong>${escapeHtmlText(ap.status)}</strong> • Criado por: ${escapeHtmlText(ap.criadorNome)}${
+              ap.dataSaidaUnidade
+                ? ` • Saída: ${formatDateBr(ap.dataSaidaUnidade)} ${escapeHtmlText(ap.horaSaidaUnidade || '')}`
+                : ''
+            }
+              </div>
+              ${
+                (ap.contatosLogisticaApoio || []).length > 0
+                  ? `<div class="meta-row"><strong>Contatos Apoio:</strong> ${(ap.contatosLogisticaApoio || [])
+                      .map(
+                        (c) =>
+                          `${escapeHtmlText(c.name || '-')}${
+                            c.telefone ? ` (${renderWhatsAppHtml(c.telefone, viewer, opName)})` : ''
+                          }`
+                      )
+                      .join(' · ')}</div>`
+                  : ''
+              }
+              ${(ap.alvos || [])
+                .map((alvo, aIdx) => {
+                  const allEq = [
+                    ...(alvo.equipes || []),
+                    ...((alvo.enderecosAdicionais || []).flatMap((ad) => ad.equipes || []))
+                  ];
+                  return `
+                    <div class="alvo-mini">
+                      <div><strong>Alvo #${aIdx + 1} (${alvo.prioridadeAlvo === 'PESSOA' ? 'PESSOA' : 'IMÓVEL'}):</strong> ${escapeHtmlText(
+                    alvo.sigiloso ? 'Endereço sigiloso' : alvo.endereco || '-'
+                  )}</div>
+                      ${
+                        alvo.guia && !alvo.sigiloso
+                          ? `<div><strong>Guia:</strong> ${escapeHtmlText(alvo.guia.name)}${
+                              alvo.guia.telefone ? ` • ${renderWhatsAppHtml(alvo.guia.telefone, viewer, opName)}` : ''
+                            }</div>`
+                          : ''
+                      }
+                      ${allEq
+                        .map(
+                          (eq) =>
+                            `<div>• <strong>${escapeHtmlText(eq.equipeNome || eq.unitName || 'Equipe')}</strong>: ${
+                              eq.membros && eq.membros.length > 0
+                                ? escapeHtmlText(eq.membros.map((m) => `${m.name} (${m.masp})`).join(', '))
+                                : `${eq.quantidadePoliciais || 0} policial(is) previsto(s)`
+                            }${
+                              eq.viaturas && eq.viaturas.length > 0
+                                ? ` | Vtrs: ${escapeHtmlText(eq.viaturas.map((v) => v.placa).join(', '))}`
+                                : ''
+                            }</div>`
+                        )
+                        .join('')}
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          )
+          .join('')}
+      </div>
+    `
+    )
+    .join('');
+
+  const html = `
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtmlText(docTitle)}</title>
+  <style>
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; font-family: Arial, Helvetica, sans-serif; }
+    body { margin: 0; color: #0f172a; font-size: 11px; line-height: 1.4; }
+    .header { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; }
+    .header-left { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 48px; height: 48px; object-fit: contain; }
+    .title { font-size: 14px; font-weight: 800; text-transform: uppercase; }
+    .sub { font-size: 10px; color: #334155; }
+    .wa-link { color: #047857; font-weight: 800; text-decoration: underline; }
+    .unit-block { border: 1.5px solid #334155; border-radius: 6px; margin-bottom: 12px; page-break-inside: avoid; overflow: hidden; }
+    .unit-header { background: #0f172a; color: #fff; padding: 7px 10px; display: flex; justify-content: space-between; font-size: 11px; }
+    .pop-card { padding: 8px 10px; border-top: 1px solid #cbd5e1; }
+    .meta-row { margin-bottom: 4px; font-size: 10.5px; }
+    .alvo-mini { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 8px; margin-top: 5px; font-size: 10px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-left">
+      ${logo ? `<img src="${logo}" class="logo" alt="Brasão" />` : ''}
+      <div>
+        <div class="title">POP CONSOLIDADO — ${escapeHtmlText(opName)}</div>
+        <div class="sub">${escapeHtmlText(scopeLabel)} • Ref.: ${escapeHtmlText(codeDisplay)}</div>
+        <div class="sub">Briefing: ${formatDateBr(gerencia.dataBriefing)} às ${escapeHtmlText(gerencia.horaBriefing || '-')} • ${escapeHtmlText(gerencia.cidadeBriefing || '-')}</div>
+      </div>
+    </div>
+    <div style="text-align:right; font-size:10px;">
+      <div><strong>Unidades:</strong> ${data.apoiosPorUnidade.length}</div>
+      <div><strong>Abertos:</strong> ${data.totalApoiosAbertos} • <strong>Encerrados:</strong> ${data.totalApoiosEncerrados}</div>
+    </div>
+  </div>
+  ${unitsHtml || '<p>Nenhum POP de Apoio vinculado encontrado.</p>'}
+</body>
+</html>`;
+
+  printDocumentInPage(html, docTitle);
 }

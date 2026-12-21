@@ -4857,6 +4857,20 @@ export interface PopAutoridadeResponsavel {
   unitName?: string;
 }
 
+export interface PopGestorAuxiliar {
+  userId: string;
+  name: string;
+  cargo?: string;
+  telefone?: string;
+  masp?: string;
+  unitId?: string;
+  unitName?: string;
+  unitSigla?: string;
+  departmentId?: string;
+  departmentName?: string;
+  departmentSigla?: string;
+}
+
 export type PopContatoLogisticaFuncao =
   | 'LOGISTICA_DEPARTAMENTO'
   | 'LOGISTICA_UNIDADE'
@@ -4881,6 +4895,53 @@ export interface PopContatoLogisticaApoio {
 }
 
 export type PopAlvoGrauRisco = 'BAIXO' | 'MEDIO' | 'ALTO' | 'EXTREMO';
+export type PopAlvoPrioridade = 'PESSOA' | 'IMOVEL';
+export type PopAlvoArmaNivel = 'SUSPEITA' | 'CERTEZA';
+export type PopAlvoApreensaoTipo = 'ELETRONICOS' | 'ARMAS' | 'INSTRUMENTOS_DIVERSOS';
+export type PopAlvoTipoImovel =
+  | 'CASA'
+  | 'CASA_GEMINADA'
+  | 'PREDIO'
+  | 'COMERCIO'
+  | 'SITIO_CHACARA'
+  | 'OUTRO';
+
+export interface PopAlvoVeiculo {
+  id: string;
+  placa?: string;
+  modeloMarca?: string;
+  marcaModelo?: string;
+  cor?: string;
+  observacao?: string;
+  observacoes?: string;
+}
+
+export interface PopAlvoInteligenciaTatica {
+  possuiArma?: boolean;
+  armaNivel?: PopAlvoArmaNivel | '';
+  armaDescricao?: string;
+  interesseApreensao?: PopAlvoApreensaoTipo[];
+  apreensaoTipos?: PopAlvoApreensaoTipo[];
+  apreensaoInstrumentosDescricao?: string;
+  presencaCriancas?: boolean;
+  presencaIdosos?: boolean;
+  presencaPcd?: boolean;
+  presencaAnimais?: boolean;
+  animaisDescricao?: string;
+  cercaEletrica?: boolean;
+  portaoDificilAcesso?: boolean;
+  possuiCercaEletrica?: boolean;
+  possuiPortaoDificilAcesso?: boolean;
+  observacoesVulneraveis?: string;
+  vulnerabilidadesObs?: string;
+  tipoImovel?: PopAlvoTipoImovel | '';
+  andar?: string;
+  acessoDiferenciado?: string;
+  possuiRotasFuga?: boolean;
+  rotasFugaDescricao?: string;
+  precisaDrones?: boolean;
+  precisaPerimetro?: boolean;
+}
 
 export type PopAlvoSituacao =
   | 'Mandado de busca sem prisão'
@@ -4933,8 +4994,12 @@ export interface PopAlvoPessoa {
   nome: string;
   cpf: string;
   grauRisco: PopAlvoGrauRisco;
+  possuiMandadoBusca?: boolean;
   tipoMandado?: PopAlvoMandadoTipo;
   situacao?: PopAlvoSituacao;
+  possuiArma?: boolean;
+  armaNivel?: PopAlvoArmaNivel | '';
+  armaDescricao?: string;
   fotosAlvo: string[];
 }
 
@@ -4974,12 +5039,39 @@ export interface PopAlvoEquipe {
 export interface PopDistanciaEntreAlvos {
   alvoAId: string;
   alvoBId: string;
+  origemLabel?: string;
+  destinoLabel?: string;
   distanciaKm: number;
+  tempoMin?: number | null;
   tempoVooMin?: number | null;
+}
+
+export interface PopAlvoEnderecoItem {
+  id: string;
+  rotulo?: string;
+  endereco: string;
+  cidade?: string;
+  uf?: string;
+  lat?: number | null;
+  lng?: number | null;
+  possuiMandadoBusca?: boolean;
+  solicitarApoioCanino?: boolean;
+  informacoesComplementares?: string;
+  guia?: PopAlvoGuia | null;
+  fotosImovel?: string[];
+  equipes: PopAlvoEquipe[];
+  veiculos?: PopAlvoVeiculo[];
+  inteligenciaTatica?: PopAlvoInteligenciaTatica;
+  sigiloso?: boolean;
+  distanciaBriefingKm?: number | null;
+  tempoBriefingMin?: number | null;
+  distanciasHospitais?: PopDistanciaPonto[];
+  distanciasVeterinarias?: PopDistanciaPonto[];
 }
 
 export interface PopAlvoEndereco {
   id: string;
+  prioridadeAlvo?: PopAlvoPrioridade;
   endereco: string;
   cidade?: string;
   uf?: string;
@@ -4992,9 +5084,13 @@ export interface PopAlvoEndereco {
   fotosImovel: string[];
   pessoas: PopAlvoPessoa[];
   equipes: PopAlvoEquipe[];
+  veiculos?: PopAlvoVeiculo[];
+  inteligenciaTatica?: PopAlvoInteligenciaTatica;
+  enderecosAdicionais?: PopAlvoEnderecoItem[];
   sigiloso?: boolean;
   desbloqueioEm?: string | null;
   quantidadeAlvosNoEndereco?: number;
+  quantidadeEnderecos?: number;
   periculosidades?: PopAlvoGrauRisco[];
   distanciaBriefingKm?: number | null;
   tempoBriefingMin?: number | null;
@@ -5117,6 +5213,7 @@ export interface PopOperacional {
   autoridadeResponsavel?: PopAutoridadeResponsavel | null;
   autoridadeSigilosa?: boolean;
   autoridadeDesbloqueioEm?: string | null;
+  gestoresAuxiliares?: PopGestorAuxiliar[];
   dataBriefing?: string;
   horaBriefing?: string;
   cidadeBriefing?: string;
@@ -5173,6 +5270,7 @@ export interface PopOperacional {
   // Metadados dinâmicos calculados pelo servidor por visualizador
   alvosSigilosos?: boolean;
   desbloqueioSigiloEm?: string | null;
+  desbloqueioAereoEm?: string | null;
   cidadesOperacaoSigilosas?: boolean;
   distanciasEntreAlvos?: PopDistanciaEntreAlvos[];
   tempoVooBaseBriefingMin?: number | null;
@@ -5181,13 +5279,33 @@ export interface PopOperacional {
   aerotaticoMotivoDesbloqueio?: string | null;
   viewerIsAerotatico?: boolean;
   viewerIsCanil?: boolean;
+  viewerIsFullPowerManager?: boolean;
+  viewerCanViewDeptConsolidated?: boolean;
   gerenciaCriadoraUnidadeId?: string | null;
   viewerCanEditFull?: boolean;
   viewerCanCreateApoio?: boolean;
   viewerCanDesignateUnitTeam?: boolean;
   viewerCanClosePop?: boolean;
+  createdPops?: PopOperacional[];
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface PopConsolidadoDepartamentoResponse {
+  gerenciaPop: PopOperacional;
+  scope: 'ALL_DEPARTMENTS' | 'DEPARTMENT';
+  departmentId?: string | null;
+  departmentName?: string | null;
+  apoiosPorUnidade: Array<{
+    unitId: string;
+    unitName: string;
+    departmentId: string;
+    departmentName: string;
+    pops: PopOperacional[];
+  }>;
+  totalApoios: number;
+  totalApoiosAbertos: number;
+  totalApoiosEncerrados: number;
 }
 
 

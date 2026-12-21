@@ -40,6 +40,7 @@ interface PopDesignarEquipeUnidadeModalProps {
 interface SlotDraft {
   alvoId: string;
   alvoIdx: number;
+  extraAddrLabel?: string;
   equipeId: string;
   unitId: string;
   unitName: string;
@@ -83,6 +84,7 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
   const isGeral = effectiveRole === 'Geral';
   const isDeptManagerOfSupport =
     isGeral ||
+    Boolean(pop.viewerIsFullPowerManager) ||
     (currentUser.id && pop.criadorId === currentUser.id) ||
     Boolean(pop.viewerCanEditFull && canUserManagePops(currentUser));
 
@@ -93,13 +95,14 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
   const [drafts, setDrafts] = useState<SlotDraft[]>(() => {
     const list: SlotDraft[] = [];
     (pop.alvos || []).forEach((alvo, alvoIdx) => {
-      (alvo.equipes || []).forEach(eq => {
+      const pushSlot = (eq: any, extraAddrLabel?: string) => {
         const matchesMyUnit = Boolean(effectiveUnitId && eq.unitId === effectiveUnitId);
         if (!matchesMyUnit && !isDeptManagerOfSupport) return;
         if (!eq.unitId && !isGeral) return;
         list.push({
           alvoId: alvo.id,
           alvoIdx,
+          extraAddrLabel,
           equipeId: eq.id,
           unitId: eq.unitId || effectiveUnitId,
           unitName: eq.unitName || activeUnitName || 'Unidade',
@@ -109,6 +112,13 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
           membros: Array.isArray(eq.membros) ? [...eq.membros] : [],
           viaturas: Array.isArray(eq.viaturas) ? [...eq.viaturas] : []
         });
+      };
+      (alvo.equipes || []).forEach(eq => pushSlot(eq));
+      (alvo.enderecosAdicionais || []).forEach((ad, adIdx) => {
+        const label = ad.sigiloso
+          ? `Endereço Adicional #${adIdx + 2} (Sigiloso)`
+          : `${ad.rotulo ? `${ad.rotulo}: ` : ''}${ad.endereco || `Endereço #${adIdx + 2}`}`;
+        (ad.equipes || []).forEach(eq => pushSlot(eq, label));
       });
     });
     return list;
@@ -116,16 +126,24 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
 
   const [memberSearch, setMemberSearch] = useState<Record<string, string>>({});
   const [includeOtherUnitsMap, setIncludeOtherUnitsMap] = useState<Record<string, boolean>>({});
+  const allPopAlvoEquipes = useMemo(
+    () =>
+      (pop.alvos || []).flatMap(a => [
+        ...(a.equipes || []),
+        ...((a.enderecosAdicionais || []).flatMap(ad => ad.equipes || []))
+      ]),
+    [pop.alvos]
+  );
   const [dataSaidaUnidade, setDataSaidaUnidade] = useState<string>(() => {
-    const firstSlotDate = (pop.alvos || [])
-      .flatMap(a => a.equipes || [])
-      .find(eq => eq.unitId === effectiveUnitId && eq.dataSaidaUnidade)?.dataSaidaUnidade;
+    const firstSlotDate = allPopAlvoEquipes.find(
+      eq => eq.unitId === effectiveUnitId && eq.dataSaidaUnidade
+    )?.dataSaidaUnidade;
     return firstSlotDate || pop.dataSaidaUnidade || '';
   });
   const [horaSaidaUnidade, setHoraSaidaUnidade] = useState<string>(() => {
-    const firstSlotTime = (pop.alvos || [])
-      .flatMap(a => a.equipes || [])
-      .find(eq => eq.unitId === effectiveUnitId && eq.horaSaidaUnidade)?.horaSaidaUnidade;
+    const firstSlotTime = allPopAlvoEquipes.find(
+      eq => eq.unitId === effectiveUnitId && eq.horaSaidaUnidade
+    )?.horaSaidaUnidade;
     return firstSlotTime || pop.horaSaidaUnidade || '';
   });
   const [saving, setSaving] = useState(false);
@@ -458,7 +476,11 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
                           <Crosshair className="w-3.5 h-3.5" />
                           <span>
                             Endereço Alvo #{draft.alvoIdx + 1}
-                            {alvo?.sigiloso ? ' (Sigiloso)' : `: ${alvo?.endereco || '-'}`}
+                            {draft.extraAddrLabel
+                              ? ` · ${draft.extraAddrLabel}`
+                              : alvo?.sigiloso
+                              ? ' (Sigiloso)'
+                              : `: ${alvo?.endereco || '-'}`}
                           </span>
                         </span>
                         <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold text-[10px]">

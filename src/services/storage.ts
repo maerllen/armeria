@@ -9192,6 +9192,28 @@ class StorageService {
     }
   }
 
+  public async getPopConsolidado(
+    popId: string
+  ): Promise<{ success: boolean; data?: any; error?: string }> {
+    try {
+      const user = this.state.currentUser;
+      const params = new URLSearchParams();
+      if (user?.id) params.set('userId', user.id);
+      if (user?.unitId) params.set('unitId', user.unitId);
+      if (user?.departmentId) params.set('departmentId', user.departmentId);
+      const role = user?.activeRole || user?.role;
+      if (role) params.set('role', role);
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/consolidado?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao carregar POP consolidado do departamento.' };
+      }
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao carregar POP consolidado do departamento.' };
+    }
+  }
+
   public async getPopMapsQuota(): Promise<{
     success: boolean;
     anoMes?: string;

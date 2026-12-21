@@ -148,6 +148,7 @@ export async function ensurePopTables(pool: any): Promise<void> {
       }
       const v4PopCols: Array<[string, string]> = [
         ['AUTORIDADE_RESPONSAVEL_JSON', 'LONGTEXT DEFAULT NULL'],
+        ['GESTORES_AUXILIARES_JSON', 'LONGTEXT DEFAULT NULL'],
         ['PERNOITE_MODO', "VARCHAR(30) NOT NULL DEFAULT 'UNICO'"],
         ['PERNOITE_POR_DEPARTAMENTO_JSON', 'LONGTEXT DEFAULT NULL'],
         ['EMPREGO_CANINO', 'TINYINT(1) NOT NULL DEFAULT 0'],
@@ -162,6 +163,19 @@ export async function ensurePopTables(pool: any): Promise<void> {
         if (!existingPopCols.has(col)) {
           await pool.query(`ALTER TABLE \`POPS_OPERACIONAIS\` ADD COLUMN \`${col}\` ${def}`);
         }
+      }
+      try {
+        const [idxRows]: any = await pool.query(
+          `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.STATISTICS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'POPS_OPERACIONAIS' AND INDEX_NAME = 'idx_pops_ref_dept'`
+        );
+        if (Number(idxRows?.[0]?.cnt || 0) === 0) {
+          await pool.query(
+            'CREATE INDEX `idx_pops_ref_dept` ON `POPS_OPERACIONAIS` (`TIPO_POP`, `POP_REFERENCIA_ID`, `DEPARTAMENTO_CRIADOR_ID`, `UNIDADE_CRIADORA_ID`)'
+          );
+        }
+      } catch (_) {
+        // Ignore if index already exists
       }
       const tipoCol = (colRows || []).find((c: any) => String(c.COLUMN_NAME || '').toUpperCase() === 'TIPO_DEMANDA');
       if (tipoCol && Number(tipoCol.CHARACTER_MAXIMUM_LENGTH || 0) < 500) {
@@ -337,6 +351,7 @@ function mapPopRow(r: any) {
     criadorMasp: r.CRIADOR_MASP || '',
     criadorCargo: r.CRIADOR_CARGO || '',
     autoridadeResponsavel: safeJsonParse(r.AUTORIDADE_RESPONSAVEL_JSON, null),
+    gestoresAuxiliares: safeJsonParse(r.GESTORES_AUXILIARES_JSON, []),
     dataBriefing: r.DATA_BRIEFING || '',
     horaBriefing: r.HORA_BRIEFING || '',
     cidadeBriefing: r.CIDADE_BRIEFING || '',
@@ -736,6 +751,70 @@ function matchesDepartmentRef(
   return false;
 }
 
+function getAllAlvoEquipes(alvo: any): any[] {
+  const base = Array.isArray(alvo?.equipes) ? alvo.equipes : [];
+  const extra = Array.isArray(alvo?.enderecosAdicionais)
+    ? alvo.enderecosAdicionais.flatMap((addr: any) =>
+        Array.isArray(addr?.equipes) ? addr.equipes : []
+      )
+    : [];
+  return [...base, ...extra];
+}
+
+function getAllAlvoGuias(alvo: any): any[] {
+  const out: any[] = [];
+  if (alvo?.guia) out.push(alvo.guia);
+  if (Array.isArray(alvo?.enderecosAdicionais)) {
+    for (const addr of alvo.enderecosAdicionais) {
+      if (addr?.guia) out.push(addr.guia);
+    }
+  }
+  return out;
+}
+
+function isUserFullPowerManagerOnPop(
+  pop: any,
+  actor: { userId?: string | null; isGeral?: boolean },
+  parentGerenciaPop?: any | null
+): boolean {
+  if (actor?.isGeral) return true;
+  const uid = String(actor?.userId || '').trim();
+  if (!uid) return false;
+
+  const checkGerencia = (gPop: any): boolean => {
+    if (!gPop) return false;
+    if (String(gPop.criadorId || '').trim() === uid) return true;
+    if (gPop.autoridadeResponsavel?.userId && String(gPop.autoridadeResponsavel.userId).trim() === uid) {
+      return true;
+    }
+    if (
+      Array.isArray(gPop.gestoresAuxiliares) &&
+      gPop.gestoresAuxiliares.some((g: any) => String(g?.userId || '').trim() === uid)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  if (pop?.tipoPop === 'GERENCIA') {
+    return checkGerencia(pop);
+  }
+  if (parentGerenciaPop && checkGerencia(parentGerenciaPop)) {
+    return true;
+  }
+  // Fallback when Support POP stores inherited autoridadeResponsavel/gestoresAuxiliares
+  if (pop?.autoridadeResponsavel?.userId && String(pop.autoridadeResponsavel.userId).trim() === uid) {
+    return true;
+  }
+  if (
+    Array.isArray(pop?.gestoresAuxiliares) &&
+    pop.gestoresAuxiliares.some((g: any) => String(g?.userId || '').trim() === uid)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function getPopLinkStatus(
   pop: any,
   unitId?: string | null,
@@ -760,10 +839,8 @@ function getPopLinkStatus(
   }
   if (
     Array.isArray(pop.alvos) &&
-    pop.alvos.some(
-      (a: any) =>
-        Array.isArray(a?.equipes) &&
-        a.equipes.some((eq: any) => cleanUnit && eq?.unitId === cleanUnit)
+    pop.alvos.some((a: any) =>
+      getAllAlvoEquipes(a).some((eq: any) => cleanUnit && eq?.unitId === cleanUnit)
     )
   ) {
     unitLinked = true;
@@ -801,12 +878,10 @@ function getPopLinkStatus(
   if (
     !departmentLinked &&
     Array.isArray(pop.alvos) &&
-    pop.alvos.some(
-      (a: any) =>
-        Array.isArray(a?.equipes) &&
-        a.equipes.some((eq: any) =>
-          matchesDepartmentRef(eq?.departmentId, eq?.departmentName, cleanDept, deptName, deptCode)
-        )
+    pop.alvos.some((a: any) =>
+      getAllAlvoEquipes(a).some((eq: any) =>
+        matchesDepartmentRef(eq?.departmentId, eq?.departmentName, cleanDept, deptName, deptCode)
+      )
     )
   ) {
     departmentLinked = true;
@@ -838,7 +913,19 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
   if (pop.criadorId === cleanUser) return true;
   if (pop.contatoLogistica?.userId && String(pop.contatoLogistica.userId) === cleanUser) return true;
   if (pop.contatoLogisticaApoio?.userId && String(pop.contatoLogisticaApoio.userId) === cleanUser) return true;
+  if (
+    Array.isArray(pop.contatosLogisticaApoio) &&
+    pop.contatosLogisticaApoio.some((c: any) => String(c?.userId || '') === cleanUser)
+  ) {
+    return true;
+  }
   if (pop.autoridadeResponsavel?.userId && String(pop.autoridadeResponsavel.userId) === cleanUser) return true;
+  if (
+    Array.isArray(pop.gestoresAuxiliares) &&
+    pop.gestoresAuxiliares.some((g: any) => String(g?.userId || '') === cleanUser)
+  ) {
+    return true;
+  }
   if (
     Array.isArray(pop.equipesUnidade) &&
     pop.equipesUnidade.some(
@@ -851,11 +938,10 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
     Array.isArray(pop.alvos) &&
     pop.alvos.some(
       (a: any) =>
-        a?.guia?.userId === cleanUser ||
-        (Array.isArray(a?.equipes) &&
-          a.equipes.some(
-            (eq: any) => Array.isArray(eq?.membros) && eq.membros.some((m: any) => m?.userId === cleanUser)
-          ))
+        getAllAlvoGuias(a).some((g: any) => String(g?.userId || '') === cleanUser) ||
+        getAllAlvoEquipes(a).some(
+          (eq: any) => Array.isArray(eq?.membros) && eq.membros.some((m: any) => m?.userId === cleanUser)
+        )
     )
   ) {
     return true;
@@ -879,10 +965,8 @@ function hasNamedMembersInPop(pop: any, unitIdFilter?: string | null): boolean {
     }
     if (
       Array.isArray(pop.alvos) &&
-      pop.alvos.some(
-        (a: any) =>
-          Array.isArray(a?.equipes) &&
-          a.equipes.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)
+      pop.alvos.some((a: any) =>
+        getAllAlvoEquipes(a).some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)
       )
     ) {
       return true;
@@ -893,14 +977,13 @@ function hasNamedMembersInPop(pop: any, unitIdFilter?: string | null): boolean {
   // Se filtrou por unidade: verifica equipes daquela unidade nos alvos e, se for a unidade criadora, em equipesUnidade
   const matchingTargetSlots: any[] = [];
   for (const a of Array.isArray(pop.alvos) ? pop.alvos : []) {
-    for (const eq of Array.isArray(a?.equipes) ? a.equipes : []) {
+    for (const eq of getAllAlvoEquipes(a)) {
       if (String(eq?.unitId || '').trim() === cleanUnit) {
         matchingTargetSlots.push(eq);
       }
     }
   }
   if (matchingTargetSlots.length > 0) {
-    // Considera "membros nomeados" quando pelo menos um slot da unidade já tem membros salvos
     if (matchingTargetSlots.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)) {
       return true;
     }
@@ -928,10 +1011,8 @@ function isDirectCanilUnitLinkedToPop(pop: any, actorCtx: PopActorContext, paren
   }
   if (
     Array.isArray(pop.alvos) &&
-    pop.alvos.some(
-      (a: any) =>
-        Array.isArray(a?.equipes) &&
-        a.equipes.some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
+    pop.alvos.some((a: any) =>
+      getAllAlvoEquipes(a).some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
     )
   ) {
     return true;
@@ -944,10 +1025,12 @@ function canActorViewPop(
   actorCtx: PopActorContext,
   parentGerenciaPop?: any | null
 ): { allowed: boolean; reason?: string } {
-  if (actorCtx.isGeral) return { allowed: true };
+  if (isUserFullPowerManagerOnPop(pop, actorCtx, parentGerenciaPop)) {
+    return { allowed: true };
+  }
   if (actorCtx.userId && pop.criadorId === actorCtx.userId) return { allowed: true };
 
-  // Usuários nominalmente citados no POP (membros, guias, contato de logística, autoridade) sempre podem visualizar
+  // Usuários nominalmente citados no POP (membros, guias, contato de logística, autoridade, gestores auxiliares) sempre podem visualizar
   if (actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId)) {
     return { allowed: true };
   }
@@ -972,7 +1055,6 @@ function canActorViewPop(
     // 1. Unidade criadora do POP de Gerência
     if (isOriginUnit) {
       if (actorCtx.canManagePops) return { allowed: true };
-      // Se já houve designação nominal de membros, restringe apenas aos citados e gestores
       if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
         return {
           allowed: false,
@@ -993,9 +1075,21 @@ function canActorViewPop(
       };
     }
 
-    // 3. Departamento ou outra unidade citada no POP de Gerência:
-    // SOMENTE usuários com permissão "Gerenciar POPs" ou ocupação de Inspetor podem ver o POP de Gerência
-    if (link.departmentLinked || link.unitLinked) {
+    // 3. Unidade explicitamente marcada no POP de Gerência:
+    // Cada unidade marcada faz seu próprio POP de Apoio (gestor, coordenador/sub ou admin/armeiro da unidade)
+    if (link.unitLinked) {
+      if (actorCtx.canManagePops || actorCtx.isCoordenadorOuSub || actorCtx.isDeptAdminOrArmeiro) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'Acesso restrito: somente gestores/coordenadores/administradores da unidade marcada podem consultar este POP de Gerência e criar o POP de Apoio da unidade.'
+      };
+    }
+
+    // 4. Departamento citado (sem unidade específica):
+    // SOMENTE usuários com permissão "Gerenciar POPs" ou ocupação de Inspetor podem ver e distribuir
+    if (link.departmentLinked) {
       if (actorCtx.canManagePops) {
         return { allowed: true };
       }
@@ -1011,18 +1105,18 @@ function canActorViewPop(
     };
   }
 
-  // POP DE APOIO
-  // 1. Gestor de POPs / Inspetor do departamento criador do POP de Apoio
+  // POP DE APOIO — ISOLAMENTO ESTRITO POR UNIDADE
+  // Uma unidade NÃO enxerga o POP de Apoio de outra unidade mesmo que pertençam ao mesmo departamento.
+  // Somente Inspetores e usuários com "Gerenciar POPs" vinculados ao departamento (além dos gestores plenos do POP de Gerência) enxergam todos os POPs de Apoio do departamento.
   if (isCreatorDept && actorCtx.canManagePops) {
     return { allowed: true };
   }
 
-  // 2. Unidade criadora do POP de Apoio (ex.: Canil criado pelo Coordenador/Subcoordenador)
+  // Unidade dona do POP de Apoio (unidadeCriadoraId)
   if (isOriginUnit) {
     if (actorCtx.hasCanil && actorCtx.isCoordenadorOuSub) {
       return { allowed: true };
     }
-    // Se já houve designação nominal de policiais na unidade, apenas citados (já liberados acima) + gestores
     if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
       return {
         allowed: false,
@@ -1032,9 +1126,7 @@ function canActorViewPop(
     return { allowed: true };
   }
 
-  // 3. Unidade explicitamente designada no POP de Apoio pelo gestor do departamento:
-  // Qualquer usuário (qualquer perfil) dessa unidade vê o POP para completar equipe/viatura/saída
-  // ATÉ que os nomes dos policiais da unidade sejam salvos; depois disso, apenas os citados veem!
+  // Unidade explicitamente designada nos alvos/unidades deste POP de Apoio específico
   if (link.unitLinked) {
     if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
       return {
@@ -1047,7 +1139,7 @@ function canActorViewPop(
 
   return {
     allowed: false,
-    reason: 'Acesso restrito: este POP de Apoio não está direcionado à sua unidade ou você não foi citado na equipe.'
+    reason: 'Acesso restrito: cada unidade visualiza apenas o seu próprio POP de Apoio.'
   };
 }
 
@@ -1336,6 +1428,24 @@ function maskAlvoForEmbargo(
     grauRisco: p?.grauRisco || 'MEDIO',
     fotosAlvo: []
   }));
+  const extraRaw = Array.isArray(alvo?.enderecosAdicionais) ? alvo.enderecosAdicionais : [];
+  const maskedEnderecosAdicionais = extraRaw.map((addr: any, idx: number) => ({
+    id: addr?.id || `sig-addr-${idx + 1}`,
+    rotulo: `Endereço Adicional #${idx + 2} (Sigiloso)`,
+    endereco: 'Endereço sigiloso (liberado 30 min após o briefing)',
+    cidade: '',
+    uf: '',
+    lat: null,
+    lng: null,
+    possuiMandadoBusca: undefined,
+    solicitarApoioCanino: Boolean(addr?.solicitarApoioCanino),
+    informacoesComplementares: '',
+    guia: null,
+    fotosImovel: [],
+    veiculos: [],
+    equipes: Array.isArray(addr?.equipes) ? addr.equipes : [],
+    sigiloso: true
+  }));
   let distBriefingKm: number | null = null;
   let tempoBriefingMin: number | null = null;
   if (options?.preserveBriefingDistance) {
@@ -1360,6 +1470,7 @@ function maskAlvoForEmbargo(
   }
   return {
     id: alvo.id,
+    prioridadeAlvo: alvo?.prioridadeAlvo === 'PESSOA' ? 'PESSOA' : 'IMOVEL',
     endereco: 'Endereço sigiloso (liberado 30 min após o briefing)',
     cidade: '',
     uf: '',
@@ -1370,11 +1481,14 @@ function maskAlvoForEmbargo(
     informacoesComplementares: '',
     guia: null,
     fotosImovel: [],
+    veiculos: [],
+    enderecosAdicionais: maskedEnderecosAdicionais,
     pessoas: maskedPessoas,
     equipes: Array.isArray(alvo?.equipes) ? alvo.equipes : [],
     sigiloso: true,
     desbloqueioEm: unlockLabel,
     quantidadeAlvosNoEndereco: Math.max(1, pessoasRaw.length),
+    quantidadeEnderecos: 1 + maskedEnderecosAdicionais.length,
     periculosidades,
     distanciaBriefingKm: distBriefingKm,
     tempoBriefingMin,
@@ -1402,10 +1516,30 @@ function mergeReferenceIntelIntoSupportAlvos(supportAlvos: any[], refAlvos: any[
     const cleanEquipes = (Array.isArray(sa?.equipes) ? sa.equipes : []).filter(
       (eq: any) => eq && eq.origem !== 'EXTERNO'
     );
+    const supExtraById = new Map<string, any>();
+    for (const ea of Array.isArray(sa?.enderecosAdicionais) ? sa.enderecosAdicionais : []) {
+      if (ea?.id) supExtraById.set(String(ea.id), ea);
+    }
+    const mergedEnderecosAdicionais = (Array.isArray(refMatch?.enderecosAdicionais)
+      ? refMatch.enderecosAdicionais
+      : []
+    ).map((refAddr: any, aIdx: number) => {
+      const supAddr =
+        (refAddr?.id && supExtraById.get(String(refAddr.id))) ||
+        (Array.isArray(sa?.enderecosAdicionais) ? sa.enderecosAdicionais[aIdx] : null);
+      const cleanAddrEquipes = (Array.isArray(supAddr?.equipes) ? supAddr.equipes : []).filter(
+        (eq: any) => eq && eq.origem !== 'EXTERNO'
+      );
+      return {
+        ...refAddr,
+        equipes: cleanAddrEquipes
+      };
+    });
     return {
       ...refMatch,
       id: refMatch.id || sa.id,
-      equipes: cleanEquipes
+      equipes: cleanEquipes,
+      ...(mergedEnderecosAdicionais.length > 0 ? { enderecosAdicionais: mergedEnderecosAdicionais } : {})
     };
   });
 }
@@ -1415,18 +1549,11 @@ function consolidateSupportTeamsIntoGerenciaPop(gerenciaPop: any, childApoios: a
   const baseAlvos = Array.isArray(gerenciaPop.alvos) ? gerenciaPop.alvos : [];
   if (baseAlvos.length === 0) return gerenciaPop;
 
-  const enrichedAlvos = baseAlvos.map((alvo: any, alvoIdx: number) => {
-    const existingEquipes = Array.isArray(alvo?.equipes) ? [...alvo.equipes] : [];
-    const seenEqIds = new Set(existingEquipes.map((e: any) => String(e?.id || '')));
-
-    for (const apoio of childApoios) {
-      const apoioAlvos = Array.isArray(apoio.alvos) ? apoio.alvos : [];
-      const matchingApoioAlvo =
-        apoioAlvos.find((aa: any) => aa?.id && alvo?.id && String(aa.id) === String(alvo.id)) ||
-        (apoioAlvos.length === baseAlvos.length ? apoioAlvos[alvoIdx] : null);
-      if (!matchingApoioAlvo || !Array.isArray(matchingApoioAlvo.equipes)) continue;
-
-      const designatedEquipes = matchingApoioAlvo.equipes.filter(
+  const mergeEquipeList = (baseEq: any[], extraSources: Array<{ apoio: any; equipes: any[] }>) => {
+    const out = Array.isArray(baseEq) ? [...baseEq] : [];
+    const seen = new Set(out.map((e: any) => String(e?.id || '')));
+    for (const { apoio, equipes } of extraSources) {
+      const designated = (Array.isArray(equipes) ? equipes : []).filter(
         (eq: any) =>
           eq &&
           (eq.unitId ||
@@ -1434,12 +1561,11 @@ function consolidateSupportTeamsIntoGerenciaPop(gerenciaPop: any, childApoios: a
             (Array.isArray(eq.viaturas) && eq.viaturas.length > 0) ||
             Number(eq.quantidadePoliciais || 0) > 0)
       );
-
-      for (const eq of designatedEquipes) {
+      for (const eq of designated) {
         const taggedId = `apoio-${apoio.id}-${eq.id || eq.unitId || 'eq'}`;
-        if (seenEqIds.has(taggedId)) continue;
-        seenEqIds.add(taggedId);
-        existingEquipes.push({
+        if (seen.has(taggedId)) continue;
+        seen.add(taggedId);
+        out.push({
           ...eq,
           id: taggedId,
           departmentId: eq.departmentId || apoio.departamentoCriadorId || '',
@@ -1448,10 +1574,50 @@ function consolidateSupportTeamsIntoGerenciaPop(gerenciaPop: any, childApoios: a
         });
       }
     }
+    return out;
+  };
+
+  const enrichedAlvos = baseAlvos.map((alvo: any, alvoIdx: number) => {
+    const primarySources: Array<{ apoio: any; equipes: any[] }> = [];
+    const matchedPairs: Array<{ apoio: any; alvo: any }> = [];
+
+    for (const apoio of childApoios) {
+      const apoioAlvos = Array.isArray(apoio.alvos) ? apoio.alvos : [];
+      const matchingApoioAlvo =
+        apoioAlvos.find((aa: any) => aa?.id && alvo?.id && String(aa.id) === String(alvo.id)) ||
+        (apoioAlvos.length === baseAlvos.length ? apoioAlvos[alvoIdx] : null);
+      if (!matchingApoioAlvo) continue;
+      matchedPairs.push({ apoio, alvo: matchingApoioAlvo });
+      if (Array.isArray(matchingApoioAlvo.equipes)) {
+        primarySources.push({ apoio, equipes: matchingApoioAlvo.equipes });
+      }
+    }
+
+    const enrichedEnderecosAdicionais = Array.isArray(alvo?.enderecosAdicionais)
+      ? alvo.enderecosAdicionais.map((addr: any, addrIdx: number) => {
+          const addrSources: Array<{ apoio: any; equipes: any[] }> = [];
+          for (const pair of matchedPairs) {
+            const supAddrs = Array.isArray(pair.alvo?.enderecosAdicionais)
+              ? pair.alvo.enderecosAdicionais
+              : [];
+            const matchAddr =
+              supAddrs.find((sa: any) => sa?.id && addr?.id && String(sa.id) === String(addr.id)) ||
+              (supAddrs.length === alvo.enderecosAdicionais.length ? supAddrs[addrIdx] : null);
+            if (matchAddr && Array.isArray(matchAddr.equipes)) {
+              addrSources.push({ apoio: pair.apoio, equipes: matchAddr.equipes });
+            }
+          }
+          return {
+            ...addr,
+            equipes: mergeEquipeList(addr?.equipes || [], addrSources)
+          };
+        })
+      : alvo?.enderecosAdicionais;
 
     return {
       ...alvo,
-      equipes: existingEquipes
+      equipes: mergeEquipeList(alvo?.equipes || [], primarySources),
+      ...(enrichedEnderecosAdicionais ? { enderecosAdicionais: enrichedEnderecosAdicionais } : {})
     };
   });
 
@@ -1486,16 +1652,23 @@ function sanitizePopTargetsForViewer(
   const viewerCanManagePops = Boolean(isGeral || extraCtx?.canManagePops);
   const viewerIsCoordOuSub = Boolean(extraCtx?.isCoordenadorOuSub);
 
+  const isFullPowerManager = isUserFullPowerManagerOnPop(
+    pop,
+    { userId: viewerUserId, isGeral },
+    parentGerenciaPop
+  );
+
   const gerenciaOriginUnitId =
     pop.tipoPop === 'GERENCIA'
       ? String(pop.unidadeCriadoraId || '').trim()
       : String(parentGerenciaPop?.unidadeCriadoraId || '').trim();
 
   const isGerenciaOriginUnit = Boolean(
-    isGeral || (gerenciaOriginUnitId && viewerUnitId && gerenciaOriginUnitId === viewerUnitId)
+    isFullPowerManager || (gerenciaOriginUnitId && viewerUnitId && gerenciaOriginUnitId === viewerUnitId)
   );
 
   // Calcula desbloqueio do sigilo:
+  // - Criador, Delegado Chefe (autoridadeResponsavel) e Gestores Auxiliares: acesso irrestrito imediato
   // - Autoridade responsável: no início do briefing
   // - Alvos, cidades, hospitais, vet e encerramento (padrão): 30 min após briefing
   // - Apoio aerotático: 24h antes (se autorizado) OU (tempo de voo da base + 2h) antes do briefing
@@ -1559,10 +1732,10 @@ function sanitizePopTargetsForViewer(
     }
   }
 
-  const canSeeFullTargetIntel = isGerenciaOriginUnit || unlockInfo.unlocked || aeroUnlocked;
-  const canSeeAutoridade = isGerenciaOriginUnit || unlockInfo.briefingStarted || aeroUnlocked;
-  const canSeeHospitaisEVet = isGerenciaOriginUnit || unlockInfo.unlocked || aeroUnlocked;
-  const canSeeLocaisEncerramento = isGerenciaOriginUnit || unlockInfo.unlocked;
+  const canSeeFullTargetIntel = isFullPowerManager || isGerenciaOriginUnit || unlockInfo.unlocked || aeroUnlocked;
+  const canSeeAutoridade = isFullPowerManager || isGerenciaOriginUnit || unlockInfo.briefingStarted || aeroUnlocked;
+  const canSeeHospitaisEVet = isFullPowerManager || isGerenciaOriginUnit || unlockInfo.unlocked || aeroUnlocked;
+  const canSeeLocaisEncerramento = isFullPowerManager || isGerenciaOriginUnit || unlockInfo.unlocked;
 
   // Determina quais alvos são visíveis para este visualizador (compartimentação por unidade/departamento)
   let visibleAlvos: any[] = [];
@@ -1585,23 +1758,28 @@ function sanitizePopTargetsForViewer(
       (link.unitLinked || link.departmentLinked || isParticipant || isPopCreatorUnit)
   );
 
-  if (isGeral || isPopCreatorUnit || isSupportDeptManager) {
+  if (isFullPowerManager || isPopCreatorUnit || isSupportDeptManager) {
     visibleAlvos =
       viewerHasAircraft && canSeeFullTargetIntel
         ? enrichTargetsWithFlightMetrics(pop)
         : [...(pop.alvos || [])];
   } else if (isAerotaticoLinked) {
-    // Unidade aerotática vinculada sempre conhece TODOS os alvos e suas respectivas equipes (respeitando janela de liberação)
     visibleAlvos = canSeeFullTargetIntel
       ? enrichTargetsWithFlightMetrics(pop)
       : [...(pop.alvos || [])];
   } else if (isCanilLinked) {
-    // Unidade de canil vê todos os alvos que solicitaram apoio canino + alvos da sua unidade/depto
     visibleAlvos = (pop.alvos || []).filter((alvo: any) => {
       if (alvo?.solicitarApoioCanino) return true;
-      if (viewerUserId && alvo?.guia?.userId === viewerUserId) return true;
-      if (!Array.isArray(alvo?.equipes)) return false;
-      return alvo.equipes.some((eq: any) => {
+      if (
+        Array.isArray(alvo?.enderecosAdicionais) &&
+        alvo.enderecosAdicionais.some((addr: any) => Boolean(addr?.solicitarApoioCanino))
+      ) {
+        return true;
+      }
+      if (viewerUserId && getAllAlvoGuias(alvo).some((g: any) => String(g?.userId || '') === viewerUserId)) {
+        return true;
+      }
+      return getAllAlvoEquipes(alvo).some((eq: any) => {
         if (viewerUnitId && eq?.unitId === viewerUnitId) return true;
         if (viewerUserId && Array.isArray(eq?.membros) && eq.membros.some((m: any) => m?.userId === viewerUserId)) {
           return true;
@@ -1611,9 +1789,10 @@ function sanitizePopTargetsForViewer(
     });
   } else {
     visibleAlvos = (pop.alvos || []).filter((alvo: any) => {
-      if (viewerUserId && alvo?.guia?.userId === viewerUserId) return true;
-      if (!Array.isArray(alvo?.equipes)) return false;
-      return alvo.equipes.some((eq: any) => {
+      if (viewerUserId && getAllAlvoGuias(alvo).some((g: any) => String(g?.userId || '') === viewerUserId)) {
+        return true;
+      }
+      return getAllAlvoEquipes(alvo).some((eq: any) => {
         if (viewerUnitId && eq?.unitId === viewerUnitId) return true;
         if (
           viewerUserId &&
@@ -1622,7 +1801,6 @@ function sanitizePopTargetsForViewer(
         ) {
           return true;
         }
-        // Em POP de Apoio, usuário comum de uma unidade específica vê APENAS alvos da sua unidade
         if (pop.tipoPop === 'APOIO') {
           return false;
         }
@@ -1639,31 +1817,37 @@ function sanitizePopTargetsForViewer(
     });
   }
 
-  // Para usuário de unidade operacional em POP de Apoio (não criador/gestor/aerotático), filtra equipes do alvo para mostrar somente a da sua unidade
+  // Para usuário de unidade operacional em POP de Apoio (não gestor pleno/criador/gestor dept/aerotático), filtra equipes do alvo para mostrar somente a da sua unidade
   if (
     pop.tipoPop === 'APOIO' &&
-    !isGeral &&
+    !isFullPowerManager &&
     !isPopCreatorUnit &&
     !isSupportDeptManager &&
     !isAerotaticoLinked &&
     viewerUnitId
   ) {
+    const keepEq = (eq: any) =>
+      eq?.unitId === viewerUnitId ||
+      (viewerUserId &&
+        Array.isArray(eq?.membros) &&
+        eq.membros.some((m: any) => m?.userId === viewerUserId));
     visibleAlvos = visibleAlvos.map((alvo: any) => ({
       ...alvo,
-      equipes: (alvo.equipes || []).filter(
-        (eq: any) =>
-          eq?.unitId === viewerUnitId ||
-          (viewerUserId &&
-            Array.isArray(eq?.membros) &&
-            eq.membros.some((m: any) => m?.userId === viewerUserId))
-      )
+      equipes: (alvo.equipes || []).filter(keepEq),
+      ...(Array.isArray(alvo?.enderecosAdicionais)
+        ? {
+            enderecosAdicionais: alvo.enderecosAdicionais.map((addr: any) => ({
+              ...addr,
+              equipes: (addr.equipes || []).filter(keepEq)
+            }))
+          }
+        : {})
     }));
   }
 
   // Calcula distâncias (rodoviária e tempo de voo) entre pares de alvos ANTES de mascarar
   const distanciasEntreAlvos = computePairwiseTargetDistances(visibleAlvos);
 
-  // Aplica sigilo operacional conforme perfil/janela
   const effectiveUnlockLabel =
     isAerotaticoLinked && aerotaticoDesbloqueioEm
       ? aerotaticoDesbloqueioEm
@@ -1672,9 +1856,11 @@ function sanitizePopTargetsForViewer(
   const finalAlvos = canSeeFullTargetIntel
     ? visibleAlvos.map((a: any) => ({
         ...a,
+        prioridadeAlvo: a?.prioridadeAlvo === 'PESSOA' ? 'PESSOA' : 'IMOVEL',
         sigiloso: false,
         desbloqueioEm: null,
         quantidadeAlvosNoEndereco: Math.max(1, Array.isArray(a?.pessoas) ? a.pessoas.length : 0),
+        quantidadeEnderecos: 1 + (Array.isArray(a?.enderecosAdicionais) ? a.enderecosAdicionais.length : 0),
         periculosidades:
           Array.isArray(a?.pessoas) && a.pessoas.length > 0
             ? a.pessoas.map((p: any) => p?.grauRisco || 'MEDIO')
@@ -1688,7 +1874,7 @@ function sanitizePopTargetsForViewer(
         })
       );
 
-  // Isolamento de Pernoite por Departamento: um departamento não toma ciência do pernoite do outro
+  // Isolamento de Pernoite por Departamento: gestores plenos e unidade criadora veem todos; demais veem só o seu departamento
   const effectivePernoiteModo =
     (parentGerenciaPop?.pernoiteModo || pop.pernoiteModo) === 'POR_DEPARTAMENTO'
       ? 'POR_DEPARTAMENTO'
@@ -1703,7 +1889,7 @@ function sanitizePopTargetsForViewer(
   let finalCidadesPernoite = Array.isArray(pop.cidadesPernoite) ? pop.cidadesPernoite : [];
   let finalHospedagens = Array.isArray(pop.hospedagens) ? pop.hospedagens : [];
 
-  if (!isGerenciaOriginUnit && effectivePernoiteModo === 'POR_DEPARTAMENTO') {
+  if (!isGerenciaOriginUnit && !isFullPowerManager && effectivePernoiteModo === 'POR_DEPARTAMENTO') {
     const matchedEntries = rawPernoitePorDept.filter((entry: any) =>
       matchesDepartmentRef(
         entry?.departmentId,
@@ -1724,7 +1910,6 @@ function sanitizePopTargetsForViewer(
       if (pop.tipoPop === 'GERENCIA') {
         finalHospedagens = deptLodgings;
       } else {
-        // Em POP de Apoio, preserva hospedagens escolhidas no próprio POP + sugeridas do departamento
         const allowedCities = new Set(
           finalCidadesPernoite.map((c: any) => normalizeUnitLabel(c.municipio))
         );
@@ -1746,9 +1931,8 @@ function sanitizePopTargetsForViewer(
   // Permissões exatas para a UI (espelhadas e validadas também nas rotas de escrita)
   const hasUnitTargetSlot = Boolean(
     viewerUnitId &&
-      (pop.alvos || []).some(
-        (a: any) =>
-          Array.isArray(a?.equipes) && a.equipes.some((eq: any) => eq?.unitId === viewerUnitId)
+      (pop.alvos || []).some((a: any) =>
+        getAllAlvoEquipes(a).some((eq: any) => eq?.unitId === viewerUnitId)
       )
   );
 
@@ -1762,8 +1946,8 @@ function sanitizePopTargetsForViewer(
   const viewerCanEditFull =
     pop.status === 'ABERTO' &&
     (pop.tipoPop === 'GERENCIA'
-      ? isGeral || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
-      : isGeral ||
+      ? isFullPowerManager || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
+      : isFullPowerManager ||
         pop.criadorId === viewerUserId ||
         isSupportDeptManager ||
         (viewerHasCanil && isPopCreatorUnit && (viewerIsCoordOuSub || viewerCanManagePops)));
@@ -1772,27 +1956,44 @@ function sanitizePopTargetsForViewer(
     pop.status === 'ABERTO' &&
     pop.tipoPop === 'GERENCIA' &&
     !isPopCreatorUnit &&
+    !isFullPowerManager &&
     (isGeral ||
       (isDirectCanilGerenciaLink
         ? viewerIsCoordOuSub || viewerCanManagePops
-        : (link.departmentLinked || link.unitLinked) && viewerCanManagePops));
+        : link.unitLinked
+        ? viewerCanManagePops || viewerIsCoordOuSub || Boolean(isDeptAdminOrArmeiro)
+        : link.departmentLinked && viewerCanManagePops));
 
   const viewerCanDesignateUnitTeam =
     pop.status === 'ABERTO' &&
     pop.tipoPop === 'APOIO' &&
-    (isGeral || hasUnitTargetSlot || isPopCreatorUnit || isSupportDeptManager);
+    (isFullPowerManager || hasUnitTargetSlot || isPopCreatorUnit || isSupportDeptManager);
 
   const viewerCanClosePop =
     pop.status === 'ABERTO' &&
     (pop.tipoPop === 'GERENCIA'
-      ? isGeral || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
-      : isGeral || isPopCreatorUnit || isSupportDeptManager || hasUnitTargetSlot || isParticipant);
+      ? isFullPowerManager || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
+      : isFullPowerManager || isPopCreatorUnit || isSupportDeptManager || hasUnitTargetSlot || isParticipant);
+
+  const viewerCanViewDeptConsolidated =
+    pop.tipoPop === 'GERENCIA'
+      ? isFullPowerManager ||
+        (viewerCanManagePops && (link.departmentLinked || link.unitLinked || isPopCreatorUnit))
+      : isFullPowerManager || isSupportDeptManager;
+
+  const effectiveGestoresAuxiliares =
+    Array.isArray(pop.gestoresAuxiliares) && pop.gestoresAuxiliares.length > 0
+      ? pop.gestoresAuxiliares
+      : Array.isArray(parentGerenciaPop?.gestoresAuxiliares)
+      ? parentGerenciaPop.gestoresAuxiliares
+      : [];
 
   return {
     ...pop,
     autoridadeResponsavel: canSeeAutoridade
       ? pop.autoridadeResponsavel || parentGerenciaPop?.autoridadeResponsavel || null
       : null,
+    gestoresAuxiliares: canSeeAutoridade ? effectiveGestoresAuxiliares : [],
     autoridadeSigilosa: !canSeeAutoridade && Boolean(pop.autoridadeResponsavel || parentGerenciaPop?.autoridadeResponsavel),
     autoridadeDesbloqueioEm: canSeeAutoridade ? null : unlockInfo.briefingLabel,
     cidadesOperacao: canSeeFullTargetIntel ? pop.cidadesOperacao || [] : [],
@@ -1808,6 +2009,7 @@ function sanitizePopTargetsForViewer(
     locaisEncerramentoSigilosos: !canSeeLocaisEncerramento,
     alvosSigilosos: !canSeeFullTargetIntel,
     desbloqueioSigiloEm: canSeeFullTargetIntel ? null : effectiveUnlockLabel,
+    desbloqueioAereoEm: isAerotaticoLinked ? aerotaticoDesbloqueioEm : null,
     distanciasEntreAlvos,
     tempoVooBaseBriefingMin,
     distanciaBaseBriefingKm,
@@ -1815,6 +2017,8 @@ function sanitizePopTargetsForViewer(
     aerotaticoMotivoDesbloqueio: isAerotaticoLinked ? aerotaticoMotivoDesbloqueio : null,
     viewerIsAerotatico: isAerotaticoLinked,
     viewerIsCanil: isCanilLinked,
+    viewerIsFullPowerManager: isFullPowerManager,
+    viewerCanViewDeptConsolidated,
     gerenciaCriadoraUnidadeId: gerenciaOriginUnitId || null,
     viewerCanEditFull,
     viewerCanCreateApoio,
@@ -3010,6 +3214,11 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         parentByPopId.set(p.id, parent);
         return {
           ...p,
+          autoridadeResponsavel: parent.autoridadeResponsavel || p.autoridadeResponsavel || null,
+          gestoresAuxiliares:
+            Array.isArray(parent.gestoresAuxiliares) && parent.gestoresAuxiliares.length > 0
+              ? parent.gestoresAuxiliares
+              : p.gestoresAuxiliares || [],
           dataBriefing: parent.dataBriefing || p.dataBriefing,
           horaBriefing: parent.horaBriefing || p.horaBriefing,
           cidadeBriefing: parent.cidadeBriefing || p.cidadeBriefing,
@@ -3254,7 +3463,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           let canCreateSupport = false;
           let denyReason = 'Sua unidade/departamento não está vinculado ao POP de referência informado.';
 
-          if (creatorCtx.isGeral) {
+          if (creatorCtx.isGeral || isUserFullPowerManagerOnPop(refPop, creatorCtx, null)) {
             canCreateSupport = true;
           } else if (directCanil) {
             if (creatorCtx.isCoordenadorOuSub || creatorCtx.canManagePops) {
@@ -3263,7 +3472,18 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
               denyReason =
                 'Acesso restrito ao Canil: apenas o Coordenador, Subcoordenador do Canil ou usuário com permissão "Gerenciar POPs" pode gerar o POP de Apoio do Canil.';
             }
-          } else if (link.departmentLinked || link.unitLinked) {
+          } else if (link.unitLinked) {
+            if (
+              creatorCtx.canManagePops ||
+              creatorCtx.isCoordenadorOuSub ||
+              creatorCtx.isDeptAdminOrArmeiro
+            ) {
+              canCreateSupport = true;
+            } else {
+              denyReason =
+                'Acesso restrito: somente gestores, coordenadores ou administradores da unidade marcada podem gerar o POP de Apoio desta unidade.';
+            }
+          } else if (link.departmentLinked) {
             if (creatorCtx.canManagePops) {
               canCreateSupport = true;
             } else {
@@ -3291,9 +3511,29 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         });
       }
 
-      // Se POP de Apoio vinculado a POP de Gerência: preserva integralmente dados reais de referência
-      // (título, departamentos, autoridade, briefing, hospitais, veterinários, cidades, demanda,
-      //  contato de logística do criador, locais de encerramento, informações complementares e intel dos alvos)
+      const sanitizeGestoresAuxiliares = (list: any): any[] => {
+        if (!Array.isArray(list)) return [];
+        const seen = new Set<string>();
+        const out: any[] = [];
+        for (const item of list) {
+          const uid = String(item?.userId || '').trim();
+          if (!uid || seen.has(uid)) continue;
+          seen.add(uid);
+          out.push({
+            userId: uid,
+            name: String(item?.name || '').trim().slice(0, 160),
+            masp: String(item?.masp || '').trim().slice(0, 40),
+            cargo: String(item?.cargo || '').trim().slice(0, 120),
+            telefone: String(item?.telefone || '').trim().slice(0, 40) || undefined,
+            unitId: String(item?.unitId || '').trim() || undefined,
+            unitName: String(item?.unitName || '').trim().slice(0, 160) || undefined,
+            departmentId: String(item?.departmentId || '').trim() || undefined,
+            departmentName: String(item?.departmentName || '').trim().slice(0, 160) || undefined
+          });
+        }
+        return out;
+      };
+
       const finalTituloPop = refPopForSupport
         ? refPopForSupport.tituloPop || null
         : String(b.tituloPop || '').trim().slice(0, 200) || null;
@@ -3307,6 +3547,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       const finalAutoridadeResponsavel = refPopForSupport
         ? refPopForSupport.autoridadeResponsavel || null
         : b.autoridadeResponsavel || null;
+      const finalGestoresAuxiliares = refPopForSupport
+        ? sanitizeGestoresAuxiliares(refPopForSupport.gestoresAuxiliares)
+        : sanitizeGestoresAuxiliares(b.gestoresAuxiliares);
       const finalDataBriefing = refPopForSupport
         ? refPopForSupport.dataBriefing || null
         : String(b.dataBriefing || '').trim().slice(0, 10) || null;
@@ -3392,6 +3635,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         : [];
       const finalAlvos = rawAlvos.map((a: any) => ({
         ...a,
+        prioridadeAlvo: a?.prioridadeAlvo === 'PESSOA' ? 'PESSOA' : 'IMOVEL',
         informacoesComplementares: String(a?.informacoesComplementares || '').trim().slice(0, 300),
         solicitarApoioCanino: Boolean(a?.solicitarApoioCanino)
       }));
@@ -3400,7 +3644,12 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? Boolean(refPopForSupport.empregoCanino)
         : Boolean(
             b.empregoCanino ||
-              finalAlvos.some((a: any) => Boolean(a?.solicitarApoioCanino)) ||
+              finalAlvos.some(
+                (a: any) =>
+                  Boolean(a?.solicitarApoioCanino) ||
+                  (Array.isArray(a?.enderecosAdicionais) &&
+                    a.enderecosAdicionais.some((addr: any) => Boolean(addr?.solicitarApoioCanino)))
+              ) ||
               (Array.isArray(b.unidadesApoio) && b.unidadesApoio.some((u: any) => Boolean(u?.hasCanil)))
           );
       const finalApoioAerotatico = refPopForSupport
@@ -3413,7 +3662,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? Boolean(refPopForSupport.liberarCoordenadasAereo24h)
         : Boolean(b.liberarCoordenadasAereo24h);
 
-      // Validação de clínica veterinária quando houver emprego de unidade canina no POP de Gerência
       if (tipoPop === 'GERENCIA' && !isPadrao && finalEmpregoCanino && finalClinicasVet.length === 0) {
         return res.status(400).json({
           error:
@@ -3421,22 +3669,26 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         });
       }
 
-      // Auto-sincroniza unidadesApoio com todas as unidades atribuídas nos alvos do POP de Apoio
+      // Auto-sincroniza unidadesApoio com todas as unidades atribuídas nos alvos (primário + endereços adicionais)
       const unidadesApoioMap = new Map<string, any>();
       for (const u of Array.isArray(b.unidadesApoio) ? b.unidadesApoio : []) {
         if (u?.unitId) unidadesApoioMap.set(String(u.unitId), u);
       }
+      const targetUnitsAssignedMap = new Map<string, any>();
       if (tipoPop === 'APOIO') {
         for (const alvo of finalAlvos) {
-          for (const eq of Array.isArray(alvo?.equipes) ? alvo.equipes : []) {
-            if (eq?.unitId && !unidadesApoioMap.has(String(eq.unitId))) {
-              unidadesApoioMap.set(String(eq.unitId), {
-                unitId: String(eq.unitId),
+          for (const eq of getAllAlvoEquipes(alvo)) {
+            if (eq?.unitId) {
+              const uid = String(eq.unitId);
+              const unitEntry = {
+                unitId: uid,
                 unitName: String(eq.unitName || 'Unidade'),
                 unitSigla: eq.unitSigla || undefined,
                 departmentId: String(eq.departmentId || departamentoCriadorId || ''),
                 departmentName: String(eq.departmentName || departamentoCriadorNome || '')
-              });
+              };
+              if (!unidadesApoioMap.has(uid)) unidadesApoioMap.set(uid, unitEntry);
+              if (!targetUnitsAssignedMap.has(uid)) targetUnitsAssignedMap.set(uid, unitEntry);
             }
           }
         }
@@ -3477,159 +3729,252 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? refPopForSupport.pontosTaticosAereo
         : [];
 
-      const id = `POP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const insertOnePop = async (overrides: {
+        popId: string;
+        ownerUnitId: string;
+        ownerUnitName: string;
+        ownerDeptId: string | null;
+        ownerDeptName: string | null;
+        alvosForRow: any[];
+        unidadesApoioForRow: any[];
+      }) => {
+        await pool.query(
+          `INSERT INTO POPS_OPERACIONAIS (
+            ID_POP, TIPO_POP, IS_PADRAO, TITULO_POP, CODIGO_UNICO,
+            ANO_REFERENCIA, MES_REFERENCIA, SEQUENCIAL_ANO, STATUS_POP,
+            POP_REFERENCIA_ID, POP_REFERENCIA_CODIGO,
+            UNIDADE_CRIADORA_ID, UNIDADE_CRIADORA_NOME,
+            DEPARTAMENTO_CRIADOR_ID, DEPARTAMENTO_CRIADOR_NOME,
+            CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
+            AUTORIDADE_RESPONSAVEL_JSON, GESTORES_AUXILIARES_JSON,
+            DATA_BRIEFING, HORA_BRIEFING, CIDADE_BRIEFING, ESTADO_BRIEFING,
+            ENDERECO_BRIEFING, BRIEFING_LAT, BRIEFING_LNG,
+            DATA_SAIDA_UNIDADE, HORA_SAIDA_UNIDADE, CIDADE_OPERACAO_DESCONHECIDA,
+            CIDADES_OPERACAO_JSON, DEPARTAMENTOS_OPERACAO_JSON,
+            PERNOITE_MODO, PERNOITE_POR_DEPARTAMENTO_JSON,
+            CIDADES_PERNOITE_JSON, HOSPEDAGENS_JSON,
+            EMPREGO_CANINO, APOIO_AEROTATICO, LIBERAR_COORDENADAS_AEREO_24H,
+            HOSPITAIS_JSON, CLINICAS_VETERINARIAS_JSON, AEROPORTOS_HELIPORTOS_JSON,
+            PERNOITE_AERONAVE_JSON, PONTOS_TATICOS_AEREO_JSON,
+            LOCAIS_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_SELECIONADO_ID,
+            CONTATO_LOGISTICA_JSON, CONTATOS_LOGISTICA_APOIO_JSON,
+            PREVE_APOIO, APOIO_MESMO_DEPARTAMENTO, APOIO_OUTROS_DEPARTAMENTOS,
+            UNIDADES_APOIO_JSON, DEPARTAMENTOS_APOIO_JSON, ALVOS_JSON,
+            ORIGEM_DEMANDA, ORIGEM_DEMANDA_DESCRICAO, TIPO_DEMANDA, TIPOS_DEMANDA_JSON, ESCOLTA_MATERIAL_SUBTIPO,
+            EQUIPES_UNIDADE_JSON, VIATURAS_JSON, AERONAVES_JSON,
+            INFORMACOES_COMPLEMENTARES, OBSERVACOES
+          ) VALUES (
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, 'ABERTO',
+            ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?, ?, ?,
+            ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?
+          )`,
+          [
+            overrides.popId,
+            tipoPop,
+            isPadrao ? 1 : 0,
+            finalTituloPop,
+            codigoUnico,
+            ano,
+            mes,
+            sequencialAno,
+            popReferenciaId,
+            popReferenciaCodigo || refPopForSupport?.codigoUnico || null,
+            overrides.ownerUnitId,
+            overrides.ownerUnitName,
+            overrides.ownerDeptId,
+            overrides.ownerDeptName,
+            criadorId,
+            criadorNome,
+            criadorMasp,
+            criadorCargo,
+            finalAutoridadeResponsavel ? JSON.stringify(finalAutoridadeResponsavel) : null,
+            JSON.stringify(finalGestoresAuxiliares),
+            finalDataBriefing,
+            finalHoraBriefing,
+            finalCidadeBriefing,
+            finalEstadoBriefing,
+            finalEnderecoBriefing,
+            finalBriefingLat,
+            finalBriefingLng,
+            String(b.dataSaidaUnidade || '').trim().slice(0, 10) || null,
+            String(b.horaSaidaUnidade || '').trim().slice(0, 5) || null,
+            b.cidadeOperacaoDesconhecida ? 1 : 0,
+            JSON.stringify(finalCidadesOperacao),
+            JSON.stringify(finalDepartamentosOperacao),
+            finalPernoiteModo,
+            JSON.stringify(finalPernoitePorDepartamento),
+            JSON.stringify(Array.isArray(b.cidadesPernoite) ? b.cidadesPernoite : []),
+            JSON.stringify(Array.isArray(b.hospedagens) ? b.hospedagens : []),
+            finalEmpregoCanino ? 1 : 0,
+            finalApoioAerotatico ? 1 : 0,
+            finalLiberarCoordenadasAereo24h ? 1 : 0,
+            JSON.stringify(finalHospitais),
+            JSON.stringify(finalClinicasVet),
+            JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : []),
+            JSON.stringify(finalPernoiteAeronave),
+            JSON.stringify(finalPontosTaticosAereo),
+            JSON.stringify(finalLocaisEncerramento),
+            finalLocalEncerramentoSelecionadoId,
+            finalContatoLogistica ? JSON.stringify(finalContatoLogistica) : null,
+            JSON.stringify(finalContatosLogisticaApoio),
+            b.preveApoio ? 1 : 0,
+            b.apoioMesmoDepartamento ? 1 : 0,
+            b.apoioOutrosDepartamentos ? 1 : 0,
+            JSON.stringify(overrides.unidadesApoioForRow),
+            JSON.stringify(Array.isArray(b.departamentosApoio) ? b.departamentosApoio : []),
+            JSON.stringify(overrides.alvosForRow),
+            finalOrigemDemanda,
+            finalOrigemDemandaDesc,
+            tipoDemandaJoined,
+            JSON.stringify(tiposDemandaList),
+            finalEscoltaSubtipo,
+            JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : []),
+            JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : []),
+            JSON.stringify(Array.isArray(b.aeronaves) ? b.aeronaves : []),
+            finalInformacoesComplementares,
+            String(b.observacoes || '').trim() || null
+          ]
+        );
+      };
 
-      await pool.query(
-        `INSERT INTO POPS_OPERACIONAIS (
-          ID_POP, TIPO_POP, IS_PADRAO, TITULO_POP, CODIGO_UNICO,
-          ANO_REFERENCIA, MES_REFERENCIA, SEQUENCIAL_ANO, STATUS_POP,
-          POP_REFERENCIA_ID, POP_REFERENCIA_CODIGO,
-          UNIDADE_CRIADORA_ID, UNIDADE_CRIADORA_NOME,
-          DEPARTAMENTO_CRIADOR_ID, DEPARTAMENTO_CRIADOR_NOME,
-          CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
-          AUTORIDADE_RESPONSAVEL_JSON,
-          DATA_BRIEFING, HORA_BRIEFING, CIDADE_BRIEFING, ESTADO_BRIEFING,
-          ENDERECO_BRIEFING, BRIEFING_LAT, BRIEFING_LNG,
-          DATA_SAIDA_UNIDADE, HORA_SAIDA_UNIDADE, CIDADE_OPERACAO_DESCONHECIDA,
-          CIDADES_OPERACAO_JSON, DEPARTAMENTOS_OPERACAO_JSON,
-          PERNOITE_MODO, PERNOITE_POR_DEPARTAMENTO_JSON,
-          CIDADES_PERNOITE_JSON, HOSPEDAGENS_JSON,
-          EMPREGO_CANINO, APOIO_AEROTATICO, LIBERAR_COORDENADAS_AEREO_24H,
-          HOSPITAIS_JSON, CLINICAS_VETERINARIAS_JSON, AEROPORTOS_HELIPORTOS_JSON,
-          PERNOITE_AERONAVE_JSON, PONTOS_TATICOS_AEREO_JSON,
-          LOCAIS_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_SELECIONADO_ID,
-          CONTATO_LOGISTICA_JSON, CONTATOS_LOGISTICA_APOIO_JSON,
-          PREVE_APOIO, APOIO_MESMO_DEPARTAMENTO, APOIO_OUTROS_DEPARTAMENTOS,
-          UNIDADES_APOIO_JSON, DEPARTAMENTOS_APOIO_JSON, ALVOS_JSON,
-          ORIGEM_DEMANDA, ORIGEM_DEMANDA_DESCRICAO, TIPO_DEMANDA, TIPOS_DEMANDA_JSON, ESCOLTA_MATERIAL_SUBTIPO,
-          EQUIPES_UNIDADE_JSON, VIATURAS_JSON, AERONAVES_JSON,
-          INFORMACOES_COMPLEMENTARES, OBSERVACOES
-        ) VALUES (
-          ?, ?, ?, ?, ?,
-          ?, ?, ?, 'ABERTO',
-          ?, ?,
-          ?, ?,
-          ?, ?,
-          ?, ?, ?, ?,
-          ?,
-          ?, ?, ?, ?,
-          ?, ?, ?,
-          ?, ?, ?,
-          ?, ?,
-          ?, ?,
-          ?, ?,
-          ?, ?, ?,
-          ?, ?, ?,
-          ?, ?,
-          ?, ?,
-          ?, ?,
-          ?, ?, ?,
-          ?, ?, ?,
-          ?, ?, ?, ?, ?,
-          ?, ?, ?,
-          ?, ?
-        )`,
-        [
-          id,
-          tipoPop,
-          isPadrao ? 1 : 0,
-          finalTituloPop,
-          codigoUnico,
-          ano,
-          mes,
-          sequencialAno,
-          popReferenciaId,
-          popReferenciaCodigo || refPopForSupport?.codigoUnico || null,
-          unidadeCriadoraId,
-          unidadeCriadoraNome,
-          departamentoCriadorId,
-          departamentoCriadorNome,
-          criadorId,
-          criadorNome,
-          criadorMasp,
-          criadorCargo,
-          finalAutoridadeResponsavel ? JSON.stringify(finalAutoridadeResponsavel) : null,
-          finalDataBriefing,
-          finalHoraBriefing,
-          finalCidadeBriefing,
-          finalEstadoBriefing,
-          finalEnderecoBriefing,
-          finalBriefingLat,
-          finalBriefingLng,
-          String(b.dataSaidaUnidade || '').trim().slice(0, 10) || null,
-          String(b.horaSaidaUnidade || '').trim().slice(0, 5) || null,
-          b.cidadeOperacaoDesconhecida ? 1 : 0,
-          JSON.stringify(finalCidadesOperacao),
-          JSON.stringify(finalDepartamentosOperacao),
-          finalPernoiteModo,
-          JSON.stringify(finalPernoitePorDepartamento),
-          JSON.stringify(Array.isArray(b.cidadesPernoite) ? b.cidadesPernoite : []),
-          JSON.stringify(Array.isArray(b.hospedagens) ? b.hospedagens : []),
-          finalEmpregoCanino ? 1 : 0,
-          finalApoioAerotatico ? 1 : 0,
-          finalLiberarCoordenadasAereo24h ? 1 : 0,
-          JSON.stringify(finalHospitais),
-          JSON.stringify(finalClinicasVet),
-          JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : []),
-          JSON.stringify(finalPernoiteAeronave),
-          JSON.stringify(finalPontosTaticosAereo),
-          JSON.stringify(finalLocaisEncerramento),
-          finalLocalEncerramentoSelecionadoId,
-          finalContatoLogistica ? JSON.stringify(finalContatoLogistica) : null,
-          JSON.stringify(finalContatosLogisticaApoio),
-          b.preveApoio ? 1 : 0,
-          b.apoioMesmoDepartamento ? 1 : 0,
-          b.apoioOutrosDepartamentos ? 1 : 0,
-          JSON.stringify(finalUnidadesApoio),
-          JSON.stringify(Array.isArray(b.departamentosApoio) ? b.departamentosApoio : []),
-          JSON.stringify(finalAlvos),
-          finalOrigemDemanda,
-          finalOrigemDemandaDesc,
-          tipoDemandaJoined,
-          JSON.stringify(tiposDemandaList),
-          finalEscoltaSubtipo,
-          JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : []),
-          JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : []),
-          JSON.stringify(Array.isArray(b.aeronaves) ? b.aeronaves : []),
-          finalInformacoesComplementares,
-          String(b.observacoes || '').trim() || null
-        ]
-      );
+      const filterAlvosForUnit = (alvosList: any[], targetUnitId: string) =>
+        alvosList
+          .map((alvo: any) => {
+            const ownPrimary = (Array.isArray(alvo?.equipes) ? alvo.equipes : []).filter(
+              (eq: any) => String(eq?.unitId || '') === targetUnitId
+            );
+            const ownExtra = Array.isArray(alvo?.enderecosAdicionais)
+              ? alvo.enderecosAdicionais.map((addr: any) => ({
+                  ...addr,
+                  equipes: (Array.isArray(addr?.equipes) ? addr.equipes : []).filter(
+                    (eq: any) => String(eq?.unitId || '') === targetUnitId
+                  )
+                }))
+              : undefined;
+            const hasAny =
+              ownPrimary.length > 0 ||
+              (Array.isArray(ownExtra) && ownExtra.some((ad: any) => (ad.equipes || []).length > 0));
+            if (!hasAny) return null;
+            return {
+              ...alvo,
+              equipes: ownPrimary,
+              ...(ownExtra ? { enderecosAdicionais: ownExtra } : {})
+            };
+          })
+          .filter(Boolean);
 
-      await insertAuditLog(
-        'Operações',
-        `Criar POP (${tipoPop})`,
-        `POP ${codigoUnico || id} criado pela unidade ${unidadeCriadoraNome}`,
-        actor,
-        req.ip
-      );
+      // ISOLAMENTO POR UNIDADE EM POP DE APOIO:
+      // Se 2+ unidades distintas forem atribuídas num único envio, gera automaticamente 1 POP de Apoio isolado por unidade.
+      // Se exatamente 1 unidade distinta for atribuída nos alvos, vincula a propriedade do POP de Apoio diretamente a ela.
+      const distinctAssignedUnits = Array.from(targetUnitsAssignedMap.values());
+      const createdIds: string[] = [];
 
-      const [createdRows]: any = await pool.query(
-        'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
-        [id]
-      );
-      const createdPop = mapPopRow(createdRows[0]);
-      return res.status(201).json(
-        sanitizePopTargetsForViewer(
-          createdPop,
-          creatorCtx.unitId,
-          creatorCtx.departmentId,
-          creatorCtx.userId,
-          creatorCtx.hasAircraft,
-          creatorCtx.isGeral,
-          creatorCtx.deptName,
-          creatorCtx.deptCode,
-          creatorCtx.isDeptAdminOrArmeiro,
-          refPopForSupport,
-          {
-            hasCanil: creatorCtx.hasCanil,
-            unitLat: creatorCtx.unitLat,
-            unitLng: creatorCtx.unitLng,
-            canManagePops: creatorCtx.canManagePops,
-            isCoordenadorOuSub: creatorCtx.isCoordenadorOuSub
-          }
-        )
-      );
+      if (tipoPop === 'APOIO' && distinctAssignedUnits.length >= 2) {
+        for (let idx = 0; idx < distinctAssignedUnits.length; idx++) {
+          const u = distinctAssignedUnits[idx];
+          const unitPopId = `POP-${Date.now()}-${idx + 1}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+          const unitAlvos = filterAlvosForUnit(finalAlvos, u.unitId);
+          await insertOnePop({
+            popId: unitPopId,
+            ownerUnitId: u.unitId,
+            ownerUnitName: String(u.unitName || 'Unidade').slice(0, 255),
+            ownerDeptId: u.departmentId || departamentoCriadorId,
+            ownerDeptName: (u.departmentName || departamentoCriadorNome || '').slice(0, 255) || null,
+            alvosForRow: unitAlvos,
+            unidadesApoioForRow: [u]
+          });
+          createdIds.push(unitPopId);
+        }
+        await insertAuditLog(
+          'Operações',
+          'Criar POPs de Apoio por Unidade',
+          `${createdIds.length} POPs de Apoio isolados criados (${distinctAssignedUnits.map(u => u.unitName).join(', ')})`,
+          actor,
+          req.ip
+        );
+      } else {
+        const singleAssignedUnit =
+          tipoPop === 'APOIO' && distinctAssignedUnits.length === 1 ? distinctAssignedUnits[0] : null;
+        const id = `POP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        await insertOnePop({
+          popId: id,
+          ownerUnitId: singleAssignedUnit ? singleAssignedUnit.unitId : unidadeCriadoraId,
+          ownerUnitName: singleAssignedUnit
+            ? String(singleAssignedUnit.unitName || unidadeCriadoraNome).slice(0, 255)
+            : unidadeCriadoraNome,
+          ownerDeptId: singleAssignedUnit?.departmentId || departamentoCriadorId,
+          ownerDeptName:
+            (singleAssignedUnit?.departmentName || departamentoCriadorNome || '').slice(0, 255) || null,
+          alvosForRow: finalAlvos,
+          unidadesApoioForRow: singleAssignedUnit ? [singleAssignedUnit] : finalUnidadesApoio
+        });
+        createdIds.push(id);
+        await insertAuditLog(
+          'Operações',
+          `Criar POP (${tipoPop})`,
+          `POP ${codigoUnico || id} criado pela unidade ${singleAssignedUnit?.unitName || unidadeCriadoraNome}`,
+          actor,
+          req.ip
+        );
+      }
+
+      const sanitizedList: any[] = [];
+      for (const cid of createdIds) {
+        const [createdRows]: any = await pool.query(
+          'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+          [cid]
+        );
+        if (createdRows && createdRows[0]) {
+          const createdPop = mapPopRow(createdRows[0]);
+          sanitizedList.push(
+            sanitizePopTargetsForViewer(
+              createdPop,
+              creatorCtx.unitId,
+              creatorCtx.departmentId,
+              creatorCtx.userId,
+              creatorCtx.hasAircraft,
+              creatorCtx.isGeral,
+              creatorCtx.deptName,
+              creatorCtx.deptCode,
+              creatorCtx.isDeptAdminOrArmeiro,
+              refPopForSupport,
+              {
+                hasCanil: creatorCtx.hasCanil,
+                unitLat: creatorCtx.unitLat,
+                unitLng: creatorCtx.unitLng,
+                canManagePops: creatorCtx.canManagePops,
+                isCoordenadorOuSub: creatorCtx.isCoordenadorOuSub
+              }
+            )
+          );
+        }
+      }
+
+      const primary = sanitizedList[0];
+      if (sanitizedList.length > 1) {
+        return res.status(201).json({ ...primary, createdPops: sanitizedList });
+      }
+      return res.status(201).json(primary);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao criar POP.' });
     }
@@ -3664,21 +4009,38 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         return res.status(400).json({ error: 'Este POP já foi encerrado e não pode mais ser editado.' });
       }
 
+      // Se POP de Apoio vinculado a POP de Gerência, busca o POP de Gerência pai antes de validar poderes plenos
+      let parentRefPop: any = null;
+      if (existing.tipoPop === 'APOIO' && (existing.popReferenciaId || existing.popReferenciaCodigo)) {
+        const [pRows]: any = await pool.query(
+          `SELECT * FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'GERENCIA'
+             AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+           LIMIT 1`,
+          [existing.popReferenciaId || '', existing.popReferenciaCodigo || null, existing.popReferenciaCodigo || null]
+        );
+        if (pRows && pRows[0]) {
+          parentRefPop = mapPopRow(pRows[0]);
+        }
+      }
+
+      const isFullPower = isUserFullPowerManagerOnPop(existing, actorCtx, parentRefPop);
+
       // Validação autoritativa de permissão de edição
       if (existing.tipoPop === 'GERENCIA') {
         const canEditGerencia =
-          actorCtx.isGeral ||
+          isFullPower ||
           (actorCtx.unitId === existing.unidadeCriadoraId &&
             (actorCtx.canManagePops || (actorCtx.userId && actorCtx.userId === existing.criadorId)));
         if (!canEditGerencia) {
           return res.status(403).json({
             error:
-              'Apenas o criador ou usuário com permissão "Gerenciar POPs" da unidade criadora pode editar este POP de Gerência.'
+              'Apenas o criador, o Delegado Chefe, gestores auxiliares designados ou usuários com permissão "Gerenciar POPs" da unidade criadora podem editar este POP de Gerência.'
           });
         }
       } else {
         const isSupportOwner =
-          actorCtx.isGeral ||
+          isFullPower ||
           (actorCtx.userId && actorCtx.userId === existing.criadorId) ||
           (existing.departamentoCriadorId &&
             existing.departamentoCriadorId === actorCtx.departmentId &&
@@ -3695,21 +4057,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         }
       }
 
-      // Se POP de Apoio vinculado a POP de Gerência, bloqueia edição de briefing/hospitais/vet/intel dos alvos
-      let parentRefPop: any = null;
-      if (existing.tipoPop === 'APOIO' && (existing.popReferenciaId || existing.popReferenciaCodigo)) {
-        const [pRows]: any = await pool.query(
-          `SELECT * FROM POPS_OPERACIONAIS
-           WHERE TIPO_POP = 'GERENCIA'
-             AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
-           LIMIT 1`,
-          [existing.popReferenciaId || '', existing.popReferenciaCodigo || null, existing.popReferenciaCodigo || null]
-        );
-        if (pRows && pRows[0]) {
-          parentRefPop = mapPopRow(pRows[0]);
-        }
-      }
-
       const nextTituloPop = parentRefPop
         ? parentRefPop.tituloPop || existing.tituloPop || null
         : String(b.tituloPop ?? existing.tituloPop ?? '').trim().slice(0, 200) || null;
@@ -3723,6 +4070,25 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         : b.autoridadeResponsavel !== undefined
         ? b.autoridadeResponsavel || null
         : existing.autoridadeResponsavel || null;
+      const nextGestoresAuxiliares = parentRefPop
+        ? Array.isArray(parentRefPop.gestoresAuxiliares)
+          ? parentRefPop.gestoresAuxiliares
+          : existing.gestoresAuxiliares || []
+        : Array.isArray(b.gestoresAuxiliares)
+        ? b.gestoresAuxiliares
+            .filter((g: any) => g && g.userId)
+            .map((g: any) => ({
+              userId: String(g.userId).trim(),
+              name: String(g.name || '').trim().slice(0, 160),
+              masp: String(g.masp || '').trim().slice(0, 40),
+              cargo: String(g.cargo || '').trim().slice(0, 120),
+              telefone: String(g.telefone || '').trim().slice(0, 40) || undefined,
+              unitId: String(g.unitId || '').trim() || undefined,
+              unitName: String(g.unitName || '').trim().slice(0, 160) || undefined,
+              departmentId: String(g.departmentId || '').trim() || undefined,
+              departmentName: String(g.departmentName || '').trim().slice(0, 160) || undefined
+            }))
+        : existing.gestoresAuxiliares || [];
 
       const nextDataBriefing = parentRefPop
         ? parentRefPop.dataBriefing || existing.dataBriefing || null
@@ -3810,6 +4176,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         : existing.alvos;
       const nextAlvos = (rawNextAlvos || []).map((a: any) => ({
         ...a,
+        prioridadeAlvo: a?.prioridadeAlvo === 'PESSOA' ? 'PESSOA' : 'IMOVEL',
         informacoesComplementares: String(a?.informacoesComplementares || '').trim().slice(0, 300),
         solicitarApoioCanino: Boolean(a?.solicitarApoioCanino)
       }));
@@ -3820,7 +4187,12 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? Boolean(b.empregoCanino)
         : Boolean(
             existing.empregoCanino ||
-              nextAlvos.some((a: any) => Boolean(a?.solicitarApoioCanino))
+              nextAlvos.some(
+                (a: any) =>
+                  Boolean(a?.solicitarApoioCanino) ||
+                  (Array.isArray(a?.enderecosAdicionais) &&
+                    a.enderecosAdicionais.some((addr: any) => Boolean(addr?.solicitarApoioCanino)))
+              )
           );
       const nextApoioAerotatico = parentRefPop
         ? Boolean(parentRefPop.apoioAerotatico)
@@ -3845,14 +4217,13 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         });
       }
 
-      // Auto-sincroniza unidadesApoio em POP de Apoio com as unidades atribuídas nos alvos
       const nextUnidadesMap = new Map<string, any>();
       for (const u of Array.isArray(b.unidadesApoio) ? b.unidadesApoio : existing.unidadesApoio || []) {
         if (u?.unitId) nextUnidadesMap.set(String(u.unitId), u);
       }
       if (existing.tipoPop === 'APOIO') {
         for (const alvo of nextAlvos || []) {
-          for (const eq of Array.isArray(alvo?.equipes) ? alvo.equipes : []) {
+          for (const eq of getAllAlvoEquipes(alvo)) {
             if (eq?.unitId && !nextUnidadesMap.has(String(eq.unitId))) {
               nextUnidadesMap.set(String(eq.unitId), {
                 unitId: String(eq.unitId),
@@ -3911,6 +4282,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           POP_REFERENCIA_ID = ?,
           POP_REFERENCIA_CODIGO = ?,
           AUTORIDADE_RESPONSAVEL_JSON = ?,
+          GESTORES_AUXILIARES_JSON = ?,
           DATA_BRIEFING = ?,
           HORA_BRIEFING = ?,
           CIDADE_BRIEFING = ?,
@@ -3966,6 +4338,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             ? String(b.popReferenciaCodigo || '').trim().toUpperCase() || null
             : existing.popReferenciaCodigo,
           nextAutoridadeResponsavel ? JSON.stringify(nextAutoridadeResponsavel) : null,
+          JSON.stringify(nextGestoresAuxiliares),
           nextDataBriefing,
           nextHoraBriefing,
           nextCidadeBriefing,
@@ -4113,8 +4486,20 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         return res.status(400).json({ error: 'Este POP de Apoio já foi encerrado.' });
       }
 
+      let parentRefPopPre: any = null;
+      if (existing.popReferenciaId || existing.popReferenciaCodigo) {
+        const [pRows]: any = await pool.query(
+          `SELECT * FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'GERENCIA'
+             AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+           LIMIT 1`,
+          [existing.popReferenciaId || '', existing.popReferenciaCodigo || null, existing.popReferenciaCodigo || null]
+        );
+        if (pRows && pRows[0]) parentRefPopPre = mapPopRow(pRows[0]);
+      }
+
       const isSupportDeptManager =
-        actorCtx.isGeral ||
+        isUserFullPowerManagerOnPop(existing, actorCtx, parentRefPopPre) ||
         (actorCtx.userId && actorCtx.userId === existing.criadorId) ||
         (existing.departamentoCriadorId &&
           existing.departamentoCriadorId === actorCtx.departmentId &&
@@ -4148,85 +4533,92 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       let firstSlotDataSaida: string | null = null;
       let firstSlotHoraSaida: string | null = null;
       const nowIso = new Date().toISOString();
-      const updatedAlvos = (existing.alvos || []).map((alvo: any) => {
-        const nextEquipes = (alvo.equipes || []).map((eq: any) => {
-          const key = `${String(alvo.id)}::${String(eq.id)}`;
-          const patch = assignMap.get(key);
-          if (!patch) return eq;
 
-          // Validação de escopo: usuário comum só pode alterar slots atribuídos à PRÓPRIA unidade
-          if (!isSupportDeptManager && (!actorCtx.unitId || String(eq.unitId || '') !== actorCtx.unitId)) {
-            throw Object.assign(
-              new Error('Acesso negado: você só pode designar equipe e viatura para alvos atribuídos à sua unidade.'),
-              { statusCode: 403 }
-            );
-          }
+      const applySlotPatch = (alvoId: string, eq: any) => {
+        const key = `${String(alvoId)}::${String(eq.id)}`;
+        const patch = assignMap.get(key);
+        if (!patch) return eq;
 
-          const cleanMembros = (Array.isArray(patch.membros) ? patch.membros : [])
-            .filter((m: any) => m && m.userId)
-            .map((m: any) => ({
-              userId: String(m.userId).trim(),
-              name: String(m.name || '').trim(),
-              masp: String(m.masp || '').trim(),
-              cargo: String(m.cargo || '').trim()
-            }));
+        if (!isSupportDeptManager && (!actorCtx.unitId || String(eq.unitId || '') !== actorCtx.unitId)) {
+          throw Object.assign(
+            new Error('Acesso negado: você só pode designar equipe e viatura para alvos atribuídos à sua unidade.'),
+            { statusCode: 403 }
+          );
+        }
 
-          const requiredQty = Number(eq.quantidadePoliciais || 0);
-          if (requiredQty > 0 && cleanMembros.length !== requiredQty) {
-            throw Object.assign(
-              new Error(
-                `A unidade ${eq.unitName || 'participante'} precisa designar exatamente ${requiredQty} policial(is) neste alvo (selecionados: ${cleanMembros.length}).`
-              ),
-              { statusCode: 400 }
-            );
-          }
+        const cleanMembros = (Array.isArray(patch.membros) ? patch.membros : [])
+          .filter((m: any) => m && m.userId)
+          .map((m: any) => ({
+            userId: String(m.userId).trim(),
+            name: String(m.name || '').trim(),
+            masp: String(m.masp || '').trim(),
+            cargo: String(m.cargo || '').trim()
+          }));
 
-          const cleanViaturas = (Array.isArray(patch.viaturas) ? patch.viaturas : [])
-            .filter((v: any) => v && v.placa)
-            .map((v: any) => ({
-              id: String(v.id || `vtr-${v.placa}`).trim(),
-              placa: String(v.placa).trim(),
-              descricao: String(v.descricao || '').trim()
-            }));
+        const requiredQty = Number(eq.quantidadePoliciais || 0);
+        if (requiredQty > 0 && cleanMembros.length !== requiredQty) {
+          throw Object.assign(
+            new Error(
+              `A unidade ${eq.unitName || 'participante'} precisa designar exatamente ${requiredQty} policial(is) neste alvo (selecionados: ${cleanMembros.length}).`
+            ),
+            { statusCode: 400 }
+          );
+        }
 
-          const slotDataSaida =
-            patch.dataSaidaUnidade !== undefined
-              ? String(patch.dataSaidaUnidade || '').trim().slice(0, 10) || undefined
-              : topDataSaidaUnidade !== undefined
-              ? topDataSaidaUnidade || undefined
-              : eq.dataSaidaUnidade;
-          const slotHoraSaida =
-            patch.horaSaidaUnidade !== undefined
-              ? String(patch.horaSaidaUnidade || '').trim().slice(0, 5) || undefined
-              : topHoraSaidaUnidade !== undefined
-              ? topHoraSaidaUnidade || undefined
-              : eq.horaSaidaUnidade;
+        const cleanViaturas = (Array.isArray(patch.viaturas) ? patch.viaturas : [])
+          .filter((v: any) => v && v.placa)
+          .map((v: any) => ({
+            id: String(v.id || `vtr-${v.placa}`).trim(),
+            placa: String(v.placa).trim(),
+            descricao: String(v.descricao || '').trim()
+          }));
 
-          if (!firstSlotDataSaida && slotDataSaida) firstSlotDataSaida = slotDataSaida;
-          if (!firstSlotHoraSaida && slotHoraSaida) firstSlotHoraSaida = slotHoraSaida;
+        const slotDataSaida =
+          patch.dataSaidaUnidade !== undefined
+            ? String(patch.dataSaidaUnidade || '').trim().slice(0, 10) || undefined
+            : topDataSaidaUnidade !== undefined
+            ? topDataSaidaUnidade || undefined
+            : eq.dataSaidaUnidade;
+        const slotHoraSaida =
+          patch.horaSaidaUnidade !== undefined
+            ? String(patch.horaSaidaUnidade || '').trim().slice(0, 5) || undefined
+            : topHoraSaidaUnidade !== undefined
+            ? topHoraSaidaUnidade || undefined
+            : eq.horaSaidaUnidade;
 
-          updatedSlotsCount++;
-          return {
-            ...eq,
-            equipeUnidadeId: patch.equipeUnidadeId !== undefined ? String(patch.equipeUnidadeId || '') : eq.equipeUnidadeId,
-            equipeNome:
-              patch.equipeNome !== undefined && String(patch.equipeNome).trim()
-                ? String(patch.equipeNome).trim()
-                : eq.equipeNome || eq.unitName || 'Equipe',
-            membros: cleanMembros,
-            viaturas: cleanViaturas,
-            ...(slotDataSaida ? { dataSaidaUnidade: slotDataSaida } : {}),
-            ...(slotHoraSaida ? { horaSaidaUnidade: slotHoraSaida } : {}),
-            equipeDesignadaEm: nowIso,
-            equipeDesignadaPorId: actorCtx.userId || String(actor.id || ''),
-            equipeDesignadaPorNome: String(actor.name || '').trim()
-          };
-        });
+        if (!firstSlotDataSaida && slotDataSaida) firstSlotDataSaida = slotDataSaida;
+        if (!firstSlotHoraSaida && slotHoraSaida) firstSlotHoraSaida = slotHoraSaida;
+
+        updatedSlotsCount++;
         return {
-          ...alvo,
-          equipes: nextEquipes
+          ...eq,
+          equipeUnidadeId: patch.equipeUnidadeId !== undefined ? String(patch.equipeUnidadeId || '') : eq.equipeUnidadeId,
+          equipeNome:
+            patch.equipeNome !== undefined && String(patch.equipeNome).trim()
+              ? String(patch.equipeNome).trim()
+              : eq.equipeNome || eq.unitName || 'Equipe',
+          membros: cleanMembros,
+          viaturas: cleanViaturas,
+          ...(slotDataSaida ? { dataSaidaUnidade: slotDataSaida } : {}),
+          ...(slotHoraSaida ? { horaSaidaUnidade: slotHoraSaida } : {}),
+          equipeDesignadaEm: nowIso,
+          equipeDesignadaPorId: actorCtx.userId || String(actor.id || ''),
+          equipeDesignadaPorNome: String(actor.name || '').trim()
         };
-      });
+      };
+
+      const updatedAlvos = (existing.alvos || []).map((alvo: any) => ({
+        ...alvo,
+        equipes: (alvo.equipes || []).map((eq: any) => applySlotPatch(alvo.id, eq)),
+        ...(Array.isArray(alvo?.enderecosAdicionais)
+          ? {
+              enderecosAdicionais: alvo.enderecosAdicionais.map((addr: any) => ({
+                ...addr,
+                equipes: (addr.equipes || []).map((eq: any) => applySlotPatch(alvo.id, eq))
+              }))
+            }
+          : {})
+      }));
 
       if (updatedSlotsCount === 0) {
         return res.status(403).json({
@@ -4234,13 +4626,13 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         });
       }
 
-      // Sincroniza viaturas de topo com todas as viaturas designadas nos alvos
+      // Sincroniza viaturas de topo com todas as viaturas designadas nos alvos (primário + adicionais)
       const vtrMap = new Map<string, any>();
       for (const v of Array.isArray(existing.viaturas) ? existing.viaturas : []) {
         if (v?.placa) vtrMap.set(String(v.placa).toUpperCase(), v);
       }
       for (const a of updatedAlvos) {
-        for (const eq of a.equipes || []) {
+        for (const eq of getAllAlvoEquipes(a)) {
           for (const v of eq.viaturas || []) {
             if (v?.placa) vtrMap.set(String(v.placa).toUpperCase(), v);
           }
@@ -4486,12 +4878,13 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         roles: Array.isArray(actor.roles) ? actor.roles : undefined
       });
 
-      // Departamento/unidade de apoio NÃO pode encerrar POP de Gerência gerado por outra unidade
+      // Departamento/unidade de apoio NÃO pode encerrar POP de Gerência gerado por outra unidade (exceto gestores plenos)
       if (existingPop.tipoPop === 'GERENCIA') {
-        if (!actorCtx.isGeral && actorCtx.unitId !== existingPop.unidadeCriadoraId) {
+        const isFullPower = isUserFullPowerManagerOnPop(existingPop, actorCtx, null);
+        if (!isFullPower && actorCtx.unitId !== existingPop.unidadeCriadoraId) {
           return res.status(403).json({
             error:
-              'Acesso negado: apenas a unidade criadora pode encerrar este POP de Gerência. Utilize a opção "Criar POP de Apoio".'
+              'Acesso negado: apenas a unidade criadora ou gestores designados podem encerrar este POP de Gerência. Utilize a opção "Criar POP de Apoio".'
           });
         }
 
@@ -4615,7 +5008,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       const { id } = req.params;
       const actor = req.body?.actor || {};
-      const actorRole = actor.activeRole || actor.role;
 
       const [rows]: any = await pool.query(
         'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
@@ -4625,8 +5017,51 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         return res.status(404).json({ error: 'POP não encontrado.' });
       }
       const pop = mapPopRow(rows[0]);
-      if (pop.status === 'ENCERRADO' && actorRole !== 'Geral') {
+      const actorCtx = await resolvePopActorContext(pool, {
+        userId: actor.id,
+        unitId: actor.unitId,
+        departmentId: actor.departmentId,
+        role: actor.activeRole || actor.role,
+        roles: Array.isArray(actor.roles) ? actor.roles : undefined
+      });
+
+      if (pop.status === 'ENCERRADO' && !actorCtx.isGeral) {
         return res.status(400).json({ error: 'Não é possível excluir um POP já encerrado.' });
+      }
+
+      let parentGerencia: any = null;
+      if (pop.tipoPop === 'APOIO' && (pop.popReferenciaId || pop.popReferenciaCodigo)) {
+        const [pRows]: any = await pool.query(
+          `SELECT * FROM POPS_OPERACIONAIS
+           WHERE TIPO_POP = 'GERENCIA'
+             AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+           LIMIT 1`,
+          [pop.popReferenciaId || '', pop.popReferenciaCodigo || null, pop.popReferenciaCodigo || null]
+        );
+        if (pRows && pRows[0]) parentGerencia = mapPopRow(pRows[0]);
+      }
+
+      const isFullPower = isUserFullPowerManagerOnPop(pop, actorCtx, parentGerencia);
+      const isDeptManagerOfSupport =
+        pop.tipoPop === 'APOIO' &&
+        actorCtx.canManagePops &&
+        matchesDepartmentRef(
+          pop.departamentoCriadorId,
+          pop.departamentoCriadorNome,
+          actorCtx.departmentId,
+          actorCtx.deptName,
+          actorCtx.deptCode
+        );
+      const isOwner =
+        isFullPower ||
+        (actorCtx.userId && pop.criadorId === actorCtx.userId) ||
+        isDeptManagerOfSupport ||
+        (pop.tipoPop === 'GERENCIA' && actorCtx.canManagePops && actorCtx.unitId === pop.unidadeCriadoraId);
+
+      if (!isOwner) {
+        return res.status(403).json({
+          error: 'Acesso negado: você não possui permissão para excluir este POP.'
+        });
       }
 
       await pool.query('DELETE FROM POPS_OPERACIONAIS WHERE ID_POP = ?', [id]);
@@ -4640,6 +5075,215 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       return res.json({ success: true });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao excluir POP.' });
+    }
+  });
+
+  // ============================================================================
+  // VISÃO CONSOLIDADA POR DEPARTAMENTO (EXCLUSIVO INSPETOR / GERENCIAR POPs / GESTORES PLENOS)
+  // Agrupa todos os POPs de Apoio do departamento vinculados ao POP de Gerência,
+  // separados por unidade de forma clara e organizada.
+  // ============================================================================
+  apiRouter.get('/pops/:id/consolidado', async (req: Request, res: Response) => {
+    try {
+      const pool = getPool();
+      await ensurePopTables(pool);
+
+      const { id } = req.params;
+      const actorCtx = await resolvePopActorContext(pool, {
+        userId: String(req.query.userId || '').trim(),
+        unitId: String(req.query.unitId || '').trim(),
+        departmentId: String(req.query.departmentId || '').trim(),
+        role: String(req.query.role || '').trim()
+      });
+
+      const [rows]: any = await pool.query(
+        'SELECT * FROM POPS_OPERACIONAIS WHERE ID_POP = ? LIMIT 1',
+        [id]
+      );
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({ error: 'POP não encontrado.' });
+      }
+      const targetPop = mapPopRow(rows[0]);
+
+      let gerenciaPop: any = targetPop;
+      if (targetPop.tipoPop === 'APOIO') {
+        if (targetPop.popReferenciaId || targetPop.popReferenciaCodigo) {
+          const [gRows]: any = await pool.query(
+            `SELECT * FROM POPS_OPERACIONAIS
+             WHERE TIPO_POP = 'GERENCIA'
+               AND (ID_POP = ? OR (CODIGO_UNICO IS NOT NULL AND ? IS NOT NULL AND UPPER(CODIGO_UNICO) = UPPER(?)))
+             LIMIT 1`,
+            [
+              targetPop.popReferenciaId || '',
+              targetPop.popReferenciaCodigo || null,
+              targetPop.popReferenciaCodigo || null
+            ]
+          );
+          if (gRows && gRows[0]) {
+            gerenciaPop = mapPopRow(gRows[0]);
+          }
+        }
+      }
+
+      const isFullPower = isUserFullPowerManagerOnPop(gerenciaPop, actorCtx, null);
+      const gerenciaLink = getPopLinkStatus(
+        gerenciaPop,
+        actorCtx.unitId,
+        actorCtx.departmentId,
+        actorCtx.deptName,
+        actorCtx.deptCode
+      );
+      const isDeptLinkedManager =
+        actorCtx.canManagePops &&
+        (gerenciaLink.departmentLinked ||
+          gerenciaLink.unitLinked ||
+          (targetPop.tipoPop === 'APOIO' &&
+            matchesDepartmentRef(
+              targetPop.departamentoCriadorId,
+              targetPop.departamentoCriadorNome,
+              actorCtx.departmentId,
+              actorCtx.deptName,
+              actorCtx.deptCode
+            )));
+
+      if (!isFullPower && !isDeptLinkedManager) {
+        return res.status(403).json({
+          error:
+            'Acesso restrito: somente Inspetores, usuários com permissão "Gerenciar POPs" do departamento vinculado ou gestores plenos do POP de Gerência podem visualizar o consolidado de unidades.'
+        });
+      }
+
+      const [apoioRows]: any = await pool.query(
+        `SELECT * FROM POPS_OPERACIONAIS
+         WHERE TIPO_POP = 'APOIO'
+           AND (POP_REFERENCIA_ID = ? OR (POP_REFERENCIA_CODIGO IS NOT NULL AND ? IS NOT NULL AND UPPER(POP_REFERENCIA_CODIGO) = UPPER(?)))
+         ORDER BY UNIDADE_CRIADORA_NOME ASC, DATA_CRIACAO ASC`,
+        [gerenciaPop.id, gerenciaPop.codigoUnico || null, gerenciaPop.codigoUnico || null]
+      );
+
+      const allChildApoios = (apoioRows || []).map(mapPopRow).map((p: any) => ({
+        ...p,
+        autoridadeResponsavel: gerenciaPop.autoridadeResponsavel || p.autoridadeResponsavel || null,
+        gestoresAuxiliares:
+          Array.isArray(gerenciaPop.gestoresAuxiliares) && gerenciaPop.gestoresAuxiliares.length > 0
+            ? gerenciaPop.gestoresAuxiliares
+            : p.gestoresAuxiliares || [],
+        dataBriefing: gerenciaPop.dataBriefing || p.dataBriefing,
+        horaBriefing: gerenciaPop.horaBriefing || p.horaBriefing,
+        cidadeBriefing: gerenciaPop.cidadeBriefing || p.cidadeBriefing,
+        estadoBriefing: gerenciaPop.estadoBriefing || p.estadoBriefing,
+        enderecoBriefing: gerenciaPop.enderecoBriefing || p.enderecoBriefing,
+        briefingLat: gerenciaPop.briefingLat ?? p.briefingLat,
+        briefingLng: gerenciaPop.briefingLng ?? p.briefingLng,
+        cidadesOperacao:
+          Array.isArray(gerenciaPop.cidadesOperacao) && gerenciaPop.cidadesOperacao.length > 0
+            ? gerenciaPop.cidadesOperacao
+            : p.cidadesOperacao || [],
+        hospitais:
+          Array.isArray(gerenciaPop.hospitais) && gerenciaPop.hospitais.length > 0
+            ? gerenciaPop.hospitais
+            : p.hospitais || [],
+        clinicasVeterinarias:
+          Array.isArray(gerenciaPop.clinicasVeterinarias) && gerenciaPop.clinicasVeterinarias.length > 0
+            ? gerenciaPop.clinicasVeterinarias
+            : p.clinicasVeterinarias || [],
+        contatoLogistica: p.contatoLogistica || gerenciaPop.contatoLogistica || null,
+        locaisEncerramento:
+          Array.isArray(p.locaisEncerramento) && p.locaisEncerramento.length > 0
+            ? p.locaisEncerramento
+            : Array.isArray(gerenciaPop.locaisEncerramento)
+            ? gerenciaPop.locaisEncerramento
+            : [],
+        alvos: mergeReferenceIntelIntoSupportAlvos(p.alvos || [], gerenciaPop.alvos || [])
+      }));
+
+      const scope: 'ALL_DEPARTMENTS' | 'DEPARTMENT' = isFullPower ? 'ALL_DEPARTMENTS' : 'DEPARTMENT';
+      const scopedApoios = isFullPower
+        ? allChildApoios
+        : allChildApoios.filter((a: any) =>
+            matchesDepartmentRef(
+              a.departamentoCriadorId,
+              a.departamentoCriadorNome,
+              actorCtx.departmentId,
+              actorCtx.deptName,
+              actorCtx.deptCode
+            )
+          );
+
+      const consolidatedGerencia = consolidateSupportTeamsIntoGerenciaPop(gerenciaPop, scopedApoios);
+      const sanitizedGerencia = sanitizePopTargetsForViewer(
+        consolidatedGerencia,
+        actorCtx.unitId,
+        actorCtx.departmentId,
+        actorCtx.userId,
+        actorCtx.hasAircraft,
+        actorCtx.isGeral,
+        actorCtx.deptName,
+        actorCtx.deptCode,
+        actorCtx.isDeptAdminOrArmeiro,
+        null,
+        {
+          hasCanil: actorCtx.hasCanil,
+          unitLat: actorCtx.unitLat,
+          unitLng: actorCtx.unitLng,
+          canManagePops: actorCtx.canManagePops,
+          isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
+        }
+      );
+
+      const sanitizedApoios = scopedApoios.map((ap: any) =>
+        sanitizePopTargetsForViewer(
+          ap,
+          actorCtx.unitId,
+          actorCtx.departmentId,
+          actorCtx.userId,
+          actorCtx.hasAircraft,
+          actorCtx.isGeral,
+          actorCtx.deptName,
+          actorCtx.deptCode,
+          actorCtx.isDeptAdminOrArmeiro,
+          gerenciaPop,
+          {
+            hasCanil: actorCtx.hasCanil,
+            unitLat: actorCtx.unitLat,
+            unitLng: actorCtx.unitLng,
+            canManagePops: actorCtx.canManagePops,
+            isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
+          }
+        )
+      );
+
+      // Agrupa por unidade criadora de forma clara e fácil de entender
+      const unitMap = new Map<
+        string,
+        { unitId: string; unitName: string; departmentId: string; departmentName: string; pops: any[] }
+      >();
+      for (const ap of sanitizedApoios) {
+        const uid = String(ap.unidadeCriadoraId || ap.id);
+        if (!unitMap.has(uid)) {
+          unitMap.set(uid, {
+            unitId: uid,
+            unitName: ap.unidadeCriadoraNome || 'Unidade',
+            departmentId: ap.departamentoCriadorId || '',
+            departmentName: ap.departamentoCriadorNome || '',
+            pops: []
+          });
+        }
+        unitMap.get(uid)!.pops.push(ap);
+      }
+
+      return res.json({
+        scope,
+        departmentId: scope === 'DEPARTMENT' ? actorCtx.departmentId : null,
+        departmentName: scope === 'DEPARTMENT' ? actorCtx.deptName || null : null,
+        gerenciaPop: sanitizedGerencia,
+        apoiosPorUnidade: Array.from(unitMap.values()),
+        totalApoios: sanitizedApoios.length,
+        totalApoiosAbertos: sanitizedApoios.filter((a: any) => a.status === 'ABERTO').length,
+        totalApoiosEncerrados: sanitizedApoios.filter((a: any) => a.status === 'ENCERRADO').length
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Erro ao carregar POP consolidado do departamento.' });
     }
   });
 }
