@@ -1366,6 +1366,12 @@ class StorageService {
     tipoEstrutura?: Department['tipoEstrutura'];
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
+    chefeDepartamentoId?: string | null;
+    coordenadorId?: string | null;
+    subcoordenadorId?: string | null;
+    coordenadorOperacionalId?: string | null;
+    coordenadorAdministrativoId?: string | null;
+    inspetorId?: string | null;
   }): Promise<Department> {
     const res = await fetch('/api/departments', {
       method: 'POST',
@@ -1389,6 +1395,12 @@ class StorageService {
       tipoEstrutura?: Department['tipoEstrutura'];
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
+      chefeDepartamentoId?: string | null;
+      coordenadorId?: string | null;
+      subcoordenadorId?: string | null;
+      coordenadorOperacionalId?: string | null;
+      coordenadorAdministrativoId?: string | null;
+      inspetorId?: string | null;
     }
   ): Promise<Department> {
     const res = await fetch(`/api/departments/${id}`, {
@@ -1484,6 +1496,10 @@ class StorageService {
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
     ordemExibicao?: number;
+    delegadoTitularId?: string | null;
+    subinspetorId?: string | null;
+    coordenadorId?: string | null;
+    subcoordenadorId?: string | null;
   }): Promise<Unit> {
     const res = await fetch('/api/units', {
       method: 'POST',
@@ -1513,6 +1529,10 @@ class StorageService {
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
       ordemExibicao?: number;
+      delegadoTitularId?: string | null;
+      subinspetorId?: string | null;
+      coordenadorId?: string | null;
+      subcoordenadorId?: string | null;
     }
   ): Promise<Unit> {
     const res = await fetch(`/api/units/${id}`, {
@@ -6009,6 +6029,8 @@ class StorageService {
     nome: string;
     unitId: string;
     departmentId?: string;
+    chefeEquipeId?: string | null;
+    segundoChefeEquipeId?: string | null;
     membroUserIds: string[];
   }): Promise<{ success: boolean; error?: string; data?: EquipeUnidade }> {
     try {
@@ -6030,6 +6052,8 @@ class StorageService {
     id: string,
     payload: {
       nome: string;
+      chefeEquipeId?: string | null;
+      segundoChefeEquipeId?: string | null;
       membroUserIds: string[];
     }
   ): Promise<{ success: boolean; error?: string; data?: EquipeUnidade }> {
@@ -9033,13 +9057,24 @@ class StorageService {
       equipeNome?: string;
       membros: Array<{ userId: string; name: string; masp?: string; cargo?: string }>;
       viaturas: Array<{ id: string; placa: string; descricao: string }>;
-    }>
+      dataSaidaUnidade?: string;
+      horaSaidaUnidade?: string;
+    }>,
+    extra?: {
+      dataSaidaUnidade?: string;
+      horaSaidaUnidade?: string;
+    }
   ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
     try {
       const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/designar-equipe-unidade`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assignments, actor: this.state.currentUser })
+        body: JSON.stringify({
+          assignments,
+          dataSaidaUnidade: extra?.dataSaidaUnidade,
+          horaSaidaUnidade: extra?.horaSaidaUnidade,
+          actor: this.state.currentUser
+        })
       });
       const data = await res.json();
       if (!res.ok) {

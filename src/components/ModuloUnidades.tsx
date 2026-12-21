@@ -85,6 +85,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [deptPossuiAeronaves, setDeptPossuiAeronaves] = useState(false);
   const [deptPossuiCanil, setDeptPossuiCanil] = useState(false);
   const [deptLogoUrl, setDeptLogoUrl] = useState('');
+  const [deptChefeId, setDeptChefeId] = useState('');
+  const [deptCoordenadorId, setDeptCoordenadorId] = useState('');
+  const [deptSubcoordenadorId, setDeptSubcoordenadorId] = useState('');
+  const [deptCoordenadorOpId, setDeptCoordenadorOpId] = useState('');
+  const [deptCoordenadorAdmId, setDeptCoordenadorAdmId] = useState('');
+  const [deptInspetorId, setDeptInspetorId] = useState('');
 
   // Org node (Regional / Divisão / Sede da Coordenadoria / Coordenação / Unidade) form states
   const [unitModalType, setUnitModalType] = useState<UnitOrgType>('UNIDADE');
@@ -103,6 +109,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
   const [unitOrdemExibicao, setUnitOrdemExibicao] = useState('');
+  const [unitDelegadoTitularId, setUnitDelegadoTitularId] = useState('');
+  const [unitSubinspetorId, setUnitSubinspetorId] = useState('');
+  const [unitCoordenadorId, setUnitCoordenadorId] = useState('');
+  const [unitSubcoordenadorId, setUnitSubcoordenadorId] = useState('');
   const [showInlineSedeForm, setShowInlineSedeForm] = useState(false);
   const [inlineSedeName, setInlineSedeName] = useState('');
   const [inlineSedeSigla, setInlineSedeSigla] = useState('');
@@ -211,6 +221,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptPossuiAeronaves(Boolean(dept.possuiAeronaves));
       setDeptPossuiCanil(Boolean(dept.possuiCanil));
       setDeptLogoUrl(dept.logoUrl || '');
+      setDeptChefeId(dept.chefeDepartamentoId || '');
+      setDeptCoordenadorId(dept.coordenadorId || '');
+      setDeptSubcoordenadorId(dept.subcoordenadorId || '');
+      setDeptCoordenadorOpId(dept.coordenadorOperacionalId || '');
+      setDeptCoordenadorAdmId(dept.coordenadorAdministrativoId || '');
+      setDeptInspetorId(dept.inspetorId || '');
     } else {
       setEditingDept(null);
       setDeptName('');
@@ -221,6 +237,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptPossuiAeronaves(false);
       setDeptPossuiCanil(false);
       setDeptLogoUrl('');
+      setDeptChefeId('');
+      setDeptCoordenadorId('');
+      setDeptSubcoordenadorId('');
+      setDeptCoordenadorOpId('');
+      setDeptCoordenadorAdmId('');
+      setDeptInspetorId('');
     }
     setShowDeptModal(true);
   };
@@ -238,6 +260,16 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     const finalTipo: DepartmentStructureType = deptFormIsAcadepol ? 'PADRAO' : deptTipoEstrutura;
     const finalPossuiAeronaves = deptPossuiAeronaves;
     const finalPossuiCanil = deptPossuiCanil;
+    const isCoordDept = finalTipo === 'COORDENACAO';
+
+    const leadershipExtra = {
+      chefeDepartamentoId: !isCoordDept ? deptChefeId || null : null,
+      coordenadorId: isCoordDept ? deptCoordenadorId || null : null,
+      subcoordenadorId: isCoordDept ? deptSubcoordenadorId || null : null,
+      coordenadorOperacionalId: isCoordDept ? deptCoordenadorOpId || null : null,
+      coordenadorAdministrativoId: isCoordDept ? deptCoordenadorAdmId || null : null,
+      inspetorId: deptInspetorId || null
+    };
 
     try {
       if (editingDept) {
@@ -251,7 +283,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             estado: deptEstado.trim().toUpperCase(),
             tipoEstrutura: finalTipo,
             possuiAeronaves: finalPossuiAeronaves,
-            possuiCanil: finalPossuiCanil
+            possuiCanil: finalPossuiCanil,
+            ...leadershipExtra
           }
         );
         setSuccessMsg('Departamento atualizado com sucesso.');
@@ -264,7 +297,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           estado: deptEstado.trim().toUpperCase(),
           tipoEstrutura: finalTipo,
           possuiAeronaves: finalPossuiAeronaves,
-          possuiCanil: finalPossuiCanil
+          possuiCanil: finalPossuiCanil,
+          ...leadershipExtra
         });
         setSuccessMsg('Novo departamento cadastrado com sucesso.');
       }
@@ -316,6 +350,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           ? String(unit.ordemExibicao)
           : ''
       );
+      setUnitDelegadoTitularId(unit.delegadoTitularId || '');
+      setUnitSubinspetorId(unit.subinspetorId || '');
+      setUnitCoordenadorId(unit.coordenadorId || '');
+      setUnitSubcoordenadorId(unit.subcoordenadorId || '');
     } else {
       const initialDeptId =
         opts?.presetDeptId ||
@@ -363,6 +401,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
       setUnitOrdemExibicao('');
+      setUnitDelegadoTitularId('');
+      setUnitSubinspetorId('');
+      setUnitCoordenadorId('');
+      setUnitSubcoordenadorId('');
     }
     setShowUnitModal(true);
   };
@@ -540,6 +582,10 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       lng: unitLng,
       possuiAeronaves: targetDept?.possuiAeronaves ? unitPossuiAeronaves : false,
       possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false,
+      delegadoTitularId: unitDelegadoTitularId || null,
+      subinspetorId: unitSubinspetorId || null,
+      coordenadorId: unitCoordenadorId || null,
+      subcoordenadorId: unitSubcoordenadorId || null,
       ...(parsedOrdem !== undefined ? { ordemExibicao: parsedOrdem } : {})
     };
 
@@ -929,6 +975,33 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 <span>{[node.cidade, node.estado].filter(Boolean).join(' / ')}</span>
               </p>
             )}
+            {(node.delegadoTitularNome ||
+              node.coordenadorNome ||
+              node.subcoordenadorNome ||
+              node.subinspetorNome) && (
+              <div className="pt-1 space-y-0.5 text-[10px] text-slate-400">
+                {node.delegadoTitularNome && (
+                  <p className="truncate">
+                    Titular: <span className="text-slate-200 font-semibold">{node.delegadoTitularNome}</span>
+                  </p>
+                )}
+                {node.coordenadorNome && (
+                  <p className="truncate">
+                    Coord.: <span className="text-slate-200 font-semibold">{node.coordenadorNome}</span>
+                  </p>
+                )}
+                {node.subcoordenadorNome && (
+                  <p className="truncate">
+                    Subcoord.: <span className="text-slate-200 font-semibold">{node.subcoordenadorNome}</span>
+                  </p>
+                )}
+                {node.subinspetorNome && (
+                  <p className="truncate">
+                    Subinspetor: <span className="text-slate-200 font-semibold">{node.subinspetorNome}</span>
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1207,6 +1280,45 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                           </span>
                         )}
                       </div>
+                      {(dept.chefeDepartamentoNome ||
+                        dept.coordenadorNome ||
+                        dept.subcoordenadorNome ||
+                        dept.coordenadorOperacionalNome ||
+                        dept.coordenadorAdministrativoNome ||
+                        dept.inspetorNome) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 mt-1">
+                          {dept.chefeDepartamentoNome && (
+                            <span>
+                              Chefe de Depto: <strong className="text-slate-200">{dept.chefeDepartamentoNome}</strong>
+                            </span>
+                          )}
+                          {dept.coordenadorNome && (
+                            <span>
+                              Coordenador: <strong className="text-slate-200">{dept.coordenadorNome}</strong>
+                            </span>
+                          )}
+                          {dept.subcoordenadorNome && (
+                            <span>
+                              Subcoordenador: <strong className="text-slate-200">{dept.subcoordenadorNome}</strong>
+                            </span>
+                          )}
+                          {dept.coordenadorOperacionalNome && (
+                            <span>
+                              Coord. Operacional: <strong className="text-slate-200">{dept.coordenadorOperacionalNome}</strong>
+                            </span>
+                          )}
+                          {dept.coordenadorAdministrativoNome && (
+                            <span>
+                              Coord. Adm.: <strong className="text-slate-200">{dept.coordenadorAdministrativoNome}</strong>
+                            </span>
+                          )}
+                          {dept.inspetorNome && (
+                            <span>
+                              Inspetor: <strong className="text-slate-200">{dept.inspetorNome}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2235,6 +2347,161 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                 </select>
               </div>
 
+              {/* Chefia e Ocupações Estratégicas do Departamento */}
+              {(() => {
+                const deptUsers = (editingDept
+                  ? allUsersCache.filter((u) => u.departmentId === editingDept.id)
+                  : allUsersCache
+                )
+                  .slice()
+                  .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+                const delegadosDept = deptUsers.filter((u) =>
+                  String(u.cargo || '').toUpperCase().includes('DELEGADO')
+                );
+                const nonDelegadosDept = deptUsers.filter(
+                  (u) => !String(u.cargo || '').toUpperCase().includes('DELEGADO')
+                );
+                const isCoordModal = !deptFormIsAcadepol && deptTipoEstrutura === 'COORDENACAO';
+                return (
+                  <div className="p-3.5 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
+                    <div>
+                      <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                        Chefia e Ocupações Estratégicas do Departamento (Opcional)
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Vincule os responsáveis estratégicos deste departamento.
+                      </p>
+                    </div>
+                    {isCoordModal ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Coordenador (Delegado)
+                          </label>
+                          <select
+                            value={deptCoordenadorId}
+                            onChange={(e) => setDeptCoordenadorId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {delegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Subcoordenador (Delegado)
+                          </label>
+                          <select
+                            value={deptSubcoordenadorId}
+                            onChange={(e) => setDeptSubcoordenadorId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {delegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Coordenador Operacional
+                          </label>
+                          <select
+                            value={deptCoordenadorOpId}
+                            onChange={(e) => setDeptCoordenadorOpId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {deptUsers.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({u.cargo})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Coordenador Administrativo (Delegado)
+                          </label>
+                          <select
+                            value={deptCoordenadorAdmId}
+                            onChange={(e) => setDeptCoordenadorAdmId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {delegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Inspetor da Coordenadoria
+                          </label>
+                          <select
+                            value={deptInspetorId}
+                            onChange={(e) => setDeptInspetorId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {nonDelegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({u.cargo})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Chefe de Departamento (Delegado)
+                          </label>
+                          <select
+                            value={deptChefeId}
+                            onChange={(e) => setDeptChefeId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {delegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            Inspetor de Departamento
+                          </label>
+                          <select
+                            value={deptInspetorId}
+                            onChange={(e) => setDeptInspetorId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {nonDelegadosDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({u.cargo})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Logo do Departamento */}
               <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
@@ -2910,6 +3177,134 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   </span>
                 </div>
               )}
+
+              {/* Chefia e Ocupações Estratégicas da Unidade / Coordenação */}
+              {(() => {
+                const candidatePool = allUsersCache
+                  .filter((u) => !selectedDeptId || u.departmentId === selectedDeptId)
+                  .slice()
+                  .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+                const delegadosPool = candidatePool.filter((u) =>
+                  String(u.cargo || '').toUpperCase().includes('DELEGADO')
+                );
+                const nonDelegadosPool = candidatePool.filter(
+                  (u) => !String(u.cargo || '').toUpperCase().includes('DELEGADO')
+                );
+                const isCoordNode =
+                  unitModalType === 'SEDE_COORDENADORIA' ||
+                  unitModalType === 'COORDENACAO' ||
+                  unitPossuiCanil;
+                const titularLabel =
+                  unitModalType === 'DIVISAO'
+                    ? 'Divisionário (Delegado)'
+                    : unitModalType === 'REGIONAL'
+                    ? 'Delegado Regional'
+                    : 'Delegado Titular';
+                const subinspetorLabel =
+                  unitModalType === 'DIVISAO'
+                    ? 'Inspetor de Divisão'
+                    : unitModalType === 'REGIONAL'
+                    ? 'Inspetor da Regional'
+                    : 'Subinspetor';
+                return (
+                  <div className="p-3.5 bg-slate-950/60 border border-slate-800 rounded-xl space-y-2.5">
+                    <div>
+                      <div className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                        Chefia da {getUnitOrgTypeLabel(unitModalType)} (Opcional)
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {unitPossuiCanil
+                          ? 'Unidades com Canil utilizam o Coordenador e Subcoordenador para receber diretamente os POPs de Gerência com apoio canino.'
+                          : 'Vincule os responsáveis estratégicos desta unidade/estrutura.'}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {(unitModalType === 'UNIDADE' ||
+                        unitModalType === 'DIVISAO' ||
+                        unitModalType === 'REGIONAL') && (
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            {titularLabel}
+                          </label>
+                          <select
+                            value={unitDelegadoTitularId}
+                            onChange={(e) => setUnitDelegadoTitularId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {delegadosPool.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {isCoordNode && (
+                        <>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                              {unitModalType === 'COORDENACAO'
+                                ? 'Coordenador de Coordenação'
+                                : 'Coordenador'}
+                            </label>
+                            <select
+                              value={unitCoordenadorId}
+                              onChange={(e) => setUnitCoordenadorId(e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                            >
+                              <option value="">Não definido</option>
+                              {candidatePool.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name} ({u.cargo})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                              {unitModalType === 'COORDENACAO'
+                                ? 'Subcoordenador de Coordenação'
+                                : 'Subcoordenador'}
+                            </label>
+                            <select
+                              value={unitSubcoordenadorId}
+                              onChange={(e) => setUnitSubcoordenadorId(e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                            >
+                              <option value="">Não definido</option>
+                              {candidatePool.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name} ({u.cargo})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      )}
+                      {unitModalType !== 'SEDE_COORDENADORIA' && (
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-300 uppercase mb-1">
+                            {subinspetorLabel}
+                          </label>
+                          <select
+                            value={unitSubinspetorId}
+                            onChange={(e) => setUnitSubinspetorId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100"
+                          >
+                            <option value="">Não definido</option>
+                            {nonDelegadosPool.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} ({u.cargo})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Logo */}
               {(() => {

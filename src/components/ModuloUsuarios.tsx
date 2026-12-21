@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -100,6 +100,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
   const [equipeNomeInput, setEquipeNomeInput] = useState('');
   const [equipeMembroIds, setEquipeMembroIds] = useState<string[]>([]);
+  const [equipeChefeId, setEquipeChefeId] = useState('');
+  const [equipeSegundoChefeId, setEquipeSegundoChefeId] = useState('');
   const [equipeInternalSearch, setEquipeInternalSearch] = useState('');
   const [equipeExternalSearch, setEquipeExternalSearch] = useState('');
   const [savingEquipe, setSavingEquipe] = useState(false);
@@ -129,6 +131,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [canMoveWeapons, setCanMoveWeapons] = useState(false);
   const [hasSystemAccess, setHasSystemAccess] = useState(true);
   const [managementScope, setManagementScope] = useState<'department' | 'unit'>('unit');
+  const [ocupacaoEstrategica, setOcupacaoEstrategica] = useState<OcupacaoEstrategica | ''>('');
+  const [gerenciarPops, setGerenciarPops] = useState(false);
   const [userCourses, setUserCourses] = useState<UserCourse[]>([]);
 
   // Teacher & Academy Coordinator states
@@ -838,6 +842,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setCanMoveWeapons(isRestrictedRegistrar ? false : usr.canMoveWeapons);
       setHasSystemAccess(usr.hasSystemAccess);
       setManagementScope(usr.managementScope || 'unit');
+      setOcupacaoEstrategica(usr.ocupacaoEstrategica || '');
+      setGerenciarPops(Boolean(usr.gerenciarPops));
       setUserCourses(usr.courses || []);
       setIsTeacher(Boolean(usr.isTeacher));
       const existingSubjs = getUserTeacherSubjects(usr);
@@ -949,6 +955,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setCanMoveWeapons(false);
       setHasSystemAccess(true);
       setManagementScope('unit');
+      setOcupacaoEstrategica('');
+      setGerenciarPops(false);
       setUserCourses([]);
       setIsTeacher(false);
       setTeacherSubject('MEAF');
@@ -1144,6 +1152,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
       const targetUnitIsCore = isCoreUnitName(targetUnitObj?.name) || isCoreUnitName(targetUnitObj?.sigla);
       const cleanNumOp = targetUnitIsCore ? numeroOperador.replace(/\D/g, '').slice(0, 2) : (editingUser?.numeroOperador || '');
 
+      const allowedOcupacoesForSave = getAllowedOcupacoesEstrategicas(targetDeptStruct, cargo, targetNivelVinculo);
+      const finalOcupacaoEstrategica: OcupacaoEstrategica | null =
+        ocupacaoEstrategica && allowedOcupacoesForSave.includes(ocupacaoEstrategica)
+          ? ocupacaoEstrategica
+          : null;
+      const canGrantPopPerm = canUserGrantGerenciarPops(currentUser);
+      const finalGerenciarPops = canGrantPopPerm ? gerenciarPops : Boolean(editingUser?.gerenciarPops);
+
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
           masp: canEditOtherUserMasp ? cleanMaspInput : editingUser.masp,
@@ -1156,6 +1172,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
           departmentId: targetDeptId,
           unitId: targetUnitId,
           nivelVinculo: targetNivelVinculo,
+          ocupacaoEstrategica: finalOcupacaoEstrategica,
+          gerenciarPops: finalGerenciarPops,
           canMoveAmmunition: finalCanMoveAmmo,
           canMoveWeapons: finalCanMoveWeapons,
           hasSystemAccess,
@@ -1193,6 +1211,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
           departmentId: targetDeptId,
           unitId: targetUnitId,
           nivelVinculo: targetNivelVinculo,
+          ocupacaoEstrategica: finalOcupacaoEstrategica,
+          gerenciarPops: finalGerenciarPops,
           canMoveAmmunition: finalCanMoveAmmo,
           canMoveWeapons: finalCanMoveWeapons,
           hasSystemAccess,
@@ -1821,10 +1841,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEditingEquipe(equipe);
       setEquipeNomeInput(equipe.nome);
       setEquipeMembroIds((equipe.membros || []).map(m => m.userId));
+      setEquipeChefeId(equipe.chefeEquipeId || '');
+      setEquipeSegundoChefeId(equipe.segundoChefeEquipeId || '');
     } else {
       setEditingEquipe(null);
       setEquipeNomeInput('');
       setEquipeMembroIds([]);
+      setEquipeChefeId('');
+      setEquipeSegundoChefeId('');
     }
     setShowEquipeModal(true);
   };
@@ -1842,18 +1866,33 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeModalError('Informe o nome da equipe.');
       return;
     }
+    if (equipeChefeId && equipeSegundoChefeId && equipeChefeId === equipeSegundoChefeId) {
+      setEquipeModalError('O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.');
+      return;
+    }
     setSavingEquipe(true);
     try {
+      const mergedMembros = Array.from(
+        new Set([
+          ...equipeMembroIds,
+          ...(equipeChefeId ? [equipeChefeId] : []),
+          ...(equipeSegundoChefeId ? [equipeSegundoChefeId] : [])
+        ])
+      );
       const res = editingEquipe
         ? await storage.updateEquipeUnidade(editingEquipe.id, {
             nome: cleanNome,
-            membroUserIds: equipeMembroIds
+            membroUserIds: mergedMembros,
+            chefeEquipeId: equipeChefeId || null,
+            segundoChefeEquipeId: equipeSegundoChefeId || null
           })
         : await storage.saveEquipeUnidade({
             nome: cleanNome,
             unitId: selectedUnitId,
             departmentId: selectedUnitObj?.departmentId || currentUser.departmentId,
-            membroUserIds: equipeMembroIds
+            membroUserIds: mergedMembros,
+            chefeEquipeId: equipeChefeId || null,
+            segundoChefeEquipeId: equipeSegundoChefeId || null
           });
       if (!res.success) {
         setEquipeModalError(res.error || 'Erro ao salvar equipe.');
@@ -2692,6 +2731,34 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       <> • Exibindo <strong className="text-amber-400">{filteredUnitUsers.length}</strong> com os filtros aplicados</>
                     )}
                   </p>
+                  {selectedUnitObj &&
+                    (selectedUnitObj.delegadoTitularNome ||
+                      selectedUnitObj.coordenadorNome ||
+                      selectedUnitObj.subcoordenadorNome ||
+                      selectedUnitObj.subinspetorNome) && (
+                      <p className="text-[11px] text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {selectedUnitObj.delegadoTitularNome && (
+                          <span>
+                            Delegado Titular: <strong className="text-slate-200">{selectedUnitObj.delegadoTitularNome}</strong>
+                          </span>
+                        )}
+                        {selectedUnitObj.coordenadorNome && (
+                          <span>
+                            Coordenador: <strong className="text-slate-200">{selectedUnitObj.coordenadorNome}</strong>
+                          </span>
+                        )}
+                        {selectedUnitObj.subcoordenadorNome && (
+                          <span>
+                            Subcoordenador: <strong className="text-slate-200">{selectedUnitObj.subcoordenadorNome}</strong>
+                          </span>
+                        )}
+                        {selectedUnitObj.subinspetorNome && (
+                          <span>
+                            Subinspetor: <strong className="text-slate-200">{selectedUnitObj.subinspetorNome}</strong>
+                          </span>
+                        )}
+                      </p>
+                    )}
                 </div>
               </div>
             </div>
@@ -2982,6 +3049,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     <span className="bg-slate-800 text-slate-200 px-2 py-1 rounded font-medium">
                       {usr.cargo}
                     </span>
+                    {usr.ocupacaoEstrategica && (
+                      <div className="text-[10px] font-semibold text-amber-300 mt-1">
+                        {usr.ocupacaoEstrategica}
+                      </div>
+                    )}
                   </td>
 
                   {/* Role */}
@@ -3077,6 +3149,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         {usr.managementScope === 'department' ? 'Departamento' : 'Unidade'}
                       </span>
                     </div>
+                    {usr.gerenciarPops && (
+                      <div className="text-[10px] text-cyan-300 font-semibold">
+                        Gerenciar POPs: Sim
+                      </div>
+                    )}
                     {canAssignCourseCoordinator && usr.isCourseCoordinator && (
                       <div className="text-[10px] text-amber-300 font-semibold">
                         Coord. Curso: {usr.coordinatorSubject || 'MEAF'}
@@ -3303,6 +3380,21 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           {extTotal > 0 && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
                               {extTotal} externo(s)
+                            </span>
+                          )}
+                          {(eq.chefeEquipeNome || eq.segundoChefeEquipeNome) && (
+                            <span className="text-[11px] text-slate-400 pl-2 border-l border-slate-800">
+                              {eq.chefeEquipeNome && (
+                                <>
+                                  Chefe: <strong className="text-slate-200">{eq.chefeEquipeNome}</strong>
+                                </>
+                              )}
+                              {eq.chefeEquipeNome && eq.segundoChefeEquipeNome && ' • '}
+                              {eq.segundoChefeEquipeNome && (
+                                <>
+                                  2º Chefe: <strong className="text-slate-200">{eq.segundoChefeEquipeNome}</strong>
+                                </>
+                              )}
                             </span>
                           )}
                         </div>
@@ -3965,6 +4057,54 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </div>
                 )}
 
+                {/* Ocupação Estratégica (opcional — filtrada conforme estrutura do departamento, cargo e nível de vínculo) */}
+                {(() => {
+                  const effectiveStruct = isRestrictedRegistrar
+                    ? (() => {
+                        const d = departments.find(dep => dep.id === currentUser.departmentId);
+                        return d && isAcadepolDepartmentObj(d) ? 'PADRAO' : (d?.tipoEstrutura || 'PADRAO');
+                      })()
+                    : formDeptStructure;
+                  const effectiveNivel: UserOrgBindingLevel = isRestrictedRegistrar
+                    ? (currentUser.nivelVinculo || units.find(u => u.id === currentUser.unitId)?.tipoUnidade || 'UNIDADE')
+                    : nivelVinculo;
+                  const allowedOcupacoes = getAllowedOcupacoesEstrategicas(effectiveStruct, cargo, effectiveNivel);
+                  const activeOcupacaoValue =
+                    ocupacaoEstrategica && allowedOcupacoes.includes(ocupacaoEstrategica)
+                      ? ocupacaoEstrategica
+                      : '';
+                  return (
+                    <div className="sm:col-span-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                          Ocupação Estratégica (Opcional)
+                        </label>
+                        <span className="text-[10px] text-slate-400">
+                          {allowedOcupacoes.length > 0
+                            ? `${allowedOcupacoes.length} opção(ões) disponível(is) para ${cargo} • ${getUnitOrgTypeLabel(effectiveNivel)}`
+                            : `Nenhuma ocupação disponível para ${cargo} neste nível`}
+                        </span>
+                      </div>
+                      <select
+                        value={activeOcupacaoValue}
+                        onChange={(e) => setOcupacaoEstrategica(e.target.value as OcupacaoEstrategica | '')}
+                        disabled={allowedOcupacoes.length === 0}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-50"
+                      >
+                        <option value="">Nenhuma (padrão — sem ocupação estratégica)</option>
+                        {allowedOcupacoes.map((oc) => (
+                          <option key={oc} value={oc}>
+                            {oc}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10px] text-slate-400">
+                        Cargos de chefia/coordenação/inspeção/titularidade admitem apenas 1 ocupante por departamento ou unidade. Chefe de Equipe e 2º Chefe de Equipe permitem múltiplos ocupantes.
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Número de Operador — Exclusivo Unidade CORE (2 dígitos numéricos) */}
                 {isFormUnitCore && (
                   <div className="sm:col-span-2 bg-amber-500/5 border border-amber-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -4409,6 +4549,37 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     Determina se o policial/usuário possui abrangência para gerenciar e movimentar em todo o departamento ou restrito à sua unidade vinculada.
                   </p>
                 </div>
+
+                {/* Permissão: Gerenciar POPs (somente Geral ou Inspetor pode habilitar/desabilitar) */}
+                {(() => {
+                  const canTogglePopPerm = canUserGrantGerenciarPops(currentUser);
+                  return (
+                    <div className="md:col-span-2 bg-cyan-950/20 border border-cyan-800/40 p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                          Permissão Operacional: Gerenciar POPs
+                        </label>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Autoriza criar POPs de Gerência, visualizar POPs de Gerência destinados ao departamento e gerar POPs de Apoio para designar unidades participantes.
+                        </p>
+                        {!canTogglePopPerm && (
+                          <p className="text-[10px] text-amber-300/90 mt-1">
+                            Somente usuários com perfil Geral ou ocupação estratégica de Inspetor podem alterar esta permissão.
+                          </p>
+                        )}
+                      </div>
+                      <select
+                        value={gerenciarPops ? 'sim' : 'nao'}
+                        onChange={(e) => setGerenciarPops(e.target.value === 'sim')}
+                        disabled={!canTogglePopPerm}
+                        className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-100 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <option value="nao">Não</option>
+                        <option value="sim">Sim (Gerenciar POPs)</option>
+                      </select>
+                    </div>
+                  );
+                })()}
 
                 {/* Resetar Senha (Geral, Administrador ou Armeiro) */}
                 {canResetPassword && editingUser && (
@@ -5337,6 +5508,63 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   required
                 />
               </div>
+
+              {/* Chefia da Equipe (Chefe de Equipe e 2º Chefe de Equipe) */}
+              {(() => {
+                const candidateMap = new Map<string, User>();
+                for (const u of usersInSelectedUnit) candidateMap.set(u.id, u);
+                for (const uid of equipeMembroIds) {
+                  const found = allUsersByIdMap.get(uid);
+                  if (found) candidateMap.set(found.id, found);
+                }
+                const leadershipCandidates = Array.from(candidateMap.values()).sort((a, b) =>
+                  a.name.localeCompare(b.name, 'pt-BR')
+                );
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                        Chefe de Equipe (Opcional)
+                      </label>
+                      <select
+                        value={equipeChefeId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEquipeChefeId(val);
+                          if (val && val === equipeSegundoChefeId) setEquipeSegundoChefeId('');
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">Não definido</option>
+                        {leadershipCandidates.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({u.cargo})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                        2º Chefe de Equipe (Opcional)
+                      </label>
+                      <select
+                        value={equipeSegundoChefeId}
+                        onChange={(e) => setEquipeSegundoChefeId(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">Não definido</option>
+                        {leadershipCandidates
+                          .filter((u) => !equipeChefeId || u.id !== equipeChefeId)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name} ({u.cargo})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Policiais da própria unidade */}
               <div className="space-y-2">

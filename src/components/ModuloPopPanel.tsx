@@ -44,7 +44,8 @@ import {
   canOrgNodeHaveCanil,
   isCatUnitName,
   isCocUnitName,
-  formatCoeLabelForReports
+  formatCoeLabelForReports,
+  canUserManagePops
 } from '../types';
 import { storage } from '../services/storage';
 import {
@@ -647,6 +648,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const isGeral = effectiveRole === 'Geral';
   const isUnitManager =
     isGeral || effectiveRole === 'Administrador' || effectiveRole === 'Armeiro';
+  const userCanManagePops = canUserManagePops(currentUser);
 
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveUnitObj = useMemo(
@@ -2922,14 +2924,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <span>Histórico de POPs</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowTypePicker(true)}
-            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold shadow inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Novo POP</span>
-          </button>
+          {userCanManagePops && (
+            <button
+              type="button"
+              onClick={() => setShowTypePicker(true)}
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold shadow inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Novo POP</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -2953,15 +2957,18 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <button
                 type="button"
+                disabled={!userCanManagePops}
                 onClick={() => handleStartNewPop('GERENCIA')}
-                className="text-left p-4 rounded-xl bg-slate-950 border border-amber-500/40 hover:border-amber-400 hover:bg-amber-500/10 transition space-y-2"
+                className="text-left p-4 rounded-xl bg-slate-950 border border-amber-500/40 hover:border-amber-400 hover:bg-amber-500/10 disabled:opacity-45 disabled:cursor-not-allowed transition space-y-2"
               >
                 <div className="inline-flex p-2 rounded-lg bg-amber-500/20 text-amber-300">
                   <Shield className="w-5 h-5" />
                 </div>
                 <div className="text-sm font-extrabold text-amber-300">POP de Gerência</div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Gera Código Único (ANO-NNNNNN-XXXXX), permite herdar POP da unidade ou Padrão, cadastrar Grupo de Alvos, hospedagens, equipes e unidades apoiadoras.
+                  {userCanManagePops
+                    ? 'Gera Código Único (ANO-NNNNNN-XXXXX), permite herdar POP da unidade ou Padrão, cadastrar Grupo de Alvos, hospedagens, equipes e unidades apoiadoras.'
+                    : 'Requer permissão "Gerenciar POPs" ou ocupação estratégica de Inspetor.'}
                 </p>
               </button>
 
@@ -3007,16 +3014,22 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           ) : activePops.length === 0 ? (
             <div className="py-10 text-center border border-dashed border-slate-800 rounded-xl space-y-3">
               <p className="text-xs text-slate-400">
-                Nenhum POP em aberto para esta unidade no momento.
+                Nenhum POP em aberto disponível para você no momento.
               </p>
-              <button
-                type="button"
-                onClick={() => setShowTypePicker(true)}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Criar Novo POP</span>
-              </button>
+              {userCanManagePops ? (
+                <button
+                  type="button"
+                  onClick={() => setShowTypePicker(true)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Criar Novo POP</span>
+                </button>
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  A criação de POP de Gerência requer permissão &ldquo;Gerenciar POPs&rdquo; ou ocupação estratégica de Inspetor.
+                </p>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -7310,53 +7323,165 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                       </span>
 
                                       {eq.origem === 'UNIDADE' && (
-                                        <select
-                                          value={eq.equipeUnidadeId || ''}
-                                          onChange={e => {
-                                            const found = unitEquipes.find(x => x.id === e.target.value);
-                                            setForm(prev => ({
-                                              ...prev,
-                                              alvos: prev.alvos.map(a =>
-                                                a.id === alvo.id
-                                                  ? {
-                                                      ...a,
-                                                      equipes: a.equipes.map(x =>
-                                                        x.id === eq.id
-                                                          ? {
+                                        <div className="flex-1 min-w-[260px] space-y-2">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <select
+                                              value={eq.equipeUnidadeId || ''}
+                                              onChange={e => {
+                                                const found = unitEquipes.find(x => x.id === e.target.value);
+                                                setForm(prev => ({
+                                                  ...prev,
+                                                  alvos: prev.alvos.map(a =>
+                                                    a.id === alvo.id
+                                                      ? {
+                                                          ...a,
+                                                          equipes: a.equipes.map(x =>
+                                                            x.id === eq.id
+                                                              ? {
+                                                                  ...x,
+                                                                  equipeUnidadeId: found?.id || '',
+                                                                  equipeNome: found?.nome || activeUnitName,
+                                                                  unitId: effectiveUnitId,
+                                                                  unitName: activeUnitName,
+                                                                  membros: found
+                                                                    ? (found.membros || []).map(m => ({
+                                                                        userId: m.userId,
+                                                                        name: m.userName,
+                                                                        masp: m.userMasp,
+                                                                        cargo: m.userCargo
+                                                                      }))
+                                                                    : x.membros || []
+                                                                }
+                                                              : x
+                                                          )
+                                                        }
+                                                      : a
+                                                  )
+                                                }));
+                                              }}
+                                              className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                            >
+                                              <option value="">
+                                                {eq.membros && eq.membros.length > 0
+                                                  ? `${eq.equipeNome || activeUnitName || 'Equipe Designada'} (${eq.membros.length} policial(is))`
+                                                  : 'Selecione uma equipe cadastrada da unidade (ou monte abaixo)...'}
+                                              </option>
+                                              {unitEquipes.map(ue => (
+                                                <option key={ue.id} value={ue.id}>
+                                                  {ue.nome} ({ue.membros?.length || 0} membros
+                                                  {ue.chefeEquipeNome ? ` • Chefe: ${ue.chefeEquipeNome}` : ''})
+                                                </option>
+                                              ))}
+                                            </select>
+
+                                            <select
+                                              value=""
+                                              onChange={e => {
+                                                const picked = allUsers.find(u => u.id === e.target.value);
+                                                if (!picked) return;
+                                                setForm(prev => ({
+                                                  ...prev,
+                                                  alvos: prev.alvos.map(a =>
+                                                    a.id === alvo.id
+                                                      ? {
+                                                          ...a,
+                                                          equipes: a.equipes.map(x => {
+                                                            if (x.id !== eq.id) return x;
+                                                            const curMembers = Array.isArray(x.membros) ? x.membros : [];
+                                                            if (curMembers.some(m => m.userId === picked.id)) return x;
+                                                            return {
                                                               ...x,
-                                                              equipeUnidadeId: found?.id || '',
-                                                              equipeNome: found?.nome || activeUnitName,
-                                                              unitId: effectiveUnitId,
-                                                              unitName: activeUnitName,
-                                                              membros: found
-                                                                ? (found.membros || []).map(m => ({
-                                                                    userId: m.userId,
-                                                                    name: m.userName,
-                                                                    masp: m.userMasp,
-                                                                    cargo: m.userCargo
-                                                                  }))
-                                                                : x.membros || []
-                                                            }
-                                                          : x
-                                                      )
+                                                              membros: [
+                                                                ...curMembers,
+                                                                {
+                                                                  userId: picked.id,
+                                                                  name: picked.name,
+                                                                  masp: picked.masp || '',
+                                                                  cargo: picked.cargo || ''
+                                                                }
+                                                              ]
+                                                            };
+                                                          })
+                                                        }
+                                                      : a
+                                                  )
+                                                }));
+                                              }}
+                                              className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100 text-[11px] font-semibold max-w-[240px]"
+                                            >
+                                              <option value="">+ Incluir policial (equipe/outra unidade)...</option>
+                                              <optgroup label={`Policiais de ${activeUnitName || 'Unidade'}`}>
+                                                {unitUsers
+                                                  .filter(u => !(eq.membros || []).some(m => m.userId === u.id))
+                                                  .map(u => (
+                                                    <option key={u.id} value={u.id}>
+                                                      {u.name} ({u.cargo})
+                                                    </option>
+                                                  ))}
+                                              </optgroup>
+                                              <optgroup label="Outras unidades do departamento (equipe mista)">
+                                                {allUsers
+                                                  .filter(
+                                                    u =>
+                                                      u.departmentId === effectiveDeptId &&
+                                                      u.unitId !== effectiveUnitId &&
+                                                      !(eq.membros || []).some(m => m.userId === u.id)
+                                                  )
+                                                  .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                                                  .map(u => {
+                                                    const uObj = units.find(un => un.id === u.unitId);
+                                                    return (
+                                                      <option key={u.id} value={u.id}>
+                                                        {u.name} ({uObj?.sigla || uObj?.name || 'Outra unidade'})
+                                                      </option>
+                                                    );
+                                                  })}
+                                              </optgroup>
+                                            </select>
+                                          </div>
+
+                                          {Array.isArray(eq.membros) && eq.membros.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                              {eq.membros.map(m => (
+                                                <span
+                                                  key={`${eq.id}-m-${m.userId}`}
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[11px] font-semibold"
+                                                >
+                                                  <span>{m.name}</span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setForm(prev => ({
+                                                        ...prev,
+                                                        alvos: prev.alvos.map(a =>
+                                                          a.id === alvo.id
+                                                            ? {
+                                                                ...a,
+                                                                equipes: a.equipes.map(x =>
+                                                                  x.id === eq.id
+                                                                    ? {
+                                                                        ...x,
+                                                                        membros: (x.membros || []).filter(
+                                                                          mm => mm.userId !== m.userId
+                                                                        )
+                                                                      }
+                                                                    : x
+                                                                )
+                                                              }
+                                                            : a
+                                                        )
+                                                      }))
                                                     }
-                                                  : a
-                                              )
-                                            }));
-                                          }}
-                                          className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                        >
-                                          <option value="">
-                                            {eq.membros && eq.membros.length > 0
-                                              ? `${eq.equipeNome || activeUnitName || 'Equipe Designada'} (${eq.membros.length} policial(is))`
-                                              : 'Selecione uma equipe cadastrada da unidade (ou use os policiais acima)...'}
-                                          </option>
-                                          {unitEquipes.map(ue => (
-                                            <option key={ue.id} value={ue.id}>
-                                              {ue.nome} ({ue.membros?.length || 0} membros)
-                                            </option>
-                                          ))}
-                                        </select>
+                                                    className="text-red-300 hover:text-red-200"
+                                                    title="Remover policial da equipe deste alvo"
+                                                  >
+                                                    <X className="w-3 h-3" />
+                                                  </button>
+                                                </span>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </div>
                                       )}
 
                                       {eq.origem === 'DEPARTAMENTO' && (

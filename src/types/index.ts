@@ -43,6 +43,258 @@ export type UserCargo =
   | 'Condutor de Cães'
   | 'Veterinário';
 
+export type OcupacaoEstrategica =
+  | 'Coordenador'
+  | 'Subcoordenador'
+  | 'Coordenador Administrativo'
+  | 'Coordenador Operacional'
+  | 'Coordenador de Coordenação'
+  | 'Subcoordenador de Coordenação'
+  | 'Inspetor'
+  | 'Subinspetor'
+  | 'Chefe de Departamento'
+  | 'Inspetor de Departamento'
+  | 'Divisionário'
+  | 'Inspetor de Divisão'
+  | 'Regional'
+  | 'Inspetor da Regional'
+  | 'Delegado Titular'
+  | 'Chefe de Equipe'
+  | '2º Chefe de Equipe';
+
+export const OCUPACOES_ESTRATEGICAS_ALL: readonly OcupacaoEstrategica[] = [
+  'Coordenador',
+  'Subcoordenador',
+  'Coordenador Administrativo',
+  'Coordenador Operacional',
+  'Coordenador de Coordenação',
+  'Subcoordenador de Coordenação',
+  'Inspetor',
+  'Subinspetor',
+  'Chefe de Departamento',
+  'Inspetor de Departamento',
+  'Divisionário',
+  'Inspetor de Divisão',
+  'Regional',
+  'Inspetor da Regional',
+  'Delegado Titular',
+  'Chefe de Equipe',
+  '2º Chefe de Equipe'
+] as const;
+
+export function isDelegadoCargo(cargo?: string | null): boolean {
+  const norm = String(cargo || '').trim().toUpperCase();
+  return norm === 'DELEGADO' || norm.includes('DELEGAD');
+}
+
+export function isInvestigadorOuEscrivaoCargo(cargo?: string | null): boolean {
+  const norm = String(cargo || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return norm.includes('INVESTIGADOR') || norm.includes('ESCRIV');
+}
+
+export function isInspetorOcupacao(ocupacao?: string | null): boolean {
+  const clean = String(ocupacao || '').trim();
+  return (
+    clean === 'Inspetor' ||
+    clean === 'Inspetor de Departamento' ||
+    clean === 'Inspetor de Divisão' ||
+    clean === 'Inspetor da Regional'
+  );
+}
+
+export function isCoordenadorOuSubcoordenadorOcupacao(ocupacao?: string | null): boolean {
+  const clean = String(ocupacao || '').trim();
+  return (
+    clean === 'Coordenador' ||
+    clean === 'Subcoordenador' ||
+    clean === 'Coordenador de Coordenação' ||
+    clean === 'Subcoordenador de Coordenação'
+  );
+}
+
+export function isChefeEquipeOcupacao(ocupacao?: string | null): boolean {
+  const clean = String(ocupacao || '').trim();
+  return clean === 'Chefe de Equipe' || clean === '2º Chefe de Equipe';
+}
+
+export function isSingularDeptOcupacao(ocupacao?: string | null): boolean {
+  const clean = String(ocupacao || '').trim();
+  return (
+    clean === 'Coordenador' ||
+    clean === 'Subcoordenador' ||
+    clean === 'Coordenador Administrativo' ||
+    clean === 'Coordenador Operacional' ||
+    clean === 'Inspetor' ||
+    clean === 'Chefe de Departamento' ||
+    clean === 'Inspetor de Departamento'
+  );
+}
+
+export function isSingularUnitOcupacao(ocupacao?: string | null): boolean {
+  const clean = String(ocupacao || '').trim();
+  return (
+    clean === 'Coordenador de Coordenação' ||
+    clean === 'Subcoordenador de Coordenação' ||
+    clean === 'Divisionário' ||
+    clean === 'Inspetor de Divisão' ||
+    clean === 'Regional' ||
+    clean === 'Inspetor da Regional' ||
+    clean === 'Delegado Titular' ||
+    clean === 'Subinspetor'
+  );
+}
+
+export function getAllowedOcupacoesEstrategicas(
+  deptStructure: DepartmentStructureType | string | null | undefined,
+  cargo: string | null | undefined,
+  nivelVinculo: UserOrgBindingLevel | string | null | undefined
+): OcupacaoEstrategica[] {
+  const struct = String(deptStructure || 'PADRAO').trim().toUpperCase();
+  const level = String(nivelVinculo || 'UNIDADE').trim().toUpperCase();
+  const isDel = isDelegadoCargo(cargo);
+  const isInvOrEsc = isInvestigadorOuEscrivaoCargo(cargo);
+
+  if (struct === 'COORDENACAO') {
+    if (level === 'SEDE_COORDENADORIA' || level === 'DEPARTAMENTO') {
+      if (isDel) {
+        return [
+          'Coordenador',
+          'Subcoordenador',
+          'Coordenador Administrativo',
+          'Coordenador Operacional'
+        ];
+      }
+      return ['Coordenador Operacional', 'Inspetor'];
+    }
+    if (level === 'COORDENACAO' || level === 'UNIDADE') {
+      if (isDel) {
+        return ['Coordenador de Coordenação'];
+      }
+      return [
+        'Coordenador de Coordenação',
+        'Subcoordenador de Coordenação',
+        'Subinspetor',
+        'Chefe de Equipe',
+        '2º Chefe de Equipe'
+      ];
+    }
+    return [];
+  }
+
+  if (struct === 'DIVISAO') {
+    if (level === 'DEPARTAMENTO') {
+      if (isDel) return ['Chefe de Departamento'];
+      if (isInvOrEsc) return ['Inspetor de Departamento'];
+      return [];
+    }
+    if (level === 'DIVISAO') {
+      if (isDel) return ['Divisionário'];
+      if (isInvOrEsc) return ['Inspetor de Divisão'];
+      return [];
+    }
+    if (level === 'UNIDADE') {
+      if (isDel) return ['Delegado Titular'];
+      if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
+      return [];
+    }
+    return [];
+  }
+
+  if (struct === 'REGIONAL') {
+    if (level === 'DEPARTAMENTO') {
+      if (isDel) return ['Chefe de Departamento'];
+      if (isInvOrEsc) return ['Inspetor de Departamento'];
+      return [];
+    }
+    if (level === 'REGIONAL') {
+      if (isDel) return ['Regional'];
+      if (isInvOrEsc) return ['Inspetor da Regional'];
+      return [];
+    }
+    if (level === 'UNIDADE') {
+      if (isDel) return ['Delegado Titular'];
+      if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
+      return [];
+    }
+    return [];
+  }
+
+  // PADRAO (inclui Academia de Polícia e departamentos diretos)
+  if (level === 'DEPARTAMENTO') {
+    if (isDel) return ['Chefe de Departamento'];
+    if (isInvOrEsc) return ['Inspetor de Departamento'];
+    return [];
+  }
+  if (level === 'UNIDADE') {
+    if (isDel) return ['Delegado Titular'];
+    if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
+    return [];
+  }
+  return [];
+}
+
+export function sanitizeOcupacaoEstrategica(raw?: string | null): OcupacaoEstrategica | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  if (clean === 'Titular') return 'Delegado Titular';
+  if (clean === '1º Chefe de Equipe') return 'Chefe de Equipe';
+  if (clean === 'Sub Coordenador de Coordenação' || clean === 'Sub Coordenado de Coordenação') {
+    return 'Subcoordenador de Coordenação';
+  }
+  if ((OCUPACOES_ESTRATEGICAS_ALL as readonly string[]).includes(clean)) {
+    return clean as OcupacaoEstrategica;
+  }
+  return null;
+}
+
+export function validateOcupacaoEstrategica(
+  ocupacao: string | null | undefined,
+  deptStructure: DepartmentStructureType | string | null | undefined,
+  cargo: string | null | undefined,
+  nivelVinculo: UserOrgBindingLevel | string | null | undefined
+): { valid: boolean; normalized: OcupacaoEstrategica | null; error?: string } {
+  const raw = String(ocupacao || '').trim();
+  if (!raw) return { valid: true, normalized: null };
+  const normalized = sanitizeOcupacaoEstrategica(raw);
+  if (!normalized) {
+    return { valid: false, normalized: null, error: `Ocupação estratégica "${raw}" não reconhecida.` };
+  }
+  const allowed = getAllowedOcupacoesEstrategicas(deptStructure, cargo, nivelVinculo);
+  if (!allowed.includes(normalized)) {
+    const allowedText =
+      allowed.length > 0
+        ? `Opções válidas para este cargo/lotação: ${allowed.join(', ')}.`
+        : 'Não há ocupações estratégicas permitidas para esta combinação de cargo, estrutura do departamento e nível de vínculo.';
+    return {
+      valid: false,
+      normalized: null,
+      error: `A ocupação estratégica "${normalized}" não é compatível com o cargo (${cargo || 'não informado'}) e o nível de vínculo (${nivelVinculo || 'UNIDADE'}) neste departamento. ${allowedText}`
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function canUserGrantGerenciarPops(
+  user?: Pick<User, 'role' | 'roles' | 'activeRole' | 'ocupacaoEstrategica'> | null
+): boolean {
+  if (!user) return false;
+  const eff = user.activeRole || user.role;
+  if (eff === 'Geral' || user.role === 'Geral' || (user.roles || []).includes('Geral')) return true;
+  return isInspetorOcupacao(user.ocupacaoEstrategica);
+}
+
+export function canUserManagePops(
+  user?: Pick<User, 'role' | 'roles' | 'activeRole' | 'ocupacaoEstrategica' | 'gerenciarPops'> | null
+): boolean {
+  if (!user) return false;
+  if (canUserGrantGerenciarPops(user)) return true;
+  return Boolean(user.gerenciarPops);
+}
+
 export type TeacherSubject = 'MEAF' | 'TAP' | 'DP';
 
 export type TeacherLevel = '01' | '02' | '03';
@@ -256,6 +508,8 @@ export interface User {
   catAeronaveIds?: string[];
   catHabilitacoes?: CatHabilitacaoUsuario[];
   numeroOperador?: string; // 2 dígitos numéricos (Unidade COE)
+  ocupacaoEstrategica?: OcupacaoEstrategica | null;
+  gerenciarPops?: boolean;
   createdAt: string;
 }
 
@@ -684,6 +938,10 @@ export interface EquipeUnidade {
   ordemExibicao?: number;
   criadoPorId?: string;
   criadoPorNome?: string;
+  chefeEquipeId?: string | null;
+  chefeEquipeNome?: string;
+  segundoChefeEquipeId?: string | null;
+  segundoChefeEquipeNome?: string;
   membros: EquipeUnidadeMembro[];
   createdAt?: string;
   updatedAt?: string;
@@ -711,6 +969,18 @@ export interface Department {
   tipoEstrutura?: DepartmentStructureType;
   possuiAeronaves?: boolean;
   possuiCanil?: boolean;
+  chefeDepartamentoId?: string | null;
+  chefeDepartamentoNome?: string;
+  coordenadorId?: string | null;
+  coordenadorNome?: string;
+  subcoordenadorId?: string | null;
+  subcoordenadorNome?: string;
+  coordenadorOperacionalId?: string | null;
+  coordenadorOperacionalNome?: string;
+  coordenadorAdministrativoId?: string | null;
+  coordenadorAdministrativoNome?: string;
+  inspetorId?: string | null;
+  inspetorNome?: string;
   createdAt: string;
 }
 
@@ -730,6 +1000,14 @@ export interface Unit {
   possuiAeronaves?: boolean;
   possuiCanil?: boolean;
   ordemExibicao?: number;
+  delegadoTitularId?: string | null;
+  delegadoTitularNome?: string;
+  subinspetorId?: string | null;
+  subinspetorNome?: string;
+  coordenadorId?: string | null;
+  coordenadorNome?: string;
+  subcoordenadorId?: string | null;
+  subcoordenadorNome?: string;
   createdAt: string;
 }
 
@@ -4688,6 +4966,8 @@ export interface PopAlvoEquipe {
   equipeDesignadaEm?: string | null;
   equipeDesignadaPorId?: string | null;
   equipeDesignadaPorNome?: string | null;
+  dataSaidaUnidade?: string | null;
+  horaSaidaUnidade?: string | null;
   popApoioId?: string | null;
 }
 

@@ -1,5 +1,10 @@
 import crypto from 'crypto';
 import type { Router, Request, Response } from 'express';
+import {
+  isInspetorOcupacao,
+  isCoordenadorOuSubcoordenadorOcupacao,
+  sanitizeOcupacaoEstrategica
+} from '../types';
 
 export interface PopRoutesDeps {
   getPool: () => any;
@@ -551,6 +556,11 @@ interface PopActorContext {
   unitLng: number | null;
   isGeral: boolean;
   isDeptAdminOrArmeiro: boolean;
+  ocupacaoEstrategica: string | null;
+  gerenciarPops: boolean;
+  isInspetor: boolean;
+  isCoordenadorOuSub: boolean;
+  canManagePops: boolean;
 }
 
 async function resolvePopActorContext(
@@ -567,6 +577,8 @@ async function resolvePopActorContext(
   let effectiveUnitId = String(input.unitId || '').trim();
   let effectiveDeptId = String(input.departmentId || '').trim();
   const roleSet = new Set<string>();
+  let ocupacaoEstrategica: string | null = null;
+  let gerenciarPops = false;
 
   const addRole = (r?: string | null) => {
     const clean = String(r || '').trim().toLowerCase();
@@ -583,7 +595,9 @@ async function resolvePopActorContext(
            PERFIL_USUARIOS,
            ROLES_USUARIOS,
            UNIDADE_ID_USUARIOS,
-           DEPARTAMENTO_ID_USUARIOS
+           DEPARTAMENTO_ID_USUARIOS,
+           OCUPACAO_ESTRATEGICA,
+           GERENCIAR_POPS
          FROM USUARIOS
          WHERE ID_USUARIOS = ?
          LIMIT 1`,
@@ -603,9 +617,34 @@ async function resolvePopActorContext(
         if (!effectiveDeptId && u.DEPARTAMENTO_ID_USUARIOS) {
           effectiveDeptId = String(u.DEPARTAMENTO_ID_USUARIOS).trim();
         }
+        ocupacaoEstrategica = sanitizeOcupacaoEstrategica(u.OCUPACAO_ESTRATEGICA);
+        gerenciarPops = Boolean(u.GERENCIAR_POPS);
       }
     } catch {
-      // mantém fallback controlado
+      try {
+        const [uRows]: any = await pool.query(
+          `SELECT ID_USUARIOS, PERFIL_USUARIOS, ROLES_USUARIOS, UNIDADE_ID_USUARIOS, DEPARTAMENTO_ID_USUARIOS
+           FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+          [cleanUserId]
+        );
+        const u = uRows?.[0];
+        if (u) {
+          foundDbUser = true;
+          addRole(u.PERFIL_USUARIOS);
+          const parsedRoles = safeJsonParse<string[]>(u.ROLES_USUARIOS, []);
+          if (Array.isArray(parsedRoles)) {
+            for (const r of parsedRoles) addRole(r);
+          }
+          if (!effectiveUnitId && u.UNIDADE_ID_USUARIOS) {
+            effectiveUnitId = String(u.UNIDADE_ID_USUARIOS).trim();
+          }
+          if (!effectiveDeptId && u.DEPARTAMENTO_ID_USUARIOS) {
+            effectiveDeptId = String(u.DEPARTAMENTO_ID_USUARIOS).trim();
+          }
+        }
+      } catch {
+        // mantém fallback controlado
+      }
     }
   }
 
@@ -620,9 +659,32 @@ async function resolvePopActorContext(
   const caps = await resolveUnitCapabilities(pool, effectiveUnitId, effectiveDeptId);
   const resolvedDeptId = caps.departmentId || effectiveDeptId;
 
+  // Verifica se o usuário também está cadastrado como Coordenador / Subcoordenador na unidade ou departamento
+  let isUnitOrDeptCoordByRecord = false;
+  if (cleanUserId && effectiveUnitId) {
+    try {
+      const [uLeadRows]: any = await pool.query(
+        'SELECT COORDENADOR_ID, SUBCOORDENADOR_ID FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [effectiveUnitId]
+      );
+      if (uLeadRows && uLeadRows[0]) {
+        if (
+          String(uLeadRows[0].COORDENADOR_ID || '') === cleanUserId ||
+          String(uLeadRows[0].SUBCOORDENADOR_ID || '') === cleanUserId
+        ) {
+          isUnitOrDeptCoordByRecord = true;
+        }
+      }
+    } catch {}
+  }
+
   const isGeral = roleSet.has('geral');
   const isDeptAdminOrArmeiro =
     isGeral || roleSet.has('administrador') || roleSet.has('armeiro');
+  const isInspetor = isInspetorOcupacao(ocupacaoEstrategica);
+  const isCoordenadorOuSub =
+    isCoordenadorOuSubcoordenadorOcupacao(ocupacaoEstrategica) || isUnitOrDeptCoordByRecord;
+  const canManagePops = isGeral || gerenciarPops || isInspetor;
 
   return {
     userId: cleanUserId,
@@ -635,7 +697,12 @@ async function resolvePopActorContext(
     unitLat: caps.unitLat,
     unitLng: caps.unitLng,
     isGeral,
-    isDeptAdminOrArmeiro
+    isDeptAdminOrArmeiro,
+    ocupacaoEstrategica,
+    gerenciarPops,
+    isInspetor,
+    isCoordenadorOuSub,
+    canManagePops
   };
 }
 
@@ -770,6 +837,8 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
   if (!cleanUser) return false;
   if (pop.criadorId === cleanUser) return true;
   if (pop.contatoLogistica?.userId && String(pop.contatoLogistica.userId) === cleanUser) return true;
+  if (pop.contatoLogisticaApoio?.userId && String(pop.contatoLogisticaApoio.userId) === cleanUser) return true;
+  if (pop.autoridadeResponsavel?.userId && String(pop.autoridadeResponsavel.userId) === cleanUser) return true;
   if (
     Array.isArray(pop.equipesUnidade) &&
     pop.equipesUnidade.some(
@@ -792,6 +861,194 @@ function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Verifica se o POP (ou os slots de uma unidade específica no POP) já possui
+ * policiais nominalmente designados — momento em que a visibilidade se restringe
+ * exclusivamente aos citados (além de gestores autorizados).
+ */
+function hasNamedMembersInPop(pop: any, unitIdFilter?: string | null): boolean {
+  const cleanUnit = String(unitIdFilter || '').trim();
+  if (!cleanUnit) {
+    if (
+      Array.isArray(pop.equipesUnidade) &&
+      pop.equipesUnidade.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(pop.alvos) &&
+      pop.alvos.some(
+        (a: any) =>
+          Array.isArray(a?.equipes) &&
+          a.equipes.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // Se filtrou por unidade: verifica equipes daquela unidade nos alvos e, se for a unidade criadora, em equipesUnidade
+  const matchingTargetSlots: any[] = [];
+  for (const a of Array.isArray(pop.alvos) ? pop.alvos : []) {
+    for (const eq of Array.isArray(a?.equipes) ? a.equipes : []) {
+      if (String(eq?.unitId || '').trim() === cleanUnit) {
+        matchingTargetSlots.push(eq);
+      }
+    }
+  }
+  if (matchingTargetSlots.length > 0) {
+    // Considera "membros nomeados" quando pelo menos um slot da unidade já tem membros salvos
+    if (matchingTargetSlots.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)) {
+      return true;
+    }
+  }
+  if (
+    String(pop.unidadeCriadoraId || '').trim() === cleanUnit &&
+    Array.isArray(pop.equipesUnidade) &&
+    pop.equipesUnidade.some((eq: any) => Array.isArray(eq?.membros) && eq.membros.length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDirectCanilUnitLinkedToPop(pop: any, actorCtx: PopActorContext, parentGerenciaPop?: any | null): boolean {
+  if (!actorCtx.hasCanil || !actorCtx.unitId) return false;
+  const hasCanineEmployment = Boolean(pop.empregoCanino || parentGerenciaPop?.empregoCanino);
+  if (!hasCanineEmployment) return false;
+  const cleanUnit = actorCtx.unitId;
+  if (
+    Array.isArray(pop.unidadesApoio) &&
+    pop.unidadesApoio.some((u: any) => String(u?.unitId || '').trim() === cleanUnit)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(pop.alvos) &&
+    pop.alvos.some(
+      (a: any) =>
+        Array.isArray(a?.equipes) &&
+        a.equipes.some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function canActorViewPop(
+  pop: any,
+  actorCtx: PopActorContext,
+  parentGerenciaPop?: any | null
+): { allowed: boolean; reason?: string } {
+  if (actorCtx.isGeral) return { allowed: true };
+  if (actorCtx.userId && pop.criadorId === actorCtx.userId) return { allowed: true };
+
+  // Usuários nominalmente citados no POP (membros, guias, contato de logística, autoridade) sempre podem visualizar
+  if (actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId)) {
+    return { allowed: true };
+  }
+
+  const link = getPopLinkStatus(
+    pop,
+    actorCtx.unitId,
+    actorCtx.departmentId,
+    actorCtx.deptName,
+    actorCtx.deptCode
+  );
+  const isOriginUnit = Boolean(actorCtx.unitId && pop.unidadeCriadoraId === actorCtx.unitId);
+  const isCreatorDept = matchesDepartmentRef(
+    pop.departamentoCriadorId,
+    pop.departamentoCriadorNome,
+    actorCtx.departmentId,
+    actorCtx.deptName,
+    actorCtx.deptCode
+  );
+
+  if (pop.tipoPop === 'GERENCIA') {
+    // 1. Unidade criadora do POP de Gerência
+    if (isOriginUnit) {
+      if (actorCtx.canManagePops) return { allowed: true };
+      // Se já houve designação nominal de membros, restringe apenas aos citados e gestores
+      if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
+        return {
+          allowed: false,
+          reason: 'Este POP já possui equipe nominalmente designada e está visível apenas aos policiais citados e gestores de POP.'
+        };
+      }
+      return { allowed: true };
+    }
+
+    // 2. Exceção direta para Unidade de Canil selecionada para apoio canino
+    if (isDirectCanilUnitLinkedToPop(pop, actorCtx)) {
+      if (actorCtx.isCoordenadorOuSub || actorCtx.canManagePops) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'O POP de Gerência para apoio de Canil é recebido pelo Coordenador/Subcoordenador da unidade de Canil para criação do POP de Apoio.'
+      };
+    }
+
+    // 3. Departamento ou outra unidade citada no POP de Gerência:
+    // SOMENTE usuários com permissão "Gerenciar POPs" ou ocupação de Inspetor podem ver o POP de Gerência
+    if (link.departmentLinked || link.unitLinked) {
+      if (actorCtx.canManagePops) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: 'Acesso restrito: somente Inspetores ou usuários com a permissão "Gerenciar POPs" do departamento vinculado podem consultar este POP de Gerência e distribuir o apoio às unidades.'
+      };
+    }
+
+    return {
+      allowed: false,
+      reason: 'Acesso negado: sua unidade/departamento não está vinculado a este POP de referência.'
+    };
+  }
+
+  // POP DE APOIO
+  // 1. Gestor de POPs / Inspetor do departamento criador do POP de Apoio
+  if (isCreatorDept && actorCtx.canManagePops) {
+    return { allowed: true };
+  }
+
+  // 2. Unidade criadora do POP de Apoio (ex.: Canil criado pelo Coordenador/Subcoordenador)
+  if (isOriginUnit) {
+    if (actorCtx.hasCanil && actorCtx.isCoordenadorOuSub) {
+      return { allowed: true };
+    }
+    // Se já houve designação nominal de policiais na unidade, apenas citados (já liberados acima) + gestores
+    if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
+      return {
+        allowed: false,
+        reason: 'Este POP de Apoio já teve os policiais da unidade designados e está visível apenas aos policiais citados.'
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 3. Unidade explicitamente designada no POP de Apoio pelo gestor do departamento:
+  // Qualquer usuário (qualquer perfil) dessa unidade vê o POP para completar equipe/viatura/saída
+  // ATÉ que os nomes dos policiais da unidade sejam salvos; depois disso, apenas os citados veem!
+  if (link.unitLinked) {
+    if (hasNamedMembersInPop(pop, actorCtx.unitId)) {
+      return {
+        allowed: false,
+        reason: 'A equipe da sua unidade já foi nominalmente definida neste POP de Apoio; a visualização agora é exclusiva dos policiais citados.'
+      };
+    }
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    reason: 'Acesso restrito: este POP de Apoio não está direcionado à sua unidade ou você não foi citado na equipe.'
+  };
 }
 
 export async function closePopByOperationReport(
@@ -1215,11 +1472,19 @@ function sanitizePopTargetsForViewer(
   viewerDeptCode?: string,
   isDeptAdminOrArmeiro?: boolean,
   parentGerenciaPop?: any | null,
-  extraCtx?: { hasCanil?: boolean; unitLat?: number | null; unitLng?: number | null }
+  extraCtx?: {
+    hasCanil?: boolean;
+    unitLat?: number | null;
+    unitLng?: number | null;
+    canManagePops?: boolean;
+    isCoordenadorOuSub?: boolean;
+  }
 ) {
   const viewerHasCanil = Boolean(extraCtx?.hasCanil);
   const viewerUnitLat = extraCtx?.unitLat ?? null;
   const viewerUnitLng = extraCtx?.unitLng ?? null;
+  const viewerCanManagePops = Boolean(isGeral || extraCtx?.canManagePops);
+  const viewerIsCoordOuSub = Boolean(extraCtx?.isCoordenadorOuSub);
 
   const gerenciaOriginUnitId =
     pop.tipoPop === 'GERENCIA'
@@ -1304,7 +1569,7 @@ function sanitizePopTargetsForViewer(
   const isPopCreatorUnit = Boolean(viewerUnitId && pop.unidadeCriadoraId === viewerUnitId);
   const isSupportDeptManager = Boolean(
     pop.tipoPop === 'APOIO' &&
-      isDeptAdminOrArmeiro &&
+      viewerCanManagePops &&
       matchesDepartmentRef(
         pop.departamentoCriadorId,
         pop.departamentoCriadorNome,
@@ -1487,17 +1752,30 @@ function sanitizePopTargetsForViewer(
       )
   );
 
+  const isDirectCanilGerenciaLink = Boolean(
+    pop.tipoPop === 'GERENCIA' &&
+      viewerHasCanil &&
+      pop.empregoCanino &&
+      link.unitLinked
+  );
+
   const viewerCanEditFull =
     pop.status === 'ABERTO' &&
     (pop.tipoPop === 'GERENCIA'
-      ? isGeral || isPopCreatorUnit
-      : isGeral || isPopCreatorUnit || isSupportDeptManager);
+      ? isGeral || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
+      : isGeral ||
+        pop.criadorId === viewerUserId ||
+        isSupportDeptManager ||
+        (viewerHasCanil && isPopCreatorUnit && (viewerIsCoordOuSub || viewerCanManagePops)));
 
   const viewerCanCreateApoio =
     pop.status === 'ABERTO' &&
     pop.tipoPop === 'GERENCIA' &&
     !isPopCreatorUnit &&
-    (isGeral || link.unitLinked || (link.departmentLinked && Boolean(isDeptAdminOrArmeiro)));
+    (isGeral ||
+      (isDirectCanilGerenciaLink
+        ? viewerIsCoordOuSub || viewerCanManagePops
+        : (link.departmentLinked || link.unitLinked) && viewerCanManagePops));
 
   const viewerCanDesignateUnitTeam =
     pop.status === 'ABERTO' &&
@@ -1507,7 +1785,7 @@ function sanitizePopTargetsForViewer(
   const viewerCanClosePop =
     pop.status === 'ABERTO' &&
     (pop.tipoPop === 'GERENCIA'
-      ? isGeral || isPopCreatorUnit
+      ? isGeral || (isPopCreatorUnit && (viewerCanManagePops || pop.criadorId === viewerUserId))
       : isGeral || isPopCreatorUnit || isSupportDeptManager || hasUnitTargetSlot || isParticipant);
 
   return {
@@ -2782,25 +3060,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             return true;
           }
           if (actorCtx.isGeral) return true;
-          const link = getPopLinkStatus(
-            pop,
-            actorCtx.unitId,
-            actorCtx.departmentId,
-            actorCtx.deptName,
-            actorCtx.deptCode
-          );
-          if (link.unitLinked) return true;
-          if (link.departmentLinked && actorCtx.isDeptAdminOrArmeiro) return true;
-          if (actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId)) return true;
-          if (
-            pop.isPadrao &&
-            pop.tipoPop === 'GERENCIA' &&
-            ((actorCtx.unitId && pop.unidadeCriadoraId === actorCtx.unitId) ||
-              (actorCtx.departmentId && pop.departamentoCriadorId === actorCtx.departmentId))
-          ) {
-            return true;
-          }
-          return false;
+          const access = canActorViewPop(pop, actorCtx, parentByPopId.get(pop.id) || null);
+          return access.allowed;
         })
         .map((pop: any) =>
           sanitizePopTargetsForViewer(
@@ -2817,7 +3078,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             {
               hasCanil: actorCtx.hasCanil,
               unitLat: actorCtx.unitLat,
-              unitLng: actorCtx.unitLng
+              unitLng: actorCtx.unitLng,
+              canManagePops: actorCtx.canManagePops,
+              isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
             }
           )
         );
@@ -2871,30 +3134,12 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         departmentId: viewerDeptId,
         role: viewerRole
       });
-      const link = getPopLinkStatus(
-        pop,
-        actorCtx.unitId,
-        actorCtx.departmentId,
-        actorCtx.deptName,
-        actorCtx.deptCode
-      );
-      const isParticipant = Boolean(actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId));
-      const canAccess =
-        actorCtx.isGeral ||
-        link.unitLinked ||
-        isParticipant ||
-        (link.departmentLinked && actorCtx.isDeptAdminOrArmeiro);
-
-      if (!canAccess) {
-        if (link.departmentLinked && !actorCtx.isDeptAdminOrArmeiro) {
-          return res.status(403).json({
-            error:
-              'Acesso restrito: apenas usuários do departamento vinculado com perfil Administrador ou Armeiro podem consultar e gerar POP de Apoio a partir deste POP de referência.'
-          });
-        }
+      const access = canActorViewPop(pop, actorCtx, null);
+      if (!access.allowed) {
         return res.status(403).json({
           error:
-            'Acesso negado: sua unidade/departamento não está vinculado a este POP de referência. Somente unidades ou departamentos participantes podem consultar ou herdar dados deste POP.'
+            access.reason ||
+            'Acesso negado: sua unidade/departamento não está vinculado a este POP de referência.'
         });
       }
 
@@ -2912,7 +3157,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         {
           hasCanil: actorCtx.hasCanil,
           unitLat: actorCtx.unitLat,
-          unitLng: actorCtx.unitLng
+          unitLng: actorCtx.unitLng,
+          canManagePops: actorCtx.canManagePops,
+          isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
         }
       );
       return res.json({
@@ -2951,6 +3198,21 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         return res.status(400).json({ error: 'Unidade responsável pelo POP não identificada.' });
       }
 
+      const creatorCtx = await resolvePopActorContext(pool, {
+        userId: criadorId,
+        unitId: unidadeCriadoraId,
+        departmentId: departamentoCriadorId,
+        role: actor.activeRole || actor.role,
+        roles: Array.isArray(actor.roles) ? actor.roles : undefined
+      });
+
+      if (tipoPop === 'GERENCIA' && !creatorCtx.canManagePops) {
+        return res.status(403).json({
+          error:
+            'Acesso negado: apenas usuários com permissão "Gerenciar POPs" ou ocupação estratégica de Inspetor podem criar um POP de Gerência.'
+        });
+      }
+
       const refDate = b.dataBriefing || b.dataSaidaUnidade || '';
       const { ano, mes } = getBrasiliaYearMonth(refDate);
 
@@ -2981,13 +3243,6 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         );
         if (refRows && refRows[0]) {
           const refPop = mapPopRow(refRows[0]);
-          const creatorCtx = await resolvePopActorContext(pool, {
-            userId: criadorId,
-            unitId: unidadeCriadoraId,
-            departmentId: departamentoCriadorId,
-            role: actor.activeRole || actor.role,
-            roles: Array.isArray(actor.roles) ? actor.roles : undefined
-          });
           const link = getPopLinkStatus(
             refPop,
             creatorCtx.unitId,
@@ -2995,23 +3250,30 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             creatorCtx.deptName,
             creatorCtx.deptCode
           );
-          const isParticipant = Boolean(creatorCtx.userId && isUserParticipantInPop(refPop, creatorCtx.userId));
-          const canCreateSupport =
-            creatorCtx.isGeral ||
-            link.unitLinked ||
-            isParticipant ||
-            (link.departmentLinked && creatorCtx.isDeptAdminOrArmeiro);
+          const directCanil = isDirectCanilUnitLinkedToPop(refPop, creatorCtx);
+          let canCreateSupport = false;
+          let denyReason = 'Sua unidade/departamento não está vinculado ao POP de referência informado.';
+
+          if (creatorCtx.isGeral) {
+            canCreateSupport = true;
+          } else if (directCanil) {
+            if (creatorCtx.isCoordenadorOuSub || creatorCtx.canManagePops) {
+              canCreateSupport = true;
+            } else {
+              denyReason =
+                'Acesso restrito ao Canil: apenas o Coordenador, Subcoordenador do Canil ou usuário com permissão "Gerenciar POPs" pode gerar o POP de Apoio do Canil.';
+            }
+          } else if (link.departmentLinked || link.unitLinked) {
+            if (creatorCtx.canManagePops) {
+              canCreateSupport = true;
+            } else {
+              denyReason =
+                'Acesso restrito: apenas usuários do departamento vinculado com permissão "Gerenciar POPs" ou ocupação de Inspetor podem gerar o POP de Apoio a partir deste POP de referência.';
+            }
+          }
 
           if (!canCreateSupport) {
-            if (link.departmentLinked && !creatorCtx.isDeptAdminOrArmeiro) {
-              return res.status(403).json({
-                error:
-                  'Apenas usuários do departamento vinculado com perfil Administrador ou Armeiro podem gerar POP de Apoio para este POP de referência.'
-              });
-            }
-            return res.status(403).json({
-              error: 'Sua unidade/departamento não está vinculado ao POP de referência informado.'
-            });
+            return res.status(403).json({ error: denyReason });
           }
           refPopForSupport = refPop;
           popReferenciaId = refPop.id;
@@ -3022,6 +3284,11 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             inheritedContatoLogistica = refPop.contatoLogistica;
           }
         }
+      } else if (tipoPop === 'APOIO' && !creatorCtx.canManagePops) {
+        return res.status(403).json({
+          error:
+            'Acesso negado: apenas usuários com permissão "Gerenciar POPs" ou ocupação de Inspetor podem criar um POP de Apoio avulso.'
+        });
       }
 
       // Se POP de Apoio vinculado a POP de Gerência: preserva integralmente dados reais de referência
@@ -3342,29 +3609,24 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         [id]
       );
       const createdPop = mapPopRow(createdRows[0]);
-      const creatorCtxForReturn = await resolvePopActorContext(pool, {
-        userId: criadorId,
-        unitId: unidadeCriadoraId,
-        departmentId: departamentoCriadorId,
-        role: actor.activeRole || actor.role,
-        roles: Array.isArray(actor.roles) ? actor.roles : undefined
-      });
       return res.status(201).json(
         sanitizePopTargetsForViewer(
           createdPop,
-          creatorCtxForReturn.unitId,
-          creatorCtxForReturn.departmentId,
-          creatorCtxForReturn.userId,
-          creatorCtxForReturn.hasAircraft,
-          creatorCtxForReturn.isGeral,
-          creatorCtxForReturn.deptName,
-          creatorCtxForReturn.deptCode,
-          creatorCtxForReturn.isDeptAdminOrArmeiro,
+          creatorCtx.unitId,
+          creatorCtx.departmentId,
+          creatorCtx.userId,
+          creatorCtx.hasAircraft,
+          creatorCtx.isGeral,
+          creatorCtx.deptName,
+          creatorCtx.deptCode,
+          creatorCtx.isDeptAdminOrArmeiro,
           refPopForSupport,
           {
-            hasCanil: creatorCtxForReturn.hasCanil,
-            unitLat: creatorCtxForReturn.unitLat,
-            unitLng: creatorCtxForReturn.unitLng
+            hasCanil: creatorCtx.hasCanil,
+            unitLat: creatorCtx.unitLat,
+            unitLng: creatorCtx.unitLng,
+            canManagePops: creatorCtx.canManagePops,
+            isCoordenadorOuSub: creatorCtx.isCoordenadorOuSub
           }
         )
       );
@@ -3404,19 +3666,27 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       // Validação autoritativa de permissão de edição
       if (existing.tipoPop === 'GERENCIA') {
-        if (!actorCtx.isGeral && actorCtx.unitId !== existing.unidadeCriadoraId) {
+        const canEditGerencia =
+          actorCtx.isGeral ||
+          (actorCtx.unitId === existing.unidadeCriadoraId &&
+            (actorCtx.canManagePops || (actorCtx.userId && actorCtx.userId === existing.criadorId)));
+        if (!canEditGerencia) {
           return res.status(403).json({
             error:
-              'Apenas a unidade criadora pode editar este POP de Gerência. Departamentos de apoio devem gerar ou editar o seu POP de Apoio.'
+              'Apenas o criador ou usuário com permissão "Gerenciar POPs" da unidade criadora pode editar este POP de Gerência.'
           });
         }
       } else {
         const isSupportOwner =
           actorCtx.isGeral ||
-          (actorCtx.unitId && actorCtx.unitId === existing.unidadeCriadoraId) ||
+          (actorCtx.userId && actorCtx.userId === existing.criadorId) ||
           (existing.departamentoCriadorId &&
             existing.departamentoCriadorId === actorCtx.departmentId &&
-            actorCtx.isDeptAdminOrArmeiro);
+            actorCtx.canManagePops) ||
+          (actorCtx.hasCanil &&
+            actorCtx.unitId &&
+            actorCtx.unitId === existing.unidadeCriadoraId &&
+            (actorCtx.isCoordenadorOuSub || actorCtx.canManagePops));
         if (!isSupportOwner) {
           return res.status(403).json({
             error:
@@ -3789,7 +4059,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           {
             hasCanil: actorCtx.hasCanil,
             unitLat: actorCtx.unitLat,
-            unitLng: actorCtx.unitLng
+            unitLng: actorCtx.unitLng,
+            canManagePops: actorCtx.canManagePops,
+            isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
           }
         )
       );
@@ -3843,10 +4115,23 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
 
       const isSupportDeptManager =
         actorCtx.isGeral ||
-        (actorCtx.unitId && actorCtx.unitId === existing.unidadeCriadoraId) ||
+        (actorCtx.userId && actorCtx.userId === existing.criadorId) ||
         (existing.departamentoCriadorId &&
           existing.departamentoCriadorId === actorCtx.departmentId &&
-          actorCtx.isDeptAdminOrArmeiro);
+          actorCtx.canManagePops) ||
+        (actorCtx.hasCanil &&
+          actorCtx.unitId &&
+          actorCtx.unitId === existing.unidadeCriadoraId &&
+          (actorCtx.isCoordenadorOuSub || actorCtx.canManagePops));
+
+      const topDataSaidaUnidade =
+        b.dataSaidaUnidade !== undefined
+          ? String(b.dataSaidaUnidade || '').trim().slice(0, 10) || null
+          : undefined;
+      const topHoraSaidaUnidade =
+        b.horaSaidaUnidade !== undefined
+          ? String(b.horaSaidaUnidade || '').trim().slice(0, 5) || null
+          : undefined;
 
       // Mapeia assignments por alvoId + equipeId
       const assignMap = new Map<string, any>();
@@ -3860,6 +4145,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
       }
 
       let updatedSlotsCount = 0;
+      let firstSlotDataSaida: string | null = null;
+      let firstSlotHoraSaida: string | null = null;
       const nowIso = new Date().toISOString();
       const updatedAlvos = (existing.alvos || []).map((alvo: any) => {
         const nextEquipes = (alvo.equipes || []).map((eq: any) => {
@@ -3902,6 +4189,22 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
               descricao: String(v.descricao || '').trim()
             }));
 
+          const slotDataSaida =
+            patch.dataSaidaUnidade !== undefined
+              ? String(patch.dataSaidaUnidade || '').trim().slice(0, 10) || undefined
+              : topDataSaidaUnidade !== undefined
+              ? topDataSaidaUnidade || undefined
+              : eq.dataSaidaUnidade;
+          const slotHoraSaida =
+            patch.horaSaidaUnidade !== undefined
+              ? String(patch.horaSaidaUnidade || '').trim().slice(0, 5) || undefined
+              : topHoraSaidaUnidade !== undefined
+              ? topHoraSaidaUnidade || undefined
+              : eq.horaSaidaUnidade;
+
+          if (!firstSlotDataSaida && slotDataSaida) firstSlotDataSaida = slotDataSaida;
+          if (!firstSlotHoraSaida && slotHoraSaida) firstSlotHoraSaida = slotHoraSaida;
+
           updatedSlotsCount++;
           return {
             ...eq,
@@ -3912,6 +4215,8 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
                 : eq.equipeNome || eq.unitName || 'Equipe',
             membros: cleanMembros,
             viaturas: cleanViaturas,
+            ...(slotDataSaida ? { dataSaidaUnidade: slotDataSaida } : {}),
+            ...(slotHoraSaida ? { horaSaidaUnidade: slotHoraSaida } : {}),
             equipeDesignadaEm: nowIso,
             equipeDesignadaPorId: actorCtx.userId || String(actor.id || ''),
             equipeDesignadaPorNome: String(actor.name || '').trim()
@@ -3942,11 +4247,26 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         }
       }
 
+      const nextDataSaidaUnidade =
+        topDataSaidaUnidade !== undefined
+          ? topDataSaidaUnidade
+          : firstSlotDataSaida || existing.dataSaidaUnidade || null;
+      const nextHoraSaidaUnidade =
+        topHoraSaidaUnidade !== undefined
+          ? topHoraSaidaUnidade
+          : firstSlotHoraSaida || existing.horaSaidaUnidade || null;
+
       await pool.query(
         `UPDATE POPS_OPERACIONAIS
-         SET ALVOS_JSON = ?, VIATURAS_JSON = ?
+         SET ALVOS_JSON = ?, VIATURAS_JSON = ?, DATA_SAIDA_UNIDADE = ?, HORA_SAIDA_UNIDADE = ?
          WHERE ID_POP = ?`,
-        [JSON.stringify(updatedAlvos), JSON.stringify(Array.from(vtrMap.values())), id]
+        [
+          JSON.stringify(updatedAlvos),
+          JSON.stringify(Array.from(vtrMap.values())),
+          nextDataSaidaUnidade,
+          nextHoraSaidaUnidade,
+          id
+        ]
       );
 
       await insertAuditLog(
@@ -3988,7 +4308,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           {
             hasCanil: actorCtx.hasCanil,
             unitLat: actorCtx.unitLat,
-            unitLng: actorCtx.unitLng
+            unitLng: actorCtx.unitLng,
+            canManagePops: actorCtx.canManagePops,
+            isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
           }
         )
       );
@@ -4129,7 +4451,9 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           {
             hasCanil: actorCtx.hasCanil,
             unitLat: actorCtx.unitLat,
-            unitLng: actorCtx.unitLng
+            unitLng: actorCtx.unitLng,
+            canManagePops: actorCtx.canManagePops,
+            isCoordenadorOuSub: actorCtx.isCoordenadorOuSub
           }
         )
       );

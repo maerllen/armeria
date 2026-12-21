@@ -27,9 +27,131 @@ import {
   extractCareerSiglaFromTurma,
   siglaToCftpCareerName
 } from '../utils/cftpLessonPlanResolver';
+import {
+  validateOcupacaoEstrategica,
+  sanitizeOcupacaoEstrategica,
+  isInspetorOcupacao,
+  isSingularDeptOcupacao,
+  isSingularUnitOcupacao
+} from '../types';
 import crypto from 'crypto';
 
 export const apiRouter = Router();
+
+async function resolveUserNameByIdServer(pool: any, userId?: string | null): Promise<{ id: string | null; name: string | null }> {
+  const cleanId = String(userId || '').trim();
+  if (!cleanId) return { id: null, name: null };
+  try {
+    const [rows]: any = await pool.query(
+      'SELECT ID_USUARIOS, NOME_USUARIOS FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+      [cleanId]
+    );
+    if (rows && rows[0]) {
+      return { id: String(rows[0].ID_USUARIOS), name: String(rows[0].NOME_USUARIOS || '').trim() || null };
+    }
+  } catch {}
+  return { id: null, name: null };
+}
+
+async function canActorModifyGerenciarPopsServer(pool: any, actor: any): Promise<boolean> {
+  if (!actor) return true; // chamadas sem actor (ex.: seeds/scripts internos)
+  const actorId = String(actor.id || '').trim();
+  if (actorId) {
+    try {
+      const [rows]: any = await pool.query(
+        'SELECT PERFIL_USUARIOS, ROLES_USUARIOS, OCUPACAO_ESTRATEGICA FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+        [actorId]
+      );
+      if (rows && rows[0]) {
+        const dbRole = String(rows[0].PERFIL_USUARIOS || '');
+        const dbRoles = parseUserRoles(rows[0].ROLES_USUARIOS, dbRole);
+        if (dbRole === 'Geral' || dbRoles.includes('Geral')) return true;
+        return isInspetorOcupacao(rows[0].OCUPACAO_ESTRATEGICA);
+      }
+    } catch {}
+  }
+  const actorRoles = parseUserRoles(actor.roles, actor.role);
+  if (actor.role === 'Geral' || actorRoles.includes('Geral')) return true;
+  return isInspetorOcupacao(actor.ocupacaoEstrategica);
+}
+
+async function validateAndCheckOcupacaoEstrategicaServer(
+  pool: any,
+  opts: {
+    rawOcupacao: any;
+    departmentId: string | null;
+    unitId: string | null;
+    cargo: string | null;
+    nivelVinculo: string | null;
+    excludeUserId?: string | null;
+  }
+): Promise<{ ok: boolean; normalized: string | null; error?: string }> {
+  const rawStr = String(opts.rawOcupacao || '').trim();
+  if (!rawStr) return { ok: true, normalized: null };
+
+  let deptStructure = 'PADRAO';
+  if (opts.departmentId) {
+    const [dRows]: any = await pool.query(
+      'SELECT ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
+      [opts.departmentId]
+    );
+    if (dRows && dRows[0]) {
+      deptStructure = sanitizeDeptStructureServer(
+        dRows[0].TIPO_ESTRUTURA_DEPARTAMENTOS,
+        dRows[0].NOME_DEPARTAMENTOS,
+        dRows[0].CODIGO_DEPARTAMENTOS,
+        dRows[0].ID_DEPARTAMENTOS
+      );
+    }
+  }
+
+  const check = validateOcupacaoEstrategica(rawStr, deptStructure, opts.cargo, opts.nivelVinculo);
+  if (!check.valid) {
+    return { ok: false, normalized: null, error: check.error };
+  }
+  const normalized = check.normalized;
+  if (!normalized) return { ok: true, normalized: null };
+
+  // Checagem de unicidade:
+  // - Chefe de Equipe e 2º Chefe de Equipe podem ter vários na mesma unidade (um por equipe)
+  // - Ocupações singulares de departamento: no máximo 1 por departamento
+  // - Ocupações singulares de unidade/coordenação/divisão/regional: no máximo 1 por unidade/nó
+  if (isSingularDeptOcupacao(normalized) && opts.departmentId) {
+    const params: any[] = [normalized, opts.departmentId];
+    let sql = `SELECT ID_USUARIOS, NOME_USUARIOS FROM USUARIOS WHERE OCUPACAO_ESTRATEGICA = ? AND DEPARTAMENTO_ID_USUARIOS = ?`;
+    if (opts.excludeUserId) {
+      sql += ' AND ID_USUARIOS <> ?';
+      params.push(opts.excludeUserId);
+    }
+    sql += ' LIMIT 1';
+    const [dup]: any = await pool.query(sql, params);
+    if (dup && dup.length > 0) {
+      return {
+        ok: false,
+        normalized: null,
+        error: `Já existe um usuário ocupando a função estratégica "${normalized}" neste departamento (${dup[0].NOME_USUARIOS}). Remova ou altere a ocupação anterior antes de atribuir a outro policial.`
+      };
+    }
+  } else if (isSingularUnitOcupacao(normalized) && opts.unitId) {
+    const params: any[] = [normalized, opts.unitId];
+    let sql = `SELECT ID_USUARIOS, NOME_USUARIOS FROM USUARIOS WHERE OCUPACAO_ESTRATEGICA = ? AND UNIDADE_ID_USUARIOS = ?`;
+    if (opts.excludeUserId) {
+      sql += ' AND ID_USUARIOS <> ?';
+      params.push(opts.excludeUserId);
+    }
+    sql += ' LIMIT 1';
+    const [dup]: any = await pool.query(sql, params);
+    if (dup && dup.length > 0) {
+      return {
+        ok: false,
+        normalized: null,
+        error: `Já existe um usuário ocupando a função estratégica "${normalized}" nesta unidade/estrutura (${dup[0].NOME_USUARIOS}). Apenas um titular é permitido por unidade.`
+      };
+    }
+  }
+
+  return { ok: true, normalized };
+}
 
 const ARMERIA_SALT = 'PCMG_ARMERIA_SECURE_SALT_2026';
 
@@ -786,6 +908,8 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             CAT_AERONAVES_JSON as cat_aeronaves_json,
             CAT_HABILITACOES_JSON as cat_habilitacoes_json,
             NUMERO_OPERADOR_USUARIOS as numero_operador,
+            OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
+            GERENCIAR_POPS as gerenciar_pops,
             DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
             DATA_CRIACAO_USUARIOS as created_at
           FROM USUARIOS WHERE MASP_USUARIOS = ?
@@ -898,6 +1022,8 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       fotoUrl: dbUser.foto_url || null,
       cargo: dbUser.cargo,
       numeroOperador: sanitizeNumeroOperadorServer(dbUser.numero_operador) || undefined,
+      ocupacaoEstrategica: sanitizeOcupacaoEstrategica(dbUser.ocupacao_estrategica),
+      gerenciarPops: Boolean(dbUser.gerenciar_pops),
       role: dbUser.role,
       roles: userRoles,
       activeRole: activeRole,
@@ -1024,6 +1150,18 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
         TIPO_ESTRUTURA_DEPARTAMENTOS as tipoEstrutura,
         POSSUI_AERONAVES_DEPARTAMENTOS as possuiAeronaves,
         POSSUI_CANIL_DEPARTAMENTOS as possuiCanil,
+        CHEFE_DEPARTAMENTO_ID as chefeDepartamentoId,
+        CHEFE_DEPARTAMENTO_NOME as chefeDepartamentoNome,
+        COORDENADOR_ID as coordenadorId,
+        COORDENADOR_NOME as coordenadorNome,
+        SUBCOORDENADOR_ID as subcoordenadorId,
+        SUBCOORDENADOR_NOME as subcoordenadorNome,
+        COORDENADOR_OPERACIONAL_ID as coordenadorOperacionalId,
+        COORDENADOR_OPERACIONAL_NOME as coordenadorOperacionalNome,
+        COORDENADOR_ADMINISTRATIVO_ID as coordenadorAdministrativoId,
+        COORDENADOR_ADMINISTRATIVO_NOME as coordenadorAdministrativoNome,
+        INSPETOR_ID as inspetorId,
+        INSPETOR_NOME as inspetorNome,
         LOGO_URL_DEPARTAMENTOS as logoUrl,
         DATA_CRIACAO_DEPARTAMENTOS as createdAt
       FROM DEPARTAMENTOS
@@ -1038,6 +1176,18 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
       tipoEstrutura: sanitizeDeptStructureServer(r.tipoEstrutura, r.name, r.code, r.id),
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
+      chefeDepartamentoId: r.chefeDepartamentoId || null,
+      chefeDepartamentoNome: r.chefeDepartamentoNome || '',
+      coordenadorId: r.coordenadorId || null,
+      coordenadorNome: r.coordenadorNome || '',
+      subcoordenadorId: r.subcoordenadorId || null,
+      subcoordenadorNome: r.subcoordenadorNome || '',
+      coordenadorOperacionalId: r.coordenadorOperacionalId || null,
+      coordenadorOperacionalNome: r.coordenadorOperacionalNome || '',
+      coordenadorAdministrativoId: r.coordenadorAdministrativoId || null,
+      coordenadorAdministrativoNome: r.coordenadorAdministrativoNome || '',
+      inspetorId: r.inspetorId || null,
+      inspetorNome: r.inspetorNome || '',
       logoUrl: r.logoUrl || undefined,
       createdAt: r.createdAt
     }));
@@ -1049,7 +1199,11 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
 
 apiRouter.post('/departments', async (req: Request, res: Response) => {
   try {
-    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil, actor } = req.body || {};
+    const {
+      name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil,
+      chefeDepartamentoId, coordenadorId, subcoordenadorId, coordenadorOperacionalId, coordenadorAdministrativoId, inspetorId,
+      actor
+    } = req.body || {};
     const cleanName = String(name || '').trim().slice(0, 255);
     const cleanCode = String(code || '').trim().slice(0, 64);
     if (!cleanName) {
@@ -1072,14 +1226,38 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
     const cleanPossuiCanil = possuiCanil ? 1 : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
 
+    const chefeDept = await resolveUserNameByIdServer(pool, chefeDepartamentoId);
+    const coord = await resolveUserNameByIdServer(pool, coordenadorId);
+    const subcoord = await resolveUserNameByIdServer(pool, subcoordenadorId);
+    const coordOp = await resolveUserNameByIdServer(pool, coordenadorOperacionalId);
+    const coordAdm = await resolveUserNameByIdServer(pool, coordenadorAdministrativoId);
+    const insp = await resolveUserNameByIdServer(pool, inspetorId);
+
     const id = `dept-${Date.now()}`;
     await pool.query(
       `INSERT INTO DEPARTAMENTOS (
         ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
         CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS,
-        POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-      [id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanPossuiCanil, cleanLogo]
+        POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS,
+        CHEFE_DEPARTAMENTO_ID, CHEFE_DEPARTAMENTO_NOME,
+        COORDENADOR_ID, COORDENADOR_NOME,
+        SUBCOORDENADOR_ID, SUBCOORDENADOR_NOME,
+        COORDENADOR_OPERACIONAL_ID, COORDENADOR_OPERACIONAL_NOME,
+        COORDENADOR_ADMINISTRATIVO_ID, COORDENADOR_ADMINISTRATIVO_NOME,
+        INSPETOR_ID, INSPETOR_NOME,
+        LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura,
+        cleanPossuiAeronaves, cleanPossuiCanil,
+        chefeDept.id, chefeDept.name,
+        coord.id, coord.name,
+        subcoord.id, subcoord.name,
+        coordOp.id, coordOp.name,
+        coordAdm.id, coordAdm.name,
+        insp.id, insp.name,
+        cleanLogo
+      ]
     );
 
     await insertAuditLog(
@@ -1098,6 +1276,18 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
       tipoEstrutura: cleanTipoEstrutura,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      chefeDepartamentoId: chefeDept.id,
+      chefeDepartamentoNome: chefeDept.name || '',
+      coordenadorId: coord.id,
+      coordenadorNome: coord.name || '',
+      subcoordenadorId: subcoord.id,
+      subcoordenadorNome: subcoord.name || '',
+      coordenadorOperacionalId: coordOp.id,
+      coordenadorOperacionalNome: coordOp.name || '',
+      coordenadorAdministrativoId: coordAdm.id,
+      coordenadorAdministrativoNome: coordAdm.name || '',
+      inspetorId: insp.id,
+      inspetorNome: insp.name || '',
       logoUrl: cleanLogo || undefined,
       createdAt: new Date().toISOString()
     });
@@ -1109,7 +1299,11 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
 apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil, actor } = req.body || {};
+    const {
+      name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil,
+      chefeDepartamentoId, coordenadorId, subcoordenadorId, coordenadorOperacionalId, coordenadorAdministrativoId, inspetorId,
+      actor
+    } = req.body || {};
     const cleanName = String(name || '').trim().slice(0, 255);
     const cleanCode = String(code || '').trim().slice(0, 64);
     if (!cleanName) {
@@ -1126,9 +1320,7 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
     }
 
     const [existingRows]: any = await pool.query(
-      `SELECT ID_DEPARTAMENTOS, CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS,
-              TIPO_ESTRUTURA_DEPARTAMENTOS, POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS, LOGO_URL_DEPARTAMENTOS
-       FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
+      `SELECT * FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1`,
       [id]
     );
     if (!existingRows || existingRows.length === 0) {
@@ -1167,6 +1359,31 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
     const cleanLogo =
       logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_DEPARTAMENTOS || null;
 
+    const chefeDept =
+      chefeDepartamentoId !== undefined
+        ? await resolveUserNameByIdServer(pool, chefeDepartamentoId)
+        : { id: existing.CHEFE_DEPARTAMENTO_ID || null, name: existing.CHEFE_DEPARTAMENTO_NOME || null };
+    const coord =
+      coordenadorId !== undefined
+        ? await resolveUserNameByIdServer(pool, coordenadorId)
+        : { id: existing.COORDENADOR_ID || null, name: existing.COORDENADOR_NOME || null };
+    const subcoord =
+      subcoordenadorId !== undefined
+        ? await resolveUserNameByIdServer(pool, subcoordenadorId)
+        : { id: existing.SUBCOORDENADOR_ID || null, name: existing.SUBCOORDENADOR_NOME || null };
+    const coordOp =
+      coordenadorOperacionalId !== undefined
+        ? await resolveUserNameByIdServer(pool, coordenadorOperacionalId)
+        : { id: existing.COORDENADOR_OPERACIONAL_ID || null, name: existing.COORDENADOR_OPERACIONAL_NOME || null };
+    const coordAdm =
+      coordenadorAdministrativoId !== undefined
+        ? await resolveUserNameByIdServer(pool, coordenadorAdministrativoId)
+        : { id: existing.COORDENADOR_ADMINISTRATIVO_ID || null, name: existing.COORDENADOR_ADMINISTRATIVO_NOME || null };
+    const insp =
+      inspetorId !== undefined
+        ? await resolveUserNameByIdServer(pool, inspetorId)
+        : { id: existing.INSPETOR_ID || null, name: existing.INSPETOR_NOME || null };
+
     await pool.query(
       `UPDATE DEPARTAMENTOS
        SET NOME_DEPARTAMENTOS = ?,
@@ -1176,9 +1393,31 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
            TIPO_ESTRUTURA_DEPARTAMENTOS = ?,
            POSSUI_AERONAVES_DEPARTAMENTOS = ?,
            POSSUI_CANIL_DEPARTAMENTOS = ?,
+           CHEFE_DEPARTAMENTO_ID = ?,
+           CHEFE_DEPARTAMENTO_NOME = ?,
+           COORDENADOR_ID = ?,
+           COORDENADOR_NOME = ?,
+           SUBCOORDENADOR_ID = ?,
+           SUBCOORDENADOR_NOME = ?,
+           COORDENADOR_OPERACIONAL_ID = ?,
+           COORDENADOR_OPERACIONAL_NOME = ?,
+           COORDENADOR_ADMINISTRATIVO_ID = ?,
+           COORDENADOR_ADMINISTRATIVO_NOME = ?,
+           INSPETOR_ID = ?,
+           INSPETOR_NOME = ?,
            LOGO_URL_DEPARTAMENTOS = ?
        WHERE ID_DEPARTAMENTOS = ?`,
-      [cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura, cleanPossuiAeronaves, cleanPossuiCanil, cleanLogo, id]
+      [
+        cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura,
+        cleanPossuiAeronaves, cleanPossuiCanil,
+        chefeDept.id, chefeDept.name,
+        coord.id, coord.name,
+        subcoord.id, subcoord.name,
+        coordOp.id, coordOp.name,
+        coordAdm.id, coordAdm.name,
+        insp.id, insp.name,
+        cleanLogo, id
+      ]
     );
 
     if (cleanTipoEstrutura === 'COORDENACAO') {
@@ -1204,6 +1443,18 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       tipoEstrutura: cleanTipoEstrutura,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      chefeDepartamentoId: chefeDept.id,
+      chefeDepartamentoNome: chefeDept.name || '',
+      coordenadorId: coord.id,
+      coordenadorNome: coord.name || '',
+      subcoordenadorId: subcoord.id,
+      subcoordenadorNome: subcoord.name || '',
+      coordenadorOperacionalId: coordOp.id,
+      coordenadorOperacionalNome: coordOp.name || '',
+      coordenadorAdministrativoId: coordAdm.id,
+      coordenadorAdministrativoNome: coordAdm.name || '',
+      inspetorId: insp.id,
+      inspetorNome: insp.name || '',
       logoUrl: cleanLogo || undefined
     });
   } catch (err: any) {
@@ -1411,6 +1662,14 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
         POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
         POSSUI_CANIL_UNIDADES as possuiCanil,
         COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) as ordemExibicao,
+        DELEGADO_TITULAR_ID as delegadoTitularId,
+        DELEGADO_TITULAR_NOME as delegadoTitularNome,
+        SUBINSPETOR_ID as subinspetorId,
+        SUBINSPETOR_NOME as subinspetorNome,
+        COORDENADOR_ID as coordenadorId,
+        COORDENADOR_NOME as coordenadorNome,
+        SUBCOORDENADOR_ID as subcoordenadorId,
+        SUBCOORDENADOR_NOME as subcoordenadorNome,
         LOGO_URL_UNIDADES as logoUrl,
         DATA_CRIACAO_UNIDADES as createdAt
       FROM UNIDADES
@@ -1431,6 +1690,14 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
       ordemExibicao: Number(r.ordemExibicao ?? 0),
+      delegadoTitularId: r.delegadoTitularId || null,
+      delegadoTitularNome: r.delegadoTitularNome || '',
+      subinspetorId: r.subinspetorId || null,
+      subinspetorNome: r.subinspetorNome || '',
+      coordenadorId: r.coordenadorId || null,
+      coordenadorNome: r.coordenadorNome || '',
+      subcoordenadorId: r.subcoordenadorId || null,
+      subcoordenadorNome: r.subcoordenadorNome || '',
       logoUrl: r.logoUrl || undefined,
       createdAt: r.createdAt
     }));
@@ -1456,6 +1723,10 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       possuiAeronaves,
       possuiCanil,
       ordemExibicao,
+      delegadoTitularId,
+      subinspetorId,
+      coordenadorId,
+      subcoordenadorId,
       logoUrl,
       actor
     } = req.body || {};
@@ -1586,14 +1857,24 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       cleanOrdemExibicao = Number(maxOrdRows?.[0]?.maxOrd || 0) + 1;
     }
 
+    const unitDelegadoTitular = await resolveUserNameByIdServer(pool, delegadoTitularId);
+    const unitSubinspetor = await resolveUserNameByIdServer(pool, subinspetorId);
+    const unitCoordenador = await resolveUserNameByIdServer(pool, coordenadorId);
+    const unitSubcoordenador = await resolveUserNameByIdServer(pool, subcoordenadorId);
+
     const id = `unit-${Date.now()}`;
     await pool.query(
       `INSERT INTO UNIDADES (
         ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
         NOME_UNIDADES, SIGLA_UNIDADES, ENDERECO_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
         LAT_UNIDADES, LNG_UNIDADES,
-        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, ORDEM_EXIBICAO_UNIDADES, LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, ORDEM_EXIBICAO_UNIDADES,
+        DELEGADO_TITULAR_ID, DELEGADO_TITULAR_NOME,
+        SUBINSPETOR_ID, SUBINSPETOR_NOME,
+        COORDENADOR_ID, COORDENADOR_NOME,
+        SUBCOORDENADOR_ID, SUBCOORDENADOR_NOME,
+        LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         cleanDeptId,
@@ -1609,6 +1890,14 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         cleanPossuiAeronaves,
         cleanPossuiCanil,
         cleanOrdemExibicao,
+        unitDelegadoTitular.id,
+        unitDelegadoTitular.name,
+        unitSubinspetor.id,
+        unitSubinspetor.name,
+        unitCoordenador.id,
+        unitCoordenador.name,
+        unitSubcoordenador.id,
+        unitSubcoordenador.name,
         cleanLogo
       ]
     );
@@ -1645,6 +1934,14 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
       ordemExibicao: cleanOrdemExibicao,
+      delegadoTitularId: unitDelegadoTitular.id,
+      delegadoTitularNome: unitDelegadoTitular.name || '',
+      subinspetorId: unitSubinspetor.id,
+      subinspetorNome: unitSubinspetor.name || '',
+      coordenadorId: unitCoordenador.id,
+      coordenadorNome: unitCoordenador.name || '',
+      subcoordenadorId: unitSubcoordenador.id,
+      subcoordenadorNome: unitSubcoordenador.name || '',
       logoUrl: cleanLogo || undefined,
       createdAt: new Date().toISOString()
     });
@@ -1752,6 +2049,10 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       possuiAeronaves,
       possuiCanil,
       ordemExibicao,
+      delegadoTitularId,
+      subinspetorId,
+      coordenadorId,
+      subcoordenadorId,
       logoUrl,
       actor
     } = req.body || {};
@@ -1903,6 +2204,23 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         ? Math.max(0, Math.floor(Number(ordemExibicao) || 0))
         : Number(existing.ORDEM_EXIBICAO_UNIDADES ?? 0);
 
+    const unitDelegadoTitular =
+      delegadoTitularId !== undefined
+        ? await resolveUserNameByIdServer(pool, delegadoTitularId)
+        : { id: existing.DELEGADO_TITULAR_ID || null, name: existing.DELEGADO_TITULAR_NOME || null };
+    const unitSubinspetor =
+      subinspetorId !== undefined
+        ? await resolveUserNameByIdServer(pool, subinspetorId)
+        : { id: existing.SUBINSPETOR_ID || null, name: existing.SUBINSPETOR_NOME || null };
+    const unitCoordenador =
+      coordenadorId !== undefined
+        ? await resolveUserNameByIdServer(pool, coordenadorId)
+        : { id: existing.COORDENADOR_ID || null, name: existing.COORDENADOR_NOME || null };
+    const unitSubcoordenador =
+      subcoordenadorId !== undefined
+        ? await resolveUserNameByIdServer(pool, subcoordenadorId)
+        : { id: existing.SUBCOORDENADOR_ID || null, name: existing.SUBCOORDENADOR_NOME || null };
+
     await pool.query(
       `UPDATE UNIDADES
        SET NOME_UNIDADES = ?,
@@ -1918,6 +2236,14 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
            POSSUI_AERONAVES_UNIDADES = ?,
            POSSUI_CANIL_UNIDADES = ?,
            ORDEM_EXIBICAO_UNIDADES = ?,
+           DELEGADO_TITULAR_ID = ?,
+           DELEGADO_TITULAR_NOME = ?,
+           SUBINSPETOR_ID = ?,
+           SUBINSPETOR_NOME = ?,
+           COORDENADOR_ID = ?,
+           COORDENADOR_NOME = ?,
+           SUBCOORDENADOR_ID = ?,
+           SUBCOORDENADOR_NOME = ?,
            LOGO_URL_UNIDADES = ?
        WHERE ID_UNIDADES = ?`,
       [
@@ -1934,6 +2260,14 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         cleanPossuiAeronaves,
         cleanPossuiCanil,
         cleanOrdemExibicao,
+        unitDelegadoTitular.id,
+        unitDelegadoTitular.name,
+        unitSubinspetor.id,
+        unitSubinspetor.name,
+        unitCoordenador.id,
+        unitCoordenador.name,
+        unitSubcoordenador.id,
+        unitSubcoordenador.name,
         cleanLogo,
         id
       ]
@@ -1971,6 +2305,14 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
       ordemExibicao: cleanOrdemExibicao,
+      delegadoTitularId: unitDelegadoTitular.id,
+      delegadoTitularNome: unitDelegadoTitular.name || '',
+      subinspetorId: unitSubinspetor.id,
+      subinspetorNome: unitSubinspetor.name || '',
+      coordenadorId: unitCoordenador.id,
+      coordenadorNome: unitCoordenador.name || '',
+      subcoordenadorId: unitSubcoordenador.id,
+      subcoordenadorNome: unitSubcoordenador.name || '',
       logoUrl: cleanLogo || undefined
     });
   } catch (err: any) {
@@ -2076,6 +2418,8 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           CAT_AERONAVES_JSON as cat_aeronaves_json,
           CAT_HABILITACOES_JSON as cat_habilitacoes_json,
           NUMERO_OPERADOR_USUARIOS as numero_operador,
+          OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
+          GERENCIAR_POPS as gerenciar_pops,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
           DATA_CRIACAO_USUARIOS as created_at
         FROM USUARIOS ORDER BY DATA_CRIACAO_USUARIOS ASC
@@ -2148,6 +2492,8 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         fotoUrl: u.foto_url || null,
         cargo: u.cargo,
         numeroOperador: sanitizeNumeroOperadorServer(u.numero_operador) || undefined,
+        ocupacaoEstrategica: sanitizeOcupacaoEstrategica(u.ocupacao_estrategica),
+        gerenciarPops: Boolean(u.gerenciar_pops),
         role: u.role,
         roles: parseUserRoles(u.roles_json, u.role),
         departmentId: u.department_id || '',
@@ -2210,7 +2556,8 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
 apiRouter.post('/users', async (req: Request, res: Response) => {
   try {
     const {
-      masp, name, phone, cargo, numeroOperador, role, roles, departmentId, unitId, nivelVinculo, managementScope,
+      masp, name, phone, cargo, numeroOperador, ocupacaoEstrategica, gerenciarPops,
+      role, roles, departmentId, unitId, nivelVinculo, managementScope,
       canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
       professorSigla, professor_sigla, professorLotacao,
       isCourseCoordinator, coordinatorSubject, canManageFormacaoCourses, canManageContinuadoCourses, canCreateAcademyCourses,
@@ -2341,12 +2688,38 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     );
     const cleanUnitIdForInsert = unifiedBinding.unitId;
     const cleanNivelVinculo = unifiedBinding.nivelVinculo;
+
+    // Validação de Ocupação Estratégica (estrutura do depto + cargo + nível de vínculo + unicidade)
+    const ocupCheck = await validateAndCheckOcupacaoEstrategicaServer(pool, {
+      rawOcupacao: ocupacaoEstrategica,
+      departmentId: departmentId || null,
+      unitId: cleanUnitIdForInsert || null,
+      cargo: cargo || null,
+      nivelVinculo: cleanNivelVinculo
+    });
+    if (!ocupCheck.ok) {
+      return res.status(400).json({ error: ocupCheck.error });
+    }
+    const finalOcupacaoEstrategica = ocupCheck.normalized;
+
+    // Validação de permissão Gerenciar POPs (apenas Inspetor ou Geral podem conceder)
+    let finalGerenciarPops = Boolean(gerenciarPops);
+    if (finalGerenciarPops && actor) {
+      const canGrant = await canActorModifyGerenciarPopsServer(pool, actor);
+      if (!canGrant) {
+        return res.status(403).json({
+          error: 'Apenas Inspetores (ou perfil Geral) podem habilitar a permissão "Gerenciar POPs" para usuários.'
+        });
+      }
+    }
+
     const id = `usr-${Date.now()}`;
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
       await pool.query(
         `INSERT INTO USUARIOS (
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
+          OCUPACAO_ESTRATEGICA, GERENCIAR_POPS,
           PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, NIVEL_VINCULO_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
           EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS, PROFESSOR_LOTACAO,
@@ -2356,7 +2729,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON, NUMERO_OPERADOR_USUARIOS,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -2364,6 +2737,8 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           name,
           phone || null,
           cargo,
+          finalOcupacaoEstrategica,
+          finalGerenciarPops ? 1 : 0,
           role,
           rolesJson,
           departmentId || null,
@@ -2441,6 +2816,8 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       phone: phone || '',
       cargo,
       numeroOperador: finalNumeroOperador || undefined,
+      ocupacaoEstrategica: finalOcupacaoEstrategica,
+      gerenciarPops: finalGerenciarPops,
       role,
       roles: userRoles,
       departmentId,
@@ -2749,6 +3126,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           CAT_AERONAVES_JSON as cat_aeronaves_json,
           CAT_HABILITACOES_JSON as cat_habilitacoes_json,
           NUMERO_OPERADOR_USUARIOS as numero_operador,
+          OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
+          GERENCIAR_POPS as gerenciar_pops,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password
         FROM USUARIOS WHERE ID_USUARIOS = ?
       `, [id]);
@@ -3017,6 +3396,35 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
     const nextUnitIdValue = unifiedUpdateBinding.unitId;
     const nextNivelVinculoValue = unifiedUpdateBinding.nivelVinculo;
 
+    const effectiveCargoForOcup =
+      updates.cargo !== undefined && updates.cargo !== null ? String(updates.cargo) : String(rows[0].cargo || '');
+    const incomingOcupacao =
+      updates.ocupacaoEstrategica !== undefined ? updates.ocupacaoEstrategica : rows[0].ocupacao_estrategica;
+    const ocupCheck = await validateAndCheckOcupacaoEstrategicaServer(pool, {
+      rawOcupacao: incomingOcupacao,
+      departmentId: nextDeptIdForBinding,
+      unitId: nextUnitIdValue,
+      cargo: effectiveCargoForOcup,
+      nivelVinculo: nextNivelVinculoValue,
+      excludeUserId: id
+    });
+    if (!ocupCheck.ok) {
+      return res.status(400).json({ error: ocupCheck.error });
+    }
+    const nextOcupacaoEstrategica = ocupCheck.normalized;
+
+    const currentGerenciarPops = Boolean(rows[0].gerenciar_pops);
+    let nextGerenciarPops = currentGerenciarPops;
+    if (updates.gerenciarPops !== undefined && Boolean(updates.gerenciarPops) !== currentGerenciarPops) {
+      const canGrant = await canActorModifyGerenciarPopsServer(pool, actor);
+      if (!canGrant) {
+        return res.status(403).json({
+          error: 'Apenas Inspetores (ou perfil Geral) podem alterar a permissão "Gerenciar POPs" de usuários.'
+        });
+      }
+      nextGerenciarPops = Boolean(updates.gerenciarPops);
+    }
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -3024,6 +3432,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           NOME_USUARIOS = COALESCE(?, NOME_USUARIOS),
           TELEFONE_USUARIOS = COALESCE(?, TELEFONE_USUARIOS),
           CARGO_USUARIOS = COALESCE(?, CARGO_USUARIOS),
+          OCUPACAO_ESTRATEGICA = ?,
+          GERENCIAR_POPS = ?,
           NUMERO_OPERADOR_USUARIOS = ?,
           PERFIL_USUARIOS = COALESCE(?, PERFIL_USUARIOS),
           ROLES_USUARIOS = COALESCE(?, ROLES_USUARIOS),
@@ -3058,6 +3468,8 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.name ?? null,
           updates.phone ?? null,
           updates.cargo ?? null,
+          nextOcupacaoEstrategica,
+          nextGerenciarPops ? 1 : 0,
           nextNumeroOperador,
           updates.role ?? null,
           rolesJson,
@@ -21706,6 +22118,26 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
         await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ORDEM_EXIBICAO` INT NOT NULL DEFAULT 0');
       } catch (_) {}
     }
+    if (!eqColSet.has('CHEFE_EQUIPE_ID')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `CHEFE_EQUIPE_ID` VARCHAR(64) DEFAULT NULL');
+      } catch (_) {}
+    }
+    if (!eqColSet.has('CHEFE_EQUIPE_NOME')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `CHEFE_EQUIPE_NOME` VARCHAR(255) DEFAULT NULL');
+      } catch (_) {}
+    }
+    if (!eqColSet.has('SEGUNDO_CHEFE_EQUIPE_ID')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SEGUNDO_CHEFE_EQUIPE_ID` VARCHAR(64) DEFAULT NULL');
+      } catch (_) {}
+    }
+    if (!eqColSet.has('SEGUNDO_CHEFE_EQUIPE_NOME')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SEGUNDO_CHEFE_EQUIPE_NOME` VARCHAR(255) DEFAULT NULL');
+      } catch (_) {}
+    }
 
     const [memCols]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -21733,6 +22165,8 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   const [teamRows]: any = await pool.query(
     `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
             COALESCE(e.ORDEM_EXIBICAO, 0) AS ORDEM_EXIBICAO,
+            e.CHEFE_EQUIPE_ID, e.CHEFE_EQUIPE_NOME,
+            e.SEGUNDO_CHEFE_EQUIPE_ID, e.SEGUNDO_CHEFE_EQUIPE_NOME,
             e.CRIADO_POR_ID, e.CRIADO_POR_NOME, e.DATA_CRIACAO, e.DATA_ATUALIZACAO,
             u.NOME_UNIDADES AS UNIDADE_NOME
      FROM EQUIPES_UNIDADE e
@@ -21789,6 +22223,10 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
     unitId: String(t.UNIDADE_ID || ''),
     unitName: String(t.UNIDADE_NOME || ''),
     ordemExibicao: Number(t.ORDEM_EXIBICAO ?? 0),
+    chefeEquipeId: t.CHEFE_EQUIPE_ID ? String(t.CHEFE_EQUIPE_ID) : null,
+    chefeEquipeNome: String(t.CHEFE_EQUIPE_NOME || ''),
+    segundoChefeEquipeId: t.SEGUNDO_CHEFE_EQUIPE_ID ? String(t.SEGUNDO_CHEFE_EQUIPE_ID) : null,
+    segundoChefeEquipeNome: String(t.SEGUNDO_CHEFE_EQUIPE_NOME || ''),
     criadoPorId: String(t.CRIADO_POR_ID || ''),
     criadoPorNome: String(t.CRIADO_POR_NOME || ''),
     membros: byTeam.get(String(t.EQUIPE_PK)) || [],
@@ -21866,16 +22304,37 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     );
     const nextOrdem = Number(maxOrdRows?.[0]?.maxOrd || 0) + 1;
 
+    const chefeResolved = await resolveUserNameByIdServer(pool, b.chefeEquipeId);
+    const segundoChefeResolved = await resolveUserNameByIdServer(pool, b.segundoChefeEquipeId);
+    if (chefeResolved.id && segundoChefeResolved.id && chefeResolved.id === segundoChefeResolved.id) {
+      return res.status(400).json({ error: 'O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.' });
+    }
+
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CRIADO_POR_ID, CRIADO_POR_NOME)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [equipeId, nome, targetDeptId, unitId, nextOrdem, dbActor.id, dbActor.name]
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        equipeId,
+        nome,
+        targetDeptId,
+        unitId,
+        nextOrdem,
+        chefeResolved.id,
+        chefeResolved.name,
+        segundoChefeResolved.id,
+        segundoChefeResolved.name,
+        dbActor.id,
+        dbActor.name
+      ]
     );
 
+    const rawMemberList = Array.isArray(b.membroUserIds) ? [...b.membroUserIds] : [];
+    if (chefeResolved.id) rawMemberList.push(chefeResolved.id);
+    if (segundoChefeResolved.id) rawMemberList.push(segundoChefeResolved.id);
     const membroUserIds = Array.from(
       new Set(
-        (Array.isArray(b.membroUserIds) ? b.membroUserIds : [])
+        rawMemberList
           .map((uid: any) => String(uid || '').trim())
           .filter(Boolean)
       )
@@ -22039,11 +22498,36 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe outra equipe chamada "${nome}" nesta unidade.` });
     }
 
-    await pool.query(`UPDATE EQUIPES_UNIDADE SET NOME_EQUIPE = ? WHERE ${idCol} = ?`, [nome, id]);
+    const nextChefe =
+      b.chefeEquipeId !== undefined
+        ? await resolveUserNameByIdServer(pool, b.chefeEquipeId)
+        : { id: existing.CHEFE_EQUIPE_ID || null, name: existing.CHEFE_EQUIPE_NOME || null };
+    const nextSegundoChefe =
+      b.segundoChefeEquipeId !== undefined
+        ? await resolveUserNameByIdServer(pool, b.segundoChefeEquipeId)
+        : { id: existing.SEGUNDO_CHEFE_EQUIPE_ID || null, name: existing.SEGUNDO_CHEFE_EQUIPE_NOME || null };
+
+    if (nextChefe.id && nextSegundoChefe.id && nextChefe.id === nextSegundoChefe.id) {
+      return res.status(400).json({ error: 'O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.' });
+    }
+
+    await pool.query(
+      `UPDATE EQUIPES_UNIDADE
+       SET NOME_EQUIPE = ?,
+           CHEFE_EQUIPE_ID = ?,
+           CHEFE_EQUIPE_NOME = ?,
+           SEGUNDO_CHEFE_EQUIPE_ID = ?,
+           SEGUNDO_CHEFE_EQUIPE_NOME = ?
+       WHERE ${idCol} = ?`,
+      [nome, nextChefe.id, nextChefe.name, nextSegundoChefe.id, nextSegundoChefe.name, id]
+    );
 
     if (Array.isArray(b.membroUserIds)) {
+      const rawMembers = [...b.membroUserIds];
+      if (nextChefe.id) rawMembers.push(nextChefe.id);
+      if (nextSegundoChefe.id) rawMembers.push(nextSegundoChefe.id);
       const membroUserIds = Array.from(
-        new Set(b.membroUserIds.map((uid: any) => String(uid || '').trim()).filter(Boolean))
+        new Set(rawMembers.map((uid: any) => String(uid || '').trim()).filter(Boolean))
       );
       await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
       if (membroUserIds.length > 0) {

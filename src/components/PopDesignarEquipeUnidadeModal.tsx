@@ -6,7 +6,8 @@ import {
   PopAlvoEquipeMembro,
   PopViaturaItem,
   PopAlvoGrauRisco,
-  formatCoeLabelForReports
+  formatCoeLabelForReports,
+  canUserManagePops
 } from '../types';
 import { storage } from '../services/storage';
 import {
@@ -20,7 +21,9 @@ import {
   Loader2,
   Crosshair,
   Plus,
-  MapPin
+  MapPin,
+  Calendar,
+  Clock
 } from 'lucide-react';
 
 interface PopDesignarEquipeUnidadeModalProps {
@@ -80,13 +83,8 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
   const isGeral = effectiveRole === 'Geral';
   const isDeptManagerOfSupport =
     isGeral ||
-    (effectiveUnitId && pop.unidadeCriadoraId === effectiveUnitId) ||
-    Boolean(
-      pop.viewerCanEditFull &&
-        (effectiveRole === 'Administrador' ||
-          effectiveRole === 'Armeiro' ||
-          (currentUser.roles || []).some(r => r === 'Administrador' || r === 'Armeiro'))
-    );
+    (currentUser.id && pop.criadorId === currentUser.id) ||
+    Boolean(pop.viewerCanEditFull && canUserManagePops(currentUser));
 
   const allEquipesCatalog = useMemo(() => storage.getEquipesUnidade(), []);
   const allViaturasCatalog = useMemo(() => storage.getViaturas(), []);
@@ -117,8 +115,27 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
   });
 
   const [memberSearch, setMemberSearch] = useState<Record<string, string>>({});
+  const [includeOtherUnitsMap, setIncludeOtherUnitsMap] = useState<Record<string, boolean>>({});
+  const [dataSaidaUnidade, setDataSaidaUnidade] = useState<string>(() => {
+    const firstSlotDate = (pop.alvos || [])
+      .flatMap(a => a.equipes || [])
+      .find(eq => eq.unitId === effectiveUnitId && eq.dataSaidaUnidade)?.dataSaidaUnidade;
+    return firstSlotDate || pop.dataSaidaUnidade || '';
+  });
+  const [horaSaidaUnidade, setHoraSaidaUnidade] = useState<string>(() => {
+    const firstSlotTime = (pop.alvos || [])
+      .flatMap(a => a.equipes || [])
+      .find(eq => eq.unitId === effectiveUnitId && eq.horaSaidaUnidade)?.horaSaidaUnidade;
+    return firstSlotTime || pop.horaSaidaUnidade || '';
+  });
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const unitLabelById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const u of units) m.set(u.id, u.sigla || u.name);
+    return m;
+  }, [units]);
 
   const slotKey = (d: Pick<SlotDraft, 'alvoId' | 'equipeId'>) => `${d.alvoId}::${d.equipeId}`;
 
@@ -240,8 +257,14 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
           equipeUnidadeId: d.equipeUnidadeId,
           equipeNome: d.equipeNome || d.unitName,
           membros: d.membros,
-          viaturas: d.viaturas
-        }))
+          viaturas: d.viaturas,
+          dataSaidaUnidade: dataSaidaUnidade || undefined,
+          horaSaidaUnidade: horaSaidaUnidade || undefined
+        })),
+        {
+          dataSaidaUnidade: dataSaidaUnidade || undefined,
+          horaSaidaUnidade: horaSaidaUnidade || undefined
+        }
       );
       if (!res.success || !res.data) {
         setErrorMsg(res.error || 'Não foi possível salvar a designação.');
@@ -355,6 +378,36 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
           </div>
         )}
 
+        {/* Data e Hora de Saída da Unidade */}
+        {drafts.length > 0 && (
+          <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
+                <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Data de Saída da Unidade</span>
+              </label>
+              <input
+                type="date"
+                value={dataSaidaUnidade}
+                onChange={e => setDataSaidaUnidade(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
+                <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Horário de Saída da Unidade</span>
+              </label>
+              <input
+                type="time"
+                value={horaSaidaUnidade}
+                onChange={e => setHoraSaidaUnidade(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
+              />
+            </div>
+          </div>
+        )}
+
         {drafts.length === 0 ? (
           <div className="bg-slate-950 border border-slate-800 rounded-xl p-6 text-center text-slate-400">
             Nenhum alvo atribuído à sua unidade foi encontrado neste POP de Apoio.
@@ -366,16 +419,21 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
               const alvo = (pop.alvos || []).find(a => a.id === draft.alvoId);
               const slotUnitEquipes = allEquipesCatalog.filter(e => !draft.unitId || e.unitId === draft.unitId);
               const slotUnitViaturas = allViaturasCatalog.filter(v => !draft.unitId || v.unitId === draft.unitId);
-              const slotUnitUsers = allUsers
-                .filter(u => !draft.unitId || u.unitId === draft.unitId)
+              const includeOtherUnits = Boolean(includeOtherUnitsMap[key]);
+              const slotCandidateUsers = (includeOtherUnits
+                ? allUsers
+                : allUsers.filter(u => !draft.unitId || u.unitId === draft.unitId)
+              )
+                .slice()
                 .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
 
               const q = (memberSearch[key] || '').trim().toLowerCase();
               const selectedIds = new Set(draft.membros.map(m => m.userId));
-              const availableUsers = slotUnitUsers.filter(u => {
+              const availableUsers = slotCandidateUsers.filter(u => {
                 if (selectedIds.has(u.id)) return false;
                 if (!q) return true;
-                return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`.toLowerCase().includes(q);
+                const uLabel = unitLabelById.get(u.unitId) || '';
+                return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${uLabel}`.toLowerCase().includes(q);
               });
 
               const qtdExigida = draft.quantidadePoliciais;
@@ -471,7 +529,8 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
                         <option value="">Selecionar equipe pronta ou montar abaixo...</option>
                         {slotUnitEquipes.map(ue => (
                           <option key={ue.id} value={ue.id}>
-                            {ue.nome} ({ue.membros?.length || 0} integrante(s))
+                            {ue.nome} ({ue.membros?.length || 0} integrante(s)
+                            {ue.chefeEquipeNome ? ` • Chefe: ${ue.chefeEquipeNome}` : ''})
                           </option>
                         ))}
                       </select>
@@ -575,6 +634,23 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
                       )}
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>
+                        Você pode selecionar uma equipe cadastrada acima e remover ou acrescentar policiais livremente (inclusive de outras equipes/unidades).
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-cyan-300 font-semibold select-none">
+                        <input
+                          type="checkbox"
+                          checked={includeOtherUnits}
+                          onChange={e =>
+                            setIncludeOtherUnitsMap(prev => ({ ...prev, [key]: e.target.checked }))
+                          }
+                          className="rounded border-slate-600 bg-slate-900 text-cyan-500"
+                        />
+                        <span>Incluir policiais de outras equipes/unidades</span>
+                      </label>
+                    </div>
+
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <input
                         type="text"
@@ -582,14 +658,18 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
                         onChange={e =>
                           setMemberSearch(prev => ({ ...prev, [key]: e.target.value }))
                         }
-                        placeholder="Filtrar policial da unidade por nome, MASP ou cargo..."
+                        placeholder={
+                          includeOtherUnits
+                            ? 'Filtrar policial por nome, MASP, cargo ou unidade...'
+                            : 'Filtrar policial da unidade por nome, MASP ou cargo...'
+                        }
                         className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
                       />
                       <select
                         value=""
                         disabled={qtdExigida > 0 && draft.membros.length >= qtdExigida}
                         onChange={e => {
-                          const u = slotUnitUsers.find(x => x.id === e.target.value);
+                          const u = slotCandidateUsers.find(x => x.id === e.target.value);
                           if (!u) return;
                           updateDraft(key, cur => ({
                             ...cur,
@@ -611,13 +691,20 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
                             ? `Limite atingido (${qtdExigida}/${qtdExigida})`
                             : `+ Adicionar policial (${availableUsers.length} disponíveis)...`}
                         </option>
-                        {availableUsers.map(u => (
-                          <option key={u.id} value={u.id}>
-                            {u.name}
-                            {u.masp ? ` (MASP ${u.masp})` : ''}
-                            {u.cargo ? ` • ${u.cargo}` : ''}
-                          </option>
-                        ))}
+                        {availableUsers.map(u => {
+                          const otherUnitTag =
+                            includeOtherUnits && u.unitId !== draft.unitId
+                              ? ` [${unitLabelById.get(u.unitId) || 'Outra unidade'}]`
+                              : '';
+                          return (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                              {u.masp ? ` (MASP ${u.masp})` : ''}
+                              {u.cargo ? ` • ${u.cargo}` : ''}
+                              {otherUnitTag}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
 
