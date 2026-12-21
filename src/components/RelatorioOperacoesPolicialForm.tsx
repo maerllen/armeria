@@ -749,6 +749,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
+  const [localEncerramentoNaoListado, setLocalEncerramentoNaoListado] = useState<boolean>(false);
+  const [localEncerramentoMotivoOutro, setLocalEncerramentoMotivoOutro] = useState<string>('');
+  const [horariosDiferentesPop, setHorariosDiferentesPop] = useState<boolean>(false);
+  const [motivoAlteracaoHorariosPop, setMotivoAlteracaoHorariosPop] = useState<string>('');
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
   const [distanciaSugeridaKm, setDistanciaSugeridaKm] = useState<number | null>(null);
   const [distanciaDetalhes, setDistanciaDetalhes] = useState<OperacaoDistanciaTrecho[]>([]);
@@ -952,6 +956,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     } else {
       setLocalEncerramento(null);
     }
+    setLocalEncerramentoNaoListado(false);
+    setLocalEncerramentoMotivoOutro('');
+    setHorariosDiferentesPop(false);
+    setMotivoAlteracaoHorariosPop('');
 
     const validCities = (sourcePop.cidadesOperacao || []).filter(c => c && c.municipio);
     if (validCities.length > 0) {
@@ -1169,13 +1177,70 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   }, [effectiveUnitId, equivalentUnitIds, dataVersion]);
 
   // Na unidade CORE, omitir as equipes "PLANTÃO" e "ADM" da seleção de Equipes Empregadas
+  // Quando vinculado a um POP e o REDS estiver preenchido, restringe à(s) equipe(s) do próprio usuário no POP
+  const isPopRedsTeamFilterActive = Boolean(linkedPopObj && reds.trim().length > 0);
   const selectableUnitEquipes = useMemo(() => {
-    if (!isCoreUnit) return unitEquipes;
-    return unitEquipes.filter(eq => {
-      const norm = normalizeText(eq.nome).toUpperCase();
-      return norm !== 'PLANTAO' && norm !== 'ADM';
+    const base = !isCoreUnit
+      ? unitEquipes
+      : unitEquipes.filter(eq => {
+          const norm = normalizeText(eq.nome).toUpperCase();
+          return norm !== 'PLANTAO' && norm !== 'ADM';
+        });
+
+    if (!isPopRedsTeamFilterActive || !linkedPopObj) {
+      return base;
+    }
+
+    const userTeamIds = new Set<string>();
+    const userTeamNames = new Set<string>();
+
+    for (const eq of linkedPopObj.equipesUnidade || []) {
+      const hasUser = (eq.membros || []).some(m => m.userId === currentUser.id);
+      if (hasUser) {
+        if (eq.id) userTeamIds.add(eq.id);
+        if (eq.nome) userTeamNames.add(normalizeText(eq.nome).toUpperCase());
+      }
+    }
+
+    for (const alvo of linkedPopObj.alvos || []) {
+      for (const eq of alvo.equipes || []) {
+        const hasUser = (eq.membros || []).some(m => m.userId === currentUser.id);
+        if (hasUser) {
+          if (eq.equipeId) userTeamIds.add(eq.equipeId);
+          if (eq.equipeNome) userTeamNames.add(normalizeText(eq.equipeNome).toUpperCase());
+        }
+      }
+    }
+
+    const matchedFromPop = base.filter(
+      eq =>
+        userTeamIds.has(eq.id) ||
+        userTeamNames.has(normalizeText(eq.nome).toUpperCase())
+    );
+    if (matchedFromPop.length > 0) {
+      return matchedFromPop;
+    }
+
+    // Fallback: equipe(s) cadastradas na unidade em que o próprio usuário é membro
+    const matchedByMembership = base.filter(eq =>
+      (eq.membros || []).some(m => m.userId === currentUser.id)
+    );
+    if (matchedByMembership.length > 0) {
+      return matchedByMembership;
+    }
+
+    return base;
+  }, [isCoreUnit, unitEquipes, isPopRedsTeamFilterActive, linkedPopObj, currentUser.id]);
+
+  // Quando o filtro POP + REDS é ativado, mantém selecionadas apenas equipes válidas do próprio usuário
+  useEffect(() => {
+    if (!isPopRedsTeamFilterActive) return;
+    const allowedIds = new Set(selectableUnitEquipes.map(eq => eq.id));
+    setEquipesEmpregadas(prev => {
+      const filtered = prev.filter(eq => allowedIds.has(eq.id));
+      return filtered.length === prev.length ? prev : filtered;
     });
-  }, [isCoreUnit, unitEquipes]);
+  }, [isPopRedsTeamFilterActive, selectableUnitEquipes]);
 
   // Aeronaves não tripuladas cadastradas no cofre (MATERIAIS) relacionados à unidade
   const unitDroneMaterials = useMemo(() => {
@@ -1716,6 +1781,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setDataRetornoBase(getTodayBrasilia());
     setHoraRetornoBase('');
     setLocalEncerramento(null);
+    setLocalEncerramentoNaoListado(false);
+    setLocalEncerramentoMotivoOutro('');
+    setHorariosDiferentesPop(false);
+    setMotivoAlteracaoHorariosPop('');
     setDistanciaPercorridaKm(null);
     setDistanciaSugeridaKm(null);
     setDistanciaDetalhes([]);
@@ -1739,6 +1808,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setDataRetornoBase(rel.dataRetornoBase ? String(rel.dataRetornoBase).slice(0, 10) : '');
     setHoraRetornoBase(rel.horaRetornoBase || '');
     setLocalEncerramento(rel.localEncerramento || null);
+    setLocalEncerramentoNaoListado(Boolean(rel.localEncerramentoNaoListado));
+    setLocalEncerramentoMotivoOutro(rel.localEncerramentoMotivoOutro || '');
+    setHorariosDiferentesPop(Boolean(rel.horariosDiferentesPop));
+    setMotivoAlteracaoHorariosPop(rel.motivoAlteracaoHorariosPop || '');
     setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);
     setDistanciaSugeridaKm(rel.distanciaSugeridaKm ?? null);
     setDistanciaDetalhes(Array.isArray(rel.distanciaDetalhes) ? rel.distanciaDetalhes : []);
@@ -2286,6 +2359,21 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       }
     }
 
+    if (linkedPopObj && localEncerramentoNaoListado && !localEncerramentoMotivoOutro.trim()) {
+      setFeedback({
+        type: 'error',
+        message: 'Informe a justificativa do encerramento em unidade não listada no POP (máx. 300 caracteres).'
+      });
+      return;
+    }
+    if (linkedPopObj && horariosDiferentesPop && !motivoAlteracaoHorariosPop.trim()) {
+      setFeedback({
+        type: 'error',
+        message: 'Informe a justificativa para os horários / datas diferentes do POP (máx. 300 caracteres).'
+      });
+      return;
+    }
+
     const tipoAtendimentoResumo = formatTipoAtendimentoEstruturadoResumo(
       tiposAtendimentoEstruturado,
       tipoAtendimento
@@ -2387,7 +2475,17 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       horaTerminoOperacao: horaTerminoOperacao || undefined,
       dataRetornoBase: dataRetornoBase || undefined,
       horaRetornoBase: horaRetornoBase || undefined,
-      localEncerramento: localEncerramento || null,
+      localEncerramento: localEncerramentoNaoListado ? null : localEncerramento || null,
+      localEncerramentoNaoListado: Boolean(linkedPopObj && localEncerramentoNaoListado),
+      localEncerramentoMotivoOutro:
+        linkedPopObj && localEncerramentoNaoListado
+          ? localEncerramentoMotivoOutro.trim().slice(0, 300)
+          : '',
+      horariosDiferentesPop: Boolean(linkedPopObj && horariosDiferentesPop),
+      motivoAlteracaoHorariosPop:
+        linkedPopObj && horariosDiferentesPop
+          ? motivoAlteracaoHorariosPop.trim().slice(0, 300)
+          : '',
       distanciaPercorridaKm: distanciaPercorridaKm ?? null,
       distanciaSugeridaKm: distanciaSugeridaKm ?? null,
       distanciaDetalhes,
@@ -2709,6 +2807,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   setLinkedPopId('');
                   setLinkedPopCodigo('');
                   setLinkedPopObj(null);
+                  setLocalEncerramentoNaoListado(false);
+                  setLocalEncerramentoMotivoOutro('');
+                  setHorariosDiferentesPop(false);
+                  setMotivoAlteracaoHorariosPop('');
                   if (onClearPopPrefill) onClearPopPrefill();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
@@ -2728,6 +2830,10 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
             setLinkedPopId('');
             setLinkedPopCodigo('');
             setLinkedPopObj(null);
+            setLocalEncerramentoNaoListado(false);
+            setLocalEncerramentoMotivoOutro('');
+            setHorariosDiferentesPop(false);
+            setMotivoAlteracaoHorariosPop('');
             if (onClearPopPrefill) onClearPopPrefill();
           }}
           dataSaidaBase={dataSaidaBase}
@@ -2746,6 +2852,18 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           }}
           localEncerramento={localEncerramento}
           onChangeLocalEncerramento={setLocalEncerramento}
+          localEncerramentoNaoListado={localEncerramentoNaoListado}
+          localEncerramentoMotivoOutro={localEncerramentoMotivoOutro}
+          onChangeLocalEncerramentoOutro={(naoListado, motivo) => {
+            setLocalEncerramentoNaoListado(naoListado);
+            setLocalEncerramentoMotivoOutro(motivo);
+          }}
+          horariosDiferentesPop={horariosDiferentesPop}
+          motivoAlteracaoHorariosPop={motivoAlteracaoHorariosPop}
+          onChangeHorariosDiferentesPop={(dif, motivo) => {
+            setHorariosDiferentesPop(dif);
+            setMotivoAlteracaoHorariosPop(motivo);
+          }}
           distanciaPercorridaKm={distanciaPercorridaKm}
           distanciaSugeridaKm={distanciaSugeridaKm}
           distanciaDetalhes={distanciaDetalhes}
@@ -2765,52 +2883,56 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Calendar className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Data da Saída da Base *</span>
+              <span>Data da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
             </label>
             <input
               type="date"
               value={dataSaidaBase}
+              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
               onChange={e => setDataSaidaBase(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Hora da Saída da Base *</span>
+              <span>Hora da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
             </label>
             <input
               type="time"
               value={horaSaidaBase}
+              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
               onChange={e => setHoraSaidaBase(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Calendar className="w-3.5 h-3.5 text-amber-400" />
-              <span>Data da Operação *</span>
+              <span>Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
             </label>
             <input
               type="date"
               value={dataOperacao}
+              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
               onChange={e => setDataOperacao(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
               <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>Horário do Briefing *</span>
+              <span>Horário do Briefing *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
             </label>
             <input
               type="time"
               value={horaOperacao}
+              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
               onChange={e => setHoraOperacao(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
         </div>
@@ -3689,7 +3811,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
             {/* Equipes Empregadas */}
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <label className="text-[10px] font-bold text-slate-300 uppercase">
                   Equipes Empregadas
                 </label>
@@ -3697,6 +3819,11 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                   {equipesEmpregadas.length} selecionada(s)
                 </span>
               </div>
+              {isPopRedsTeamFilterActive && (
+                <p className="text-[10px] text-cyan-300 bg-cyan-950/40 border border-cyan-500/30 rounded-lg px-2 py-1">
+                  REDS vinculado a POP: exibindo apenas sua equipe vinculada no POP.
+                </p>
+              )}
               <select
                 value=""
                 onChange={e => {

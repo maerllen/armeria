@@ -28,7 +28,9 @@ import {
   AlertTriangle,
   Crosshair,
   RefreshCw,
-  Hotel
+  Hotel,
+  Lock,
+  Unlock
 } from 'lucide-react';
 
 export interface OperacaoPopLogisticaSectionProps {
@@ -49,6 +51,12 @@ export interface OperacaoPopLogisticaSectionProps {
   onChangeRetorno: (data: string, hora: string) => void;
   localEncerramento: PopLocalEncerramento | null;
   onChangeLocalEncerramento: (loc: PopLocalEncerramento | null) => void;
+  localEncerramentoNaoListado?: boolean;
+  localEncerramentoMotivoOutro?: string;
+  onChangeLocalEncerramentoOutro?: (naoListado: boolean, motivo: string) => void;
+  horariosDiferentesPop?: boolean;
+  motivoAlteracaoHorariosPop?: string;
+  onChangeHorariosDiferentesPop?: (diferente: boolean, motivo: string) => void;
   distanciaPercorridaKm: number | null;
   distanciaSugeridaKm: number | null;
   distanciaDetalhes: OperacaoDistanciaTrecho[];
@@ -130,6 +138,12 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
   onChangeRetorno,
   localEncerramento,
   onChangeLocalEncerramento,
+  localEncerramentoNaoListado = false,
+  localEncerramentoMotivoOutro = '',
+  onChangeLocalEncerramentoOutro,
+  horariosDiferentesPop = false,
+  motivoAlteracaoHorariosPop = '',
+  onChangeHorariosDiferentesPop,
   distanciaPercorridaKm,
   distanciaSugeridaKm,
   distanciaDetalhes,
@@ -143,7 +157,6 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
   const [popFilterText, setPopFilterText] = useState('');
 
   // Custom closing location & map picker
-  const [useCustomEncerramento, setUseCustomEncerramento] = useState(false);
   const [customEncNome, setCustomEncNome] = useState('');
   const [customEncTipo, setCustomEncTipo] = useState<PopLocalEncerramentoTipo>('Todos');
   const [customEncEndereco, setCustomEncEndereco] = useState('');
@@ -347,7 +360,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
       const nextPercorrida =
         distanciaPercorridaKm == null || distanciaPercorridaKm === distanciaSugeridaKm
           ? soma
-          : Math.max(distanciaPercorridaKm, soma);
+          : distanciaPercorridaKm;
       onChangeDistancia(nextPercorrida, soma, trechos);
     } finally {
       setCalculatingRoute(false);
@@ -500,6 +513,32 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
                   </span>
                 </div>
               )}
+
+            {Array.isArray(linkedPop.contatosLogisticaApoio) && linkedPop.contatosLogisticaApoio.length > 0 && (
+              <div className="bg-cyan-950/35 border border-cyan-500/30 rounded-lg p-2.5 space-y-1 text-[11px]">
+                <div className="font-extrabold uppercase text-cyan-400">
+                  Contatos de Logística / Apoio ({linkedPop.contatosLogisticaApoio.length})
+                </div>
+                {linkedPop.contatosLogisticaApoio.map(c => (
+                  <div key={c.id} className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-slate-200">
+                    <span className="font-bold text-cyan-300">
+                      {c.funcao === 'LOGISTICA_DEPARTAMENTO'
+                        ? 'Logística Dept.'
+                        : c.funcao === 'LOGISTICA_UNIDADE'
+                        ? 'Logística Unidade'
+                        : c.funcao === 'LOGISTICA_ALVO'
+                        ? 'Logística Alvo'
+                        : 'Chefe de Equipe'}
+                    </span>
+                    <span>
+                      <strong>{c.cargo ? `${c.cargo} ` : ''}{c.name}</strong>
+                    </span>
+                    {c.telefone && <span className="text-sky-300 font-mono">{c.telefone}</span>}
+                    {c.unitName && <span className="text-slate-400">({formatCoeLabelForReports(c.unitName)})</span>}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -511,36 +550,97 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
             <Clock className="w-4 h-4" />
             <span>Encerramento, Retorno à Base e Tempo Disponível</span>
           </h4>
-          {travelInfo && (
-            <div className="px-3 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 font-extrabold">
-              Tempo Integral na Operação: {travelInfo.label}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {linkedPop && onChangeHorariosDiferentesPop && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeHorariosDiferentesPop(
+                    !horariosDiferentesPop,
+                    !horariosDiferentesPop ? motivoAlteracaoHorariosPop : ''
+                  )
+                }
+                className={`px-3 py-1.5 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1.5 transition ${
+                  horariosDiferentesPop
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                }`}
+              >
+                {horariosDiferentesPop ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                <span>
+                  {horariosDiferentesPop
+                    ? 'Horários/datas do POP liberados para edição'
+                    : 'Informar horários / datas diferentes do POP'}
+                </span>
+              </button>
+            )}
+            {travelInfo && (
+              <div className="px-3 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 font-extrabold tabular-nums">
+                Tempo Integral na Operação: {travelInfo.label}
+              </div>
+            )}
+          </div>
         </div>
+
+        {linkedPop && onChangeHorariosDiferentesPop && (
+          <div className="space-y-2">
+            {!horariosDiferentesPop ? (
+              <p className="text-[11px] text-amber-200/85 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  As datas e horários iniciais herdados do POP permanecem bloqueados por padrão. Clique em <strong>&ldquo;Informar horários / datas diferentes do POP&rdquo;</strong> caso precise alterá-los mediante justificativa.
+                </span>
+              </p>
+            ) : (
+              <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-amber-300">
+                    Justificativa para horários / datas diferentes do POP *
+                  </label>
+                  <span className="text-[10px] font-mono tabular-nums text-amber-300/80">
+                    {(motivoAlteracaoHorariosPop || '').length} / 300
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={motivoAlteracaoHorariosPop}
+                  onChange={e =>
+                    onChangeHorariosDiferentesPop(true, e.target.value.slice(0, 300))
+                  }
+                  placeholder="Explique o motivo da divergência entre os horários/datas realizados e os previstos no POP..."
+                  className="w-full bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-2 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {showSaidaBaseInputs && onChangeSaidaBase && (
             <>
               <div>
                 <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                  Data Saída da Base
+                  Data Saída da Base {linkedPop && !horariosDiferentesPop ? '(POP)' : ''}
                 </label>
                 <input
                   type="date"
                   value={dataSaidaBase}
+                  disabled={Boolean(linkedPop && !horariosDiferentesPop)}
                   onChange={e => onChangeSaidaBase(e.target.value, horaSaidaBase)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                  Hora Saída da Base
+                  Hora Saída da Base {linkedPop && !horariosDiferentesPop ? '(POP)' : ''}
                 </label>
                 <input
                   type="time"
                   value={horaSaidaBase}
+                  disabled={Boolean(linkedPop && !horariosDiferentesPop)}
                   onChange={e => onChangeSaidaBase(dataSaidaBase, e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
             </>
@@ -603,150 +703,212 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
             <Flag className="w-4 h-4" />
             <span>Local de Encerramento da Equipe</span>
           </h4>
-          <button
-            type="button"
-            onClick={() => setUseCustomEncerramento(prev => !prev)}
-            className="text-[11px] font-bold text-amber-300 hover:underline"
-          >
-            {useCustomEncerramento
-              ? 'Escolher da lista do POP'
-              : '+ Informar outro local de encerramento'}
-          </button>
+          {linkedPop && (
+            <span className="text-[11px] text-slate-400 font-semibold">
+              Lista vinculada ao POP (seleção restrita)
+            </span>
+          )}
         </div>
 
-        {!useCustomEncerramento && linkedPop?.locaisEncerramento && linkedPop.locaisEncerramento.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {linkedPop.locaisEncerramento.map(loc => {
-              const selected = localEncerramento?.id === loc.id;
-              return (
-                <button
-                  key={loc.id}
-                  type="button"
-                  onClick={() => onChangeLocalEncerramento(selected ? null : loc)}
-                  className={`text-left p-3 rounded-xl border transition ${
-                    selected
-                      ? 'bg-emerald-500/15 border-emerald-500 text-slate-100'
-                      : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-extrabold">{loc.nome || 'Local de Encerramento'}</span>
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                      {loc.tipoDescricao}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1">{loc.endereco || '-'}</div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="space-y-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                  Nome da Delegacia / Local de Encerramento
-                </label>
-                <input
-                  type="text"
-                  value={customEncNome}
-                  onChange={e => {
-                    const val = e.target.value;
-                    setCustomEncNome(val);
-                    if (val.trim() || customEncEndereco.trim()) {
-                      onChangeLocalEncerramento({
-                        id: localEncerramento?.id || 'custom-enc',
-                        nome: val,
-                        endereco: customEncEndereco,
-                        lat: customEncLat,
-                        lng: customEncLng,
-                        tipoDescricao: customEncTipo
-                      });
-                    }
-                  }}
-                  placeholder="Ex.: DEPLAN / Central de Flagrantes"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+        {linkedPop ? (
+          <div className="space-y-3">
+            {linkedPop.locaisEncerramentoSigilosos &&
+              (linkedPop.locaisEncerramento || []).length === 0 && (
+                <div className="bg-amber-950/35 border border-amber-500/35 rounded-xl px-3 py-2 text-[11px] text-amber-200">
+                  Os locais de encerramento previstos no POP são liberados automaticamente 30 minutos após o horário do briefing.
+                </div>
+              )}
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                Selecione a unidade de encerramento prevista no POP
+              </label>
+              <select
+                value={
+                  localEncerramentoNaoListado
+                    ? '__NAO_LISTADO__'
+                    : localEncerramento?.id || ''
+                }
+                onChange={e => {
+                  const val = e.target.value;
+                  if (val === '__NAO_LISTADO__') {
+                    onChangeLocalEncerramento(null);
+                    onChangeLocalEncerramentoOutro?.(true, localEncerramentoMotivoOutro || '');
+                    return;
+                  }
+                  onChangeLocalEncerramentoOutro?.(false, '');
+                  if (!val) {
+                    onChangeLocalEncerramento(null);
+                    return;
+                  }
+                  const found = (linkedPop.locaisEncerramento || []).find(l => l.id === val) || null;
+                  onChangeLocalEncerramento(found);
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 font-semibold focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">-- Selecione um local de encerramento do POP --</option>
+                {(linkedPop.locaisEncerramento || []).map(loc => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.nome || 'Local de Encerramento'} — [{loc.tipoDescricao}]
+                    {loc.endereco ? ` • ${loc.endereco}` : ''}
+                  </option>
+                ))}
+                <option value="__NAO_LISTADO__">
+                  Não foi encerrado em nenhuma dessas unidades
+                </option>
+              </select>
+            </div>
+
+            {localEncerramentoNaoListado && (
+              <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-amber-300">
+                    Justificativa do encerramento em outra unidade *
+                  </label>
+                  <span className="text-[10px] font-mono tabular-nums text-amber-300/80">
+                    {(localEncerramentoMotivoOutro || '').length} / 300
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={localEncerramentoMotivoOutro}
+                  onChange={e =>
+                    onChangeLocalEncerramentoOutro?.(true, e.target.value.slice(0, 300))
+                  }
+                  placeholder="Informe onde a ocorrência foi encerrada e o motivo de não utilizar os locais previstos no POP..."
+                  className="w-full bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-2 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-400 mb-1">
-                  Descrição do Encerramento
-                </label>
-                <select
-                  value={customEncTipo}
-                  onChange={e => {
-                    const nextTipo = e.target.value as PopLocalEncerramentoTipo;
-                    setCustomEncTipo(nextTipo);
-                    if (customEncNome.trim() || customEncEndereco.trim()) {
-                      onChangeLocalEncerramento({
-                        id: localEncerramento?.id || 'custom-enc',
-                        nome: customEncNome || 'Local de Encerramento',
-                        endereco: customEncEndereco,
-                        lat: customEncLat,
-                        lng: customEncLng,
-                        tipoDescricao: nextTipo
-                      });
-                    }
-                  }}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 font-semibold"
+            )}
+
+            {!localEncerramentoNaoListado && localEncerramento && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-500/30 rounded-lg px-3 py-2 text-[11px]">
+                <div>
+                  <strong className="text-emerald-300">Selecionado:</strong>{' '}
+                  <span className="text-slate-100 font-bold">{localEncerramento.nome}</span>{' '}
+                  <span className="text-emerald-300">({localEncerramento.tipoDescricao})</span>
+                  {localEncerramento.endereco ? ` — ${localEncerramento.endereco}` : ''}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeLocalEncerramento(null)}
+                  className="text-red-400 hover:underline font-bold"
                 >
-                  {POP_LOCAL_ENCERRAMENTO_TIPOS.map(opt => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
+                  Limpar
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="space-y-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                    Nome da Delegacia / Local de Encerramento
+                  </label>
+                  <input
+                    type="text"
+                    value={customEncNome}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setCustomEncNome(val);
+                      if (val.trim() || customEncEndereco.trim()) {
+                        onChangeLocalEncerramento({
+                          id: localEncerramento?.id || 'custom-enc',
+                          nome: val,
+                          endereco: customEncEndereco,
+                          lat: customEncLat,
+                          lng: customEncLng,
+                          tipoDescricao: customEncTipo
+                        });
+                      }
+                    }}
+                    placeholder="Ex.: DEPLAN / Central de Flagrantes"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                    Descrição do Encerramento
+                  </label>
+                  <select
+                    value={customEncTipo}
+                    onChange={e => {
+                      const nextTipo = e.target.value as PopLocalEncerramentoTipo;
+                      setCustomEncTipo(nextTipo);
+                      if (customEncNome.trim() || customEncEndereco.trim()) {
+                        onChangeLocalEncerramento({
+                          id: localEncerramento?.id || 'custom-enc',
+                          nome: customEncNome || 'Local de Encerramento',
+                          endereco: customEncEndereco,
+                          lat: customEncLat,
+                          lng: customEncLng,
+                          tipoDescricao: nextTipo
+                        });
+                      }
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 font-semibold"
+                  >
+                    {POP_LOCAL_ENCERRAMENTO_TIPOS.map(opt => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={customEncEndereco}
+                  onChange={e => setCustomEncEndereco(e.target.value)}
+                  placeholder="Endereço completo da delegacia / local de encerramento"
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={geocodingCustomEnc}
+                  onClick={handleGeocodeCustomEnc}
+                  className="px-3 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-bold inline-flex items-center justify-center gap-1"
+                >
+                  {geocodingCustomEnc ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>Localizar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEncMapPicker(true)}
+                  className="px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>Mapa</span>
+                </button>
               </div>
             </div>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={customEncEndereco}
-                onChange={e => setCustomEncEndereco(e.target.value)}
-                placeholder="Endereço completo da delegacia / local de encerramento"
-                className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
-              />
-              <button
-                type="button"
-                disabled={geocodingCustomEnc}
-                onClick={handleGeocodeCustomEnc}
-                className="px-3 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-bold inline-flex items-center justify-center gap-1"
-              >
-                {geocodingCustomEnc ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Search className="w-3.5 h-3.5" />
-                )}
-                <span>Localizar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowEncMapPicker(true)}
-                className="px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold inline-flex items-center justify-center gap-1"
-              >
-                <MapIcon className="w-3.5 h-3.5" />
-                <span>Mapa</span>
-              </button>
-            </div>
-          </div>
-        )}
 
-        {localEncerramento && (
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-500/30 rounded-lg px-3 py-2 text-[11px]">
-            <div>
-              <strong className="text-emerald-300">Selecionado:</strong>{' '}
-              <span className="text-slate-100 font-bold">{localEncerramento.nome}</span>{' '}
-              <span className="text-emerald-300">({localEncerramento.tipoDescricao})</span>
-              {localEncerramento.endereco ? ` — ${localEncerramento.endereco}` : ''}
-            </div>
-            <button
-              type="button"
-              onClick={() => onChangeLocalEncerramento(null)}
-              className="text-red-400 hover:underline font-bold"
-            >
-              Limpar
-            </button>
-          </div>
+            {localEncerramento && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-500/30 rounded-lg px-3 py-2 text-[11px]">
+                <div>
+                  <strong className="text-emerald-300">Selecionado:</strong>{' '}
+                  <span className="text-slate-100 font-bold">{localEncerramento.nome}</span>{' '}
+                  <span className="text-emerald-300">({localEncerramento.tipoDescricao})</span>
+                  {localEncerramento.endereco ? ` — ${localEncerramento.endereco}` : ''}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeLocalEncerramento(null)}
+                  className="text-red-400 hover:underline font-bold"
+                >
+                  Limpar
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -890,7 +1052,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-[11px] font-bold text-slate-300">
-                Distância Percorrida Final (km) — pode ser maior
+                Distância Percorrida Final (km) — editável (maior ou menor)
               </label>
               {distanciaSugeridaKm != null && (
                 <button

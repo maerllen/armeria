@@ -888,6 +888,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
+  const [localEncerramentoNaoListado, setLocalEncerramentoNaoListado] = useState<boolean>(false);
+  const [localEncerramentoMotivoOutro, setLocalEncerramentoMotivoOutro] = useState<string>('');
+  const [horariosDiferentesPop, setHorariosDiferentesPop] = useState<boolean>(false);
+  const [motivoAlteracaoHorariosPop, setMotivoAlteracaoHorariosPop] = useState<string>('');
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
   const [distanciaSugeridaKm, setDistanciaSugeridaKm] = useState<number | null>(null);
   const [distanciaDetalhes, setDistanciaDetalhes] = useState<OperacaoDistanciaTrecho[]>([]);
@@ -1322,6 +1326,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setDataRetornoBase(rel.dataRetornoBase ? String(rel.dataRetornoBase).slice(0, 10) : '');
     setHoraRetornoBase(rel.horaRetornoBase || '');
     setLocalEncerramento(rel.localEncerramento || null);
+    setLocalEncerramentoNaoListado(Boolean(rel.localEncerramentoNaoListado));
+    setLocalEncerramentoMotivoOutro(rel.localEncerramentoMotivoOutro || '');
+    setHorariosDiferentesPop(Boolean(rel.horariosDiferentesPop));
+    setMotivoAlteracaoHorariosPop(rel.motivoAlteracaoHorariosPop || '');
     setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);
     setDistanciaSugeridaKm(rel.distanciaSugeridaKm ?? null);
     setDistanciaDetalhes(Array.isArray(rel.distanciaDetalhes) ? rel.distanciaDetalhes : []);
@@ -1422,6 +1430,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     } else {
       setLocalEncerramento(null);
     }
+    setLocalEncerramentoNaoListado(false);
+    setLocalEncerramentoMotivoOutro('');
+    setHorariosDiferentesPop(false);
+    setMotivoAlteracaoHorariosPop('');
 
     const validCities = (sourcePop.cidadesOperacao || []).filter(c => c && c.municipio);
     if (validCities.length > 0) {
@@ -1539,6 +1551,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setDataRetornoBase(getTodayBrasilia());
     setHoraRetornoBase('');
     setLocalEncerramento(null);
+    setLocalEncerramentoNaoListado(false);
+    setLocalEncerramentoMotivoOutro('');
+    setHorariosDiferentesPop(false);
+    setMotivoAlteracaoHorariosPop('');
     setDistanciaPercorridaKm(null);
     setDistanciaSugeridaKm(null);
     setDistanciaDetalhes([]);
@@ -2371,6 +2387,21 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       }
     }
 
+    if (linkedPopObj && localEncerramentoNaoListado && !localEncerramentoMotivoOutro.trim()) {
+      setFeedback({
+        type: 'error',
+        message: 'Informe a justificativa do encerramento em unidade não listada no POP (máx. 300 caracteres).'
+      });
+      return;
+    }
+    if (linkedPopObj && horariosDiferentesPop && !motivoAlteracaoHorariosPop.trim()) {
+      setFeedback({
+        type: 'error',
+        message: 'Informe a justificativa para os horários / datas diferentes do POP (máx. 300 caracteres).'
+      });
+      return;
+    }
+
     if (!sinopseVoo.trim()) {
       setFeedback({
         type: 'error',
@@ -2432,7 +2463,17 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
       horaTerminoOperacao: horaTerminoOperacao || horarioVooOperacao || undefined,
       dataRetornoBase: dataRetornoBase || undefined,
       horaRetornoBase: horaRetornoBase || undefined,
-      localEncerramento: localEncerramento || null,
+      localEncerramento: localEncerramentoNaoListado ? null : localEncerramento || null,
+      localEncerramentoNaoListado: Boolean(linkedPopObj && localEncerramentoNaoListado),
+      localEncerramentoMotivoOutro:
+        linkedPopObj && localEncerramentoNaoListado
+          ? localEncerramentoMotivoOutro.trim().slice(0, 300)
+          : '',
+      horariosDiferentesPop: Boolean(linkedPopObj && horariosDiferentesPop),
+      motivoAlteracaoHorariosPop:
+        linkedPopObj && horariosDiferentesPop
+          ? motivoAlteracaoHorariosPop.trim().slice(0, 300)
+          : '',
       distanciaPercorridaKm: distanciaPercorridaKm ?? null,
       distanciaSugeridaKm: distanciaSugeridaKm ?? null,
       distanciaDetalhes,
@@ -2680,6 +2721,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                   setLinkedPopId('');
                   setLinkedPopCodigo('');
                   setLinkedPopObj(null);
+                  setLocalEncerramentoNaoListado(false);
+                  setLocalEncerramentoMotivoOutro('');
+                  setHorariosDiferentesPop(false);
+                  setMotivoAlteracaoHorariosPop('');
                   if (onClearPopPrefill) onClearPopPrefill();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
@@ -2699,6 +2744,10 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             setLinkedPopId('');
             setLinkedPopCodigo('');
             setLinkedPopObj(null);
+            setLocalEncerramentoNaoListado(false);
+            setLocalEncerramentoMotivoOutro('');
+            setHorariosDiferentesPop(false);
+            setMotivoAlteracaoHorariosPop('');
             if (onClearPopPrefill) onClearPopPrefill();
           }}
           dataSaidaBase={dataSaidaBase}
@@ -2717,6 +2766,18 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
           }}
           localEncerramento={localEncerramento}
           onChangeLocalEncerramento={setLocalEncerramento}
+          localEncerramentoNaoListado={localEncerramentoNaoListado}
+          localEncerramentoMotivoOutro={localEncerramentoMotivoOutro}
+          onChangeLocalEncerramentoOutro={(naoListado, motivo) => {
+            setLocalEncerramentoNaoListado(naoListado);
+            setLocalEncerramentoMotivoOutro(motivo);
+          }}
+          horariosDiferentesPop={horariosDiferentesPop}
+          motivoAlteracaoHorariosPop={motivoAlteracaoHorariosPop}
+          onChangeHorariosDiferentesPop={(dif, motivo) => {
+            setHorariosDiferentesPop(dif);
+            setMotivoAlteracaoHorariosPop(motivo);
+          }}
           distanciaPercorridaKm={distanciaPercorridaKm}
           distanciaSugeridaKm={distanciaSugeridaKm}
           distanciaDetalhes={distanciaDetalhes}
@@ -2799,44 +2860,48 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Data da Saída da Base *
+                  Data da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="date"
                   value={dataSaidaBase}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setDataSaidaBase(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Hora da Saída da Base *
+                  Hora da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="time"
                   value={horarioSaidaBase}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setHorarioSaidaBase(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Data da Operação *
+                  Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="date"
                   value={dataOperacao}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setDataOperacao(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Horário do Início da Operação *
+                  Horário do Início da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="time"
                   value={horarioDecolagem}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => {
                     const nextStart = e.target.value;
                     setHorarioDecolagem(nextStart);
@@ -2852,7 +2917,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
                       });
                     }
                   }}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -2893,35 +2958,38 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Data da Saída da Base *
+                  Data da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="date"
                   value={dataSaidaBase}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setDataSaidaBase(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Data da Operação *
+                  Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="date"
                   value={dataOperacao}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setDataOperacao(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                  Horário de Saída da Base *
+                  Horário de Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}
                 </label>
                 <input
                   type="time"
                   value={horarioDecolagem}
+                  disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                   onChange={e => setHorarioDecolagem(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               <div>

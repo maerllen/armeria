@@ -275,6 +275,18 @@ export async function printPopDocument(
     })
   );
 
+  const pernoiteAeronaveQr = await Promise.all(
+    (pop.pernoiteAeronave || []).map(async (p: PopLocalPonto) => {
+      const url = buildPopNavigationUrl(p.lat, p.lng, p.endereco || p.nome);
+      return { item: p, url, qr: await generatePopQrDataUrl(url) };
+    })
+  );
+
+  const resolveAlvoIdxLabel = (alvoId: string): string => {
+    const idx = (pop.alvos || []).findIndex(a => a.id === alvoId);
+    return idx >= 0 ? `Alvo #${idx + 1}` : alvoId;
+  };
+
   const alvosQr = await Promise.all(
     (pop.alvos || []).map(async (alvo: PopAlvoEndereco) => {
       if (alvo.sigiloso) {
@@ -406,14 +418,61 @@ export async function printPopDocument(
   </div>
 
   ${
-    pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)
-      ? `<div class="logistics-box">
-          <div class="section-title" style="color:#0369a1; border-bottom-color:#bae6fd;">Contato para Logística</div>
+    pop.autoridadeSigilosa
+      ? `<div class="section">
+          <div class="section-title">Autoridade Responsável pela Operação</div>
+          <div class="field-val">Sigilo operacional — identificação liberada automaticamente no horário de início do briefing.</div>
+        </div>`
+      : pop.autoridadeResponsavel && (pop.autoridadeResponsavel.name || pop.autoridadeResponsavel.cargo)
+      ? `<div class="section">
+          <div class="section-title">Autoridade Responsável pela Operação</div>
           <div class="grid-3">
-            <div><div class="field-lbl">Cargo</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.cargo || '-')}</div></div>
-            <div><div class="field-lbl">Nome</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.name || '-')}</div></div>
-            <div><div class="field-lbl">Telefone</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.telefone || '-')}</div></div>
+            <div><div class="field-lbl">Cargo</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.cargo || '-')}</div></div>
+            <div><div class="field-lbl">Nome</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.name || '-')}${pop.autoridadeResponsavel.masp ? ` (MASP ${escapeHtmlText(pop.autoridadeResponsavel.masp)})` : ''}</div></div>
+            <div><div class="field-lbl">Telefone</div><div class="field-val">${escapeHtmlText(pop.autoridadeResponsavel.telefone || '-')}</div></div>
           </div>
+        </div>`
+      : ''
+  }
+
+  ${
+    (pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)) ||
+    (pop.contatosLogisticaApoio && pop.contatosLogisticaApoio.length > 0)
+      ? `<div class="logistics-box">
+          <div class="section-title" style="color:#0369a1; border-bottom-color:#bae6fd;">Contatos para Logística</div>
+          ${
+            pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)
+              ? `<div class="grid-3">
+                  <div><div class="field-lbl">Cargo (Gerência)</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.cargo || '-')}</div></div>
+                  <div><div class="field-lbl">Nome</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.name || '-')}</div></div>
+                  <div><div class="field-lbl">Telefone</div><div class="field-val">${escapeHtmlText(pop.contatoLogistica.telefone || '-')}</div></div>
+                </div>`
+              : ''
+          }
+          ${
+            (pop.contatosLogisticaApoio || []).length > 0
+              ? `<div style="margin-top:8px; border-top:1px solid #bae6fd; padding-top:6px;">
+                  <div class="field-lbl" style="margin-bottom:4px;">Contatos de Logística / Apoio</div>
+                  ${(pop.contatosLogisticaApoio || [])
+                    .map(c => {
+                      const fnLbl =
+                        c.funcao === 'LOGISTICA_DEPARTAMENTO'
+                          ? 'Logística do Departamento'
+                          : c.funcao === 'LOGISTICA_UNIDADE'
+                          ? 'Logística da Unidade'
+                          : c.funcao === 'LOGISTICA_ALVO'
+                          ? 'Logística do Alvo'
+                          : 'Chefe de Equipe';
+                      return `<div style="margin-top:2px;"><strong>${escapeHtmlText(fnLbl)}:</strong> ${escapeHtmlText(
+                        `${c.cargo ? `${c.cargo} ` : ''}${c.name || '-'}`
+                      )}${c.telefone ? ` • Tel.: ${escapeHtmlText(c.telefone)}` : ''}${
+                        c.unitName ? ` (${escapeHtmlText(formatCoeLabelForReports(c.unitName))})` : ''
+                      }</div>`;
+                    })
+                    .join('')}
+                </div>`
+              : ''
+          }
         </div>`
       : ''
   }
@@ -549,7 +608,12 @@ export async function printPopDocument(
   }
 
   ${
-    hospitaisQr.length > 0
+    pop.hospitaisSigilosos && hospitaisQr.length === 0
+      ? `<div class="section">
+          <div class="section-title">Hospitais e Clínicas de Referência</div>
+          <div class="field-val">Sigilo operacional — liberados automaticamente 30 minutos após o início do briefing.</div>
+        </div>`
+      : hospitaisQr.length > 0
       ? `<div class="section">
           <div class="section-title">Hospitais e Clínicas de Referência (${hospitaisQr.length})</div>
           ${hospitaisQr
@@ -568,7 +632,12 @@ export async function printPopDocument(
   }
 
   ${
-    vetQr.length > 0
+    pop.hospitaisSigilosos && vetQr.length === 0 && pop.empregoCanino
+      ? `<div class="section">
+          <div class="section-title">Clínicas / Hospitais Veterinários — Suporte K9</div>
+          <div class="field-val">Sigilo operacional — liberadas automaticamente 30 minutos após o início do briefing.</div>
+        </div>`
+      : vetQr.length > 0
       ? `<div class="section">
           <div class="section-title">Clínicas / Hospitais Veterinários — Suporte K9 (${vetQr.length})</div>
           ${vetQr
@@ -587,9 +656,9 @@ export async function printPopDocument(
   }
 
   ${
-    aeroQr.length > 0
+    aeroQr.length > 0 || pernoiteAeronaveQr.length > 0 || (pop.pontosTaticosAereo || []).length > 0
       ? `<div class="section">
-          <div class="section-title">Aeroportos, Pistas Homologadas e Heliportos (${aeroQr.length})</div>
+          <div class="section-title">Apoio Aerotático — Aeródromos, Pernoite e Pontos Táticos</div>
           ${aeroQr
             .map(({ item: a, url, qr }) =>
               renderQrCardHtml(
@@ -603,12 +672,61 @@ export async function printPopDocument(
               )
             )
             .join('')}
+          ${pernoiteAeronaveQr
+            .map(({ item: p, url, qr }) =>
+              renderQrCardHtml(
+                `Pernoite da Aeronave — ${p.nome || 'Local demarcado'}`,
+                p.endereco || '-',
+                p.lat != null && p.lng != null
+                  ? `<div class="qr-meta">Coordenadas: ${Number(p.lat).toFixed(6)}, ${Number(p.lng).toFixed(6)}</div>`
+                  : '',
+                qr,
+                url
+              )
+            )
+            .join('')}
+          ${
+            (pop.pontosTaticosAereo || []).length > 0
+              ? `<div style="margin-top:8px;">
+                  <div class="field-lbl" style="margin-bottom:4px;">Pontos Táticos Demarcados pelo Aerotático (${(pop.pontosTaticosAereo || []).length})</div>
+                  ${(pop.pontosTaticosAereo || [])
+                    .map(
+                      pt =>
+                        `<div class="qr-meta"><strong>[${escapeHtmlText(pt.tipo)}] ${escapeHtmlText(pt.nome)}</strong> — Coord.: ${Number(pt.lat).toFixed(6)}, ${Number(pt.lng).toFixed(6)}${
+                          pt.observacao ? ` • ${escapeHtmlText(pt.observacao)}` : ''
+                        }</div>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
         </div>`
       : ''
   }
 
   ${
-    encerramentoQr.length > 0
+    (pop.distanciasEntreAlvos || []).length > 0
+      ? `<div class="section">
+          <div class="section-title">Distâncias Entre Alvos (Planejamento de Deslocamento / K9)</div>
+          ${(pop.distanciasEntreAlvos || [])
+            .map(
+              d =>
+                `<div class="qr-meta"><strong>${escapeHtmlText(resolveAlvoIdxLabel(d.alvoAId))} → ${escapeHtmlText(resolveAlvoIdxLabel(d.alvoBId))}:</strong> ${d.distanciaKm} km${
+                  d.tempoVooMin != null ? ` (~${d.tempoVooMin} min voo)` : ''
+                }</div>`
+            )
+            .join('')}
+        </div>`
+      : ''
+  }
+
+  ${
+    pop.locaisEncerramentoSigilosos && encerramentoQr.length === 0
+      ? `<div class="section">
+          <div class="section-title">Locais de Encerramento</div>
+          <div class="field-val">Sigilo operacional — liberados automaticamente 30 minutos após o início do briefing.</div>
+        </div>`
+      : encerramentoQr.length > 0
       ? `<div class="section">
           <div class="section-title">Locais de Encerramento (${encerramentoQr.length})</div>
           ${encerramentoQr
@@ -727,11 +845,25 @@ export async function printPopDocument(
                 : '';
 
             const guiaHtml = alvo.guia
-              ? `<div style="margin-top:6px;"><div class="field-lbl">Guia de Navegação</div><div class="field-val">${escapeHtmlText(
-                  `${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
+              ? `<div style="margin-top:6px;"><div class="field-lbl">Guia de Navegação${
+                  alvo.guia.externo ? ' [Guia Externo]' : ''
+                }</div><div class="field-val">${escapeHtmlText(
+                  `${alvo.guia.cargo ? `${alvo.guia.cargo} — ` : ''}${alvo.guia.name}${
+                    alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''
+                  }${alvo.guia.telefone ? ` • Tel.: ${alvo.guia.telefone}` : ''}${
                     alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
                   }`
                 )}</div></div>`
+              : '';
+
+            const alvoExtraInfoHtml = alvo.informacoesComplementares
+              ? `<div style="margin-top:6px;"><div class="field-lbl">Informações Complementares do Alvo</div><div class="field-val" style="white-space:pre-wrap;">${escapeHtmlText(
+                  alvo.informacoesComplementares
+                )}</div></div>`
+              : '';
+
+            const caninoTagHtml = alvo.solicitarApoioCanino
+              ? `<div style="margin-top:4px;"><span class="tag" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;">APOIO CANINO (K9) SOLICITADO</span></div>`
               : '';
 
             const propPhotosHtml =
@@ -788,6 +920,8 @@ export async function printPopDocument(
                     qr,
                     url
                   )}
+                  ${caninoTagHtml}
+                  ${alvoExtraInfoHtml}
                   ${propPhotosHtml}
                   ${pessoasHtml}
                   ${guiaHtml}
@@ -988,12 +1122,51 @@ export async function downloadPopPdf(
     );
   }
 
-  if (pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)) {
-    drawSectionHeader('Contato para Logística');
+  if (pop.autoridadeSigilosa) {
+    drawSectionHeader('Autoridade Responsavel pela Operacao');
     drawKeyValue(
-      'Responsável Logística',
-      `${pop.contatoLogistica.cargo ? `${pop.contatoLogistica.cargo} — ` : ''}${pop.contatoLogistica.name || '-'} | Telefone: ${pop.contatoLogistica.telefone || '-'}`
+      'Sigilo Operacional',
+      'Identificacao liberada automaticamente no horario de inicio do briefing.'
     );
+  } else if (pop.autoridadeResponsavel && (pop.autoridadeResponsavel.name || pop.autoridadeResponsavel.cargo)) {
+    drawSectionHeader('Autoridade Responsavel pela Operacao');
+    drawKeyValue(
+      'Autoridade',
+      `${pop.autoridadeResponsavel.cargo ? `${pop.autoridadeResponsavel.cargo} — ` : ''}${
+        pop.autoridadeResponsavel.name || '-'
+      }${pop.autoridadeResponsavel.masp ? ` (MASP ${pop.autoridadeResponsavel.masp})` : ''} | Tel.: ${
+        pop.autoridadeResponsavel.telefone || '-'
+      }`
+    );
+  }
+
+  if (
+    (pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)) ||
+    (pop.contatosLogisticaApoio && pop.contatosLogisticaApoio.length > 0)
+  ) {
+    drawSectionHeader('Contatos para Logistica');
+    if (pop.contatoLogistica && (pop.contatoLogistica.name || pop.contatoLogistica.telefone)) {
+      drawKeyValue(
+        'Logistica (Gerencia)',
+        `${pop.contatoLogistica.cargo ? `${pop.contatoLogistica.cargo} — ` : ''}${pop.contatoLogistica.name || '-'} | Telefone: ${pop.contatoLogistica.telefone || '-'}`
+      );
+    }
+    for (const c of pop.contatosLogisticaApoio || []) {
+      const fnLbl =
+        c.funcao === 'LOGISTICA_DEPARTAMENTO'
+          ? 'Logistica Dept.'
+          : c.funcao === 'LOGISTICA_UNIDADE'
+          ? 'Logistica Unidade'
+          : c.funcao === 'LOGISTICA_ALVO'
+          ? 'Logistica Alvo'
+          : 'Chefe de Equipe';
+      drawKeyValue(
+        fnLbl,
+        `${c.cargo ? `${c.cargo} — ` : ''}${c.name || '-'}${c.telefone ? ` | Tel.: ${c.telefone}` : ''}${
+          c.unitName ? ` (${formatCoeLabelForReports(c.unitName)})` : ''
+        }`
+      );
+    }
   }
 
   // 2. Demanda, Equipes e Meios (Apoio ou quando preenchido)
@@ -1087,7 +1260,13 @@ export async function downloadPopPdf(
   }
 
   // 4. Hospitais
-  if ((pop.hospitais || []).length > 0) {
+  if (pop.hospitaisSigilosos && (pop.hospitais || []).length === 0) {
+    drawSectionHeader('Hospitais de Referencia');
+    drawKeyValue(
+      'Sigilo Operacional',
+      'Liberados automaticamente 30 minutos apos o inicio do briefing.'
+    );
+  } else if ((pop.hospitais || []).length > 0) {
     drawSectionHeader(`Hospitais de Referencia (${pop.hospitais.length})`);
     for (const h of pop.hospitais) {
       await drawLocationCardWithQr(
@@ -1101,7 +1280,13 @@ export async function downloadPopPdf(
   }
 
   // 5. Clínicas Veterinárias
-  if ((pop.clinicasVeterinarias || []).length > 0) {
+  if (pop.hospitaisSigilosos && (pop.clinicasVeterinarias || []).length === 0 && pop.empregoCanino) {
+    drawSectionHeader('Clinicas Veterinarias K9');
+    drawKeyValue(
+      'Sigilo Operacional',
+      'Liberadas automaticamente 30 minutos apos o inicio do briefing.'
+    );
+  } else if ((pop.clinicasVeterinarias || []).length > 0) {
     drawSectionHeader(`Clinicas Veterinarias K9 (${pop.clinicasVeterinarias.length})`);
     for (const v of pop.clinicasVeterinarias) {
       await drawLocationCardWithQr(
@@ -1114,10 +1299,14 @@ export async function downloadPopPdf(
     }
   }
 
-  // 6. Aeroportos e Heliportos
-  if ((pop.aeroportosHeliportos || []).length > 0) {
-    drawSectionHeader(`Aeroportos / Pistas / Heliportos (${pop.aeroportosHeliportos.length})`);
-    for (const a of pop.aeroportosHeliportos) {
+  // 6. Aeroportos, Heliportos, Pernoite da Aeronave e Pontos Táticos
+  if (
+    (pop.aeroportosHeliportos || []).length > 0 ||
+    (pop.pernoiteAeronave || []).length > 0 ||
+    (pop.pontosTaticosAereo || []).length > 0
+  ) {
+    drawSectionHeader('Apoio Aerotatico — Aerodromos, Pernoite e Pontos Taticos');
+    for (const a of pop.aeroportosHeliportos || []) {
       await drawLocationCardWithQr(
         `${a.tipo} — ${a.nome}`,
         a.endereco,
@@ -1128,10 +1317,50 @@ export async function downloadPopPdf(
         a.lng
       );
     }
+    for (const p of pop.pernoiteAeronave || []) {
+      await drawLocationCardWithQr(
+        `Pernoite da Aeronave — ${p.nome || 'Local demarcado'}`,
+        p.endereco || '-',
+        p.lat != null && p.lng != null
+          ? [`Coordenadas: ${Number(p.lat).toFixed(6)}, ${Number(p.lng).toFixed(6)}`]
+          : [],
+        p.lat,
+        p.lng
+      );
+    }
+    for (const pt of pop.pontosTaticosAereo || []) {
+      drawKeyValue(
+        `Ponto Tatico [${pt.tipo}]`,
+        `${pt.nome} — Coord.: ${Number(pt.lat).toFixed(6)}, ${Number(pt.lng).toFixed(6)}${
+          pt.observacao ? ` | ${pt.observacao}` : ''
+        }`
+      );
+    }
+  }
+
+  // 6b. Distâncias Entre Alvos
+  if ((pop.distanciasEntreAlvos || []).length > 0) {
+    const resolvePdfAlvoLabel = (alvoId: string): string => {
+      const idx = (pop.alvos || []).findIndex(a => a.id === alvoId);
+      return idx >= 0 ? `Alvo #${idx + 1}` : alvoId;
+    };
+    drawSectionHeader('Distancias Entre Alvos');
+    for (const d of pop.distanciasEntreAlvos || []) {
+      drawKeyValue(
+        `${resolvePdfAlvoLabel(d.alvoAId)} -> ${resolvePdfAlvoLabel(d.alvoBId)}`,
+        `${d.distanciaKm} km${d.tempoVooMin != null ? ` (~${d.tempoVooMin} min voo)` : ''}`
+      );
+    }
   }
 
   // 7. Locais de Encerramento
-  if ((pop.locaisEncerramento || []).length > 0) {
+  if (pop.locaisEncerramentoSigilosos && (pop.locaisEncerramento || []).length === 0) {
+    drawSectionHeader('Locais de Encerramento');
+    drawKeyValue(
+      'Sigilo Operacional',
+      'Liberados automaticamente 30 minutos apos o inicio do briefing.'
+    );
+  } else if ((pop.locaisEncerramento || []).length > 0) {
     drawSectionHeader(`Locais de Encerramento (${pop.locaisEncerramento.length})`);
     for (const loc of pop.locaisEncerramento) {
       const extra: string[] = [`Tipo: ${loc.tipoDescricao}`];
@@ -1224,11 +1453,19 @@ export async function downloadPopPdf(
           `Distancia aerea: ${alvo.distanciaReferenciaKm} km • Tempo aprox. voo: ${alvo.tempoVooAproximadoMin || '-'} min`
         );
       }
+      if (alvo.solicitarApoioCanino) {
+        extraLines.push('APOIO CANINO (K9) SOLICITADO PARA ESTE ALVO');
+      }
+      if (alvo.informacoesComplementares) {
+        extraLines.push(`Info. Complementares: ${alvo.informacoesComplementares}`);
+      }
       if (alvo.guia) {
         extraLines.push(
-          `Guia de Navegacao: ${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
-            alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''
-          }`
+          `Guia de Navegacao${alvo.guia.externo ? ' [Externo]' : ''}: ${
+            alvo.guia.cargo ? `${alvo.guia.cargo} — ` : ''
+          }${alvo.guia.name}${alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}${
+            alvo.guia.telefone ? ` | Tel.: ${alvo.guia.telefone}` : ''
+          }${alvo.guia.unitName ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}` : ''}`
         );
       }
       if ((alvo.equipes || []).length > 0) {

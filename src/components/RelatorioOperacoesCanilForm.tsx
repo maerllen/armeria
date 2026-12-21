@@ -183,6 +183,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [dataRetornoBase, setDataRetornoBase] = useState<string>('');
   const [horaRetornoBase, setHoraRetornoBase] = useState<string>('');
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
+  const [localEncerramentoNaoListado, setLocalEncerramentoNaoListado] = useState<boolean>(false);
+  const [localEncerramentoMotivoOutro, setLocalEncerramentoMotivoOutro] = useState<string>('');
+  const [horariosDiferentesPop, setHorariosDiferentesPop] = useState<boolean>(false);
+  const [motivoAlteracaoHorariosPop, setMotivoAlteracaoHorariosPop] = useState<string>('');
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
   const [distanciaSugeridaKm, setDistanciaSugeridaKm] = useState<number | null>(null);
   const [distanciaDetalhes, setDistanciaDetalhes] = useState<OperacaoDistanciaTrecho[]>([]);
@@ -341,6 +345,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDataRetornoBase(editingReport.dataRetornoBase ? String(editingReport.dataRetornoBase).slice(0, 10) : '');
       setHoraRetornoBase(editingReport.horaRetornoBase || '');
       setLocalEncerramento(editingReport.localEncerramento || null);
+      setLocalEncerramentoNaoListado(Boolean(editingReport.localEncerramentoNaoListado));
+      setLocalEncerramentoMotivoOutro(editingReport.localEncerramentoMotivoOutro || '');
+      setHorariosDiferentesPop(Boolean(editingReport.horariosDiferentesPop));
+      setMotivoAlteracaoHorariosPop(editingReport.motivoAlteracaoHorariosPop || '');
       setDistanciaPercorridaKm(editingReport.distanciaPercorridaKm ?? null);
       setDistanciaSugeridaKm(editingReport.distanciaSugeridaKm ?? null);
       setDistanciaDetalhes(Array.isArray(editingReport.distanciaDetalhes) ? editingReport.distanciaDetalhes : []);
@@ -388,6 +396,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDataRetornoBase(getTodayIsoBr());
       setHoraRetornoBase('');
       setLocalEncerramento(null);
+      setLocalEncerramentoNaoListado(false);
+      setLocalEncerramentoMotivoOutro('');
+      setHorariosDiferentesPop(false);
+      setMotivoAlteracaoHorariosPop('');
       setDistanciaPercorridaKm(null);
       setDistanciaSugeridaKm(null);
       setDistanciaDetalhes([]);
@@ -438,6 +450,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     } else {
       setLocalEncerramento(null);
     }
+    setLocalEncerramentoNaoListado(false);
+    setLocalEncerramentoMotivoOutro('');
+    setHorariosDiferentesPop(false);
+    setMotivoAlteracaoHorariosPop('');
 
     const firstCity = (sourcePop.cidadesOperacao || []).find(c => c && c.municipio);
     if (firstCity) {
@@ -946,6 +962,14 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         return;
       }
     }
+    if (linkedPopObj && localEncerramentoNaoListado && !localEncerramentoMotivoOutro.trim()) {
+      setLocalError('Informe a justificativa do encerramento em unidade não listada no POP (máx. 300 caracteres).');
+      return;
+    }
+    if (linkedPopObj && horariosDiferentesPop && !motivoAlteracaoHorariosPop.trim()) {
+      setLocalError('Informe a justificativa para os horários / datas diferentes do POP (máx. 300 caracteres).');
+      return;
+    }
     const cleanDetalhamento = detalhamento.trim();
     if (!cleanDetalhamento) {
       setLocalError('Preencha o detalhamento da operação.');
@@ -979,7 +1003,17 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
         horaTerminoOperacao: horaTerminoOperacao || undefined,
         dataRetornoBase: dataRetornoBase || undefined,
         horaRetornoBase: horaRetornoBase || undefined,
-        localEncerramento: localEncerramento || null,
+        localEncerramento: localEncerramentoNaoListado ? null : localEncerramento || null,
+        localEncerramentoNaoListado: Boolean(linkedPopObj && localEncerramentoNaoListado),
+        localEncerramentoMotivoOutro:
+          linkedPopObj && localEncerramentoNaoListado
+            ? localEncerramentoMotivoOutro.trim().slice(0, 300)
+            : '',
+        horariosDiferentesPop: Boolean(linkedPopObj && horariosDiferentesPop),
+        motivoAlteracaoHorariosPop:
+          linkedPopObj && horariosDiferentesPop
+            ? motivoAlteracaoHorariosPop.trim().slice(0, 300)
+            : '',
         distanciaPercorridaKm: distanciaPercorridaKm ?? null,
         distanciaSugeridaKm: distanciaSugeridaKm ?? null,
         distanciaDetalhes,
@@ -1000,6 +1034,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setDataRetornoBase(getTodayIsoBr());
       setHoraRetornoBase('');
       setLocalEncerramento(null);
+      setLocalEncerramentoNaoListado(false);
+      setLocalEncerramentoMotivoOutro('');
+      setHorariosDiferentesPop(false);
+      setMotivoAlteracaoHorariosPop('');
       setDistanciaPercorridaKm(null);
       setDistanciaSugeridaKm(null);
       setDistanciaDetalhes([]);
@@ -1176,6 +1214,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                   setLinkedPopId('');
                   setLinkedPopCodigo('');
                   setLinkedPopObj(null);
+                  setLocalEncerramentoNaoListado(false);
+                  setLocalEncerramentoMotivoOutro('');
+                  setHorariosDiferentesPop(false);
+                  setMotivoAlteracaoHorariosPop('');
                   if (onClearPopPrefill) onClearPopPrefill();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold"
@@ -1195,6 +1237,10 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
             setLinkedPopId('');
             setLinkedPopCodigo('');
             setLinkedPopObj(null);
+            setLocalEncerramentoNaoListado(false);
+            setLocalEncerramentoMotivoOutro('');
+            setHorariosDiferentesPop(false);
+            setMotivoAlteracaoHorariosPop('');
             if (onClearPopPrefill) onClearPopPrefill();
           }}
           showSaidaBaseInputs
@@ -1218,6 +1264,18 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
           }}
           localEncerramento={localEncerramento}
           onChangeLocalEncerramento={setLocalEncerramento}
+          localEncerramentoNaoListado={localEncerramentoNaoListado}
+          localEncerramentoMotivoOutro={localEncerramentoMotivoOutro}
+          onChangeLocalEncerramentoOutro={(naoListado, motivo) => {
+            setLocalEncerramentoNaoListado(naoListado);
+            setLocalEncerramentoMotivoOutro(motivo);
+          }}
+          horariosDiferentesPop={horariosDiferentesPop}
+          motivoAlteracaoHorariosPop={motivoAlteracaoHorariosPop}
+          onChangeHorariosDiferentesPop={(dif, motivo) => {
+            setHorariosDiferentesPop(dif);
+            setMotivoAlteracaoHorariosPop(motivo);
+          }}
           distanciaPercorridaKm={distanciaPercorridaKm}
           distanciaSugeridaKm={distanciaSugeridaKm}
           distanciaDetalhes={distanciaDetalhes}
@@ -1284,13 +1342,14 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
             <div>
               <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1.5 flex items-center space-x-1.5">
                 <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                <span>Data da Operação *</span>
+                <span>Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
               </label>
               <input
                 type="date"
                 value={dataOperacao}
+                disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                 onChange={(e) => setDataOperacao(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-amber-500"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -1298,13 +1357,14 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
             <div>
               <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1.5 flex items-center space-x-1.5">
                 <Clock className="w-3.5 h-3.5 text-amber-400" />
-                <span>Hora *</span>
+                <span>Hora *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
               </label>
               <input
                 type="time"
                 value={horaOperacao}
+                disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
                 onChange={(e) => setHoraOperacao(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-amber-500"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 

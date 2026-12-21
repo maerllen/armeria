@@ -2677,6 +2677,10 @@ export interface RelatorioOperacaoCanil {
   retornoBaseAtualizadoPorId?: string | null;
   retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
+  localEncerramentoNaoListado?: boolean;
+  localEncerramentoMotivoOutro?: string;
+  horariosDiferentesPop?: boolean;
+  motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
   distanciaDetalhes?: OperacaoDistanciaTrecho[];
@@ -3078,6 +3082,10 @@ export interface RelatorioOperacaoPolicial {
   retornoBaseAtualizadoPorId?: string | null;
   retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
+  localEncerramentoNaoListado?: boolean;
+  localEncerramentoMotivoOutro?: string;
+  horariosDiferentesPop?: boolean;
+  motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
   distanciaDetalhes?: OperacaoDistanciaTrecho[];
@@ -3259,6 +3267,10 @@ export interface RelatorioOperacaoCat {
   retornoBaseAtualizadoPorId?: string | null;
   retornoBaseAtualizadoPorNome?: string | null;
   localEncerramento?: PopLocalEncerramento | null;
+  localEncerramentoNaoListado?: boolean;
+  localEncerramentoMotivoOutro?: string;
+  horariosDiferentesPop?: boolean;
+  motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
   distanciaSugeridaKm?: number | null;
   distanciaDetalhes?: OperacaoDistanciaTrecho[];
@@ -4485,6 +4497,7 @@ export interface PopLocalPonto {
   mapsUri?: string;
   directionsUri?: string;
   manual?: boolean;
+  origem?: string;
 }
 
 export interface PopHospedagem extends PopLocalPonto {
@@ -4501,17 +4514,92 @@ export interface PopAerodromo extends PopLocalPonto {
   tipo: PopAerodromoTipo;
 }
 
+export type PopHospitalReferencia = PopLocalPonto;
+export type PopLocalAereo = PopLocalPonto & {
+  tipo?: PopAerodromoTipo | string;
+  observacao?: string;
+};
+
 export interface PopUnidadeApoio {
   departmentId: string;
   departmentName: string;
+  departmentSigla?: string;
   unitId: string;
   unitName: string;
   unitSigla?: string;
+  hasCanil?: boolean;
+  hasAircraft?: boolean;
+  distanciaBriefingKm?: number | null;
+  tempoVooBriefingMin?: number | null;
 }
 
 export interface PopDepartamentoApoio {
   departmentId: string;
   departmentName: string;
+  departmentSigla?: string;
+}
+
+export type PopPernoiteModo = 'UNICO' | 'POR_DEPARTAMENTO';
+
+export interface PopPernoiteDepartamento {
+  departmentId: string;
+  departmentName: string;
+  departmentSigla?: string;
+  cidade: PopCidadeItem;
+  hospedagens: PopHospedagem[];
+}
+
+export type PopPontoTaticoAereoTipo =
+  | 'POUSO_EMERGENCIA'
+  | 'EMBARQUE_FERIDOS'
+  | 'EXTRACAO_EMERGENCIA'
+  | 'HOSPITAL_APOIO'
+  | 'VETERINARIA_APOIO'
+  | 'PERNOITE_AERONAVE';
+
+export interface PopPontoTaticoAereo {
+  id: string;
+  tipo: PopPontoTaticoAereoTipo;
+  nome: string;
+  endereco?: string;
+  observacao?: string;
+  lat: number;
+  lng: number;
+  criadoPorId?: string;
+  criadoPorNome?: string;
+  criadoEm?: string;
+}
+
+export interface PopAutoridadeResponsavel {
+  userId: string;
+  name: string;
+  cargo: string;
+  telefone: string;
+  masp?: string;
+  unitName?: string;
+}
+
+export type PopContatoLogisticaFuncao =
+  | 'LOGISTICA_DEPARTAMENTO'
+  | 'LOGISTICA_UNIDADE'
+  | 'LOGISTICA_ALVO'
+  | 'CHEFE_EQUIPE';
+
+export interface PopContatoLogisticaApoio {
+  id: string;
+  funcao: PopContatoLogisticaFuncao;
+  funcaoLabel?: string;
+  userId: string;
+  name: string;
+  cargo: string;
+  telefone: string;
+  masp?: string;
+  departmentId?: string;
+  departmentName?: string;
+  unitId?: string;
+  unitName?: string;
+  alvoId?: string;
+  alvoLabel?: string;
 }
 
 export type PopAlvoGrauRisco = 'BAIXO' | 'MEDIO' | 'ALTO' | 'EXTREMO';
@@ -4554,6 +4642,9 @@ export interface PopAlvoGuia {
   name: string;
   masp?: string;
   cargo?: string;
+  telefone?: string;
+  externo?: boolean;
+  orgaoExterno?: string;
   unitId?: string;
   unitName?: string;
   unitSigla?: string;
@@ -4585,9 +4676,13 @@ export interface PopAlvoEquipe {
   equipeNome?: string;
   departmentId?: string;
   departmentName?: string;
+  departmentSigla?: string;
   unitId?: string;
   unitName?: string;
+  unitSigla?: string;
   quantidadePoliciais?: number | null;
+  quantidadeCaes?: number | null;
+  mesclarUnidades?: boolean;
   viaturas?: PopViaturaItem[];
   membros?: PopAlvoEquipeMembro[];
   equipeDesignadaEm?: string | null;
@@ -4600,6 +4695,7 @@ export interface PopDistanciaEntreAlvos {
   alvoAId: string;
   alvoBId: string;
   distanciaKm: number;
+  tempoVooMin?: number | null;
 }
 
 export interface PopAlvoEndereco {
@@ -4610,6 +4706,8 @@ export interface PopAlvoEndereco {
   lat?: number | null;
   lng?: number | null;
   possuiMandadoBusca?: boolean;
+  solicitarApoioCanino?: boolean;
+  informacoesComplementares?: string;
   guia?: PopAlvoGuia | null;
   fotosImovel: string[];
   pessoas: PopAlvoPessoa[];
@@ -4736,6 +4834,9 @@ export interface PopOperacional {
   criadorNome: string;
   criadorMasp: string;
   criadorCargo?: string;
+  autoridadeResponsavel?: PopAutoridadeResponsavel | null;
+  autoridadeSigilosa?: boolean;
+  autoridadeDesbloqueioEm?: string | null;
   dataBriefing?: string;
   horaBriefing?: string;
   cidadeBriefing?: string;
@@ -4748,13 +4849,24 @@ export interface PopOperacional {
   cidadeOperacaoDesconhecida?: boolean;
   cidadesOperacao: PopCidadeItem[];
   departamentosOperacao: string[];
+  pernoiteModo?: PopPernoiteModo;
+  pernoitePorDepartamento?: PopPernoiteDepartamento[];
   cidadesPernoite: PopCidadeItem[];
   hospedagens: PopHospedagem[];
+  empregoCanino?: boolean;
+  apoioAerotatico?: boolean;
+  liberarCoordenadasAereo24h?: boolean;
   hospitais: PopLocalPonto[];
+  hospitaisSigilosos?: boolean;
   clinicasVeterinarias: PopLocalPonto[];
   aeroportosHeliportos: PopAerodromo[];
+  pernoiteAeronave?: PopLocalPonto[];
+  pontosTaticosAereo?: PopPontoTaticoAereo[];
   locaisEncerramento?: PopLocalEncerramento[];
+  locaisEncerramentoSigilosos?: boolean;
+  localEncerramentoSelecionadoId?: string | null;
   contatoLogistica?: PopContatoLogistica | null;
+  contatosLogisticaApoio?: PopContatoLogisticaApoio[];
   preveApoio: boolean;
   apoioMesmoDepartamento: boolean;
   apoioOutrosDepartamentos: boolean;
@@ -4783,6 +4895,12 @@ export interface PopOperacional {
   desbloqueioSigiloEm?: string | null;
   cidadesOperacaoSigilosas?: boolean;
   distanciasEntreAlvos?: PopDistanciaEntreAlvos[];
+  tempoVooBaseBriefingMin?: number | null;
+  distanciaBaseBriefingKm?: number | null;
+  aerotaticoDesbloqueioEm?: string | null;
+  aerotaticoMotivoDesbloqueio?: string | null;
+  viewerIsAerotatico?: boolean;
+  viewerIsCanil?: boolean;
   gerenciaCriadoraUnidadeId?: string | null;
   viewerCanEditFull?: boolean;
   viewerCanCreateApoio?: boolean;

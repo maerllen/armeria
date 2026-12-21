@@ -32,6 +32,14 @@ import {
   PopLocalEncerramentoTipo,
   POP_LOCAL_ENCERRAMENTO_TIPOS,
   PopContatoLogistica,
+  PopContatoLogisticaApoio,
+  PopContatoLogisticaFuncao,
+  PopAutoridadeResponsavel,
+  PopPernoiteModo,
+  PopPernoiteDepartamento,
+  PopLocalAereo,
+  PopPontoTaticoAereo,
+  PopDistanciaEntreAlvos,
   canOrgNodeHaveAircraft,
   canOrgNodeHaveCanil,
   isCatUnitName,
@@ -47,6 +55,7 @@ import {
 } from '../data/estadosMunicipiosBR';
 import { TopLayerAlert } from './TopLayerAlert';
 import { PopMapPickerModal } from './PopMapPickerModal';
+import { PopAerotaticoMapModal } from './PopAerotaticoMapModal';
 import { PopDesignarEquipeUnidadeModal } from './PopDesignarEquipeUnidadeModal';
 import {
   buildPopNavigationUrl,
@@ -189,6 +198,34 @@ const estimateRoadDistance = (
   const roadKm = Math.round(straight * 1.25 * 10) / 10;
   const tempoMin = Math.max(1, Math.round((roadKm / 45) * 60));
   return { distanciaKm: roadKm, tempoMin };
+};
+
+const estimateFlightTimeMinClient = (straightKm: number): number => {
+  if (!Number.isFinite(straightKm) || straightKm <= 0) return 0;
+  return Math.max(1, Math.round((straightKm / 210) * 60));
+};
+
+const formatFlightMinutesClient = (min: number | null | undefined): string => {
+  if (min == null || !Number.isFinite(min)) return '—';
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m} min`;
+};
+
+const LOGISTICA_APOIO_FUNCOES: Array<{ value: PopContatoLogisticaFuncao; label: string }> = [
+  { value: 'LOGISTICA_DEPARTAMENTO', label: 'Responsável Logístico do Departamento' },
+  { value: 'LOGISTICA_UNIDADE', label: 'Responsável Logístico por Unidade' },
+  { value: 'LOGISTICA_ALVO', label: 'Responsável Logístico por Alvo' },
+  { value: 'CHEFE_EQUIPE', label: 'Chefe de Equipe' }
+];
+
+const getShortDeptSigla = (name: string): string => {
+  const formatted = formatCoeLabelForReports(name || '').trim();
+  const dashSplit = formatted.split(/\s+[-–—]\s+/);
+  if (dashSplit.length > 1 && dashSplit[0].length <= 16) return dashSplit[0];
+  const parenMatch = formatted.match(/\(([A-Z0-9À-Ü/-]{2,14})\)/);
+  if (parenMatch) return parenMatch[1];
+  return formatted.length > 26 ? `${formatted.slice(0, 24)}…` : formatted;
 };
 
 const cityKeyOf = (municipio?: string, uf?: string): string =>
@@ -404,6 +441,7 @@ interface PopFormState {
   tituloPop: string;
   popReferenciaId: string | null;
   popReferenciaCodigo: string;
+  autoridadeResponsavel: PopAutoridadeResponsavel | null;
   dataBriefing: string;
   horaBriefing: string;
   estadoBriefing: string;
@@ -416,11 +454,18 @@ interface PopFormState {
   cidadeOperacaoDesconhecida: boolean;
   cidadesOperacao: PopCidadeItem[];
   departamentosOperacao: string[];
+  pernoiteModo: PopPernoiteModo;
+  pernoitePorDepartamento: PopPernoiteDepartamento[];
   cidadesPernoite: PopCidadeItem[];
   hospedagens: PopHospedagem[];
   hospitais: PopLocalPonto[];
   clinicasVeterinarias: PopLocalPonto[];
+  empregoCanino: boolean;
+  apoioAerotatico: boolean;
+  liberarCoordenadasAereo24h: boolean;
   aeroportosHeliportos: PopAerodromo[];
+  pernoiteAeronave: PopLocalAereo[];
+  pontosTaticosAereo: PopPontoTaticoAereo[];
   preveApoio: boolean;
   apoioMesmoDepartamento: boolean;
   apoioOutrosDepartamentos: boolean;
@@ -435,7 +480,9 @@ interface PopFormState {
   viaturas: PopViaturaItem[];
   aeronaves: PopAeronaveItem[];
   locaisEncerramento: PopLocalEncerramento[];
+  localEncerramentoSelecionadoId: string;
   contatoLogistica: PopContatoLogistica | null;
+  contatosLogisticaApoio: PopContatoLogisticaApoio[];
   informacoesComplementares: string;
   observacoes: string;
 }
@@ -446,6 +493,7 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   tituloPop: '',
   popReferenciaId: null,
   popReferenciaCodigo: '',
+  autoridadeResponsavel: null,
   dataBriefing: todayIso,
   horaBriefing: '06:00',
   estadoBriefing: 'MG',
@@ -458,11 +506,18 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   cidadeOperacaoDesconhecida: false,
   cidadesOperacao: [],
   departamentosOperacao: [],
+  pernoiteModo: 'UNICO',
+  pernoitePorDepartamento: [],
   cidadesPernoite: [],
   hospedagens: [],
   hospitais: [],
   clinicasVeterinarias: [],
+  empregoCanino: false,
+  apoioAerotatico: false,
+  liberarCoordenadasAereo24h: true,
   aeroportosHeliportos: [],
+  pernoiteAeronave: [],
+  pontosTaticosAereo: [],
   preveApoio: false,
   apoioMesmoDepartamento: false,
   apoioOutrosDepartamentos: false,
@@ -477,7 +532,9 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   viaturas: [],
   aeronaves: [],
   locaisEncerramento: [],
+  localEncerramentoSelecionadoId: '',
   contatoLogistica: null,
+  contatosLogisticaApoio: [],
   informacoesComplementares: '',
   observacoes: ''
 });
@@ -502,6 +559,8 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
         ...a,
         possuiMandadoBusca: resolveAlvoPossuiMandadoBusca(a),
         guia: a.guia || null,
+        informacoesComplementares: a.informacoesComplementares || '',
+        solicitarApoioCanino: Boolean(a.solicitarApoioCanino),
         pessoas: Array.isArray(a.pessoas)
           ? a.pessoas.map(p => ({
               ...p,
@@ -517,6 +576,7 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     tituloPop: pop.tituloPop || '',
     popReferenciaId: pop.popReferenciaId || null,
     popReferenciaCodigo: pop.popReferenciaCodigo || '',
+    autoridadeResponsavel: pop.autoridadeResponsavel ? { ...pop.autoridadeResponsavel } : null,
     dataBriefing: pop.dataBriefing || '',
     horaBriefing: pop.horaBriefing || '06:00',
     estadoBriefing: pop.estadoBriefing || 'MG',
@@ -529,11 +589,21 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     cidadeOperacaoDesconhecida: Boolean(pop.cidadeOperacaoDesconhecida),
     cidadesOperacao: Array.isArray(pop.cidadesOperacao) ? [...pop.cidadesOperacao] : [],
     departamentosOperacao: Array.isArray(pop.departamentosOperacao) ? [...pop.departamentosOperacao] : [],
+    pernoiteModo: pop.pernoiteModo === 'POR_DEPARTAMENTO' ? 'POR_DEPARTAMENTO' : 'UNICO',
+    pernoitePorDepartamento: Array.isArray(pop.pernoitePorDepartamento)
+      ? JSON.parse(JSON.stringify(pop.pernoitePorDepartamento))
+      : [],
     cidadesPernoite: Array.isArray(pop.cidadesPernoite) ? [...pop.cidadesPernoite] : [],
     hospedagens: Array.isArray(pop.hospedagens) ? [...pop.hospedagens] : [],
     hospitais: Array.isArray(pop.hospitais) ? [...pop.hospitais] : [],
     clinicasVeterinarias: Array.isArray(pop.clinicasVeterinarias) ? [...pop.clinicasVeterinarias] : [],
+    empregoCanino: Boolean(pop.empregoCanino),
+    apoioAerotatico: Boolean(pop.apoioAerotatico),
+    liberarCoordenadasAereo24h:
+      pop.liberarCoordenadasAereo24h === undefined ? true : Boolean(pop.liberarCoordenadasAereo24h),
     aeroportosHeliportos: Array.isArray(pop.aeroportosHeliportos) ? [...pop.aeroportosHeliportos] : [],
+    pernoiteAeronave: Array.isArray(pop.pernoiteAeronave) ? [...pop.pernoiteAeronave] : [],
+    pontosTaticosAereo: Array.isArray(pop.pontosTaticosAereo) ? [...pop.pontosTaticosAereo] : [],
     preveApoio: Boolean(pop.preveApoio),
     apoioMesmoDepartamento: Boolean(pop.apoioMesmoDepartamento),
     apoioOutrosDepartamentos: Boolean(pop.apoioOutrosDepartamentos),
@@ -550,7 +620,11 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     locaisEncerramento: Array.isArray(pop.locaisEncerramento)
       ? JSON.parse(JSON.stringify(pop.locaisEncerramento))
       : [],
+    localEncerramentoSelecionadoId: pop.localEncerramentoSelecionadoId || '',
     contatoLogistica: pop.contatoLogistica ? { ...pop.contatoLogistica } : null,
+    contatosLogisticaApoio: Array.isArray(pop.contatosLogisticaApoio)
+      ? JSON.parse(JSON.stringify(pop.contatosLogisticaApoio))
+      : [],
     informacoesComplementares: pop.informacoesComplementares || '',
     observacoes: pop.observacoes || ''
   };
@@ -657,9 +731,18 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [geocodingKey, setGeocodingKey] = useState<string | null>(null);
   const [addressCandidates, setAddressCandidates] = useState<Record<string, PopGeocodeCandidate[]>>({});
   const [mapPickerState, setMapPickerState] = useState<{
-    kind: 'briefing' | 'alvo' | 'manual_lodging' | 'local_encerramento';
+    kind:
+      | 'briefing'
+      | 'alvo'
+      | 'manual_lodging'
+      | 'local_encerramento'
+      | 'manual_hospital'
+      | 'manual_vet'
+      | 'pernoite_aeronave'
+      | 'aerodromo_manual';
     alvoId?: string;
     localEncerramentoId?: string;
+    deptId?: string;
     title: string;
     initialAddress?: string;
     initialCity?: string;
@@ -667,8 +750,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     initialLat?: number | null;
     initialLng?: number | null;
   } | null>(null);
+  const [authoritySearchTerm, setAuthoritySearchTerm] = useState('');
   const [logisticsSearchTerm, setLogisticsSearchTerm] = useState('');
+  const [supportLogSearch, setSupportLogSearch] = useState('');
+  const [supportLogUserId, setSupportLogUserId] = useState('');
+  const [supportLogFuncao, setSupportLogFuncao] = useState<PopContatoLogisticaFuncao>('LOGISTICA_DEPARTAMENTO');
+  const [supportLogUnitId, setSupportLogUnitId] = useState('');
+  const [supportLogAlvoId, setSupportLogAlvoId] = useState('');
   const [targetMemberSearch, setTargetMemberSearch] = useState<Record<string, string>>({});
+  const [guideSearchByAlvo, setGuideSearchByAlvo] = useState<Record<string, string>>({});
+  const [guideExternalMode, setGuideExternalMode] = useState<Record<string, boolean>>({});
+  const [collapsedAlvos, setCollapsedAlvos] = useState<Record<string, boolean>>({});
+  const [activePernoiteDeptId, setActivePernoiteDeptId] = useState<string>('');
+  const [deptPernUf, setDeptPernUf] = useState('MG');
+  const [deptPernCity, setDeptPernCity] = useState('');
   const [manualPointCity, setManualPointCity] = useState<{
     field: 'hospitais' | 'clinicasVeterinarias';
     municipio: string;
@@ -676,6 +771,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   } | null>(null);
   const [manualPointNome, setManualPointNome] = useState('');
   const [manualPointEndereco, setManualPointEndereco] = useState('');
+  const [manualPointLat, setManualPointLat] = useState<number | null>(null);
+  const [manualPointLng, setManualPointLng] = useState<number | null>(null);
+  const [aeroMapModal, setAeroMapModal] = useState<{ mode: 'FORM' | 'VIEW'; pop?: PopOperacional } | null>(null);
+  const [savingAeroMap, setSavingAeroMap] = useState(false);
+  const [supportMeta, setSupportMeta] = useState<{
+    autoridadeSigilosa?: boolean;
+    hospitaisSigilosos?: boolean;
+    locaisEncerramentoSigilosos?: boolean;
+    desbloqueioSigiloEm?: string | null;
+    desbloqueioAereoEm?: string | null;
+    distanciasEntreAlvos?: PopDistanciaEntreAlvos[];
+    tempoVooBaseBriefingMin?: number | null;
+    distanciaBaseBriefingKm?: number | null;
+  }>({});
   const searchedCitiesRef = useRef<Set<string>>(new Set());
   const lastAutoLodgingCityRef = useRef<string>('');
   const [mapsQuota, setMapsQuota] = useState<{
@@ -712,17 +821,21 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const [manualLodgingValor, setManualLodgingValor] = useState('');
 
   // Unit Teams, Viaturas, Aeronaves from storage
+  const allEquipesCatalog = useMemo(() => storage.getEquipesUnidade(), [dataVersion]);
+  const allViaturasCatalog = useMemo(() => storage.getViaturas(), [dataVersion]);
+
   const unitEquipes = useMemo(() => {
-    return storage
-      .getEquipesUnidade()
-      .filter(eq => !effectiveUnitId || eq.unitId === effectiveUnitId);
-  }, [effectiveUnitId, dataVersion]);
+    return allEquipesCatalog.filter(eq => !effectiveUnitId || eq.unitId === effectiveUnitId);
+  }, [allEquipesCatalog, effectiveUnitId]);
 
   const unitViaturas = useMemo(() => {
-    return storage
-      .getViaturas()
-      .filter(v => !effectiveUnitId || v.unitId === effectiveUnitId);
-  }, [effectiveUnitId, dataVersion]);
+    return allViaturasCatalog.filter(v => !effectiveUnitId || v.unitId === effectiveUnitId);
+  }, [allViaturasCatalog, effectiveUnitId]);
+
+  const deptViaturas = useMemo(() => {
+    const deptUnitIds = new Set(units.filter(u => u.departmentId === effectiveDeptId).map(u => u.id));
+    return allViaturasCatalog.filter(v => !effectiveDeptId || deptUnitIds.has(v.unitId));
+  }, [allViaturasCatalog, units, effectiveDeptId]);
 
   const unitAeronaves = useMemo(() => {
     return storage
@@ -736,7 +849,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
   }, [allUsers, effectiveUnitId]);
 
-  // Usuários do departamento vinculado à unidade do usuário (para seleção de Guia do Alvo)
+  // Usuários do departamento vinculado à unidade do usuário
   const departmentGuideUsers = useMemo(() => {
     const deptUnitIds = new Set(
       units.filter(u => u.departmentId === effectiveDeptId).map(u => u.id)
@@ -750,6 +863,56 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       })
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
   }, [allUsers, units, effectiveDeptId]);
+
+  // Todas as unidades com Canil (com distância até o Briefing)
+  const allCanilUnits = useMemo(() => {
+    return units
+      .filter(u => {
+        const d = departments.find(dep => dep.id === u.departmentId) || null;
+        return canOrgNodeHaveCanil(u, d) || isCocUnitName(u.name) || isCocUnitName(u.sigla);
+      })
+      .map(u => {
+        const d = departments.find(dep => dep.id === u.departmentId) || null;
+        const dist =
+          u.lat != null &&
+          u.lng != null &&
+          form.briefingLat != null &&
+          form.briefingLng != null
+            ? estimateRoadDistance(Number(u.lat), Number(u.lng), form.briefingLat, form.briefingLng).distanciaKm
+            : null;
+        return { unit: u, dept: d, distanciaBriefingKm: dist };
+      })
+      .sort((a, b) => (a.distanciaBriefingKm ?? 99999) - (b.distanciaBriefingKm ?? 99999));
+  }, [units, departments, form.briefingLat, form.briefingLng]);
+
+  // Todas as unidades com Aeronaves (com tempo estimado de voo até o Briefing)
+  const allAircraftUnits = useMemo(() => {
+    return units
+      .filter(u => {
+        const d = departments.find(dep => dep.id === u.departmentId) || null;
+        return canOrgNodeHaveAircraft(u, d) || isCatUnitName(u.name) || isCatUnitName(u.sigla);
+      })
+      .map(u => {
+        const d = departments.find(dep => dep.id === u.departmentId) || null;
+        const straightKm =
+          u.lat != null &&
+          u.lng != null &&
+          form.briefingLat != null &&
+          form.briefingLng != null
+            ? haversineKmClient(Number(u.lat), Number(u.lng), form.briefingLat, form.briefingLng)
+            : null;
+        const tempoVooMin = straightKm != null ? estimateFlightTimeMinClient(straightKm) : null;
+        return { unit: u, dept: d, distanciaAereaKm: straightKm, tempoVooMin };
+      })
+      .sort((a, b) => (a.tempoVooMin ?? 99999) - (b.tempoVooMin ?? 99999));
+  }, [units, departments, form.briefingLat, form.briefingLng]);
+
+  const requiresVeterinaryClinic = useMemo(() => {
+    if (form.empregoCanino || unitHasCanil) return true;
+    if (form.unidadesApoio.some(u => u.hasCanil)) return true;
+    if (form.alvos.some(a => a.solicitarApoioCanino)) return true;
+    return form.unidadesApoio.some(ua => allCanilUnits.some(c => c.unit.id === ua.unitId));
+  }, [form.empregoCanino, unitHasCanil, form.unidadesApoio, form.alvos, allCanilUnits]);
 
   const ensureUfLoaded = async (uf: string) => {
     const clean = uf.toUpperCase();
@@ -984,15 +1147,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     const allowAutoEnt = entStatus !== 'ALERTA' && entStatus !== 'BLOQUEADO';
 
     for (const city of form.cidadesOperacao) {
-      const searchSig = `${cityKeyOf(city.municipio, city.uf)}|${unitHasCanil}|${unitHasAircraft}`;
+      const searchSig = `${cityKeyOf(city.municipio, city.uf)}|${requiresVeterinaryClinic}|${unitHasAircraft || form.apoioAerotatico}`;
       if (!searchedCitiesRef.current.has(searchSig)) {
         searchedCitiesRef.current.add(searchSig);
         if (allowAutoPro) {
           runGooglePlacesSearch('hospital', city.municipio, city.uf);
-          if (unitHasCanil) {
+          if (requiresVeterinaryClinic) {
             runGooglePlacesSearch('veterinary', city.municipio, city.uf);
           }
-          if (unitHasAircraft) {
+          if (unitHasAircraft || form.apoioAerotatico) {
             runGooglePlacesSearch('airport', city.municipio, city.uf);
             runGooglePlacesSearch('heliport', city.municipio, city.uf);
           }
@@ -1014,8 +1177,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     form.cidadesOperacao,
     form.cidadesPernoite,
     form.cidadeOperacaoDesconhecida,
-    unitHasCanil,
+    requiresVeterinaryClinic,
     unitHasAircraft,
+    form.apoioAerotatico,
     mapsQuota?.overallStatus
   ]);
 
@@ -1222,6 +1386,50 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setFeedback({ type: 'success', message: 'Local exato do alvo marcado no mapa!' });
     } else if (state.kind === 'manual_lodging') {
       setManualLodgingEndereco(result.formattedAddress);
+    } else if (state.kind === 'manual_hospital' || state.kind === 'manual_vet') {
+      const field = state.kind === 'manual_hospital' ? 'hospitais' : 'clinicasVeterinarias';
+      const city = result.cidade || state.initialCity || form.cidadesOperacao[0]?.municipio || '';
+      const uf = (result.uf && result.uf.length === 2 ? result.uf.toUpperCase() : state.initialUf) || 'MG';
+      setManualPointCity({ field, municipio: city, uf });
+      setManualPointEndereco(result.formattedAddress);
+      setManualPointLat(Number(result.lat.toFixed(6)));
+      setManualPointLng(Number(result.lng.toFixed(6)));
+      setFeedback({
+        type: 'success',
+        message: 'Ponto marcado no mapa! Informe o nome do estabelecimento e clique em Adicionar.'
+      });
+    } else if (state.kind === 'pernoite_aeronave') {
+      const cleanLat = Number(result.lat.toFixed(6));
+      const cleanLng = Number(result.lng.toFixed(6));
+      const newSpot: PopLocalAereo = {
+        id: makeId('pa'),
+        nome: `Pernoite Aeronave — ${result.cidade || state.initialCity || 'Ponto no Mapa'}`,
+        tipo: 'PERNOITE_AERONAVE',
+        endereco: result.formattedAddress || `${cleanLat}, ${cleanLng}`,
+        cidade: result.cidade || state.initialCity || '',
+        uf: result.uf || state.initialUf || 'MG',
+        lat: cleanLat,
+        lng: cleanLng,
+        origem: 'MANUAL'
+      };
+      setForm(prev => ({ ...prev, pernoiteAeronave: [...prev.pernoiteAeronave, newSpot] }));
+      setFeedback({ type: 'success', message: 'Ponto de pernoite da aeronave marcado no mapa!' });
+    } else if (state.kind === 'aerodromo_manual') {
+      const cleanLat = Number(result.lat.toFixed(6));
+      const cleanLng = Number(result.lng.toFixed(6));
+      const newAir: PopAerodromo = {
+        id: makeId('air-man'),
+        nome: `Local de Pouso — ${result.cidade || state.initialCity || 'Ponto no Mapa'}`,
+        tipo: 'HELIPORTO',
+        endereco: result.formattedAddress || `${cleanLat}, ${cleanLng}`,
+        cidade: result.cidade || state.initialCity || '',
+        uf: result.uf || state.initialUf || 'MG',
+        lat: cleanLat,
+        lng: cleanLng,
+        origem: 'MANUAL'
+      };
+      setForm(prev => ({ ...prev, aeroportosHeliportos: [...prev.aeroportosHeliportos, newAir] }));
+      setFeedback({ type: 'success', message: 'Local de pouso marcado no mapa!' });
     } else if (state.kind === 'local_encerramento' && state.localEncerramentoId) {
       const cleanLat = Number(result.lat.toFixed(6));
       const cleanLng = Number(result.lng.toFixed(6));
@@ -1326,6 +1534,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const handleStartNewPop = (tipo: PopTipo) => {
     setEditingPop(null);
     setForm(createEmptyForm(tipo, nowBr.isoDate));
+    setSupportMeta({});
     setRefLookupCode('');
     setShowInheritBox(false);
     setGoogleLodgingResults([]);
@@ -1343,6 +1552,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const handleEditPop = (pop: PopOperacional) => {
     setEditingPop(pop);
     setForm(popToFormState(pop));
+    setSupportMeta({
+      autoridadeSigilosa: pop.autoridadeSigilosa,
+      hospitaisSigilosos: pop.hospitaisSigilosos,
+      locaisEncerramentoSigilosos: pop.locaisEncerramentoSigilosos,
+      desbloqueioSigiloEm: pop.desbloqueioSigiloEm,
+      desbloqueioAereoEm: pop.aerotaticoDesbloqueioEm,
+      distanciasEntreAlvos: pop.distanciasEntreAlvos,
+      tempoVooBaseBriefingMin: pop.tempoVooBaseBriefingMin,
+      distanciaBaseBriefingKm: pop.distanciaBaseBriefingKm
+    });
     setRefLookupCode(pop.popReferenciaCodigo || '');
     setShowInheritBox(false);
     setAddressCandidates({});
@@ -1447,12 +1666,24 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         }))
       : [];
 
+    setSupportMeta({
+      autoridadeSigilosa: refPop.autoridadeSigilosa,
+      hospitaisSigilosos: refPop.hospitaisSigilosos,
+      locaisEncerramentoSigilosos: refPop.locaisEncerramentoSigilosos,
+      desbloqueioSigiloEm: refPop.desbloqueioSigiloEm,
+      desbloqueioAereoEm: refPop.aerotaticoDesbloqueioEm,
+      distanciasEntreAlvos: refPop.distanciasEntreAlvos,
+      tempoVooBaseBriefingMin: refPop.tempoVooBaseBriefingMin,
+      distanciaBaseBriefingKm: refPop.distanciaBaseBriefingKm
+    });
+
     setForm(prev => ({
       ...prev,
       tipoPop: 'APOIO',
       popReferenciaId: refPop.id,
       popReferenciaCodigo: refPop.codigoUnico || fallbackCode || '',
-      tituloPop: prev.tituloPop || refPop.tituloPop || '',
+      tituloPop: refPop.tituloPop || prev.tituloPop || '',
+      autoridadeResponsavel: refPop.autoridadeResponsavel ? { ...refPop.autoridadeResponsavel } : null,
       dataBriefing: refPop.dataBriefing || prev.dataBriefing,
       horaBriefing: refPop.horaBriefing || prev.horaBriefing,
       estadoBriefing: refPop.estadoBriefing || prev.estadoBriefing,
@@ -1467,6 +1698,10 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           ? [...refPop.cidadesOperacao]
           : prev.cidadesOperacao,
       departamentosOperacao: Array.from(deptsSet),
+      pernoiteModo: refPop.pernoiteModo === 'POR_DEPARTAMENTO' ? 'POR_DEPARTAMENTO' : 'UNICO',
+      pernoitePorDepartamento: Array.isArray(refPop.pernoitePorDepartamento)
+        ? JSON.parse(JSON.stringify(refPop.pernoitePorDepartamento))
+        : [],
       cidadesPernoite:
         Array.isArray(refPop.cidadesPernoite) && refPop.cidadesPernoite.length > 0
           ? [...refPop.cidadesPernoite]
@@ -1478,15 +1713,29 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       hospitais:
         Array.isArray(refPop.hospitais) && refPop.hospitais.length > 0
           ? [...refPop.hospitais]
-          : prev.hospitais,
+          : [],
       clinicasVeterinarias:
         Array.isArray(refPop.clinicasVeterinarias) && refPop.clinicasVeterinarias.length > 0
           ? [...refPop.clinicasVeterinarias]
-          : prev.clinicasVeterinarias,
+          : [],
+      empregoCanino: Boolean(refPop.empregoCanino),
+      apoioAerotatico: Boolean(refPop.apoioAerotatico),
+      liberarCoordenadasAereo24h:
+        refPop.liberarCoordenadasAereo24h === undefined ? true : Boolean(refPop.liberarCoordenadasAereo24h),
       aeroportosHeliportos:
         Array.isArray(refPop.aeroportosHeliportos) && refPop.aeroportosHeliportos.length > 0
           ? [...refPop.aeroportosHeliportos]
           : prev.aeroportosHeliportos,
+      pernoiteAeronave:
+        Array.isArray(refPop.pernoiteAeronave) && refPop.pernoiteAeronave.length > 0
+          ? [...refPop.pernoiteAeronave]
+          : prev.pernoiteAeronave,
+      pontosTaticosAereo:
+        Array.isArray(refPop.pontosTaticosAereo) && refPop.pontosTaticosAereo.length > 0
+          ? [...refPop.pontosTaticosAereo]
+          : prev.pontosTaticosAereo,
+      origemDemanda: (refPop.origemDemanda as PopOrigemDemanda) || prev.origemDemanda,
+      origemDemandaDescricao: refPop.origemDemandaDescricao || prev.origemDemandaDescricao,
       tiposDemanda: inheritedTipos.length > 0 ? inheritedTipos : prev.tiposDemanda,
       escoltaMaterialSubtipo:
         (refPop.escoltaMaterialSubtipo as PopEscoltaMaterialSubtipo) || prev.escoltaMaterialSubtipo,
@@ -1494,7 +1743,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       locaisEncerramento:
         Array.isArray(refPop.locaisEncerramento) && refPop.locaisEncerramento.length > 0
           ? JSON.parse(JSON.stringify(refPop.locaisEncerramento))
-          : prev.locaisEncerramento,
+          : [],
       contatoLogistica: refPop.contatoLogistica
         ? { ...refPop.contatoLogistica }
         : prev.contatoLogistica,
@@ -1694,18 +1943,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setFeedback({ type: 'error', message: 'Informe o nome e o endereço completo do local.' });
       return;
     }
-    let lat: number | null = null;
-    let lng: number | null = null;
+    let lat: number | null = manualPointLat;
+    let lng: number | null = manualPointLng;
     let formatted = manualPointEndereco.trim();
-    const geo = await storage.geocodeAddressForPop(formatted, {
-      cidade: manualPointCity.municipio,
-      uf: manualPointCity.uf,
-      limit: 1
-    });
-    if (geo.success && geo.lat != null && geo.lng != null) {
-      lat = geo.lat;
-      lng = geo.lng;
-      if (geo.formattedAddress) formatted = geo.formattedAddress;
+    if (lat == null || lng == null) {
+      const geo = await storage.geocodeAddressForPop(formatted, {
+        cidade: manualPointCity.municipio,
+        uf: manualPointCity.uf,
+        limit: 1
+      });
+      if (geo.success && geo.lat != null && geo.lng != null) {
+        lat = geo.lat;
+        lng = geo.lng;
+        if (geo.formattedAddress) formatted = geo.formattedAddress;
+      }
     }
     const newPoint: PopLocalPonto = {
       id: makeId(manualPointCity.field === 'hospitais' ? 'hosp-man' : 'vet-man'),
@@ -1723,6 +1974,8 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     }));
     setManualPointNome('');
     setManualPointEndereco('');
+    setManualPointLat(null);
+    setManualPointLng(null);
     setManualPointCity(null);
   };
 
@@ -2081,11 +2334,29 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       setFeedback({ type: 'error', message: 'Informe a data do briefing.' });
       return;
     }
+    if (
+      form.tipoPop === 'GERENCIA' &&
+      !form.isPadrao &&
+      requiresVeterinaryClinic &&
+      form.clinicasVeterinarias.length === 0
+    ) {
+      setFeedback({
+        type: 'error',
+        message:
+          'Como há emprego de unidade Canina na operação, é obrigatório informar ao menos uma clínica veterinária de referência na Seção 3.'
+      });
+      return;
+    }
     if (form.tipoPop === 'APOIO' && !form.dataSaidaUnidade) {
       setFeedback({ type: 'error', message: 'Informe a data de saída da unidade.' });
       return;
     }
-    if (form.tipoPop === 'APOIO' && form.origemDemanda && !form.origemDemandaDescricao.trim()) {
+    if (
+      form.tipoPop === 'APOIO' &&
+      !isSupportLockedRef &&
+      form.origemDemanda &&
+      !form.origemDemandaDescricao.trim()
+    ) {
       setFeedback({
         type: 'error',
         message: `Informe a descrição da origem da demanda (${form.origemDemanda}).`
@@ -2093,6 +2364,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       return;
     }
     if (
+      !isSupportLockedRef &&
       form.tiposDemanda.includes('Escolta de materiais') &&
       !form.escoltaMaterialSubtipo
     ) {
@@ -2973,14 +3245,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
               <div className="md:col-span-2">
                 <label className="block text-slate-400 font-semibold mb-1">
-                  Nome / Identificação da Operação (Opcional)
+                  Nome / Identificação da Operação {isSupportLockedRef ? '(Somente leitura)' : '(Opcional)'}
                 </label>
                 <input
                   type="text"
+                  disabled={isSupportLockedRef}
                   value={form.tituloPop}
                   onChange={e => setForm(prev => ({ ...prev, tituloPop: e.target.value }))}
                   placeholder="Ex.: Operação Integração"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
               {form.tipoPop === 'GERENCIA' && (
@@ -2994,6 +3267,129 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     />
                     <span className="font-semibold">Marcar como POP Padrão</span>
                   </label>
+                </div>
+              )}
+            </div>
+
+            {/* Autoridade Responsável pela Operação */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-slate-200 inline-flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Autoridade Responsável pela Operação</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {isSupportLockedRef
+                    ? 'Definida pelo POP de Gerência (liberada no início do Briefing)'
+                    : 'Visível às unidades apoiadoras somente a partir do início do Briefing'}
+                </span>
+              </div>
+
+              {isSupportLockedRef ? (
+                supportMeta.autoridadeSigilosa ? (
+                  <div className="px-3 py-2 rounded-lg bg-amber-950/25 border border-amber-500/40 text-amber-200 text-[11px] font-semibold inline-flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      Autoridade Responsável sob sigilo até o início do Briefing ({formatDateBr(form.dataBriefing)} às {form.horaBriefing || '-'}).
+                    </span>
+                  </div>
+                ) : form.autoridadeResponsavel ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-900 border border-slate-800 rounded-lg p-2.5">
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Cargo</span>
+                      <span className="font-semibold text-slate-100">{form.autoridadeResponsavel.cargo || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
+                      <span className="font-semibold text-slate-100">
+                        {form.autoridadeResponsavel.name}
+                        {form.autoridadeResponsavel.masp ? ` (${form.autoridadeResponsavel.masp})` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
+                      <span className="font-semibold text-sky-300">{form.autoridadeResponsavel.telefone || '-'}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500">Nenhuma autoridade responsável informada.</div>
+                )
+              ) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={authoritySearchTerm}
+                      onChange={e => setAuthoritySearchTerm(e.target.value)}
+                      placeholder="Buscar autoridade por nome ou MASP..."
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                    <select
+                      value={form.autoridadeResponsavel?.userId || ''}
+                      onChange={e => {
+                        const uid = e.target.value;
+                        if (!uid) {
+                          setForm(prev => ({ ...prev, autoridadeResponsavel: null }));
+                          return;
+                        }
+                        const u = allUsers.find(x => x.id === uid);
+                        if (!u) return;
+                        const uUnit = units.find(un => un.id === u.unitId);
+                        setForm(prev => ({
+                          ...prev,
+                          autoridadeResponsavel: {
+                            userId: u.id,
+                            name: u.name,
+                            cargo: u.cargo || '',
+                            telefone: u.phone || '',
+                            masp: u.masp || '',
+                            unitName: uUnit?.sigla || uUnit?.name || ''
+                          }
+                        }));
+                      }}
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    >
+                      <option value="">Selecionar Autoridade Responsável (opcional)...</option>
+                      {allUsers
+                        .filter(u => {
+                          const q = authoritySearchTerm.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`.toLowerCase().includes(q);
+                        })
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                        .slice(0, 120)
+                        .map(u => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                            {u.masp ? ` (MASP ${u.masp})` : ''}
+                            {u.cargo ? ` — ${u.cargo}` : ''}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  {form.autoridadeResponsavel && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-amber-500/30 rounded-lg px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-200">
+                        <span>
+                          <strong className="text-amber-300">{form.autoridadeResponsavel.cargo || 'Autoridade'}:</strong>{' '}
+                          {form.autoridadeResponsavel.name}
+                        </span>
+                        {form.autoridadeResponsavel.masp && (
+                          <span className="text-slate-400 font-mono">MASP {form.autoridadeResponsavel.masp}</span>
+                        )}
+                        <span className="text-sky-300 font-semibold">
+                          Tel: {form.autoridadeResponsavel.telefone || 'Não informado'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setForm(prev => ({ ...prev, autoridadeResponsavel: null }))}
+                        className="text-red-400 hover:text-red-300 text-[11px] font-bold"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -3346,70 +3742,84 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             {/* Departamentos da Operação (Apoio e Gerência) */}
             <div className="pt-2 border-t border-slate-800 space-y-2 text-xs">
               <label className="block font-bold text-slate-200">
-                Departamento(s) da Operação (pode selecionar mais de um)
+                Departamento(s) da Operação{' '}
+                {isSupportLockedRef ? '(Somente leitura — herdado do POP de Gerência)' : '(pode selecionar mais de um)'}
               </label>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={deptOpSelect}
-                  onChange={e => setDeptOpSelect(e.target.value)}
-                  className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                >
-                  <option value="">Selecione um departamento...</option>
-                  {allDeptOptionsForOperation.map(d => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!deptOpSelect) return;
-                    setForm(prev =>
-                      prev.departamentosOperacao.includes(deptOpSelect)
-                        ? prev
-                        : { ...prev, departamentosOperacao: [...prev.departamentosOperacao, deptOpSelect] }
-                    );
-                    setDeptOpSelect('');
-                  }}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold"
-                >
-                  + Adicionar
-                </button>
-              </div>
-              {form.departamentosOperacao.length > 0 && (
+              {!isSupportLockedRef && (
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={deptOpSelect}
+                    onChange={e => setDeptOpSelect(e.target.value)}
+                    className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  >
+                    <option value="">Selecione um departamento...</option>
+                    {allDeptOptionsForOperation.map(d => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!deptOpSelect) return;
+                      setForm(prev =>
+                        prev.departamentosOperacao.includes(deptOpSelect)
+                          ? prev
+                          : { ...prev, departamentosOperacao: [...prev.departamentosOperacao, deptOpSelect] }
+                      );
+                      setDeptOpSelect('');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold"
+                  >
+                    + Adicionar
+                  </button>
+                </div>
+              )}
+              {form.departamentosOperacao.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {form.departamentosOperacao.map(d => (
                     <span
                       key={d}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
                     >
-                      <span>{d}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm(prev => ({
-                            ...prev,
-                            departamentosOperacao: prev.departamentosOperacao.filter(x => x !== d)
-                          }))
-                        }
-                      >
-                        <X className="w-3.5 h-3.5 text-slate-400 hover:text-white" />
-                      </button>
+                      <span>{getShortDeptSigla(d)}</span>
+                      {!isSupportLockedRef && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm(prev => ({
+                              ...prev,
+                              departamentosOperacao: prev.departamentosOperacao.filter(x => x !== d)
+                            }))
+                          }
+                        >
+                          <X className="w-3.5 h-3.5 text-slate-400 hover:text-white" />
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>
-              )}
+              ) : isSupportLockedRef ? (
+                <span className="text-[11px] text-slate-500">Nenhum departamento listado.</span>
+              ) : null}
             </div>
           </div>
 
           {/* SEÇÃO 2: PERNOITE E HOSPEDAGENS (BUSCA GOOGLE + MANUAL + DISTÂNCIA BRIEFING) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-extrabold uppercase tracking-wider text-amber-400 inline-flex items-center gap-1.5">
-                <Hotel className="w-4 h-4" />
-                <span>2. Pernoite e Hospedagens (Hotéis / Pousadas / Airbnb / Albergues)</span>
-              </h3>
+              <div>
+                <h3 className="font-extrabold uppercase tracking-wider text-amber-400 inline-flex items-center gap-1.5">
+                  <Hotel className="w-4 h-4" />
+                  <span>2. Pernoite e Hospedagens (Hotéis / Pousadas / Airbnb / Albergues)</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {isSupportLockedRef
+                    ? 'Opcional. Cidade definida pelo POP de Gerência para pernoite seguro sem levantar suspeitas; você pode usar as indicações ou escolher outra hospedagem nesta mesma cidade.'
+                    : 'Local onde as unidades apoiadoras/visitantes poderão pernoitar sem levantar suspeitas ou prejudicar o sigilo da operação.'}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowManualLodging(v => !v)}
@@ -3419,81 +3829,311 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </button>
             </div>
 
-            {/* Cidades sugeridas para pernoite */}
-            <div className="space-y-2">
-              <label className="block font-semibold text-slate-300">
-                Cidade(s) sugerida(s) para pernoite (busca automática de hospedagens no Google)
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={newPernCityUf}
-                  onChange={e => {
-                    setNewPernCityUf(e.target.value);
-                    setNewPernCityName('');
-                  }}
-                  className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100"
-                >
-                  {ESTADOS_BR.map(uf => (
-                    <option key={uf.sigla} value={uf.sigla}>
-                      {uf.sigla}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  list="pop-pern-cidades"
-                  value={newPernCityName}
-                  onChange={e => setNewPernCityName(e.target.value)}
-                  placeholder="Cidade para pernoite"
-                  className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                />
-                <datalist id="pop-pern-cidades">
-                  {(municipiosCache[newPernCityUf] || []).map(m => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
+            {/* Modo de Pernoite no POP de Gerência: Mesmo local vs Separado por departamento */}
+            {form.tipoPop === 'GERENCIA' && (
+              <div className="flex flex-wrap items-center gap-2 bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+                <span className="text-[11px] font-bold text-slate-300 px-1">Distribuição do Pernoite:</span>
                 <button
                   type="button"
-                  onClick={addPernoiteCity}
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold"
+                  onClick={() => setForm(prev => ({ ...prev, pernoiteModo: 'UNICO' }))}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    form.pernoiteModo === 'UNICO'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-700'
+                  }`}
                 >
-                  + Adicionar & Buscar
+                  Todos no mesmo local
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm(prev => ({ ...prev, pernoiteModo: 'POR_DEPARTAMENTO' }))}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    form.pernoiteModo === 'POR_DEPARTAMENTO'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-700'
+                  }`}
+                >
+                  Separar cidade por departamento (sigilo entre apoiadores)
                 </button>
               </div>
+            )}
 
-              {form.cidadesPernoite.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {form.cidadesPernoite.map((c, idx) => (
-                    <span
-                      key={`${c.uf}-${c.municipio}-${idx}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold"
-                    >
-                      <span>
-                        {c.municipio}/{c.uf}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => runGooglePlacesSearch('lodging', c.municipio, c.uf)}
-                        className="text-amber-400 hover:text-amber-300"
-                        title="Buscar hotéis nesta cidade"
-                      >
-                        <Search className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm(prev => ({
-                            ...prev,
-                            cidadesPernoite: prev.cidadesPernoite.filter((_, i) => i !== idx)
-                          }))
-                        }
-                      >
-                        <X className="w-3.5 h-3.5 text-slate-400 hover:text-white" />
-                      </button>
-                    </span>
-                  ))}
+            {/* Modo POR_DEPARTAMENTO (somente Gerência) */}
+            {form.tipoPop === 'GERENCIA' && form.pernoiteModo === 'POR_DEPARTAMENTO' && (
+              <div className="bg-slate-950/70 border border-cyan-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-cyan-200 font-semibold">
+                    Cada departamento apoiador visualizará exclusivamente sua própria cidade e hospedagens de pernoite.
+                  </div>
+                  <select
+                    value={activePernoiteDeptId}
+                    onChange={e => setActivePernoiteDeptId(e.target.value)}
+                    className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
+                  >
+                    <option value="">+ Selecionar departamento para configurar pernoite...</option>
+                    {departments
+                      .slice()
+                      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {getShortDeptSigla(d.name)} — {formatCoeLabelForReports(d.name)}
+                        </option>
+                      ))}
+                  </select>
                 </div>
-              )}
-            </div>
+
+                {activePernoiteDeptId && (
+                  <div className="flex flex-wrap gap-2 items-center bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+                    <select
+                      value={deptPernUf}
+                      onChange={e => {
+                        setDeptPernUf(e.target.value);
+                        ensureUfLoaded(e.target.value);
+                        setDeptPernCity('');
+                      }}
+                      className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100"
+                    >
+                      {ESTADOS_BR.map(uf => (
+                        <option key={uf.sigla} value={uf.sigla}>{uf.sigla}</option>
+                      ))}
+                    </select>
+                    <input
+                      list="pop-dept-pern-cidades"
+                      value={deptPernCity}
+                      onChange={e => setDeptPernCity(e.target.value)}
+                      placeholder="Cidade de pernoite exclusiva deste departamento"
+                      className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                    <datalist id="pop-dept-pern-cidades">
+                      {(municipiosCache[deptPernUf] || []).map(m => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const city = deptPernCity.trim();
+                        const deptObj = departments.find(d => d.id === activePernoiteDeptId);
+                        if (!city || !deptObj) return;
+                        setForm(prev => {
+                          const existing = prev.pernoitePorDepartamento.find(x => x.departmentId === deptObj.id);
+                          const nextList = existing
+                            ? prev.pernoitePorDepartamento.map(x =>
+                                x.departmentId === deptObj.id
+                                  ? {
+                                      ...x,
+                                      cidadesPernoite: x.cidadesPernoite.some(
+                                        c => c.uf === deptPernUf && c.municipio.toLowerCase() === city.toLowerCase()
+                                      )
+                                        ? x.cidadesPernoite
+                                        : [...x.cidadesPernoite, { uf: deptPernUf, municipio: city }]
+                                    }
+                                  : x
+                              )
+                            : [
+                                ...prev.pernoitePorDepartamento,
+                                {
+                                  departmentId: deptObj.id,
+                                  departmentName: deptObj.name,
+                                  cidadesPernoite: [{ uf: deptPernUf, municipio: city }],
+                                  hospedagens: []
+                                }
+                              ];
+                          return { ...prev, pernoitePorDepartamento: nextList };
+                        });
+                        runGooglePlacesSearch('lodging', city, deptPernUf);
+                        setDeptPernCity('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold"
+                    >
+                      + Definir Cidade
+                    </button>
+                  </div>
+                )}
+
+                {form.pernoitePorDepartamento.length > 0 && (
+                  <div className="space-y-2">
+                    {form.pernoitePorDepartamento.map(entry => (
+                      <div
+                        key={entry.departmentId}
+                        className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-cyan-300">
+                            {getShortDeptSigla(entry.departmentName)}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {entry.cidadesPernoite.map((c, idx) => (
+                              <span
+                                key={`${entry.departmentId}-${c.municipio}-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-semibold"
+                              >
+                                {c.municipio}/{c.uf}
+                                <button
+                                  type="button"
+                                  onClick={() => runGooglePlacesSearch('lodging', c.municipio, c.uf)}
+                                  className="text-amber-400 hover:text-amber-300"
+                                  title="Buscar hotéis nesta cidade"
+                                >
+                                  <Search className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm(prev => ({
+                                  ...prev,
+                                  pernoitePorDepartamento: prev.pernoitePorDepartamento.filter(
+                                    x => x.departmentId !== entry.departmentId
+                                  )
+                                }))
+                              }
+                              className="text-red-400 hover:text-red-300 p-1"
+                              title="Remover departamento"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {googleLodgingResults.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {googleLodgingResults.slice(0, 6).map(place => {
+                              const hasH = entry.hospedagens.some(h => h.id === place.id);
+                              return (
+                                <button
+                                  key={`${entry.departmentId}-${place.id}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setForm(prev => ({
+                                      ...prev,
+                                      pernoitePorDepartamento: prev.pernoitePorDepartamento.map(x =>
+                                        x.departmentId === entry.departmentId
+                                          ? {
+                                              ...x,
+                                              hospedagens: hasH
+                                                ? x.hospedagens.filter(h => h.id !== place.id)
+                                                : [...x.hospedagens, place]
+                                            }
+                                          : x
+                                      )
+                                    }))
+                                  }
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition ${
+                                    hasH
+                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                                  }`}
+                                >
+                                  {hasH ? '✓ ' : '+ '}
+                                  {place.nome}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {entry.hospedagens.length > 0 && (
+                          <div className="text-[11px] text-emerald-300">
+                            Hospedagens vinculadas ({entry.hospedagens.length}):{' '}
+                            {entry.hospedagens.map(h => h.nome).join(' • ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cidades sugeridas para pernoite (Modo UNICO ou POP de Apoio) */}
+            {(form.tipoPop === 'APOIO' || form.pernoiteModo === 'UNICO') && (
+              <div className="space-y-2">
+                <label className="block font-semibold text-slate-300">
+                  {isSupportLockedRef
+                    ? 'Cidade definida pelo POP de Gerência para pernoite (clique na lupa para buscar outras hospedagens nesta cidade)'
+                    : 'Cidade(s) sugerida(s) para pernoite (busca automática de hospedagens no Google)'}
+                </label>
+                {!isSupportLockedRef && (
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={newPernCityUf}
+                      onChange={e => {
+                        setNewPernCityUf(e.target.value);
+                        setNewPernCityName('');
+                      }}
+                      className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100"
+                    >
+                      {ESTADOS_BR.map(uf => (
+                        <option key={uf.sigla} value={uf.sigla}>
+                          {uf.sigla}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      list="pop-pern-cidades"
+                      value={newPernCityName}
+                      onChange={e => setNewPernCityName(e.target.value)}
+                      placeholder="Cidade para pernoite"
+                      className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    />
+                    <datalist id="pop-pern-cidades">
+                      {(municipiosCache[newPernCityUf] || []).map(m => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                    <button
+                      type="button"
+                      onClick={addPernoiteCity}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold"
+                    >
+                      + Adicionar & Buscar
+                    </button>
+                  </div>
+                )}
+
+                {form.cidadesPernoite.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {form.cidadesPernoite.map((c, idx) => (
+                      <span
+                        key={`${c.uf}-${c.municipio}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-bold"
+                      >
+                        <span>
+                          {c.municipio}/{c.uf}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => runGooglePlacesSearch('lodging', c.municipio, c.uf)}
+                          className="text-amber-400 hover:text-amber-300"
+                          title="Buscar hotéis nesta cidade"
+                        >
+                          <Search className="w-3 h-3" />
+                        </button>
+                        {!isSupportLockedRef && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm(prev => ({
+                                ...prev,
+                                cidadesPernoite: prev.cidadesPernoite.filter((_, i) => i !== idx)
+                              }))
+                            }
+                          >
+                            <X className="w-3.5 h-3.5 text-slate-400 hover:text-white" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                ) : isSupportLockedRef ? (
+                  <div className="text-[11px] text-slate-500">
+                    Nenhuma cidade de pernoite obrigatória definida para o seu departamento.
+                  </div>
+                ) : null}
+              </div>
+            )}
 
             {/* Cadastro manual de hospedagem */}
             {showManualLodging && (
@@ -3684,7 +4324,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             )}
           </div>
 
-          {/* SEÇÃO 3: HOSPITAIS, CLÍNICAS VETERINÁRIAS (CANIL) E AEROPORTOS/HELIPORTOS — TODAS AS CIDADES DA OPERAÇÃO */}
+          {/* SEÇÃO 3: HOSPITAIS, CLÍNICAS VETERINÁRIAS (CANIL) — TODAS AS CIDADES DA OPERAÇÃO */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -3692,12 +4332,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   <Hospital className="w-4 h-4" />
                   <span>
                     3. Hospitais de Referência
-                    {unitHasCanil ? ', Clínicas Veterinárias (K9)' : ''}
-                    {unitHasAircraft ? ' e Aeroportos / Heliportos' : ''}
+                    {requiresVeterinaryClinic ? ' e Clínicas Veterinárias (K9)' : ''}
                   </span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Cobertura obrigatória para todas as cidades relacionadas na operação (selecione ao menos um hospital{unitHasCanil ? ' e uma clínica veterinária' : ''} em cada cidade).
+                  {isSupportLockedRef
+                    ? 'Hospitais e clínicas veterinárias são liberados automaticamente 30 minutos após o início do Briefing (somente leitura).'
+                    : `Cobertura para todas as cidades da operação. Se o Google não indicar o local desejado, utilize "Marcar no Mapa".`}
                 </p>
               </div>
               {!isSupportLockedRef && form.cidadesOperacao.length > 0 && (
@@ -3706,38 +4347,121 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   onClick={() => {
                     for (const c of form.cidadesOperacao) {
                       runGooglePlacesSearch('hospital', c.municipio, c.uf);
-                      if (unitHasCanil) runGooglePlacesSearch('veterinary', c.municipio, c.uf);
-                      if (unitHasAircraft) {
-                        runGooglePlacesSearch('airport', c.municipio, c.uf);
-                        runGooglePlacesSearch('heliport', c.municipio, c.uf);
-                      }
+                      if (requiresVeterinaryClinic) runGooglePlacesSearch('veterinary', c.municipio, c.uf);
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 font-bold inline-flex items-center gap-1"
                 >
                   <Search className="w-3.5 h-3.5" />
-                  <span>
-                    Buscar em Todas as Cidades ({form.cidadesOperacao.length})
-                  </span>
+                  <span>Buscar em Todas as Cidades ({form.cidadesOperacao.length})</span>
                 </button>
               )}
               {isSupportLockedRef && (
                 <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold inline-flex items-center gap-1">
                   <Lock className="w-3 h-3 text-amber-400" />
-                  <span>Somente leitura (definido pelo POP de Gerência)</span>
+                  <span>Somente leitura</span>
                 </span>
               )}
             </div>
 
+            {/* Pergunta: Terá emprego de unidade Canina? */}
+            {form.tipoPop === 'GERENCIA' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-950/80 border border-amber-500/30 rounded-xl p-3">
+                <div className="flex items-center gap-2">
+                  <Dog className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div>
+                    <div className="font-bold text-slate-100">Terá emprego de unidade Canina?</div>
+                    <div className="text-[11px] text-slate-400">
+                      Se sim, torna-se obrigatório indicar clínica veterinária de referência e habilita seleção de unidades com Canil na Seção 4.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm(prev => ({ ...prev, empregoCanino: true }));
+                      for (const c of form.cidadesOperacao) {
+                        runGooglePlacesSearch('veterinary', c.municipio, c.uf);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold ${
+                      form.empregoCanino
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Sim
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm(prev => ({ ...prev, empregoCanino: false }))}
+                    className={`px-3 py-1.5 rounded-lg font-bold ${
+                      !form.empregoCanino
+                        ? 'bg-slate-700 text-white'
+                        : 'bg-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Não
+                  </button>
+                </div>
+              </div>
+            )}
+
             {isSupportLockedRef ? (
-              form.hospitais.length === 0 && form.clinicasVeterinarias.length === 0 ? (
+              supportMeta.hospitaisSigilosos ? (
+                <div className="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/40 text-amber-200 flex items-center gap-2 text-[11px] font-semibold">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Hospitais de referência e clínicas veterinárias ficam sob sigilo e serão exibidos automaticamente 30 minutos após o início do Briefing ({supportMeta.desbloqueioSigiloEm || 'briefing + 30 min'}).
+                  </span>
+                </div>
+              ) : form.hospitais.length === 0 && form.clinicasVeterinarias.length === 0 ? (
                 <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400">
                   Nenhum hospital ou clínica veterinária de referência cadastrado no POP de Gerência.
                 </div>
               ) : null
             ) : form.cidadesOperacao.length === 0 ? (
-              <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400">
-                Adicione uma ou mais cidades na seção 1 para listar automaticamente hospitais{unitHasCanil ? ' e clínicas veterinárias' : ''} de cada município da operação.
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-dashed border-slate-800 text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Adicione uma ou mais cidades na Seção 1 para listar automaticamente hospitais{requiresVeterinaryClinic ? ' e clínicas veterinárias' : ''}, ou marque diretamente no mapa.
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapPickerState({
+                        kind: 'manual_hospital',
+                        title: 'Selecionar Hospital de Referência no Mapa',
+                        initialCity: form.cidadeBriefing || '',
+                        initialUf: form.estadoBriefing || 'MG',
+                        initialLat: form.briefingLat,
+                        initialLng: form.briefingLng
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold inline-flex items-center gap-1"
+                  >
+                    <MapIcon className="w-3 h-3" /> Hospital no Mapa
+                  </button>
+                  {requiresVeterinaryClinic && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapPickerState({
+                          kind: 'manual_vet',
+                          title: 'Selecionar Clínica Veterinária no Mapa',
+                          initialCity: form.cidadeBriefing || '',
+                          initialUf: form.estadoBriefing || 'MG',
+                          initialLat: form.briefingLat,
+                          initialLng: form.briefingLng
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
+                    >
+                      <MapIcon className="w-3 h-3" /> Vet no Mapa
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-3">
@@ -3781,17 +4505,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               ? `✓ ${selectedHospCount} hospital(is)`
                               : 'Pendente hospital'}
                           </span>
-                          {unitHasCanil && (
+                          {requiresVeterinaryClinic && (
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                                 selectedVetCount > 0
                                   ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                               }`}
                             >
                               {selectedVetCount > 0
                                 ? `✓ ${selectedVetCount} clínica(s) vet`
-                                : 'Pendente clínica vet'}
+                                : 'Obrigatório clínica vet'}
                             </span>
                           )}
                         </div>
@@ -3800,13 +4524,29 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             type="button"
                             onClick={() => {
                               runGooglePlacesSearch('hospital', city.municipio, city.uf);
-                              if (unitHasCanil) {
+                              if (requiresVeterinaryClinic) {
                                 runGooglePlacesSearch('veterinary', city.municipio, city.uf);
                               }
                             }}
                             className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold inline-flex items-center gap-1"
                           >
                             <Search className="w-3 h-3" /> Buscar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMapPickerState({
+                                kind: 'manual_hospital',
+                                title: `Selecionar Hospital no Mapa — ${city.municipio}/${city.uf}`,
+                                initialCity: city.municipio,
+                                initialUf: city.uf,
+                                initialLat: form.briefingLat,
+                                initialLng: form.briefingLng
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold inline-flex items-center gap-1"
+                          >
+                            <MapIcon className="w-3 h-3" /> Hospital no Mapa
                           </button>
                           <button
                             type="button"
@@ -3818,76 +4558,52 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               });
                               setManualPointNome('');
                               setManualPointEndereco('');
+                              setManualPointLat(null);
+                              setManualPointLng(null);
                             }}
                             className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold"
                           >
                             + Hospital Manual
                           </button>
-                          {unitHasCanil && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setManualPointCity({
-                                  field: 'clinicasVeterinarias',
-                                  municipio: city.municipio,
-                                  uf: city.uf
-                                });
-                                setManualPointNome('');
-                                setManualPointEndereco('');
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
-                            >
-                              + Vet Manual
-                            </button>
+                          {requiresVeterinaryClinic && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMapPickerState({
+                                    kind: 'manual_vet',
+                                    title: `Selecionar Clínica Veterinária no Mapa — ${city.municipio}/${city.uf}`,
+                                    initialCity: city.municipio,
+                                    initialUf: city.uf,
+                                    initialLat: form.briefingLat,
+                                    initialLng: form.briefingLng
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
+                              >
+                                <MapIcon className="w-3 h-3" /> Vet no Mapa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualPointCity({
+                                    field: 'clinicasVeterinarias',
+                                    municipio: city.municipio,
+                                    uf: city.uf
+                                  });
+                                  setManualPointNome('');
+                                  setManualPointEndereco('');
+                                  setManualPointLat(null);
+                                  setManualPointLng(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
+                              >
+                                + Vet Manual
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
-
-                      {/* Formulário manual para esta cidade */}
-                      {manualPointCity &&
-                        cityKeyOf(manualPointCity.municipio, manualPointCity.uf) === cKey && (
-                          <div className="bg-slate-900 border border-amber-500/40 rounded-xl p-2.5 space-y-2">
-                            <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
-                              <span>
-                                Cadastrar{' '}
-                                {manualPointCity.field === 'hospitais'
-                                  ? 'Hospital'
-                                  : 'Clínica Veterinária'}{' '}
-                                manualmente em {city.municipio}/{city.uf}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setManualPointCity(null)}
-                                className="text-slate-400 hover:text-white"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
-                              <input
-                                type="text"
-                                value={manualPointNome}
-                                onChange={e => setManualPointNome(e.target.value)}
-                                placeholder="Nome do estabelecimento"
-                                className="md:col-span-4 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                              />
-                              <input
-                                type="text"
-                                value={manualPointEndereco}
-                                onChange={e => setManualPointEndereco(e.target.value)}
-                                placeholder="Endereço completo (rua, nº, bairro)"
-                                className="md:col-span-6 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                              />
-                              <button
-                                type="button"
-                                onClick={handleAddManualPointForCity}
-                                className="md:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold"
-                              >
-                                Adicionar
-                              </button>
-                            </div>
-                          </div>
-                        )}
 
                       {/* Hospitais desta cidade */}
                       <div className="space-y-1.5">
@@ -3922,13 +4638,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           </div>
                         ) : (
                           <div className="text-[11px] text-slate-500">
-                            Nenhum hospital retornado ainda para {city.municipio}/{city.uf}. Clique em “Buscar” ou use “+ Hospital Manual”.
+                            Nenhum hospital retornado ainda para {city.municipio}/{city.uf}. Use “Buscar” ou “Hospital no Mapa”.
                           </div>
                         )}
                       </div>
 
-                      {/* Clínicas Veterinárias desta cidade (quando unidade tem Canil) */}
-                      {unitHasCanil && (
+                      {/* Clínicas Veterinárias desta cidade */}
+                      {requiresVeterinaryClinic && (
                         <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
                           <div className="text-[11px] font-bold text-amber-300 inline-flex items-center gap-1">
                             <Dog className="w-3.5 h-3.5" />
@@ -3962,7 +4678,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             </div>
                           ) : (
                             <div className="text-[11px] text-slate-500">
-                              Nenhuma clínica veterinária retornada ainda para {city.municipio}/{city.uf}. Clique em “Buscar” ou use “+ Vet Manual”.
+                              Nenhuma clínica veterinária retornada ainda para {city.municipio}/{city.uf}. Use “Buscar” ou “Vet no Mapa”.
                             </div>
                           )}
                         </div>
@@ -3970,6 +4686,75 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Formulário manual / confirmação pós-mapa de Hospital ou Clínica Vet */}
+            {!isSupportLockedRef && manualPointCity && (
+              <div className="bg-slate-950 border border-amber-500/40 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                  <span>
+                    Cadastrar {manualPointCity.field === 'hospitais' ? 'Hospital' : 'Clínica Veterinária'} — {manualPointCity.municipio}/{manualPointCity.uf}
+                    {manualPointLat != null && manualPointLng != null && (
+                      <span className="ml-2 font-mono text-emerald-300">
+                        ({manualPointLat.toFixed(5)}, {manualPointLng.toFixed(5)})
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualPointCity(null);
+                      setManualPointLat(null);
+                      setManualPointLng(null);
+                    }}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    value={manualPointNome}
+                    onChange={e => setManualPointNome(e.target.value)}
+                    placeholder="Nome do estabelecimento (ex.: UPA / Hospital Municipal / Clínica Vet)"
+                    className="md:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                  />
+                  <div className="md:col-span-6 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={manualPointEndereco}
+                      onChange={e => setManualPointEndereco(e.target.value)}
+                      placeholder="Endereço completo (rua, nº, bairro)"
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapPickerState({
+                          kind: manualPointCity.field === 'hospitais' ? 'manual_hospital' : 'manual_vet',
+                          title: `Marcar ${manualPointCity.field === 'hospitais' ? 'Hospital' : 'Clínica Veterinária'} no Mapa`,
+                          initialAddress: manualPointEndereco,
+                          initialCity: manualPointCity.municipio,
+                          initialUf: manualPointCity.uf,
+                          initialLat: manualPointLat ?? form.briefingLat,
+                          initialLng: manualPointLng ?? form.briefingLng
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center gap-1"
+                    >
+                      <MapIcon className="w-3.5 h-3.5" /> Mapa
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddManualPointForCity}
+                    className="md:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold"
+                  >
+                    Adicionar
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4134,13 +4919,18 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             )}
           </div>
 
-          {/* SEÇÃO 4 (GERÊNCIA): PREVISÃO DE APOIO */}
+          {/* SEÇÃO 4 (GERÊNCIA): PREVISÃO DE APOIO (LIMPA, SIGLAS, CANIL, AEROTÁTICO) */}
           {form.tipoPop === 'GERENCIA' && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
-                  4. Previsão de Apoio (Outras Unidades / Outros Departamentos)
-                </h3>
+                <div>
+                  <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
+                    4. Previsão de Apoio (Unidades, Departamentos, Canil e Aerotático)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Para unidades externas especializadas (ex.: CORE), selecione o respectivo departamento (ex.: COE) — a gestão das unidades será feita no POP de Apoio.
+                  </p>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -4161,6 +4951,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         preveApoio: false,
                         apoioMesmoDepartamento: false,
                         apoioOutrosDepartamentos: false,
+                        apoioAerotatico: false,
                         unidadesApoio: [],
                         departamentosApoio: []
                       }))
@@ -4177,7 +4968,353 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
 
               {form.preveApoio && (
-                <div className="space-y-4 pt-2 border-t border-slate-800">
+                <div className="space-y-4 pt-3 border-t border-slate-800">
+                  {/* Unidades com Canil (quando empregoCanino = true) */}
+                  {form.empregoCanino && (
+                    <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-amber-300 inline-flex items-center gap-1.5">
+                          <Dog className="w-4 h-4" />
+                          <span>Unidades com Canil (distância até o Briefing)</span>
+                        </span>
+                        <span className="text-[11px] text-slate-400">{allCanilUnits.length} unidade(s)</span>
+                      </div>
+                      {allCanilUnits.length === 0 ? (
+                        <div className="text-[11px] text-slate-500">Nenhuma unidade com Canil cadastrada.</div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {allCanilUnits.map(({ unit, dept, distanciaBriefingKm }) => {
+                            const sel = form.unidadesApoio.some(x => x.unitId === unit.id);
+                            return (
+                              <button
+                                key={`canil-${unit.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setForm(prev => {
+                                    const exists = prev.unidadesApoio.some(x => x.unitId === unit.id);
+                                    return {
+                                      ...prev,
+                                      unidadesApoio: exists
+                                        ? prev.unidadesApoio.filter(x => x.unitId !== unit.id)
+                                        : [
+                                            ...prev.unidadesApoio,
+                                            {
+                                              departmentId: unit.departmentId,
+                                              departmentName: dept?.name || '',
+                                              unitId: unit.id,
+                                              unitName: unit.name,
+                                              unitSigla: unit.sigla || '',
+                                              hasCanil: true,
+                                              distanciaBriefingKm
+                                            }
+                                          ]
+                                    };
+                                  });
+                                }}
+                                title={`${unit.name} (${dept?.name || ''})`}
+                                className={`text-left px-3 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                                  sel
+                                    ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-extrabold truncate">
+                                    {unit.sigla || formatCoeLabelForReports(unit.name)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 truncate">
+                                    {dept ? getShortDeptSigla(dept.name) : ''}
+                                  </div>
+                                </div>
+                                <span className="font-mono text-[11px] text-amber-300 font-bold shrink-0 tabular-nums">
+                                  {distanciaBriefingKm != null ? `${distanciaBriefingKm} km` : '—'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Apoio Aerotático? */}
+                  <div className="bg-slate-950/70 border border-cyan-500/30 rounded-xl p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Plane className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <div>
+                          <div className="font-bold text-slate-100">Apoio Aerotático?</div>
+                          <div className="text-[11px] text-slate-400">
+                            Lista unidades com apoio aéreo, tempo estimado de voo, helipontos homologados e pernoite da aeronave.
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForm(prev => ({ ...prev, apoioAerotatico: true }));
+                            for (const c of form.cidadesOperacao) {
+                              runGooglePlacesSearch('airport', c.municipio, c.uf);
+                              runGooglePlacesSearch('heliport', c.municipio, c.uf);
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-lg font-bold ${
+                            form.apoioAerotatico
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          Sim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForm(prev => ({ ...prev, apoioAerotatico: false }))}
+                          className={`px-3 py-1.5 rounded-lg font-bold ${
+                            !form.apoioAerotatico
+                              ? 'bg-slate-700 text-white'
+                              : 'bg-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Não
+                        </button>
+                      </div>
+                    </div>
+
+                    {form.apoioAerotatico && (
+                      <div className="space-y-3 pt-2 border-t border-slate-800">
+                        {/* Unidades aéreas com tempo de voo */}
+                        <div className="space-y-1.5">
+                          <div className="font-bold text-cyan-300">
+                            Unidades com Apoio Aéreo (tempo estimado Base → Briefing a 210 km/h)
+                          </div>
+                          {allAircraftUnits.length === 0 ? (
+                            <div className="text-[11px] text-slate-500">Nenhuma unidade aérea cadastrada.</div>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {allAircraftUnits.map(({ unit, dept, distanciaAereaKm, tempoVooMin }) => {
+                                const sel = form.unidadesApoio.some(x => x.unitId === unit.id);
+                                return (
+                                  <button
+                                    key={`aero-${unit.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setForm(prev => {
+                                        const exists = prev.unidadesApoio.some(x => x.unitId === unit.id);
+                                        return {
+                                          ...prev,
+                                          unidadesApoio: exists
+                                            ? prev.unidadesApoio.filter(x => x.unitId !== unit.id)
+                                            : [
+                                                ...prev.unidadesApoio,
+                                                {
+                                                  departmentId: unit.departmentId,
+                                                  departmentName: dept?.name || '',
+                                                  unitId: unit.id,
+                                                  unitName: unit.name,
+                                                  unitSigla: unit.sigla || '',
+                                                  hasAircraft: true,
+                                                  distanciaBriefingKm: distanciaAereaKm,
+                                                  tempoVooBriefingMin: tempoVooMin
+                                                }
+                                              ]
+                                        };
+                                      });
+                                    }}
+                                    title={`${unit.name} (${dept?.name || ''})`}
+                                    className={`text-left px-3 py-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                                      sel
+                                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-extrabold truncate">
+                                        {unit.sigla || formatCoeLabelForReports(unit.name)}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 truncate">
+                                        {dept ? getShortDeptSigla(dept.name) : ''}
+                                      </div>
+                                    </div>
+                                    <div className="text-right shrink-0 font-mono tabular-nums">
+                                      <div className="text-[11px] font-bold text-cyan-300">
+                                        {formatFlightMinutesClient(tempoVooMin)}
+                                      </div>
+                                      {distanciaAereaKm != null && (
+                                        <div className="text-[10px] text-slate-400">{distanciaAereaKm} km</div>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Liberação antecipada de coordenadas para apoio aéreo */}
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                          <div className="font-bold text-slate-100">
+                            Deseja liberar as coordenadas dos alvos antes do horário do briefing para planejamento de voo? (Sugere-se ao menos 24h de antecedência)
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setForm(prev => ({ ...prev, liberarCoordenadasAereo24h: true }))}
+                              className={`px-3 py-1.5 rounded-lg font-bold ${
+                                form.liberarCoordenadasAereo24h
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              Sim — Liberar 24h antes do Briefing
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setForm(prev => ({ ...prev, liberarCoordenadasAereo24h: false }))}
+                              className={`px-3 py-1.5 rounded-lg font-bold ${
+                                !form.liberarCoordenadasAereo24h
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              Não — Regra padrão (2h + tempo de voo)
+                            </button>
+                          </div>
+                          {!form.liberarCoordenadasAereo24h && (
+                            <div className="text-[11px] text-amber-200 bg-amber-950/30 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                              As coordenadas dos alvos serão liberadas automaticamente para a unidade aérea <strong>2 horas antes do briefing somado ao tempo estimado de deslocamento aéreo</strong> da base até o briefing (ex.: 3h de voo → liberação 5h antes do briefing).
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Helipontos/Pistas Homologadas + Pernoite da Aeronave no Mapa */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-cyan-300">
+                                Helipontos / Pistas Homologadas ({form.aeroportosHeliportos.length})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMapPickerState({
+                                    kind: 'aerodromo_manual',
+                                    title: 'Marcar Heliponto / Pista de Pouso no Mapa',
+                                    initialCity: form.cidadesOperacao[0]?.municipio || form.cidadeBriefing,
+                                    initialUf: form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
+                                    initialLat: form.briefingLat,
+                                    initialLng: form.briefingLng
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] inline-flex items-center gap-1"
+                              >
+                                <MapIcon className="w-3 h-3" /> Marcar no Mapa
+                              </button>
+                            </div>
+                            {(googleAirportResults.length > 0 || googleHeliportResults.length > 0) && (
+                              <div className="max-h-36 overflow-y-auto space-y-1">
+                                {[...googleAirportResults, ...googleHeliportResults].map(a => {
+                                  const sel = form.aeroportosHeliportos.some(x => x.id === a.id);
+                                  return (
+                                    <button
+                                      key={a.id}
+                                      type="button"
+                                      onClick={() => toggleAerodromo(a)}
+                                      className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                                        sel
+                                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                                      }`}
+                                    >
+                                      <span className="font-bold">[{a.tipo}] {a.nome}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {form.aeroportosHeliportos.length > 0 && (
+                              <div className="space-y-1">
+                                {form.aeroportosHeliportos.map(a => (
+                                  <div
+                                    key={a.id}
+                                    className="flex items-center justify-between gap-2 bg-slate-950 border border-cyan-500/30 rounded-lg px-2.5 py-1.5"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-cyan-200 truncate">{a.nome}</div>
+                                      <div className="text-[10px] text-slate-400 truncate">{a.endereco}</div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleAerodromo(a)}
+                                      className="text-red-400 hover:text-red-300"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-indigo-300">
+                                Pernoite da Aeronave ({form.pernoiteAeronave.length})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMapPickerState({
+                                    kind: 'pernoite_aeronave',
+                                    title: 'Marcar Local Físico de Pernoite da Aeronave no Mapa',
+                                    initialCity: form.cidadesPernoite[0]?.municipio || form.cidadeBriefing,
+                                    initialUf: form.cidadesPernoite[0]?.uf || form.estadoBriefing || 'MG',
+                                    initialLat: form.briefingLat,
+                                    initialLng: form.briefingLng
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold text-[11px] inline-flex items-center gap-1"
+                              >
+                                <MapIcon className="w-3 h-3" /> Marcar no Mapa
+                              </button>
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Marque qualquer local físico no mapa adequado para guarda/pernoite da aeronave e hospedagem próxima à tripulação.
+                            </div>
+                            {form.pernoiteAeronave.length > 0 && (
+                              <div className="space-y-1">
+                                {form.pernoiteAeronave.map(p => (
+                                  <div
+                                    key={p.id}
+                                    className="flex items-center justify-between gap-2 bg-slate-950 border border-indigo-500/30 rounded-lg px-2.5 py-1.5"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-indigo-200 truncate">{p.nome}</div>
+                                      <div className="text-[10px] text-slate-400 truncate">{p.endereco}</div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setForm(prev => ({
+                                          ...prev,
+                                          pernoiteAeronave: prev.pernoiteAeronave.filter(x => x.id !== p.id)
+                                        }))
+                                      }
+                                      className="text-red-400 hover:text-red-300"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Demais Unidades do Mesmo Departamento e Outros Departamentos (com Siglas) */}
                   <div className="flex flex-wrap gap-4">
                     <label className="inline-flex items-center gap-2 cursor-pointer text-slate-200 font-semibold">
                       <input
@@ -4187,7 +5324,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           setForm(prev => ({
                             ...prev,
                             apoioMesmoDepartamento: e.target.checked,
-                            unidadesApoio: e.target.checked ? prev.unidadesApoio : []
+                            unidadesApoio: e.target.checked
+                              ? prev.unidadesApoio
+                              : prev.unidadesApoio.filter(u => u.hasCanil || u.hasAircraft)
                           }))
                         }
                       />
@@ -4212,24 +5351,24 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   {form.apoioMesmoDepartamento && (
                     <div className="space-y-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                       <div className="font-bold text-amber-300">
-                        Unidades do mesmo departamento ({formatCoeLabelForReports(activeDeptName)}):
+                        Unidades de {getShortDeptSigla(activeDeptName)} (siglas):
                       </div>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-1.5">
                         {sameDeptOtherUnits.map(u => {
                           const sel = form.unidadesApoio.some(x => x.unitId === u.id);
                           return (
                             <button
                               key={u.id}
                               type="button"
+                              title={formatCoeLabelForReports(u.name)}
                               onClick={() => toggleSupportUnit(u)}
-                              className={`px-3 py-1.5 rounded-lg border font-bold transition ${
+                              className={`px-2.5 py-1 rounded-lg border font-bold transition ${
                                 sel
                                   ? 'bg-amber-500 text-slate-950 border-amber-400'
                                   : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
                               }`}
                             >
-                              {u.sigla ? `${u.sigla} — ` : ''}
-                              {formatCoeLabelForReports(u.name)}
+                              {u.sigla || formatCoeLabelForReports(u.name)}
                             </button>
                           );
                         })}
@@ -4238,79 +5377,30 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   )}
 
                   {form.apoioOutrosDepartamentos && (
-                    <div className="space-y-2.5 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                    <div className="space-y-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                       <div className="font-bold text-cyan-300">
-                        Selecione um ou mais departamentos externos apoiadores (sem necessidade de informar unidade):
+                        Departamentos externos apoiadores (siglas):
                       </div>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-1.5">
                         {otherDepartments.map(d => {
                           const sel = form.departamentosApoio.some(x => x.departmentId === d.id);
                           return (
                             <button
                               key={d.id}
                               type="button"
+                              title={formatCoeLabelForReports(d.name)}
                               onClick={() => toggleExternalDepartmentSupport(d)}
-                              className={`px-3 py-1.5 rounded-lg border font-bold transition ${
+                              className={`px-2.5 py-1 rounded-lg border font-bold transition ${
                                 sel
                                   ? 'bg-cyan-500 text-slate-950 border-cyan-400'
                                   : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
                               }`}
                             >
-                              {formatCoeLabelForReports(d.name)}
+                              {getShortDeptSigla(d.name)}
                             </button>
                           );
                         })}
                       </div>
-                    </div>
-                  )}
-
-                  {(form.unidadesApoio.length > 0 ||
-                    form.departamentosApoio.some(d => d.departmentId !== effectiveDeptId)) && (
-                    <div className="flex flex-wrap gap-2">
-                      {form.unidadesApoio.map(u => (
-                        <span
-                          key={`su-${u.unitId}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-bold"
-                        >
-                          <span>
-                            {formatCoeLabelForReports(u.unitName)} ({formatCoeLabelForReports(u.departmentName)})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setForm(prev => ({
-                                ...prev,
-                                unidadesApoio: prev.unidadesApoio.filter(x => x.unitId !== u.unitId)
-                              }))
-                            }
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </span>
-                      ))}
-                      {form.departamentosApoio
-                        .filter(d => d.departmentId !== effectiveDeptId)
-                        .map(d => (
-                          <span
-                            key={`sd-${d.departmentId}`}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 font-bold"
-                          >
-                            <span>Dept. Externo: {formatCoeLabelForReports(d.departmentName)}</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm(prev => ({
-                                  ...prev,
-                                  departamentosApoio: prev.departamentosApoio.filter(
-                                    x => x.departmentId !== d.departmentId
-                                  )
-                                }))
-                              }
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </span>
-                        ))}
                     </div>
                   )}
                 </div>
@@ -4318,23 +5408,148 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             </div>
           )}
 
-          {/* SEÇÃO 4 (APOIO): ORIGEM, TIPO DE DEMANDA (MÚLTIPLO), EQUIPES, VIATURAS E AERONAVES */}
+          {/* PLANEJAMENTO AEROTÁTICO NO POP DE APOIO (quando unidade possui aeronaves) */}
+          {form.tipoPop === 'APOIO' && unitHasAircraft && (
+            <div className="bg-slate-900 border border-cyan-500/40 rounded-2xl p-5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-extrabold uppercase tracking-wider text-cyan-400 inline-flex items-center gap-1.5">
+                    <Plane className="w-4 h-4" />
+                    <span>Planejamento Aerotático & Mapa Tático</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {supportMeta.tempoVooBaseBriefingMin != null
+                      ? `Tempo estimado de voo Base → Briefing: ${formatFlightMinutesClient(supportMeta.tempoVooBaseBriefingMin)} (${supportMeta.distanciaBaseBriefingKm ?? '-'} km).`
+                      : 'Visualize todos os alvos simultaneamente e marque pontos táticos de pouso, extração e pernoite da aeronave.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAeroMapModal({ mode: 'FORM' })}
+                    className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold inline-flex items-center gap-1.5 shadow"
+                  >
+                    <MapIcon className="w-4 h-4" />
+                    <span>Abrir Mapa Tático Aéreo ({form.pontosTaticosAereo.length} ponto(s))</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-cyan-300">
+                      Helipontos / Pistas ({form.aeroportosHeliportos.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapPickerState({
+                          kind: 'aerodromo_manual',
+                          title: 'Marcar Heliponto / Pista no Mapa',
+                          initialCity: form.cidadeBriefing,
+                          initialUf: form.estadoBriefing || 'MG',
+                          initialLat: form.briefingLat,
+                          initialLng: form.briefingLng
+                        })
+                      }
+                      className="text-[11px] text-cyan-300 hover:underline font-bold"
+                    >
+                      + Marcar no Mapa
+                    </button>
+                  </div>
+                  {form.aeroportosHeliportos.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">Nenhum local de pouso cadastrado.</div>
+                  ) : (
+                    form.aeroportosHeliportos.map(a => (
+                      <div key={a.id} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-200 truncate">{a.nome}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleAerodromo(a)}
+                          className="text-red-400 hover:text-red-300"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-indigo-300">
+                      Pernoite da Aeronave ({form.pernoiteAeronave.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMapPickerState({
+                          kind: 'pernoite_aeronave',
+                          title: 'Marcar Pernoite da Aeronave no Mapa',
+                          initialCity: form.cidadeBriefing,
+                          initialUf: form.estadoBriefing || 'MG',
+                          initialLat: form.briefingLat,
+                          initialLng: form.briefingLng
+                        })
+                      }
+                      className="text-[11px] text-indigo-300 hover:underline font-bold"
+                    >
+                      + Marcar no Mapa
+                    </button>
+                  </div>
+                  {form.pernoiteAeronave.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">Nenhum ponto de pernoite marcado.</div>
+                  ) : (
+                    form.pernoiteAeronave.map(p => (
+                      <div key={p.id} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-200 truncate">{p.nome}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm(prev => ({
+                              ...prev,
+                              pernoiteAeronave: prev.pernoiteAeronave.filter(x => x.id !== p.id)
+                            }))
+                          }
+                          className="text-red-400 hover:text-red-300"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SEÇÃO 5: ORIGEM DA DEMANDA, DESCRIÇÃO E TIPO DE DEMANDA (SEM EQUIPES/VIATURAS AQUI) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
-            <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
-              {form.tipoPop === 'GERENCIA'
-                ? '5. Equipes da Unidade, Viaturas e Demanda'
-                : '4. Origem da Demanda, Tipo de Demanda, Equipes e Viaturas'}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
+                {form.tipoPop === 'GERENCIA'
+                  ? '5. Origem da Demanda, Descrição e Tipo de Demanda'
+                  : '4. Origem da Demanda e Tipo de Demanda'}
+              </h3>
+              {isSupportLockedRef && (
+                <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold inline-flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-amber-400" />
+                  <span>Herdado do POP de Gerência (somente leitura)</span>
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-400 font-semibold mb-1">Origem da Demanda</label>
                 <select
+                  disabled={isSupportLockedRef}
                   value={form.origemDemanda}
                   onChange={e =>
                     setForm(prev => ({ ...prev, origemDemanda: e.target.value as PopOrigemDemanda | '' }))
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="">Selecione...</option>
                   {ORIGENS_DEMANDA.map(o => (
@@ -4347,38 +5562,36 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               {form.origemDemanda && (
                 <div>
                   <label className="block text-slate-400 font-semibold mb-1">
-                    Descrição ({form.origemDemanda}) *
+                    Descrição ({form.origemDemanda}) {!isSupportLockedRef ? '*' : ''}
                   </label>
                   <input
                     type="text"
+                    disabled={isSupportLockedRef}
                     value={form.origemDemandaDescricao}
                     onChange={e =>
                       setForm(prev => ({ ...prev, origemDemandaDescricao: e.target.value }))
                     }
                     placeholder={`Informe nº / detalhes de ${form.origemDemanda}`}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
               )}
 
               <div className="md:col-span-2 space-y-1.5">
                 <label className="block text-slate-400 font-semibold">
-                  Tipo(s) de Demanda (pode selecionar mais de um)
-                  {form.tiposDemanda.length > 0 && (
-                    <span className="ml-2 text-amber-300 font-bold">
-                      ({form.tiposDemanda.length} selecionado{form.tiposDemanda.length === 1 ? '' : 's'})
-                    </span>
-                  )}
+                  Tipo(s) de Demanda {!isSupportLockedRef ? '(pode selecionar mais de um)' : ''}
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {TIPOS_DEMANDA.map(t => {
                     const sel = form.tiposDemanda.includes(t);
+                    if (isSupportLockedRef && !sel) return null;
                     return (
                       <button
                         key={t}
                         type="button"
-                        onClick={() => toggleTipoDemanda(t)}
-                        className={`px-3 py-1.5 rounded-xl border font-bold transition ${
+                        disabled={isSupportLockedRef}
+                        onClick={() => !isSupportLockedRef && toggleTipoDemanda(t)}
+                        className={`px-3 py-1.5 rounded-xl border font-bold transition disabled:cursor-not-allowed ${
                           sel
                             ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
                             : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
@@ -4389,15 +5602,19 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                       </button>
                     );
                   })}
+                  {isSupportLockedRef && form.tiposDemanda.length === 0 && (
+                    <span className="text-slate-500">Não informado no POP de Gerência.</span>
+                  )}
                 </div>
               </div>
 
               {form.tiposDemanda.includes('Escolta de materiais') && (
                 <div className="md:col-span-2">
                   <label className="block text-slate-400 font-semibold mb-1">
-                    Finalidade da Escolta de Materiais *
+                    Finalidade da Escolta de Materiais {!isSupportLockedRef ? '*' : ''}
                   </label>
                   <select
+                    disabled={isSupportLockedRef}
                     value={form.escoltaMaterialSubtipo}
                     onChange={e =>
                       setForm(prev => ({
@@ -4405,7 +5622,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         escoltaMaterialSubtipo: e.target.value as PopEscoltaMaterialSubtipo | ''
                       }))
                     }
-                    className="w-full md:w-96 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    className="w-full md:w-96 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="">Selecione...</option>
                     {ESCOLTA_SUBTIPOS.map(s => (
@@ -4417,138 +5634,6 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </div>
               )}
             </div>
-
-            {/* Equipes da Unidade */}
-            <div className="space-y-2 pt-2 border-t border-slate-800">
-              <div className="font-bold text-slate-200">Equipes / Policiais Empregados</div>
-              {unitEquipes.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {unitEquipes.map(eq => {
-                    const sel = form.equipesUnidade.some(x => x.equipeUnidadeId === eq.id);
-                    return (
-                      <button
-                        key={eq.id}
-                        type="button"
-                        onClick={() => toggleUnitEquipeParticipante(eq.id)}
-                        className={`px-3 py-1.5 rounded-lg border font-bold transition ${
-                          sel
-                            ? 'bg-amber-500 text-slate-950 border-amber-400'
-                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
-                        }`}
-                      >
-                        {eq.nome} ({eq.membros?.length || 0})
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  defaultValue=""
-                  onChange={e => {
-                    if (e.target.value) handleAddCustomMemberToPop(e.target.value);
-                    e.target.value = '';
-                  }}
-                  className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 min-w-[240px]"
-                >
-                  <option value="">+ Adicionar policial nominal da unidade...</option>
-                  {unitUsers.map(u => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} {u.masp ? `(MASP ${u.masp})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {form.equipesUnidade.length > 0 && (
-                <div className="space-y-1.5">
-                  {form.equipesUnidade.map(eq => (
-                    <div
-                      key={eq.id}
-                      className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
-                    >
-                      <div>
-                        <span className="font-bold text-amber-300">{eq.nome}:</span>{' '}
-                        <span className="text-slate-300">
-                          {(eq.membros || []).map(m => m.name).join(', ') || 'Sem membros'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm(prev => ({
-                            ...prev,
-                            equipesUnidade: prev.equipesUnidade.filter(x => x.id !== eq.id)
-                          }))
-                        }
-                        className="text-red-400 hover:text-red-300"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Viaturas */}
-            <div className="space-y-2 pt-2 border-t border-slate-800">
-              <div className="font-bold text-slate-200 inline-flex items-center gap-1.5">
-                <Car className="w-4 h-4 text-amber-400" />
-                <span>Viaturas da Unidade</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {unitViaturas.length === 0 ? (
-                  <span className="text-slate-500">Nenhuma viatura cadastrada nesta unidade.</span>
-                ) : (
-                  unitViaturas.map(v => {
-                    const sel = form.viaturas.some(x => x.id === v.id);
-                    return (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => toggleViatura(v)}
-                        className={`px-3 py-1.5 rounded-lg border font-bold transition ${
-                          sel
-                            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
-                        }`}
-                      >
-                        {v.placa} • {v.descricao}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-
-            {/* Aeronaves (se unidade possui aeronaves) */}
-            {unitHasAircraft && unitAeronaves.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-800">
-                <div className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
-                  <Plane className="w-4 h-4" />
-                  <span>Aeronaves Empregadas</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {unitAeronaves.map(a => {
-                    const sel = form.aeronaves.some(x => x.id === a.id);
-                    return (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => toggleAeronave(a)}
-                        className={`px-3 py-1.5 rounded-lg border font-bold transition ${
-                          sel
-                            ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
-                        }`}
-                      >
-                        {a.tipo} • {a.prefixo} ({a.descricao})
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* SEÇÃO GRUPO DE ALVOS */}
@@ -4562,11 +5647,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                       Grupo de Alvos ({form.alvos.length} endereço{form.alvos.length === 1 ? '' : 's'})
                       {unitHasAircraft && form.tipoPop === 'APOIO'
                         ? ' — Todos os Alvos do POP de Origem (Apoio Aéreo)'
+                        : unitHasCanil && form.tipoPop === 'APOIO'
+                        ? ' — Alvos com Emprego Canino'
                         : ''}
                     </span>
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Permite múltiplos alvos no mesmo endereço, fotos do imóvel e dos alvos, coordenadas com QR Code + link “Navegar” e uma ou mais equipes por alvo.
+                    {isSupportLockedRef
+                      ? 'Designe unidades do seu departamento, quantidade de policiais, viaturas e integrantes (com opção de mesclar unidades do departamento).'
+                      : 'Cadastre endereços alvo, indivíduos, guia de navegação, apoio canino e informações complementares por alvo.'}
                   </p>
                 </div>
                 {form.tipoPop === 'GERENCIA' && (
@@ -4581,27 +5670,92 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 )}
               </div>
 
+              {/* Resumo Tático do Canil no POP de Apoio: Distâncias Briefing -> Alvo e Entre Alvos */}
+              {form.tipoPop === 'APOIO' &&
+                (unitHasCanil || (supportMeta.distanciasEntreAlvos && supportMeta.distanciasEntreAlvos.length > 0)) && (
+                  <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold text-amber-300 uppercase inline-flex items-center gap-1.5">
+                        <Dog className="w-4 h-4" />
+                        <span>Planejamento Canil — Alvos com Solicitação Canina e Distâncias</span>
+                      </span>
+                      <span className="text-[11px] text-amber-200 font-semibold tabular-nums">
+                        {enrichedFormAlvos.filter(a => a.solicitarApoioCanino).length || enrichedFormAlvos.length} alvo(s) para avaliação canina
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">
+                      Avalie as distâncias entre o Briefing e os alvos (e entre os próprios alvos) para definir quantos cães, condutores e viaturas serão empregados.
+                    </p>
+                    {supportMeta.distanciasEntreAlvos && supportMeta.distanciasEntreAlvos.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                        {supportMeta.distanciasEntreAlvos.map((d, di) => (
+                          <div
+                            key={`dist-alvo-${di}`}
+                            className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="font-semibold text-slate-200 truncate">
+                              {d.origemLabel} ↔ {d.destinoLabel}
+                            </span>
+                            <span className="font-mono font-bold text-amber-300 shrink-0 tabular-nums">
+                              {d.distanciaKm} km (~{d.tempoMin ?? '-'} min)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {enrichedFormAlvos.length === 0 ? (
                 <div className="py-6 text-center border border-dashed border-slate-800 rounded-xl text-slate-400">
                   Nenhum endereço alvo cadastrado ainda.
                 </div>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   {enrichedFormAlvos.map((alvo, idx) => {
                     const possuiBusca = resolveAlvoPossuiMandadoBusca(alvo);
                     const alvoUf = alvo.uf || form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG';
                     const nearestHosp = alvo.distanciasHospitais?.[0] || null;
                     const nearestVet = alvo.distanciasVeterinarias?.[0] || null;
+                    const isCollapsed = Boolean(collapsedAlvos[alvo.id]);
+                    const guideSearchQ = (guideSearchByAlvo[alvo.id] || '').trim().toLowerCase();
+                    const isExternalGuide = Boolean(guideExternalMode[alvo.id] ?? alvo.guia?.externo);
+                    const filteredGuideUsers = allUsers
+                      .filter(u => {
+                        if (!guideSearchQ) return true;
+                        const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                        const hay = `${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${uUnit?.sigla || ''} ${uUnit?.name || ''}`.toLowerCase();
+                        return hay.includes(guideSearchQ);
+                      })
+                      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
                     return (
                       <div
                         key={alvo.id}
-                        className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-4"
+                        className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                          <div className="flex flex-wrap items-center gap-2">
+                        {/* Cabeçalho compacto expansível do card do Alvo */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-950 border-b border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedAlvos(prev => ({ ...prev, [alvo.id]: !isCollapsed }))
+                            }
+                            className="flex flex-wrap items-center gap-2 text-left flex-1 min-w-0"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-rose-400 shrink-0" />
+                            )}
                             <span className="font-extrabold text-rose-300">
-                              Endereço Alvo #{idx + 1}
+                              Alvo #{idx + 1}
                             </span>
+                            {!alvo.sigiloso && alvo.endereco && (
+                              <span className="text-slate-300 truncate max-w-[320px] font-medium">
+                                {alvo.endereco}
+                              </span>
+                            )}
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                                 possuiBusca
@@ -4609,15 +5763,23 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                   : 'bg-slate-800 border-slate-700 text-slate-300'
                               }`}
                             >
-                              {possuiBusca ? 'Com Mandado de Busca' : 'Sem Mandado de Busca'}
+                              {possuiBusca ? 'Mandado de Busca' : 'Sem Busca'}
                             </span>
-                            {alvo.distanciaReferenciaKm != null && (
-                              <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold">
-                                Distância aérea: {alvo.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
-                                {alvo.tempoVooAproximadoMin} min
+                            {alvo.solicitarApoioCanino && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                                <Dog className="w-3 h-3" /> Apoio Canino
                               </span>
                             )}
-                          </div>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold tabular-nums">
+                              {alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length} indivíduo(s) • {(alvo.equipes || []).length} equipe(s)
+                            </span>
+                            {alvo.distanciaReferenciaKm != null && (
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold tabular-nums">
+                                Voo: {alvo.distanciaReferenciaKm} km ({alvo.tempoVooAproximadoMin ?? estimateFlightTimeMinClient(alvo.distanciaReferenciaKm)} min)
+                              </span>
+                            )}
+                          </button>
+
                           {form.tipoPop === 'GERENCIA' && (
                             <button
                               type="button"
@@ -4627,1096 +5789,1712 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                   alvos: prev.alvos.filter(a => a.id !== alvo.id)
                                 }))
                               }
-                              className="text-red-400 hover:text-red-300 inline-flex items-center gap-1 text-[11px] font-bold"
+                              className="text-red-400 hover:text-red-300 inline-flex items-center gap-1 text-[11px] font-bold shrink-0"
                             >
-                              <Trash2 className="w-3.5 h-3.5" /> Remover Alvo
+                              <Trash2 className="w-3.5 h-3.5" /> Remover
                             </button>
                           )}
                         </div>
 
-                        {/* Dados do Alvo: Sigiloso, Somente Leitura (POP de Apoio), ou Editável (POP de Gerência) */}
-                        {alvo.sigiloso ? (
-                          <div className="bg-amber-950/20 border border-amber-500/40 rounded-xl p-3.5 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-extrabold text-amber-300 inline-flex items-center gap-1.5">
-                                <Lock className="w-4 h-4" />
-                                <span>Endereço Alvo #{idx + 1} — Sigilo Operacional Ativo</span>
-                              </span>
-                              <span className="text-[11px] text-amber-200 font-semibold">
-                                Liberação automática 30 min após o horário do briefing
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-3 text-slate-200">
-                              <span>
-                                <strong>Quantidade de alvos neste endereço:</strong>{' '}
-                                {alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length}
-                              </span>
-                              {(alvo.periculosidades || []).length > 0 && (
-                                <span className="inline-flex flex-wrap items-center gap-1">
-                                  <strong>Periculosidade(s):</strong>
-                                  {(alvo.periculosidades || []).map((r, ri) => (
-                                    <span
-                                      key={`${alvo.id}-r-${ri}`}
-                                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${
-                                        r === 'ALTO' || r === 'EXTREMO'
-                                          ? 'bg-red-500/20 border-red-500/40 text-red-300'
-                                          : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                                      }`}
-                                    >
-                                      {r}
-                                    </span>
-                                  ))}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ) : isSupportLockedRef ? (
-                          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                            <div className="flex flex-col sm:flex-row justify-between gap-3">
-                              <div className="space-y-1.5 flex-1">
-                                <div className="text-slate-100 font-bold">
-                                  {alvo.endereco || 'Endereço não informado'}
-                                  {alvo.cidade ? ` — ${alvo.cidade}${alvo.uf ? `/${alvo.uf}` : ''}` : ''}
-                                </div>
-                                {alvo.lat != null && alvo.lng != null && (
-                                  <div className="font-mono text-[11px] text-emerald-300">
-                                    Coord.: {Number(alvo.lat).toFixed(6)}, {Number(alvo.lng).toFixed(6)}
-                                  </div>
-                                )}
-                                {(alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
-                                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                                    {alvo.distanciaBriefingKm != null && (
-                                      <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
-                                        Briefing → Alvo: {alvo.distanciaBriefingKm} km (~{alvo.tempoBriefingMin ?? '-'} min)
-                                      </span>
-                                    )}
-                                    {nearestHosp && (
-                                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
-                                        Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km
-                                      </span>
-                                    )}
-                                    {nearestVet && (
-                                      <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
-                                        Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                                {(alvo.pessoas || []).length > 0 && (
-                                  <div className="space-y-1 pt-1">
-                                    {(alvo.pessoas || []).map((p, pIdx) => (
-                                      <div key={p.id} className="text-slate-300 text-[11px]">
-                                        <strong>
-                                          {idx + 1}.{pIdx + 1} {p.nome || 'Sem nome'}
-                                        </strong>
-                                        {p.cpf ? ` (${p.cpf})` : ''} — Risco:{' '}
-                                        <span className="text-amber-300 font-bold">{p.grauRisco}</span> —{' '}
-                                        <span>{formatPessoaMandadoLabel(p)}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                                {alvo.guia && (
-                                  <div className="text-cyan-300 font-semibold text-[11px]">
-                                    Guia: {alvo.guia.name}
-                                    {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
-                                  </div>
-                                )}
-                              </div>
-                              <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} compact />
-                            </div>
-                          </div>
-                        ) : (
-                        <>
-                        {/* Endereço Completo + Cidade/UF + Localizar + Marcar no Mapa + QR */}
-                        <div className="flex flex-col md:flex-row gap-3 items-start">
-                          <div className="flex-1 space-y-2.5 w-full">
-                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
-                              <select
-                                value={alvoUf}
-                                onChange={e => {
-                                  const nextUf = e.target.value;
-                                  ensureUfLoaded(nextUf);
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id ? { ...a, uf: nextUf } : a
-                                    )
-                                  }));
-                                }}
-                                className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100"
-                              >
-                                {ESTADOS_BR.map(uf => (
-                                  <option key={uf.sigla} value={uf.sigla}>
-                                    {uf.sigla}
-                                  </option>
-                                ))}
-                              </select>
-                              <input
-                                list={`pop-alvo-cidades-${alvo.id}`}
-                                value={alvo.cidade || ''}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id ? { ...a, cidade: e.target.value } : a
-                                    )
-                                  }))
-                                }
-                                placeholder="Cidade do alvo"
-                                className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                              />
-                              <datalist id={`pop-alvo-cidades-${alvo.id}`}>
-                                {(municipiosCache[alvoUf] || []).map(m => (
-                                  <option key={m} value={m} />
-                                ))}
-                              </datalist>
-                              <input
-                                type="text"
-                                value={alvo.endereco}
-                                onChange={e =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id ? { ...a, endereco: e.target.value } : a
-                                    )
-                                  }))
-                                }
-                                placeholder="Endereço completo do imóvel (rua, nº, bairro)"
-                                className="md:col-span-7 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                              />
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={geocodingKey === alvo.id}
-                                onClick={() => handleGeocodeAlvo(alvo.id)}
-                                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
-                              >
-                                {geocodingKey === alvo.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Search className="w-3.5 h-3.5" />
-                                )}
-                                <span>Localizar Endereço</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setMapPickerState({
-                                    kind: 'alvo',
-                                    alvoId: alvo.id,
-                                    title: `Marcar Local Exato — Endereço Alvo #${idx + 1}`,
-                                    initialAddress: alvo.endereco,
-                                    initialCity:
-                                      alvo.cidade ||
-                                      form.cidadesOperacao[0]?.municipio ||
-                                      form.cidadeBriefing ||
-                                      '',
-                                    initialUf: alvoUf,
-                                    initialLat: alvo.lat,
-                                    initialLng: alvo.lng
-                                  })
-                                }
-                                className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center gap-1"
-                              >
-                                <MapIcon className="w-3.5 h-3.5" />
-                                <span>Marcar no Mapa</span>
-                              </button>
-
-                              {/* Mandado de Busca no Endereço */}
-                              <div className="flex items-center gap-1.5 ml-auto bg-slate-900 border border-slate-800 rounded-xl p-1">
-                                <span className="text-[10px] font-bold text-slate-400 px-1.5">
-                                  Endereço:
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              possuiMandadoBusca: true,
-                                              pessoas: a.pessoas.map(p => ({
-                                                ...p,
-                                                situacao: buildLegacySituacao(
-                                                  true,
-                                                  resolvePessoaTipoMandado(p)
-                                                )
-                                              }))
-                                            }
-                                          : a
-                                      )
-                                    }))
-                                  }
-                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
-                                    possuiBusca
-                                      ? 'bg-amber-500 text-slate-950'
-                                      : 'text-slate-400 hover:text-slate-200'
-                                  }`}
-                                >
-                                  Com Mandado de Busca
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              possuiMandadoBusca: false,
-                                              pessoas: a.pessoas.map(p => ({
-                                                ...p,
-                                                situacao: buildLegacySituacao(
-                                                  false,
-                                                  resolvePessoaTipoMandado(p)
-                                                )
-                                              }))
-                                            }
-                                          : a
-                                      )
-                                    }))
-                                  }
-                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
-                                    !possuiBusca
-                                      ? 'bg-slate-700 text-white'
-                                      : 'text-slate-400 hover:text-slate-200'
-                                  }`}
-                                >
-                                  Sem Mandado de Busca
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Candidatos de endereço para este alvo */}
-                            {addressCandidates[alvo.id] && addressCandidates[alvo.id].length > 0 && (
-                              <div className="bg-slate-900 border border-amber-500/40 rounded-xl p-2.5 space-y-1">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[11px] font-bold text-amber-300">
-                                    Selecione o logradouro exato encontrado:
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setAddressCandidates(prev => {
-                                        const next = { ...prev };
-                                        delete next[alvo.id];
-                                        return next;
-                                      })
-                                    }
-                                    className="text-slate-400 hover:text-white"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                                <div className="space-y-1 max-h-36 overflow-y-auto">
-                                  {addressCandidates[alvo.id].map((cand, cIdx) => (
-                                    <button
-                                      key={`${alvo.id}-cand-${cIdx}`}
-                                      type="button"
-                                      onClick={() =>
-                                        applyAlvoLocation(
-                                          alvo.id,
-                                          cand.lat,
-                                          cand.lng,
-                                          cand.formattedAddress,
-                                          cand.city || alvo.cidade,
-                                          cand.state || alvo.uf
-                                        )
-                                      }
-                                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-amber-500/15 border border-slate-800 hover:border-amber-500/40 text-slate-200 transition"
-                                    >
-                                      <div className="font-semibold">{cand.formattedAddress}</div>
-                                      <div className="text-[10px] font-mono text-slate-400">
-                                        {cand.lat.toFixed(6)}, {cand.lng.toFixed(6)}
-                                      </div>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-
-                            {alvo.lat != null && alvo.lng != null && (
-                              <div className="text-[11px] font-mono text-emerald-300">
-                                Coordenadas: {Number(alvo.lat).toFixed(6)},{' '}
-                                {Number(alvo.lng).toFixed(6)}
-                              </div>
-                            )}
-
-                            {/* Distâncias Operacionais deste Alvo */}
-                            {alvo.lat != null &&
-                              alvo.lng != null &&
-                              (alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
-                                <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5 text-[11px]">
-                                  <div className="font-bold text-cyan-300 inline-flex items-center gap-1 uppercase text-[10px]">
-                                    <Route className="w-3.5 h-3.5" />
-                                    <span>Distâncias Operacionais a partir deste Alvo</span>
-                                  </div>
-                                  <div className="flex flex-wrap gap-2">
-                                    {alvo.distanciaBriefingKm != null && (
-                                      <span className="px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
-                                        Briefing → Alvo: {alvo.distanciaBriefingKm} km (~
-                                        {alvo.tempoBriefingMin ?? '-'} min)
-                                      </span>
-                                    )}
-                                    {nearestHosp && (
-                                      <span className="px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
-                                        Alvo → Hospital ({nearestHosp.nome}
-                                        {nearestHosp.cidade ? ` - ${nearestHosp.cidade}` : ''}):{' '}
-                                        {nearestHosp.distanciaKm} km (~{nearestHosp.tempoMin} min)
-                                      </span>
-                                    )}
-                                    {nearestVet && (
-                                      <span className="px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
-                                        Alvo → Clínica Vet ({nearestVet.nome}
-                                        {nearestVet.cidade ? ` - ${nearestVet.cidade}` : ''}):{' '}
-                                        {nearestVet.distanciaKm} km (~{nearestVet.tempoMin} min)
-                                      </span>
-                                    )}
-                                  </div>
-                                  {((alvo.distanciasHospitais && alvo.distanciasHospitais.length > 1) ||
-                                    (alvo.distanciasVeterinarias &&
-                                      alvo.distanciasVeterinarias.length > 1)) && (
-                                    <div className="text-[10px] text-slate-400 space-y-0.5 pt-0.5">
-                                      {alvo.distanciasHospitais &&
-                                        alvo.distanciasHospitais.length > 1 && (
-                                          <div>
-                                            Outros hospitais:{' '}
-                                            {alvo.distanciasHospitais
-                                              .slice(1)
-                                              .map(
-                                                d =>
-                                                  `${d.nome}${d.cidade ? ` (${d.cidade})` : ''}: ${d.distanciaKm} km (${d.tempoMin} min)`
-                                              )
-                                              .join(' • ')}
-                                          </div>
-                                        )}
-                                      {alvo.distanciasVeterinarias &&
-                                        alvo.distanciasVeterinarias.length > 1 && (
-                                          <div>
-                                            Outras clínicas vet:{' '}
-                                            {alvo.distanciasVeterinarias
-                                              .slice(1)
-                                              .map(
-                                                d =>
-                                                  `${d.nome}${d.cidade ? ` (${d.cidade})` : ''}: ${d.distanciaKm} km (${d.tempoMin} min)`
-                                              )
-                                              .join(' • ')}
-                                          </div>
-                                        )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-
-                            {/* Fotos do Imóvel */}
-                            <div className="space-y-1.5">
-                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold">
-                                <Upload className="w-3.5 h-3.5 text-amber-400" />
-                                <span>Importar Foto(s) do Imóvel</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  multiple
-                                  className="hidden"
-                                  onChange={e => handleUploadPropertyPhotos(alvo.id, e.target.files)}
-                                />
-                              </label>
-                              {alvo.fotosImovel.length > 0 && (
-                                <div className="flex flex-wrap gap-2">
-                                  {alvo.fotosImovel.map((src, fIdx) => (
-                                    <div key={fIdx} className="relative group">
-                                      <img
-                                        src={src}
-                                        alt="Imóvel"
-                                        className="w-20 h-16 object-cover rounded-lg border border-slate-700"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setForm(prev => ({
-                                            ...prev,
-                                            alvos: prev.alvos.map(a =>
-                                              a.id === alvo.id
-                                                ? {
-                                                    ...a,
-                                                    fotosImovel: a.fotosImovel.filter(
-                                                      (_, i) => i !== fIdx
-                                                    )
-                                                  }
-                                                : a
-                                            )
-                                          }))
-                                        }
-                                        className="absolute -top-1.5 -right-1.5 p-0.5 rounded-full bg-red-600 text-white"
-                                      >
-                                        <X className="w-3 h-3" />
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {(alvo.endereco || (alvo.lat != null && alvo.lng != null)) && (
-                            <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} />
-                          )}
-                        </div>
-
-                        {/* Indivíduos (Alvos) neste endereço */}
-                        <div className="space-y-2 pt-2 border-t border-slate-800">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-200">
-                              Alvos / Indivíduos neste Endereço ({alvo.pessoas.length})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleAddPessoaToAlvo(alvo.id)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
-                            >
-                              + Adicionar Outro Alvo no Mesmo Endereço
-                            </button>
-                          </div>
-
-                          {alvo.pessoas.map((pessoa, pIdx) => {
-                            const tipoMandadoAtual = resolvePessoaTipoMandado(pessoa);
-                            return (
-                              <div
-                                key={pessoa.id}
-                                className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[11px] font-bold text-amber-300">
-                                    Alvo #{idx + 1}.{pIdx + 1}
-                                  </span>
-                                  {alvo.pessoas.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setForm(prev => ({
-                                          ...prev,
-                                          alvos: prev.alvos.map(a =>
-                                            a.id === alvo.id
-                                              ? {
-                                                  ...a,
-                                                  pessoas: a.pessoas.filter(p => p.id !== pessoa.id)
-                                                }
-                                              : a
-                                          )
-                                        }))
-                                      }
-                                      className="text-red-400 hover:text-red-300"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                                  <input
-                                    type="text"
-                                    value={pessoa.nome}
-                                    onChange={e =>
-                                      setForm(prev => ({
-                                        ...prev,
-                                        alvos: prev.alvos.map(a =>
-                                          a.id === alvo.id
-                                            ? {
-                                                ...a,
-                                                pessoas: a.pessoas.map(p =>
-                                                  p.id === pessoa.id
-                                                    ? { ...p, nome: e.target.value }
-                                                    : p
-                                                )
-                                              }
-                                            : a
-                                        )
-                                      }))
-                                    }
-                                    placeholder="Nome completo do alvo"
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={pessoa.cpf}
-                                    onChange={e =>
-                                      setForm(prev => ({
-                                        ...prev,
-                                        alvos: prev.alvos.map(a =>
-                                          a.id === alvo.id
-                                            ? {
-                                                ...a,
-                                                pessoas: a.pessoas.map(p =>
-                                                  p.id === pessoa.id
-                                                    ? { ...p, cpf: formatCpfInput(e.target.value) }
-                                                    : p
-                                                )
-                                              }
-                                            : a
-                                        )
-                                      }))
-                                    }
-                                    placeholder="CPF do alvo"
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono"
-                                  />
-                                  <select
-                                    value={pessoa.grauRisco}
-                                    onChange={e =>
-                                      setForm(prev => ({
-                                        ...prev,
-                                        alvos: prev.alvos.map(a =>
-                                          a.id === alvo.id
-                                            ? {
-                                                ...a,
-                                                pessoas: a.pessoas.map(p =>
-                                                  p.id === pessoa.id
-                                                    ? {
-                                                        ...p,
-                                                        grauRisco: e.target
-                                                          .value as PopAlvoGrauRisco
-                                                      }
-                                                    : p
-                                                )
-                                              }
-                                            : a
-                                        )
-                                      }))
-                                    }
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                  >
-                                    {GRAUS_RISCO.map(r => (
-                                      <option key={r} value={r}>
-                                        Grau de Risco: {r}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <select
-                                    value={tipoMandadoAtual}
-                                    onChange={e => {
-                                      const nextMandado = e.target.value as PopAlvoMandadoTipo;
-                                      setForm(prev => ({
-                                        ...prev,
-                                        alvos: prev.alvos.map(a =>
-                                          a.id === alvo.id
-                                            ? {
-                                                ...a,
-                                                pessoas: a.pessoas.map(p =>
-                                                  p.id === pessoa.id
-                                                    ? {
-                                                        ...p,
-                                                        tipoMandado: nextMandado,
-                                                        situacao: buildLegacySituacao(
-                                                          possuiBusca,
-                                                          nextMandado
-                                                        )
-                                                      }
-                                                    : p
-                                                )
-                                              }
-                                            : a
-                                        )
-                                      }));
-                                    }}
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                  >
-                                    {MANDADO_PESSOA_OPCOES.map(opt => (
-                                      <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2 pt-1">
-                                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold text-[11px]">
-                                    <Upload className="w-3 h-3 text-rose-400" />
-                                    <span>Foto(s) do Alvo</span>
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      multiple
-                                      className="hidden"
-                                      onChange={e =>
-                                        handleUploadTargetPhotos(alvo.id, pessoa.id, e.target.files)
-                                      }
-                                    />
-                                  </label>
-                                  {pessoa.fotosAlvo.map((src, fIdx) => (
-                                    <div key={fIdx} className="relative">
-                                      <img
-                                        src={src}
-                                        alt="Alvo"
-                                        className="w-12 h-12 object-cover rounded-lg border border-slate-700"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setForm(prev => ({
-                                            ...prev,
-                                            alvos: prev.alvos.map(a =>
-                                              a.id === alvo.id
-                                                ? {
-                                                    ...a,
-                                                    pessoas: a.pessoas.map(p =>
-                                                      p.id === pessoa.id
-                                                        ? {
-                                                            ...p,
-                                                            fotosAlvo: p.fotosAlvo.filter(
-                                                              (_, i) => i !== fIdx
-                                                            )
-                                                          }
-                                                        : p
-                                                    )
-                                                  }
-                                                : a
-                                            )
-                                          }))
-                                        }
-                                        className="absolute -top-1 -right-1 p-0.5 rounded-full bg-red-600 text-white"
-                                      >
-                                        <X className="w-2.5 h-2.5" />
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {/* Guia do Alvo (Usuário do Departamento vinculado à Unidade do Usuário) */}
-                        <div className="space-y-2 pt-2 border-t border-slate-800">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
-                              <Compass className="w-4 h-4" />
-                              <span>
-                                Guia do Alvo (Responsável pela Navegação — Policial do Departamento)
-                              </span>
-                            </span>
-                            {alvo.guia && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id ? { ...a, guia: null } : a
-                                    )
-                                  }))
-                                }
-                                className="text-[11px] text-red-400 hover:text-red-300 font-bold inline-flex items-center gap-1"
-                              >
-                                <X className="w-3.5 h-3.5" /> Remover Guia
-                              </button>
-                            )}
-                          </div>
-                          <select
-                            value={alvo.guia?.userId || ''}
-                            onChange={e => {
-                              const selectedUser = departmentGuideUsers.find(
-                                u => u.id === e.target.value
-                              );
-                              const userUnit = selectedUser?.unitId
-                                ? units.find(u => u.id === selectedUser.unitId)
-                                : null;
-                              const nextGuia: PopAlvoGuia | null = selectedUser
-                                ? {
-                                    userId: selectedUser.id,
-                                    name: selectedUser.name,
-                                    masp: selectedUser.masp || '',
-                                    cargo: selectedUser.cargo || '',
-                                    unitId: selectedUser.unitId || '',
-                                    unitName: userUnit?.sigla
-                                      ? `${userUnit.sigla} — ${userUnit.name}`
-                                      : userUnit?.name || ''
-                                  }
-                                : null;
-                              setForm(prev => ({
-                                ...prev,
-                                alvos: prev.alvos.map(a =>
-                                  a.id === alvo.id ? { ...a, guia: nextGuia } : a
-                                )
-                              }));
-                            }}
-                            className="w-full md:w-[440px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                          >
-                            <option value="">Sem guia selecionado (opcional)...</option>
-                            {departmentGuideUsers.map(u => {
-                              const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
-                              const unitTag = uUnit
-                                ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
-                                : '';
-                              return (
-                                <option key={u.id} value={u.id}>
-                                  {u.name}
-                                  {u.masp ? ` (MASP ${u.masp})` : ''}
-                                  {unitTag}
-                                </option>
-                              );
-                            })}
-                          </select>
-                          {alvo.guia && (
-                            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
-                              <Compass className="w-3.5 h-3.5 text-cyan-400" />
-                              <span>
-                                Guia: {alvo.guia.name}
-                                {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
-                                {alvo.guia.unitName
-                                  ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}`
-                                  : ''}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        </>
-                        )}
-
-                        {/* Grupo Equipe por Alvo + Policiais Designados para este Alvo */}
-                        <div className="space-y-3 pt-2 border-t border-slate-800">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-slate-200">
-                              Grupo Equipe deste Alvo ({alvo.equipes.length})
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'UNIDADE')}
-                                className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold"
-                              >
-                                + Equipe da Unidade
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'DEPARTAMENTO')}
-                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold"
-                              >
-                                + Unidade do Departamento
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleAddEquipeToAlvo(alvo.id, 'EXTERNO')}
-                                className="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold"
-                              >
-                                + Departamento Externo
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Designação Individual de Policiais/Usuários para este Alvo */}
-                          {(() => {
-                            const searchQ = (targetMemberSearch[alvo.id] || '').trim().toLowerCase();
-                            const poolUsers = isGeral ? allUsers : departmentGuideUsers;
-                            const assignedIds = new Set(
-                              (alvo.equipes || []).flatMap(eq => (eq.membros || []).map(m => m.userId))
-                            );
-                            const filteredCandidates = poolUsers.filter(u => {
-                              if (assignedIds.has(u.id)) return false;
-                              if (!searchQ) return true;
-                              const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
-                              const hay = `${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${uUnit?.sigla || ''} ${uUnit?.name || ''}`.toLowerCase();
-                              return hay.includes(searchQ);
-                            });
-                            const assignedList = (alvo.equipes || []).flatMap(eq =>
-                              (eq.membros || []).map(m => ({ ...m, equipeId: eq.id }))
-                            );
-
-                            return (
-                              <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+                        {!isCollapsed && (
+                          <div className="p-4 space-y-4">
+                            {/* Dados do Alvo: Sigiloso, Somente Leitura (POP de Apoio), ou Editável (POP de Gerência) */}
+                            {alvo.sigiloso ? (
+                              <div className="bg-amber-950/20 border border-amber-500/40 rounded-xl p-3.5 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-bold text-emerald-300 inline-flex items-center gap-1.5">
-                                    <Users className="w-3.5 h-3.5" />
-                                    <span>
-                                      Policiais / Usuários que irão neste Alvo ({assignedList.length})
+                                  <span className="font-extrabold text-amber-300 inline-flex items-center gap-1.5">
+                                    <Lock className="w-4 h-4" />
+                                    <span>Endereço Alvo #{idx + 1} — Sigilo Operacional Ativo</span>
+                                  </span>
+                                  <span className="text-[11px] text-amber-200 font-semibold">
+                                    {unitHasAircraft
+                                      ? `Liberação aérea: ${supportMeta.desbloqueioAereoEm || '24h antes ou tempo de voo + 2h'}`
+                                      : `Liberação automática 30 min após o briefing (${supportMeta.desbloqueioSigiloEm || 'briefing + 30 min'})`}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-slate-200">
+                                  <span>
+                                    <strong>Quantidade de alvos neste endereço:</strong>{' '}
+                                    {alvo.quantidadeAlvosNoEndereco ?? (alvo.pessoas || []).length}
+                                  </span>
+                                  {alvo.solicitarApoioCanino && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                                      <Dog className="w-3 h-3" /> Apoio Canino Solicitado
                                     </span>
-                                  </span>
-                                  <span className="text-[10px] text-slate-400">
-                                    Policiais citados aqui poderão vincular este POP no módulo Operações
-                                  </span>
-                                </div>
-
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                  <input
-                                    type="text"
-                                    value={targetMemberSearch[alvo.id] || ''}
-                                    onChange={e =>
-                                      setTargetMemberSearch(prev => ({
-                                        ...prev,
-                                        [alvo.id]: e.target.value
-                                      }))
-                                    }
-                                    placeholder="Filtrar policial por nome, MASP, cargo ou unidade..."
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                  />
-                                  <select
-                                    value=""
-                                    onChange={e => {
-                                      if (e.target.value) {
-                                        handleAddMemberToAlvo(alvo.id, e.target.value);
-                                      }
-                                    }}
-                                    className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
-                                  >
-                                    <option value="">
-                                      + Selecionar policial para este alvo ({filteredCandidates.length} disponíveis)...
-                                    </option>
-                                    {filteredCandidates.map(u => {
-                                      const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
-                                      const unitTag = uUnit
-                                        ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
-                                        : '';
-                                      return (
-                                        <option key={u.id} value={u.id}>
-                                          {u.name}
-                                          {u.masp ? ` (MASP ${u.masp})` : ''}
-                                          {u.cargo ? ` • ${u.cargo}` : ''}
-                                          {unitTag}
-                                        </option>
-                                      );
-                                    })}
-                                  </select>
-                                </div>
-
-                                {assignedList.length > 0 && (
-                                  <div className="flex flex-wrap gap-1.5 pt-1">
-                                    {assignedList.map(m => {
-                                      const fullUser = allUsers.find(x => x.id === m.userId);
-                                      const mUnit = fullUser?.unitId
-                                        ? units.find(x => x.id === fullUser.unitId)
-                                        : null;
-                                      return (
+                                  )}
+                                  {(alvo.periculosidades || []).length > 0 && (
+                                    <span className="inline-flex flex-wrap items-center gap-1">
+                                      <strong>Periculosidade(s):</strong>
+                                      {(alvo.periculosidades || []).map((r, ri) => (
                                         <span
-                                          key={`${m.equipeId}-${m.userId}`}
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold"
+                                          key={`${alvo.id}-r-${ri}`}
+                                          className={`px-2 py-0.5 rounded text-[10px] font-black border ${
+                                            r === 'ALTO' || r === 'EXTREMO'
+                                              ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                                              : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                          }`}
                                         >
-                                          <span>
-                                            {m.name}
-                                            {m.masp ? ` (${m.masp})` : ''}
-                                            {mUnit?.sigla ? ` • ${mUnit.sigla}` : ''}
+                                          {r}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ) : isSupportLockedRef ? (
+                              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                                <div className="flex flex-col sm:flex-row justify-between gap-3">
+                                  <div className="space-y-1.5 flex-1">
+                                    <div className="text-slate-100 font-bold">
+                                      {alvo.endereco || 'Endereço não informado'}
+                                      {alvo.cidade ? ` — ${alvo.cidade}${alvo.uf ? `/${alvo.uf}` : ''}` : ''}
+                                    </div>
+                                    {alvo.lat != null && alvo.lng != null && (
+                                      <div className="font-mono text-[11px] text-emerald-300 tabular-nums">
+                                        Coord.: {Number(alvo.lat).toFixed(6)}, {Number(alvo.lng).toFixed(6)}
+                                      </div>
+                                    )}
+                                    {(alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
+                                      <div className="flex flex-wrap gap-1.5 text-[11px] tabular-nums">
+                                        {alvo.distanciaBriefingKm != null && (
+                                          <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                            Briefing → Alvo: {alvo.distanciaBriefingKm} km (~{alvo.tempoBriefingMin ?? '-'} min)
+                                          </span>
+                                        )}
+                                        {nearestHosp && (
+                                          <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
+                                            Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km
+                                          </span>
+                                        )}
+                                        {nearestVet && (
+                                          <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
+                                            Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                    {(alvo.pessoas || []).length > 0 && (
+                                      <div className="space-y-1 pt-1">
+                                        {(alvo.pessoas || []).map((p, pIdx) => (
+                                          <div key={p.id} className="text-slate-300 text-[11px]">
+                                            <strong>
+                                              {idx + 1}.{pIdx + 1} {p.nome || 'Sem nome'}
+                                            </strong>
+                                            {p.cpf ? ` (${p.cpf})` : ''} — Risco:{' '}
+                                            <span className="text-amber-300 font-bold">{p.grauRisco}</span> —{' '}
+                                            <span>{formatPessoaMandadoLabel(p)}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {alvo.guia && (
+                                      <div className="text-cyan-300 font-semibold text-[11px]">
+                                        Guia: {alvo.guia.cargo ? `${alvo.guia.cargo} — ` : ''}
+                                        {alvo.guia.name}
+                                        {alvo.guia.telefone ? ` • Tel: ${alvo.guia.telefone}` : ''}
+                                        {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
+                                        {alvo.guia.externo ? ' [Guia Externo]' : ''}
+                                      </div>
+                                    )}
+                                    {alvo.informacoesComplementares && (
+                                      <div className="bg-slate-950/90 border border-slate-700/80 rounded-lg p-2.5 text-[11px] text-slate-200">
+                                        <span className="text-[10px] uppercase font-bold text-amber-300 block mb-0.5">
+                                          Informações Complementares do Alvo (Somente leitura)
+                                        </span>
+                                        <span className="whitespace-pre-wrap">{alvo.informacoesComplementares}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} compact />
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                {/* Endereço Completo + Cidade/UF + Localizar + Marcar no Mapa + QR */}
+                                <div className="flex flex-col md:flex-row gap-3 items-start">
+                                  <div className="flex-1 space-y-2.5 w-full">
+                                    <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                                      <select
+                                        value={alvoUf}
+                                        onChange={e => {
+                                          const nextUf = e.target.value;
+                                          ensureUfLoaded(nextUf);
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id ? { ...a, uf: nextUf } : a
+                                            )
+                                          }));
+                                        }}
+                                        className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-100"
+                                      >
+                                        {ESTADOS_BR.map(uf => (
+                                          <option key={uf.sigla} value={uf.sigla}>
+                                            {uf.sigla}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        list={`pop-alvo-cidades-${alvo.id}`}
+                                        value={alvo.cidade || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id ? { ...a, cidade: e.target.value } : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Cidade do alvo"
+                                        className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                                      />
+                                      <datalist id={`pop-alvo-cidades-${alvo.id}`}>
+                                        {(municipiosCache[alvoUf] || []).map(m => (
+                                          <option key={m} value={m} />
+                                        ))}
+                                      </datalist>
+                                      <input
+                                        type="text"
+                                        value={alvo.endereco}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id ? { ...a, endereco: e.target.value } : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Endereço completo do imóvel (rua, nº, bairro)"
+                                        className="md:col-span-7 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                                      />
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={geocodingKey === alvo.id}
+                                        onClick={() => handleGeocodeAlvo(alvo.id)}
+                                        className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold inline-flex items-center gap-1"
+                                      >
+                                        {geocodingKey === alvo.id ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        ) : (
+                                          <Search className="w-3.5 h-3.5" />
+                                        )}
+                                        <span>Localizar Endereço</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setMapPickerState({
+                                            kind: 'alvo',
+                                            alvoId: alvo.id,
+                                            title: `Marcar Local Exato — Endereço Alvo #${idx + 1}`,
+                                            initialAddress: alvo.endereco,
+                                            initialCity:
+                                              alvo.cidade ||
+                                              form.cidadesOperacao[0]?.municipio ||
+                                              form.cidadeBriefing ||
+                                              '',
+                                            initialUf: alvoUf,
+                                            initialLat: alvo.lat,
+                                            initialLng: alvo.lng
+                                          })
+                                        }
+                                        className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold inline-flex items-center gap-1"
+                                      >
+                                        <MapIcon className="w-3.5 h-3.5" />
+                                        <span>Marcar no Mapa</span>
+                                      </button>
+
+                                      {/* Solicitar apoio Canino neste alvo */}
+                                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-amber-500/35 text-amber-200 font-bold cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(alvo.solicitarApoioCanino)}
+                                          onChange={e => {
+                                            const checked = e.target.checked;
+                                            setForm(prev => ({
+                                              ...prev,
+                                              empregoCanino: checked ? true : prev.empregoCanino,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id
+                                                  ? { ...a, solicitarApoioCanino: checked }
+                                                  : a
+                                              )
+                                            }));
+                                          }}
+                                          className="accent-amber-500"
+                                        />
+                                        <Dog className="w-3.5 h-3.5 text-amber-400" />
+                                        <span>Solicitar apoio Canino</span>
+                                      </label>
+
+                                      {/* Mandado de Busca no Endereço */}
+                                      <div className="flex items-center gap-1.5 ml-auto bg-slate-900 border border-slate-800 rounded-xl p-1">
+                                        <span className="text-[10px] font-bold text-slate-400 px-1.5">
+                                          Endereço:
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setForm(prev => ({
+                                              ...prev,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id
+                                                  ? {
+                                                      ...a,
+                                                      possuiMandadoBusca: true,
+                                                      pessoas: a.pessoas.map(p => ({
+                                                        ...p,
+                                                        situacao: buildLegacySituacao(
+                                                          true,
+                                                          resolvePessoaTipoMandado(p)
+                                                        )
+                                                      }))
+                                                    }
+                                                  : a
+                                              )
+                                            }))
+                                          }
+                                          className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                                            possuiBusca
+                                              ? 'bg-amber-500 text-slate-950'
+                                              : 'text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          Com Mandado de Busca
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setForm(prev => ({
+                                              ...prev,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id
+                                                  ? {
+                                                      ...a,
+                                                      possuiMandadoBusca: false,
+                                                      pessoas: a.pessoas.map(p => ({
+                                                        ...p,
+                                                        situacao: buildLegacySituacao(
+                                                          false,
+                                                          resolvePessoaTipoMandado(p)
+                                                        )
+                                                      }))
+                                                    }
+                                                  : a
+                                              )
+                                            }))
+                                          }
+                                          className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                                            !possuiBusca
+                                              ? 'bg-slate-700 text-white'
+                                              : 'text-slate-400 hover:text-slate-200'
+                                          }`}
+                                        >
+                                          Sem Mandado de Busca
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {/* Candidatos de endereço para este alvo */}
+                                    {addressCandidates[alvo.id] && addressCandidates[alvo.id].length > 0 && (
+                                      <div className="bg-slate-900 border border-amber-500/40 rounded-xl p-2.5 space-y-1">
+                                        <div className="flex items-center justify-between">
+                                          <span className="text-[11px] font-bold text-amber-300">
+                                            Selecione o logradouro exato encontrado:
                                           </span>
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              handleRemoveMemberFromAlvo(alvo.id, m.equipeId, m.userId)
+                                              setAddressCandidates(prev => {
+                                                const next = { ...prev };
+                                                delete next[alvo.id];
+                                                return next;
+                                              })
                                             }
-                                            className="text-red-300 hover:text-red-200"
-                                            title="Remover policial deste alvo"
+                                            className="text-slate-400 hover:text-white"
                                           >
-                                            <X className="w-3 h-3" />
+                                            <X className="w-3.5 h-3.5" />
                                           </button>
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
-
-                          {alvo.equipes.map(eq => (
-                            <div
-                              key={eq.id}
-                              className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center gap-2"
-                            >
-                              <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-black uppercase text-amber-300">
-                                {eq.origem === 'EXTERNO' ? 'DEPT. EXTERNO' : eq.origem}
-                              </span>
-
-                              {eq.origem === 'UNIDADE' && (
-                                <select
-                                  value={eq.equipeUnidadeId || ''}
-                                  onChange={e => {
-                                    const found = unitEquipes.find(x => x.id === e.target.value);
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              equipes: a.equipes.map(x =>
-                                                x.id === eq.id
-                                                  ? {
-                                                      ...x,
-                                                      equipeUnidadeId: found?.id || '',
-                                                      equipeNome: found?.nome || activeUnitName,
-                                                      unitId: effectiveUnitId,
-                                                      unitName: activeUnitName,
-                                                      membros: found
-                                                        ? (found.membros || []).map(m => ({
-                                                            userId: m.userId,
-                                                            name: m.userName,
-                                                            masp: m.userMasp,
-                                                            cargo: m.userCargo
-                                                          }))
-                                                        : x.membros || []
-                                                    }
-                                                  : x
-                                              )
-                                            }
-                                          : a
-                                      )
-                                    }));
-                                  }}
-                                  className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                >
-                                  <option value="">
-                                    {eq.membros && eq.membros.length > 0
-                                      ? `${eq.equipeNome || activeUnitName || 'Equipe Designada'} (${eq.membros.length} policial(is) selecionado(s))`
-                                      : 'Selecione uma equipe cadastrada da unidade (ou use os policiais acima)...'}
-                                  </option>
-                                  {unitEquipes.map(ue => (
-                                    <option key={ue.id} value={ue.id}>
-                                      {ue.nome} ({ue.membros?.length || 0} membros)
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-
-                              {eq.origem === 'DEPARTAMENTO' && (
-                                <div className="flex-1 flex flex-wrap items-center gap-2 min-w-[260px]">
-                                  <select
-                                    value={eq.unitId || ''}
-                                    onChange={e => {
-                                      const u = units.find(x => x.id === e.target.value);
-                                      setForm(prev => ({
-                                        ...prev,
-                                        alvos: prev.alvos.map(a =>
-                                          a.id === alvo.id
-                                            ? {
-                                                ...a,
-                                                equipes: a.equipes.map(x =>
-                                                  x.id === eq.id
-                                                    ? {
-                                                        ...x,
-                                                        departmentId: effectiveDeptId,
-                                                        departmentName: activeDeptName,
-                                                        unitId: u?.id || '',
-                                                        unitName: u?.name || ''
-                                                      }
-                                                    : x
+                                        </div>
+                                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                                          {addressCandidates[alvo.id].map((cand, cIdx) => (
+                                            <button
+                                              key={`${alvo.id}-cand-${cIdx}`}
+                                              type="button"
+                                              onClick={() =>
+                                                applyAlvoLocation(
+                                                  alvo.id,
+                                                  cand.lat,
+                                                  cand.lng,
+                                                  cand.formattedAddress,
+                                                  cand.city || alvo.cidade,
+                                                  cand.state || alvo.uf
                                                 )
                                               }
-                                            : a
-                                        )
-                                      }));
-                                    }}
-                                    className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                  >
-                                    <option value="">Selecione unidade / divisão / coordenação...</option>
-                                    {(form.tipoPop === 'APOIO' ? sameDeptAllUnits : sameDeptOtherUnits).map(u => (
-                                      <option key={u.id} value={u.id}>
-                                        {u.sigla ? `${u.sigla} — ` : ''}
-                                        {formatCoeLabelForReports(u.name)}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <label className="inline-flex items-center gap-1.5 bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-bold">
-                                    <span>Qtd. Policiais:</span>
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      max={50}
-                                      value={eq.quantidadePoliciais ?? ''}
-                                      onChange={e => {
-                                        const val = e.target.value ? Math.max(1, Number(e.target.value)) : undefined;
-                                        setForm(prev => ({
-                                          ...prev,
-                                          alvos: prev.alvos.map(a =>
-                                            a.id === alvo.id
-                                              ? {
-                                                  ...a,
-                                                  equipes: a.equipes.map(x =>
-                                                    x.id === eq.id
-                                                      ? { ...x, quantidadePoliciais: val }
-                                                      : x
-                                                  )
+                                              className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-amber-500/15 border border-slate-800 hover:border-amber-500/40 text-slate-200 transition"
+                                            >
+                                              <div className="font-semibold">{cand.formattedAddress}</div>
+                                              <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                                {cand.lat.toFixed(6)}, {cand.lng.toFixed(6)}
+                                              </div>
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {alvo.lat != null && alvo.lng != null && (
+                                      <div className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                                        Coordenadas: {Number(alvo.lat).toFixed(6)},{' '}
+                                        {Number(alvo.lng).toFixed(6)}
+                                      </div>
+                                    )}
+
+                                    {/* Distâncias Operacionais deste Alvo */}
+                                    {alvo.lat != null &&
+                                      alvo.lng != null &&
+                                      (alvo.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
+                                        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5 text-[11px] tabular-nums">
+                                          <div className="font-bold text-cyan-300 inline-flex items-center gap-1 uppercase text-[10px]">
+                                            <Route className="w-3.5 h-3.5" />
+                                            <span>Distâncias Operacionais a partir deste Alvo</span>
+                                          </div>
+                                          <div className="flex flex-wrap gap-2">
+                                            {alvo.distanciaBriefingKm != null && (
+                                              <span className="px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                                Briefing → Alvo: {alvo.distanciaBriefingKm} km (~
+                                                {alvo.tempoBriefingMin ?? '-'} min)
+                                              </span>
+                                            )}
+                                            {nearestHosp && (
+                                              <span className="px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
+                                                Hospital ({nearestHosp.nome}
+                                                {nearestHosp.cidade ? ` - ${nearestHosp.cidade}` : ''}):{' '}
+                                                {nearestHosp.distanciaKm} km (~{nearestHosp.tempoMin} min)
+                                              </span>
+                                            )}
+                                            {nearestVet && (
+                                              <span className="px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
+                                                Clínica Vet ({nearestVet.nome}
+                                                {nearestVet.cidade ? ` - ${nearestVet.cidade}` : ''}):{' '}
+                                                {nearestVet.distanciaKm} km (~{nearestVet.tempoMin} min)
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                    {/* Informações Complementares do Alvo (máx. 300 chars) */}
+                                    <div className="space-y-1">
+                                      <div className="flex items-center justify-between text-[11px]">
+                                        <label className="font-semibold text-slate-300">
+                                          Informações Complementares do Alvo (opcional — exibida no POP de Apoio 30 min após o briefing)
+                                        </label>
+                                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                          {(alvo.informacoesComplementares || '').length}/300
+                                        </span>
+                                      </div>
+                                      <textarea
+                                        rows={2}
+                                        maxLength={300}
+                                        value={alvo.informacoesComplementares || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? { ...a, informacoesComplementares: e.target.value.slice(0, 300) }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Ex.: Portão cinza com câmeras, presença de cães bravos, saída pelos fundos, ponto de entrada tática..."
+                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                                      />
+                                    </div>
+
+                                    {/* Fotos do Imóvel */}
+                                    <div className="space-y-1.5">
+                                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold">
+                                        <Upload className="w-3.5 h-3.5 text-amber-400" />
+                                        <span>Importar Foto(s) do Imóvel</span>
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          multiple
+                                          className="hidden"
+                                          onChange={e => handleUploadPropertyPhotos(alvo.id, e.target.files)}
+                                        />
+                                      </label>
+                                      {alvo.fotosImovel.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                          {alvo.fotosImovel.map((src, fIdx) => (
+                                            <div key={fIdx} className="relative group">
+                                              <img
+                                                src={src}
+                                                alt="Imóvel"
+                                                className="w-20 h-16 object-cover rounded-lg border border-slate-700"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            fotosImovel: a.fotosImovel.filter(
+                                                              (_, i) => i !== fIdx
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }))
                                                 }
-                                              : a
-                                          )
-                                        }));
-                                      }}
-                                      placeholder="Ex: 4"
-                                      className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-100 text-center font-mono"
-                                    />
-                                  </label>
-                                  {(eq.viaturas || []).length > 0 && (
-                                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 text-[10px] font-bold">
-                                      VTR: {(eq.viaturas || []).map(v => v.placa).filter(Boolean).join(', ')}
-                                    </span>
-                                  )}
-                                  {(eq.membros || []).length > 0 && (
-                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-[10px] font-bold">
-                                      {(eq.membros || []).length} policial(is) designado(s)
-                                    </span>
+                                                className="absolute -top-1.5 -right-1.5 p-0.5 rounded-full bg-red-600 text-white"
+                                              >
+                                                <X className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {(alvo.endereco || (alvo.lat != null && alvo.lng != null)) && (
+                                    <QrNavPreview lat={alvo.lat} lng={alvo.lng} address={alvo.endereco} />
                                   )}
                                 </div>
-                              )}
 
-                              {eq.origem === 'EXTERNO' && (
-                                <select
-                                  value={eq.departmentId || ''}
-                                  onChange={e => {
-                                    const d = departments.find(x => x.id === e.target.value);
-                                    setForm(prev => ({
-                                      ...prev,
-                                      alvos: prev.alvos.map(a =>
-                                        a.id === alvo.id
-                                          ? {
-                                              ...a,
-                                              equipes: a.equipes.map(x =>
-                                                x.id === eq.id
-                                                  ? {
-                                                      ...x,
-                                                      departmentId: d?.id || '',
-                                                      departmentName: d?.name || '',
-                                                      unitId: '',
-                                                      unitName: ''
-                                                    }
-                                                  : x
-                                              )
+                                {/* Indivíduos (Alvos) neste endereço */}
+                                <div className="space-y-2 pt-2 border-t border-slate-800">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-bold text-slate-200">
+                                      Alvos / Indivíduos neste Endereço ({alvo.pessoas.length})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddPessoaToAlvo(alvo.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold"
+                                    >
+                                      + Adicionar Outro Alvo no Mesmo Endereço
+                                    </button>
+                                  </div>
+
+                                  {alvo.pessoas.map((pessoa, pIdx) => {
+                                    const tipoMandadoAtual = resolvePessoaTipoMandado(pessoa);
+                                    return (
+                                      <div
+                                        key={pessoa.id}
+                                        className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
+                                      >
+                                        <div className="flex items-center justify-between">
+                                          <span className="text-[11px] font-bold text-amber-300">
+                                            Alvo #{idx + 1}.{pIdx + 1}
+                                          </span>
+                                          {alvo.pessoas.length > 1 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setForm(prev => ({
+                                                  ...prev,
+                                                  alvos: prev.alvos.map(a =>
+                                                    a.id === alvo.id
+                                                      ? {
+                                                          ...a,
+                                                          pessoas: a.pessoas.filter(p => p.id !== pessoa.id)
+                                                        }
+                                                      : a
+                                                  )
+                                                }))
+                                              }
+                                              className="text-red-400 hover:text-red-300"
+                                            >
+                                              <X className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                                          <input
+                                            type="text"
+                                            value={pessoa.nome}
+                                            onChange={e =>
+                                              setForm(prev => ({
+                                                ...prev,
+                                                alvos: prev.alvos.map(a =>
+                                                  a.id === alvo.id
+                                                    ? {
+                                                        ...a,
+                                                        pessoas: a.pessoas.map(p =>
+                                                          p.id === pessoa.id
+                                                            ? { ...p, nome: e.target.value }
+                                                            : p
+                                                        )
+                                                      }
+                                                    : a
+                                                )
+                                              }))
                                             }
-                                          : a
-                                      )
-                                    }));
-                                  }}
-                                  className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                                >
-                                  <option value="">Selecione o departamento externo...</option>
-                                  {(otherDepartments.some(d => d.id === eq.departmentId)
-                                    ? otherDepartments
-                                    : departments
-                                  ).map(d => (
-                                    <option key={d.id} value={d.id}>
-                                      {formatCoeLabelForReports(d.name)}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
+                                            placeholder="Nome completo do alvo"
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                          />
+                                          <input
+                                            type="text"
+                                            value={pessoa.cpf}
+                                            onChange={e =>
+                                              setForm(prev => ({
+                                                ...prev,
+                                                alvos: prev.alvos.map(a =>
+                                                  a.id === alvo.id
+                                                    ? {
+                                                        ...a,
+                                                        pessoas: a.pessoas.map(p =>
+                                                          p.id === pessoa.id
+                                                            ? { ...p, cpf: formatCpfInput(e.target.value) }
+                                                            : p
+                                                        )
+                                                      }
+                                                    : a
+                                                )
+                                              }))
+                                            }
+                                            placeholder="CPF do alvo"
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono"
+                                          />
+                                          <select
+                                            value={pessoa.grauRisco}
+                                            onChange={e =>
+                                              setForm(prev => ({
+                                                ...prev,
+                                                alvos: prev.alvos.map(a =>
+                                                  a.id === alvo.id
+                                                    ? {
+                                                        ...a,
+                                                        pessoas: a.pessoas.map(p =>
+                                                          p.id === pessoa.id
+                                                            ? {
+                                                                ...p,
+                                                                grauRisco: e.target
+                                                                  .value as PopAlvoGrauRisco
+                                                              }
+                                                            : p
+                                                        )
+                                                      }
+                                                    : a
+                                                )
+                                              }))
+                                            }
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                          >
+                                            {GRAUS_RISCO.map(r => (
+                                              <option key={r} value={r}>
+                                                Grau de Risco: {r}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <select
+                                            value={tipoMandadoAtual}
+                                            onChange={e => {
+                                              const nextMandado = e.target.value as PopAlvoMandadoTipo;
+                                              setForm(prev => ({
+                                                ...prev,
+                                                alvos: prev.alvos.map(a =>
+                                                  a.id === alvo.id
+                                                    ? {
+                                                        ...a,
+                                                        pessoas: a.pessoas.map(p =>
+                                                          p.id === pessoa.id
+                                                            ? {
+                                                                ...p,
+                                                                tipoMandado: nextMandado,
+                                                                situacao: buildLegacySituacao(
+                                                                  possuiBusca,
+                                                                  nextMandado
+                                                                )
+                                                              }
+                                                            : p
+                                                        )
+                                                      }
+                                                    : a
+                                                )
+                                              }));
+                                            }}
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                          >
+                                            {MANDADO_PESSOA_OPCOES.map(opt => (
+                                              <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setForm(prev => ({
-                                    ...prev,
-                                    alvos: prev.alvos.map(a =>
-                                      a.id === alvo.id
-                                        ? { ...a, equipes: a.equipes.filter(x => x.id !== eq.id) }
-                                        : a
-                                    )
-                                  }))
-                                }
-                                className="p-1 text-red-400 hover:bg-red-500/10 rounded-lg"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-bold text-[11px]">
+                                            <Upload className="w-3 h-3 text-rose-400" />
+                                            <span>Foto(s) do Alvo</span>
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              multiple
+                                              className="hidden"
+                                              onChange={e =>
+                                                handleUploadTargetPhotos(alvo.id, pessoa.id, e.target.files)
+                                              }
+                                            />
+                                          </label>
+                                          {pessoa.fotosAlvo.map((src, fIdx) => (
+                                            <div key={fIdx} className="relative">
+                                              <img
+                                                src={src}
+                                                alt="Alvo"
+                                                className="w-12 h-12 object-cover rounded-lg border border-slate-700"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            pessoas: a.pessoas.map(p =>
+                                                              p.id === pessoa.id
+                                                                ? {
+                                                                    ...p,
+                                                                    fotosAlvo: p.fotosAlvo.filter(
+                                                                      (_, i) => i !== fIdx
+                                                                    )
+                                                                  }
+                                                                : p
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }))
+                                                }
+                                                className="absolute -top-1 -right-1 p-0.5 rounded-full bg-red-600 text-white"
+                                              >
+                                                <X className="w-2.5 h-2.5" />
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {/* Guia do Alvo (Busca por Nome/MASP em qualquer unidade OU Guia Externo — sempre exibe Cargo, Nome e Telefone) */}
+                                <div className="space-y-2 pt-2 border-t border-slate-800">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
+                                      <Compass className="w-4 h-4" />
+                                      <span>Guia do Alvo (Responsável pela Navegação)</span>
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setGuideExternalMode(prev => ({ ...prev, [alvo.id]: false }))
+                                        }
+                                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                                          !isExternalGuide
+                                            ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+                                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                                        }`}
+                                      >
+                                        Policial do Sistema
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setGuideExternalMode(prev => ({ ...prev, [alvo.id]: true }));
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    guia: a.guia?.externo
+                                                      ? a.guia
+                                                      : {
+                                                          userId: '',
+                                                          name: '',
+                                                          cargo: '',
+                                                          telefone: '',
+                                                          unitName: '',
+                                                          externo: true
+                                                        }
+                                                  }
+                                                : a
+                                            )
+                                          }));
+                                        }}
+                                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                                          isExternalGuide
+                                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                                        }`}
+                                      >
+                                        Guia Externo
+                                      </button>
+                                      {alvo.guia && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setGuideExternalMode(prev => ({ ...prev, [alvo.id]: false }));
+                                            setForm(prev => ({
+                                              ...prev,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id ? { ...a, guia: null } : a
+                                              )
+                                            }));
+                                          }}
+                                          className="text-[11px] text-red-400 hover:text-red-300 font-bold inline-flex items-center gap-1 ml-1"
+                                        >
+                                          <X className="w-3.5 h-3.5" /> Remover
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {!isExternalGuide ? (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                      <input
+                                        type="text"
+                                        value={guideSearchByAlvo[alvo.id] || ''}
+                                        onChange={e =>
+                                          setGuideSearchByAlvo(prev => ({
+                                            ...prev,
+                                            [alvo.id]: e.target.value
+                                          }))
+                                        }
+                                        placeholder="Buscar guia por nome ou MASP (qualquer unidade)..."
+                                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                                      />
+                                      <select
+                                        value={alvo.guia && !alvo.guia.externo ? alvo.guia.userId : ''}
+                                        onChange={e => {
+                                          const selectedUser = allUsers.find(u => u.id === e.target.value);
+                                          const userUnit = selectedUser?.unitId
+                                            ? units.find(u => u.id === selectedUser.unitId)
+                                            : null;
+                                          const nextGuia: PopAlvoGuia | null = selectedUser
+                                            ? {
+                                                userId: selectedUser.id,
+                                                name: selectedUser.name,
+                                                masp: selectedUser.masp || '',
+                                                cargo: selectedUser.cargo || '',
+                                                telefone: selectedUser.phone || '',
+                                                unitId: selectedUser.unitId || '',
+                                                unitName: userUnit?.sigla
+                                                  ? userUnit.sigla
+                                                  : userUnit?.name || '',
+                                                externo: false
+                                              }
+                                            : null;
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id ? { ...a, guia: nextGuia } : a
+                                            )
+                                          }));
+                                        }}
+                                        className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                                      >
+                                        <option value="">
+                                          Sem guia selecionado ({filteredGuideUsers.length} policiais)...
+                                        </option>
+                                        {filteredGuideUsers.slice(0, 200).map(u => {
+                                          const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                                          const unitTag = uUnit
+                                            ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
+                                            : '';
+                                          return (
+                                            <option key={u.id} value={u.id}>
+                                              {u.cargo ? `${u.cargo} ` : ''}
+                                              {u.name}
+                                              {u.masp ? ` (MASP ${u.masp})` : ''}
+                                              {u.phone ? ` • ${u.phone}` : ''}
+                                              {unitTag}
+                                            </option>
+                                          );
+                                        })}
+                                      </select>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                                      <input
+                                        type="text"
+                                        value={alvo.guia?.cargo || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    guia: {
+                                                      userId: '',
+                                                      name: a.guia?.name || '',
+                                                      telefone: a.guia?.telefone || '',
+                                                      unitName: a.guia?.unitName || '',
+                                                      externo: true,
+                                                      cargo: e.target.value
+                                                    }
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Cargo (ex.: Investigador)"
+                                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={alvo.guia?.name || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    guia: {
+                                                      userId: '',
+                                                      cargo: a.guia?.cargo || '',
+                                                      telefone: a.guia?.telefone || '',
+                                                      unitName: a.guia?.unitName || '',
+                                                      externo: true,
+                                                      name: e.target.value
+                                                    }
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Nome completo do guia externo"
+                                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={alvo.guia?.telefone || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    guia: {
+                                                      userId: '',
+                                                      cargo: a.guia?.cargo || '',
+                                                      name: a.guia?.name || '',
+                                                      unitName: a.guia?.unitName || '',
+                                                      externo: true,
+                                                      telefone: e.target.value
+                                                    }
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Telefone (ex.: (31) 99999-9999)"
+                                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={alvo.guia?.unitName || ''}
+                                        onChange={e =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? {
+                                                    ...a,
+                                                    guia: {
+                                                      userId: '',
+                                                      cargo: a.guia?.cargo || '',
+                                                      name: a.guia?.name || '',
+                                                      telefone: a.guia?.telefone || '',
+                                                      externo: true,
+                                                      unitName: e.target.value
+                                                    }
+                                                  }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        placeholder="Unidade / Órgão (opcional)"
+                                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {alvo.guia && alvo.guia.name && (
+                                    <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
+                                      <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                                      <span>
+                                        {alvo.guia.cargo ? `${alvo.guia.cargo} • ` : ''}
+                                        {alvo.guia.name}
+                                        {alvo.guia.telefone ? ` • Tel: ${alvo.guia.telefone}` : ' • Tel não cadastrado'}
+                                        {alvo.guia.masp ? ` (MASP ${alvo.guia.masp})` : ''}
+                                        {alvo.guia.unitName
+                                          ? ` — ${formatCoeLabelForReports(alvo.guia.unitName)}`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </>
+                            )}
+
+                            {/* Grupo Equipe por Alvo */}
+                            <div className="space-y-3 pt-2 border-t border-slate-800">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-slate-200">
+                                  Grupo Equipe deste Alvo ({alvo.equipes.length})
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddEquipeToAlvo(
+                                        alvo.id,
+                                        isSupportLockedRef ? 'DEPARTAMENTO' : 'UNIDADE'
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold"
+                                  >
+                                    + Equipe da Unidade
+                                  </button>
+                                  {!isSupportLockedRef && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAddEquipeToAlvo(alvo.id, 'DEPARTAMENTO')}
+                                        className="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold"
+                                      >
+                                        + Unidade do Departamento
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAddEquipeToAlvo(alvo.id, 'EXTERNO')}
+                                        className="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold"
+                                      >
+                                        + Departamento Externo
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* POP DE APOIO: Grid limpo de designação direta (Unidade + Qtd + Mesclar Unidades + Policiais + Viaturas) */}
+                              {isSupportLockedRef ? (
+                                <div className="space-y-2.5">
+                                  {alvo.equipes.length === 0 ? (
+                                    <p className="text-[11px] text-slate-500 italic">
+                                      Clique em “+ Equipe da Unidade” para designar uma unidade do seu departamento ({getShortDeptSigla(activeDeptName)}), policiais e viaturas para este alvo.
+                                    </p>
+                                  ) : (
+                                    alvo.equipes.map(eq => {
+                                      const selectedUnitObj = eq.unitId
+                                        ? units.find(u => u.id === eq.unitId)
+                                        : null;
+                                      const isMerged = Boolean(eq.mesclarUnidades);
+                                      const showCaesField =
+                                        unitHasCanil ||
+                                        Boolean(alvo.solicitarApoioCanino) ||
+                                        Boolean(selectedUnitObj && canOrgNodeHaveCanil(selectedUnitObj.name));
+
+                                      const availableOfficers = (
+                                        isMerged
+                                          ? departmentGuideUsers
+                                          : eq.unitId
+                                          ? departmentGuideUsers.filter(u => u.unitId === eq.unitId)
+                                          : departmentGuideUsers
+                                      ).filter(u => !(eq.membros || []).some(m => m.userId === u.id));
+
+                                      const availableVehicles = (
+                                        isMerged
+                                          ? deptViaturas
+                                          : eq.unitId
+                                          ? deptViaturas.filter(v => v.unitId === eq.unitId)
+                                          : deptViaturas
+                                      ).filter(
+                                        v =>
+                                          !(eq.viaturas || []).some(
+                                            ev =>
+                                              (ev.viaturaId && ev.viaturaId === v.id) ||
+                                              (ev.placa && ev.placa === v.placa)
+                                          )
+                                      );
+
+                                      return (
+                                        <div
+                                          key={eq.id}
+                                          className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2.5"
+                                        >
+                                          <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                                            <div className="md:col-span-5">
+                                              <label className="block text-[10px] uppercase font-bold text-slate-400 mb-0.5">
+                                                Unidade ({getShortDeptSigla(activeDeptName)})
+                                              </label>
+                                              <select
+                                                value={eq.unitId || ''}
+                                                onChange={e => {
+                                                  const u = sameDeptAllUnits.find(x => x.id === e.target.value);
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            equipes: a.equipes.map(x =>
+                                                              x.id === eq.id
+                                                                ? {
+                                                                    ...x,
+                                                                    origem: 'DEPARTAMENTO',
+                                                                    departmentId: effectiveDeptId,
+                                                                    departmentName: activeDeptName,
+                                                                    unitId: u?.id || '',
+                                                                    unitName: u?.sigla || u?.name || '',
+                                                                    equipeNome: u?.sigla || u?.name || ''
+                                                                  }
+                                                                : x
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }));
+                                                }}
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                              >
+                                                <option value="">Selecione a unidade do departamento...</option>
+                                                {sameDeptAllUnits.map(u => (
+                                                  <option key={u.id} value={u.id}>
+                                                    {u.sigla ? `${u.sigla} — ` : ''}
+                                                    {formatCoeLabelForReports(u.name)}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            </div>
+
+                                            <div className={showCaesField ? 'md:col-span-2' : 'md:col-span-3'}>
+                                              <label className="block text-[10px] uppercase font-bold text-slate-400 mb-0.5">
+                                                Qtd. Policiais
+                                              </label>
+                                              <input
+                                                type="number"
+                                                min={1}
+                                                max={50}
+                                                value={eq.quantidadePoliciais ?? ''}
+                                                onChange={e => {
+                                                  const val = e.target.value
+                                                    ? Math.max(1, Number(e.target.value))
+                                                    : undefined;
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            equipes: a.equipes.map(x =>
+                                                              x.id === eq.id
+                                                                ? { ...x, quantidadePoliciais: val }
+                                                                : x
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }));
+                                                }}
+                                                placeholder="Ex: 4"
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 text-center font-mono tabular-nums"
+                                              />
+                                            </div>
+
+                                            {showCaesField && (
+                                              <div className="md:col-span-2">
+                                                <label className="block text-[10px] uppercase font-bold text-amber-300 mb-0.5">
+                                                  Qtd. Cães
+                                                </label>
+                                                <input
+                                                  type="number"
+                                                  min={0}
+                                                  max={20}
+                                                  value={eq.quantidadeCaes ?? ''}
+                                                  onChange={e => {
+                                                    const val = e.target.value
+                                                      ? Math.max(0, Number(e.target.value))
+                                                      : undefined;
+                                                    setForm(prev => ({
+                                                      ...prev,
+                                                      alvos: prev.alvos.map(a =>
+                                                        a.id === alvo.id
+                                                          ? {
+                                                              ...a,
+                                                              equipes: a.equipes.map(x =>
+                                                                x.id === eq.id
+                                                                  ? { ...x, quantidadeCaes: val }
+                                                                  : x
+                                                              )
+                                                            }
+                                                          : a
+                                                      )
+                                                    }));
+                                                  }}
+                                                  placeholder="Ex: 1"
+                                                  className="w-full bg-slate-950 border border-amber-500/40 rounded-lg px-2 py-1.5 text-amber-200 text-center font-mono tabular-nums"
+                                                />
+                                              </div>
+                                            )}
+
+                                            <div className={showCaesField ? 'md:col-span-2' : 'md:col-span-3'}>
+                                              <label className="mt-3.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-cyan-500/40 text-cyan-200 font-bold cursor-pointer w-full justify-center">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={isMerged}
+                                                  onChange={e => {
+                                                    const checked = e.target.checked;
+                                                    setForm(prev => ({
+                                                      ...prev,
+                                                      alvos: prev.alvos.map(a =>
+                                                        a.id === alvo.id
+                                                          ? {
+                                                              ...a,
+                                                              equipes: a.equipes.map(x =>
+                                                                x.id === eq.id
+                                                                  ? { ...x, mesclarUnidades: checked }
+                                                                  : x
+                                                              )
+                                                            }
+                                                          : a
+                                                      )
+                                                    }));
+                                                  }}
+                                                  className="accent-cyan-400"
+                                                />
+                                                <span className="text-[11px]">Mesclar Unidades</span>
+                                              </label>
+                                            </div>
+
+                                            <div className="md:col-span-1 flex justify-end mt-3.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            equipes: a.equipes.filter(x => x.id !== eq.id)
+                                                          }
+                                                        : a
+                                                    )
+                                                  }))
+                                                }
+                                                className="p-1.5 text-red-400 hover:bg-red-500/10 rounded-lg"
+                                                title="Remover equipe"
+                                              >
+                                                <Trash2 className="w-4 h-4" />
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {/* Policiais e Viaturas desta equipe (imediato, com pool da unidade ou do departamento se Mesclar Unidades) */}
+                                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800/80">
+                                            <div className="space-y-1.5">
+                                              <select
+                                                value=""
+                                                onChange={e => {
+                                                  const uid = e.target.value;
+                                                  if (!uid) return;
+                                                  const u = allUsers.find(x => x.id === uid);
+                                                  if (!u) return;
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            equipes: a.equipes.map(x =>
+                                                              x.id === eq.id
+                                                                ? {
+                                                                    ...x,
+                                                                    membros: [
+                                                                      ...(x.membros || []),
+                                                                      {
+                                                                        userId: u.id,
+                                                                        name: u.name,
+                                                                        masp: u.masp || '',
+                                                                        cargo: u.cargo || ''
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                : x
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }));
+                                                }}
+                                                className="w-full bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                              >
+                                                <option value="">
+                                                  + Adicionar Policial ({isMerged ? `todo ${getShortDeptSigla(activeDeptName)}` : selectedUnitObj?.sigla || 'unidade'} • {availableOfficers.length})
+                                                </option>
+                                                {availableOfficers.map(u => {
+                                                  const uUn = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                                                  return (
+                                                    <option key={u.id} value={u.id}>
+                                                      {u.name}
+                                                      {u.masp ? ` (${u.masp})` : ''}
+                                                      {uUn?.sigla ? ` • ${uUn.sigla}` : ''}
+                                                    </option>
+                                                  );
+                                                })}
+                                              </select>
+                                              {(eq.membros || []).length > 0 && (
+                                                <div className="flex flex-wrap gap-1">
+                                                  {(eq.membros || []).map(m => (
+                                                    <span
+                                                      key={`${eq.id}-m-${m.userId}`}
+                                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[10px] font-semibold"
+                                                    >
+                                                      <span>
+                                                        {m.name}
+                                                        {m.masp ? ` (${m.masp})` : ''}
+                                                      </span>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          handleRemoveMemberFromAlvo(alvo.id, eq.id, m.userId)
+                                                        }
+                                                        className="text-red-300 hover:text-red-200"
+                                                      >
+                                                        <X className="w-3 h-3" />
+                                                      </button>
+                                                    </span>
+                                                  ))}
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            <div className="space-y-1.5">
+                                              <select
+                                                value=""
+                                                onChange={e => {
+                                                  const vid = e.target.value;
+                                                  if (!vid) return;
+                                                  const v = deptViaturas.find(x => x.id === vid);
+                                                  if (!v) return;
+                                                  setForm(prev => ({
+                                                    ...prev,
+                                                    alvos: prev.alvos.map(a =>
+                                                      a.id === alvo.id
+                                                        ? {
+                                                            ...a,
+                                                            equipes: a.equipes.map(x =>
+                                                              x.id === eq.id
+                                                                ? {
+                                                                    ...x,
+                                                                    viaturas: [
+                                                                      ...(x.viaturas || []),
+                                                                      {
+                                                                        id: makeId('vtr-eq'),
+                                                                        viaturaId: v.id,
+                                                                        placa: v.placa || '',
+                                                                        descricao: `${v.modelo || ''}${v.prefixo ? ` (${v.prefixo})` : ''}`.trim()
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                : x
+                                                            )
+                                                          }
+                                                        : a
+                                                    )
+                                                  }));
+                                                }}
+                                                className="w-full bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                              >
+                                                <option value="">
+                                                  + Adicionar Viatura ({isMerged ? `todo ${getShortDeptSigla(activeDeptName)}` : selectedUnitObj?.sigla || 'unidade'} • {availableVehicles.length})
+                                                </option>
+                                                {availableVehicles.map(v => {
+                                                  const vUn = v.unitId ? units.find(x => x.id === v.unitId) : null;
+                                                  return (
+                                                    <option key={v.id} value={v.id}>
+                                                      {v.placa || 'Sem placa'} — {v.modelo || v.tipo || 'Viatura'}
+                                                      {vUn?.sigla ? ` (${vUn.sigla})` : ''}
+                                                    </option>
+                                                  );
+                                                })}
+                                              </select>
+                                              {(eq.viaturas || []).length > 0 && (
+                                                <div className="flex flex-wrap gap-1">
+                                                  {(eq.viaturas || []).map(v => (
+                                                    <span
+                                                      key={v.id}
+                                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 text-[10px] font-semibold"
+                                                    >
+                                                      <Car className="w-3 h-3" />
+                                                      <span>{v.placa || v.descricao}</span>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          setForm(prev => ({
+                                                            ...prev,
+                                                            alvos: prev.alvos.map(a =>
+                                                              a.id === alvo.id
+                                                                ? {
+                                                                    ...a,
+                                                                    equipes: a.equipes.map(x =>
+                                                                      x.id === eq.id
+                                                                        ? {
+                                                                            ...x,
+                                                                            viaturas: (x.viaturas || []).filter(
+                                                                              iv => iv.id !== v.id
+                                                                            )
+                                                                          }
+                                                                        : x
+                                                                    )
+                                                                  }
+                                                                : a
+                                                            )
+                                                          }))
+                                                        }
+                                                        className="text-red-300 hover:text-red-200"
+                                                      >
+                                                        <X className="w-3 h-3" />
+                                                      </button>
+                                                    </span>
+                                                  ))}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              ) : (
+                                <>
+                                  {/* POP DE GERÊNCIA: Designação Individual + Equipes com Siglas */}
+                                  {(() => {
+                                    const searchQ = (targetMemberSearch[alvo.id] || '').trim().toLowerCase();
+                                    const poolUsers = isGeral ? allUsers : departmentGuideUsers;
+                                    const assignedIds = new Set(
+                                      (alvo.equipes || []).flatMap(eq => (eq.membros || []).map(m => m.userId))
+                                    );
+                                    const filteredCandidates = poolUsers.filter(u => {
+                                      if (assignedIds.has(u.id)) return false;
+                                      if (!searchQ) return true;
+                                      const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                                      const hay = `${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${uUnit?.sigla || ''} ${uUnit?.name || ''}`.toLowerCase();
+                                      return hay.includes(searchQ);
+                                    });
+                                    const assignedList = (alvo.equipes || []).flatMap(eq =>
+                                      (eq.membros || []).map(m => ({ ...m, equipeId: eq.id }))
+                                    );
+
+                                    return (
+                                      <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="font-bold text-emerald-300 inline-flex items-center gap-1.5">
+                                            <Users className="w-3.5 h-3.5" />
+                                            <span>
+                                              Policiais / Usuários da Unidade neste Alvo ({assignedList.length})
+                                            </span>
+                                          </span>
+                                          <span className="text-[10px] text-slate-400">
+                                            Policiais citados aqui poderão vincular este POP no módulo Operações
+                                          </span>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                          <input
+                                            type="text"
+                                            value={targetMemberSearch[alvo.id] || ''}
+                                            onChange={e =>
+                                              setTargetMemberSearch(prev => ({
+                                                ...prev,
+                                                [alvo.id]: e.target.value
+                                              }))
+                                            }
+                                            placeholder="Filtrar policial por nome, MASP, cargo ou unidade..."
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                          />
+                                          <select
+                                            value=""
+                                            onChange={e => {
+                                              if (e.target.value) {
+                                                handleAddMemberToAlvo(alvo.id, e.target.value);
+                                              }
+                                            }}
+                                            className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
+                                          >
+                                            <option value="">
+                                              + Selecionar policial para este alvo ({filteredCandidates.length} disponíveis)...
+                                            </option>
+                                            {filteredCandidates.map(u => {
+                                              const uUnit = u.unitId ? units.find(x => x.id === u.unitId) : null;
+                                              const unitTag = uUnit
+                                                ? ` — ${uUnit.sigla || formatCoeLabelForReports(uUnit.name)}`
+                                                : '';
+                                              return (
+                                                <option key={u.id} value={u.id}>
+                                                  {u.name}
+                                                  {u.masp ? ` (MASP ${u.masp})` : ''}
+                                                  {u.cargo ? ` • ${u.cargo}` : ''}
+                                                  {unitTag}
+                                                </option>
+                                              );
+                                            })}
+                                          </select>
+                                        </div>
+
+                                        {assignedList.length > 0 && (
+                                          <div className="flex flex-wrap gap-1.5 pt-1">
+                                            {assignedList.map(m => {
+                                              const fullUser = allUsers.find(x => x.id === m.userId);
+                                              const mUnit = fullUser?.unitId
+                                                ? units.find(x => x.id === fullUser.unitId)
+                                                : null;
+                                              return (
+                                                <span
+                                                  key={`${m.equipeId}-${m.userId}`}
+                                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold"
+                                                >
+                                                  <span>
+                                                    {m.name}
+                                                    {m.masp ? ` (${m.masp})` : ''}
+                                                    {mUnit?.sigla ? ` • ${mUnit.sigla}` : ''}
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleRemoveMemberFromAlvo(alvo.id, m.equipeId, m.userId)
+                                                    }
+                                                    className="text-red-300 hover:text-red-200"
+                                                    title="Remover policial deste alvo"
+                                                  >
+                                                    <X className="w-3 h-3" />
+                                                  </button>
+                                                </span>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {alvo.equipes.map(eq => (
+                                    <div
+                                      key={eq.id}
+                                      className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center gap-2"
+                                    >
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-black uppercase text-amber-300">
+                                        {eq.origem === 'EXTERNO' ? 'DEPT. EXTERNO' : eq.origem}
+                                      </span>
+
+                                      {eq.origem === 'UNIDADE' && (
+                                        <select
+                                          value={eq.equipeUnidadeId || ''}
+                                          onChange={e => {
+                                            const found = unitEquipes.find(x => x.id === e.target.value);
+                                            setForm(prev => ({
+                                              ...prev,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id
+                                                  ? {
+                                                      ...a,
+                                                      equipes: a.equipes.map(x =>
+                                                        x.id === eq.id
+                                                          ? {
+                                                              ...x,
+                                                              equipeUnidadeId: found?.id || '',
+                                                              equipeNome: found?.nome || activeUnitName,
+                                                              unitId: effectiveUnitId,
+                                                              unitName: activeUnitName,
+                                                              membros: found
+                                                                ? (found.membros || []).map(m => ({
+                                                                    userId: m.userId,
+                                                                    name: m.userName,
+                                                                    masp: m.userMasp,
+                                                                    cargo: m.userCargo
+                                                                  }))
+                                                                : x.membros || []
+                                                            }
+                                                          : x
+                                                      )
+                                                    }
+                                                  : a
+                                              )
+                                            }));
+                                          }}
+                                          className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                        >
+                                          <option value="">
+                                            {eq.membros && eq.membros.length > 0
+                                              ? `${eq.equipeNome || activeUnitName || 'Equipe Designada'} (${eq.membros.length} policial(is))`
+                                              : 'Selecione uma equipe cadastrada da unidade (ou use os policiais acima)...'}
+                                          </option>
+                                          {unitEquipes.map(ue => (
+                                            <option key={ue.id} value={ue.id}>
+                                              {ue.nome} ({ue.membros?.length || 0} membros)
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+
+                                      {eq.origem === 'DEPARTAMENTO' && (
+                                        <div className="flex-1 flex flex-wrap items-center gap-2 min-w-[260px]">
+                                          <select
+                                            value={eq.unitId || ''}
+                                            onChange={e => {
+                                              const u = units.find(x => x.id === e.target.value);
+                                              setForm(prev => ({
+                                                ...prev,
+                                                alvos: prev.alvos.map(a =>
+                                                  a.id === alvo.id
+                                                    ? {
+                                                        ...a,
+                                                        equipes: a.equipes.map(x =>
+                                                          x.id === eq.id
+                                                            ? {
+                                                                ...x,
+                                                                departmentId: effectiveDeptId,
+                                                                departmentName: activeDeptName,
+                                                                unitId: u?.id || '',
+                                                                unitName: u?.sigla || u?.name || ''
+                                                              }
+                                                            : x
+                                                        )
+                                                      }
+                                                    : a
+                                                )
+                                              }));
+                                            }}
+                                            className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                          >
+                                            <option value="">Selecione unidade de {getShortDeptSigla(activeDeptName)}...</option>
+                                            {sameDeptOtherUnits.map(u => (
+                                              <option key={u.id} value={u.id}>
+                                                {u.sigla ? `${u.sigla} — ` : ''}
+                                                {formatCoeLabelForReports(u.name)}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <label className="inline-flex items-center gap-1.5 bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-[11px] text-cyan-200 font-bold">
+                                            <span>Qtd. Policiais:</span>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={50}
+                                              value={eq.quantidadePoliciais ?? ''}
+                                              onChange={e => {
+                                                const val = e.target.value
+                                                  ? Math.max(1, Number(e.target.value))
+                                                  : undefined;
+                                                setForm(prev => ({
+                                                  ...prev,
+                                                  alvos: prev.alvos.map(a =>
+                                                    a.id === alvo.id
+                                                      ? {
+                                                          ...a,
+                                                          equipes: a.equipes.map(x =>
+                                                            x.id === eq.id
+                                                              ? { ...x, quantidadePoliciais: val }
+                                                              : x
+                                                          )
+                                                        }
+                                                      : a
+                                                  )
+                                                }));
+                                              }}
+                                              placeholder="Ex: 4"
+                                              className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-slate-100 text-center font-mono"
+                                            />
+                                          </label>
+                                        </div>
+                                      )}
+
+                                      {eq.origem === 'EXTERNO' && (
+                                        <select
+                                          value={eq.departmentId || ''}
+                                          onChange={e => {
+                                            const d = departments.find(x => x.id === e.target.value);
+                                            setForm(prev => ({
+                                              ...prev,
+                                              alvos: prev.alvos.map(a =>
+                                                a.id === alvo.id
+                                                  ? {
+                                                      ...a,
+                                                      equipes: a.equipes.map(x =>
+                                                        x.id === eq.id
+                                                          ? {
+                                                              ...x,
+                                                              departmentId: d?.id || '',
+                                                              departmentName: d?.name || '',
+                                                              unitId: '',
+                                                              unitName: ''
+                                                            }
+                                                          : x
+                                                      )
+                                                    }
+                                                  : a
+                                              )
+                                            }));
+                                          }}
+                                          className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                        >
+                                          <option value="">Selecione o departamento externo (sigla)...</option>
+                                          {(otherDepartments.some(d => d.id === eq.departmentId)
+                                            ? otherDepartments
+                                            : departments
+                                          ).map(d => (
+                                            <option key={d.id} value={d.id}>
+                                              {getShortDeptSigla(d.name)} — {formatCoeLabelForReports(d.name)}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            alvos: prev.alvos.map(a =>
+                                              a.id === alvo.id
+                                                ? { ...a, equipes: a.equipes.filter(x => x.id !== eq.id) }
+                                                : a
+                                            )
+                                          }))
+                                        }
+                                        className="p-1 text-red-400 hover:bg-red-500/10 rounded-lg"
+                                      >
+                                        <X className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </>
+                              )}
                             </div>
-                          ))}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -5726,7 +7504,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           )}
 
           {/* CONTATO PARA LOGÍSTICA */}
-          <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-3 text-xs">
+          <div className="bg-slate-900 border border-sky-500/30 rounded-2xl p-5 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-extrabold uppercase tracking-wider text-sky-400 flex items-center gap-2">
@@ -5734,10 +7512,12 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   <span>Contato para Logística</span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Todos os usuários vinculados ao POP de Gerência ou Apoio visualizarão Cargo, Nome e Telefone do policial selecionado.
+                  {isSupportLockedRef
+                    ? 'O contato logístico da unidade gerenciadora é somente leitura. Abaixo você pode indicar os contatos logísticos e chefes de equipe do seu departamento.'
+                    : 'Todos os usuários vinculados ao POP de Gerência ou Apoio visualizarão Cargo, Nome e Telefone do policial selecionado.'}
                 </p>
               </div>
-              {form.contatoLogistica && (
+              {!isSupportLockedRef && form.contatoLogistica && (
                 <button
                   type="button"
                   onClick={() => setForm(prev => ({ ...prev, contatoLogistica: null }))}
@@ -5748,110 +7528,318 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-slate-400 font-semibold mb-1">
-                  Filtrar policial (nome, MASP ou cargo)
-                </label>
-                <input
-                  type="text"
-                  value={logisticsSearchTerm}
-                  onChange={e => setLogisticsSearchTerm(e.target.value)}
-                  placeholder="Digite para filtrar a lista..."
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 font-semibold mb-1">
-                  Selecionar Policial para Logística
-                </label>
-                <select
-                  value={form.contatoLogistica?.userId || ''}
-                  onChange={e => {
-                    const uid = e.target.value;
-                    if (!uid) {
-                      setForm(prev => ({ ...prev, contatoLogistica: null }));
-                      return;
-                    }
-                    const u = allUsers.find(x => x.id === uid);
-                    if (!u) return;
-                    const unitObj = units.find(un => un.id === u.unitId);
-                    setForm(prev => ({
-                      ...prev,
-                      contatoLogistica: {
-                        userId: u.id,
-                        name: u.name,
-                        cargo: u.cargo || '',
-                        telefone: u.phone || '',
-                        masp: u.masp || '',
-                        unitName: unitObj?.name || ''
-                      }
-                    }));
-                  }}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
-                >
-                  <option value="">-- Nenhum selecionado --</option>
-                  {allUsers
-                    .filter(u => {
-                      const q = logisticsSearchTerm.trim().toLowerCase();
-                      if (!q) return true;
-                      return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`
-                        .toLowerCase()
-                        .includes(q);
-                    })
-                    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
-                    .map(u => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                        {u.cargo ? ` — ${u.cargo}` : ''}
-                        {u.phone ? ` (${u.phone})` : ''}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            </div>
+            {isSupportLockedRef ? (
+              <div className="space-y-4">
+                {/* Contato da Unidade Gerenciadora — Estritamente Somente Leitura */}
+                {form.contatoLogistica && (form.contatoLogistica.name || form.contatoLogistica.telefone) ? (
+                  <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase font-extrabold text-sky-300 inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Contato Logístico do POP de Gerência (Somente leitura)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-100">
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Cargo</span>
+                        <span className="font-bold">{form.contatoLogistica.cargo || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
+                        <span className="font-bold">{form.contatoLogistica.name || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
+                        <span className="font-bold text-sky-300">{form.contatoLogistica.telefone || '-'}</span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 italic">
+                    A unidade gerenciadora não informou um contato logístico principal.
+                  </p>
+                )}
 
-            {form.contatoLogistica && (
-              <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Cargo</label>
-                  <input
-                    type="text"
-                    value={form.contatoLogistica.cargo}
-                    onChange={e =>
-                      setForm(prev =>
-                        prev.contatoLogistica
-                          ? { ...prev, contatoLogistica: { ...prev.contatoLogistica, cargo: e.target.value } }
-                          : prev
-                      )
-                    }
-                    placeholder="Cargo do policial"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                  />
+                {/* Contatos Logísticos / Chefes de Equipe do Departamento de Apoio */}
+                <div className="bg-slate-950 border border-cyan-500/30 rounded-xl p-3.5 space-y-3">
+                  <div>
+                    <div className="font-extrabold text-cyan-300 uppercase text-[11px]">
+                      Contatos Logísticos / Chefes de Equipe ({getShortDeptSigla(activeDeptName)})
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Adicione policiais do seu departamento como responsável logístico do departamento, por unidade, por alvo ou chefe de equipe (telefone obtido automaticamente do cadastro).
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                    <input
+                      type="text"
+                      value={supportLogSearch}
+                      onChange={e => setSupportLogSearch(e.target.value)}
+                      placeholder="Filtrar policial do departamento..."
+                      className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                    <select
+                      value={supportLogUserId}
+                      onChange={e => setSupportLogUserId(e.target.value)}
+                      className="md:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    >
+                      <option value="">Selecione policial do departamento...</option>
+                      {departmentGuideUsers
+                        .filter(u => {
+                          const q = supportLogSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`.toLowerCase().includes(q);
+                        })
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                        .map(u => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                            {u.cargo ? ` — ${u.cargo}` : ''}
+                            {u.phone ? ` (${u.phone})` : ' (Sem telefone)'}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      value={supportLogFuncao}
+                      onChange={e => setSupportLogFuncao(e.target.value as PopContatoLogisticaFuncao)}
+                      className="md:col-span-3 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
+                    >
+                      {LOGISTICA_APOIO_FUNCOES.map(fn => (
+                        <option key={fn.value} value={fn.value}>
+                          {fn.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!supportLogUserId}
+                      onClick={() => {
+                        const u = departmentGuideUsers.find(x => x.id === supportLogUserId);
+                        if (!u) return;
+                        const fnMeta = LOGISTICA_APOIO_FUNCOES.find(f => f.value === supportLogFuncao);
+                        const uObj = supportLogUnitId
+                          ? sameDeptAllUnits.find(x => x.id === supportLogUnitId)
+                          : u.unitId
+                          ? units.find(x => x.id === u.unitId)
+                          : null;
+                        const alvoIdx = supportLogAlvoId
+                          ? form.alvos.findIndex(a => a.id === supportLogAlvoId)
+                          : -1;
+                        const newContact: PopContatoLogisticaApoio = {
+                          id: makeId('log-apoio'),
+                          userId: u.id,
+                          name: u.name,
+                          cargo: u.cargo || '',
+                          telefone: u.phone || '',
+                          masp: u.masp || '',
+                          funcao: supportLogFuncao,
+                          funcaoLabel: fnMeta?.label || supportLogFuncao,
+                          departmentId: effectiveDeptId,
+                          departmentName: activeDeptName,
+                          unitId: uObj?.id || '',
+                          unitName: uObj?.sigla || uObj?.name || '',
+                          alvoId: supportLogAlvoId || undefined,
+                          alvoLabel: alvoIdx >= 0 ? `Alvo #${alvoIdx + 1}` : undefined
+                        };
+                        setForm(prev => ({
+                          ...prev,
+                          contatosLogisticaApoio: [...prev.contatosLogisticaApoio, newContact]
+                        }));
+                        setSupportLogUserId('');
+                        setSupportLogUnitId('');
+                        setSupportLogAlvoId('');
+                      }}
+                      className="md:col-span-2 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Adicionar
+                    </button>
+                  </div>
+
+                  {(supportLogFuncao === 'LOGISTICA_UNIDADE' ||
+                    supportLogFuncao === 'LOGISTICA_ALVO' ||
+                    supportLogFuncao === 'CHEFE_EQUIPE') && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {(supportLogFuncao === 'LOGISTICA_UNIDADE' ||
+                        supportLogFuncao === 'CHEFE_EQUIPE') && (
+                        <select
+                          value={supportLogUnitId}
+                          onChange={e => setSupportLogUnitId(e.target.value)}
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                        >
+                          <option value="">Unidade vinculada (opcional)...</option>
+                          {sameDeptAllUnits.map(u => (
+                            <option key={u.id} value={u.id}>
+                              {u.sigla ? `${u.sigla} — ` : ''}
+                              {formatCoeLabelForReports(u.name)}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {(supportLogFuncao === 'LOGISTICA_ALVO' ||
+                        supportLogFuncao === 'CHEFE_EQUIPE') && (
+                        <select
+                          value={supportLogAlvoId}
+                          onChange={e => setSupportLogAlvoId(e.target.value)}
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                        >
+                          <option value="">Alvo vinculado (opcional)...</option>
+                          {form.alvos.map((a, aIdx) => (
+                            <option key={a.id} value={a.id}>
+                              Alvo #{aIdx + 1}
+                              {!a.sigiloso && a.endereco ? ` — ${a.endereco}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
+
+                  {form.contatosLogisticaApoio.length > 0 && (
+                    <div className="space-y-1.5">
+                      {form.contatosLogisticaApoio.map(c => (
+                        <div
+                          key={c.id}
+                          className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-bold">
+                                {c.funcaoLabel ||
+                                  LOGISTICA_APOIO_FUNCOES.find(f => f.value === c.funcao)?.label ||
+                                  c.funcao}
+                              </span>
+                              <span className="font-bold text-slate-100">
+                                {c.cargo ? `${c.cargo} — ` : ''}
+                                {c.name}
+                              </span>
+                              <span className="text-sky-300 font-mono font-semibold">
+                                {c.telefone || 'Sem telefone cadastrado'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              {c.unitName ? `Unidade: ${c.unitName}` : ''}
+                              {c.unitName && c.alvoLabel ? ' • ' : ''}
+                              {c.alvoLabel ? `Alvo: ${c.alvoLabel}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm(prev => ({
+                                ...prev,
+                                contatosLogisticaApoio: prev.contatosLogisticaApoio.filter(
+                                  x => x.id !== c.id
+                                )
+                              }))
+                            }
+                            className="p-1 text-red-400 hover:bg-red-500/10 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Nome</label>
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-100 font-bold">
-                    {form.contatoLogistica.name}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 font-semibold mb-1">
+                      Filtrar policial (nome, MASP ou cargo)
+                    </label>
+                    <input
+                      type="text"
+                      value={logisticsSearchTerm}
+                      onChange={e => setLogisticsSearchTerm(e.target.value)}
+                      placeholder="Digite para filtrar a lista..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-semibold mb-1">
+                      Selecionar Policial para Logística
+                    </label>
+                    <select
+                      value={form.contatoLogistica?.userId || ''}
+                      onChange={e => {
+                        const uid = e.target.value;
+                        if (!uid) {
+                          setForm(prev => ({ ...prev, contatoLogistica: null }));
+                          return;
+                        }
+                        const u = allUsers.find(x => x.id === uid);
+                        if (!u) return;
+                        const unitObj = units.find(un => un.id === u.unitId);
+                        setForm(prev => ({
+                          ...prev,
+                          contatoLogistica: {
+                            userId: u.id,
+                            name: u.name,
+                            cargo: u.cargo || '',
+                            telefone: u.phone || '',
+                            masp: u.masp || '',
+                            unitName: unitObj?.sigla || unitObj?.name || ''
+                          }
+                        }));
+                      }}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100"
+                    >
+                      <option value="">-- Nenhum selecionado --</option>
+                      {allUsers
+                        .filter(u => {
+                          const q = logisticsSearchTerm.trim().toLowerCase();
+                          if (!q) return true;
+                          return `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`
+                            .toLowerCase()
+                            .includes(q);
+                        })
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                        .map(u => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                            {u.cargo ? ` — ${u.cargo}` : ''}
+                            {u.phone ? ` (${u.phone})` : ''}
+                          </option>
+                        ))}
+                    </select>
                   </div>
                 </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Telefone</label>
-                  <input
-                    type="text"
-                    value={form.contatoLogistica.telefone}
-                    onChange={e =>
-                      setForm(prev =>
-                        prev.contatoLogistica
-                          ? { ...prev, contatoLogistica: { ...prev.contatoLogistica, telefone: e.target.value } }
-                          : prev
-                      )
-                    }
-                    placeholder="(31) 99999-9999"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
-                  />
-                </div>
-              </div>
+
+                {form.contatoLogistica && (
+                  <div className="bg-sky-950/30 border border-sky-500/30 rounded-xl p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Cargo</label>
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold">
+                        {form.contatoLogistica.cargo || '-'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Nome</label>
+                      <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-1.5 text-slate-100 font-bold">
+                        {form.contatoLogistica.name}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase font-bold text-sky-300 mb-1">Telefone</label>
+                      <input
+                        type="text"
+                        value={form.contatoLogistica.telefone}
+                        onChange={e =>
+                          setForm(prev =>
+                            prev.contatoLogistica
+                              ? { ...prev, contatoLogistica: { ...prev.contatoLogistica, telefone: e.target.value } }
+                              : prev
+                          )
+                        }
+                        placeholder="(31) 99999-9999"
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -5861,23 +7849,90 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               <div>
                 <h3 className="font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
                   <Flag className="w-4 h-4" />
-                  <span>Locais de Encerramento ({form.locaisEncerramento.length})</span>
+                  <span>
+                    Locais de Encerramento ({form.locaisEncerramento.length})
+                    {isSupportLockedRef ? ' — Somente Leitura' : ''}
+                  </span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Defina um ou mais locais de encerramento (delegacias/centrais) e o tipo de atendimento. Usado pelas equipes no Relatório de Operações para selecionar onde encerraram e calcular a quilometragem.
+                  {isSupportLockedRef
+                    ? 'Os locais de encerramento são definidos pela unidade gerenciadora (liberados 30 minutos após o início do briefing) e não podem ser alterados no POP de Apoio.'
+                    : 'Defina um ou mais locais de encerramento (delegacias/centrais) e o tipo de atendimento. Usado pelas equipes no Relatório de Operações para selecionar onde encerraram e calcular a quilometragem.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={addLocalEncerramento}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-extrabold inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Adicionar Local de Encerramento</span>
-              </button>
+              {!isSupportLockedRef && (
+                <button
+                  type="button"
+                  onClick={addLocalEncerramento}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar Local de Encerramento</span>
+                </button>
+              )}
             </div>
 
-            {form.locaisEncerramento.length === 0 ? (
+            {isSupportLockedRef ? (
+              supportMeta.locaisEncerramentoSigilosos ? (
+                <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3.5 flex items-center gap-2.5 text-amber-200">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Locais de encerramento sob sigilo operacional — serão exibidos automaticamente 30 minutos após o início do briefing ({supportMeta.desbloqueioSigiloEm || 'briefing + 30 min'}).
+                  </span>
+                </div>
+              ) : form.locaisEncerramento.length === 0 ? (
+                <p className="text-[11px] text-slate-500 italic">
+                  Nenhum local de encerramento informado no POP de Gerência.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {form.locaisEncerramento.map((loc, idx) => {
+                    const isSelected = form.localEncerramentoSelecionadoId === loc.id;
+                    return (
+                      <div
+                        key={loc.id}
+                        className={`rounded-xl p-3.5 border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 transition ${
+                          isSelected
+                            ? 'bg-emerald-950/30 border-emerald-500/60'
+                            : 'bg-slate-950 border-slate-800'
+                        }`}
+                      >
+                        <label className="flex items-start gap-2.5 flex-1 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="pop-apoio-local-encerramento"
+                            checked={isSelected}
+                            onChange={() =>
+                              setForm(prev => ({ ...prev, localEncerramentoSelecionadoId: loc.id }))
+                            }
+                            className="mt-1 accent-emerald-500"
+                          />
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-extrabold text-slate-100">
+                                #{idx + 1} {loc.nome || 'Local de Encerramento'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                                {loc.tipoDescricao}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`}
+                            </div>
+                            {loc.observacao && (
+                              <div className="text-[10px] text-slate-500">Obs.: {loc.observacao}</div>
+                            )}
+                          </div>
+                        </label>
+                        {(loc.lat != null || loc.endereco) && (
+                          <QrNavPreview lat={loc.lat} lng={loc.lng} address={loc.endereco || loc.nome} compact />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : form.locaisEncerramento.length === 0 ? (
               <p className="text-[11px] text-slate-500 italic">
                 Nenhum local de encerramento adicionado. Clique em "Adicionar Local de Encerramento" para incluir delegacias ou pontos de encerramento.
               </p>
@@ -6028,7 +8083,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200"
                           />
                           {loc.lat != null && loc.lng != null && (
-                            <div className="font-mono text-[10px] text-emerald-300">
+                            <div className="font-mono text-[10px] text-emerald-300 tabular-nums">
                               Coordenadas: {Number(loc.lat).toFixed(6)}, {Number(loc.lng).toFixed(6)}
                             </div>
                           )}
@@ -6049,7 +8104,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             <h3 className="font-extrabold uppercase tracking-wider text-amber-400">
               Informações Complementares e Observações
             </h3>
-            {form.tipoPop === 'GERENCIA' && (
+            {isSupportLockedRef ? (
+              form.informacoesComplementares ? (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+                  <div className="text-[10px] uppercase font-bold text-slate-400 inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3" /> Informações Complementares do POP de Gerência (Somente leitura)
+                  </div>
+                  <div className="text-slate-200 whitespace-pre-wrap">{form.informacoesComplementares}</div>
+                </div>
+              ) : null
+            ) : (
               <div>
                 <label className="block text-slate-400 font-semibold mb-1">
                   Informações Complementares
@@ -6372,6 +8436,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {(unitHasAircraft || viewingPop.apoioAerotatico) && (
+                  <button
+                    type="button"
+                    onClick={() => setAeroMapModal({ mode: 'VIEW', pop: viewingPop })}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold inline-flex items-center gap-1"
+                  >
+                    <Plane className="w-3.5 h-3.5" /> Mapa Tático Aéreo
+                  </button>
+                )}
                 {viewingPop.viewerCanCreateApoio && viewingPop.status === 'ABERTO' && (
                   <button
                     type="button"
@@ -6430,10 +8503,53 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     Sigilo Operacional Ativo — Dados dos Alvos Protegidos
                   </div>
                   <p className="text-[11px] leading-relaxed">
-                    Somente a equipe e os guias da unidade criadora do POP de Gerência visualizam endereço, cidade, nome, CPF e fotos dos alvos antes do horário de liberação. Para sua visualização estão disponíveis o local do briefing, a quantidade de endereços ({(viewingPop.alvos || []).length}), a quantidade de alvos por endereço e suas periculosidades. As informações completas serão liberadas automaticamente 30 minutos após o horário do briefing.
+                    {unitHasAircraft && viewingPop.desbloqueioAereoEm
+                      ? `Unidade aerotática: as coordenadas e dados completos dos alvos serão liberados automaticamente em ${viewingPop.desbloqueioAereoEm}.`
+                      : `Somente a equipe e os guias da unidade criadora visualizam endereço, cidade, nome, CPF e fotos dos alvos antes da liberação. Para sua visualização estão disponíveis o local do briefing, a quantidade de endereços (${(viewingPop.alvos || []).length}), a quantidade de alvos por endereço e suas periculosidades. Liberação automática 30 minutos após o horário do briefing.`}
                   </p>
                 </div>
               </div>
+            )}
+
+            {/* Autoridade Responsável pela Operação */}
+            {viewingPop.autoridadeSigilosa ? (
+              <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3 flex items-center gap-2 text-amber-200">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  <strong>Autoridade Responsável pela Operação:</strong> sob sigilo — liberada automaticamente no horário de início do briefing
+                  {viewingPop.autoridadeDesbloqueioEm ? ` (${viewingPop.autoridadeDesbloqueioEm})` : ''}.
+                </span>
+              </div>
+            ) : (
+              viewingPop.autoridadeResponsavel?.name && (
+                <div className="bg-amber-950/20 border border-amber-500/35 rounded-xl p-4">
+                  <div className="font-bold text-amber-400 uppercase flex items-center gap-1.5 mb-2">
+                    <Shield className="w-4 h-4" />
+                    <span>Autoridade Responsável pela Operação</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-200">
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Cargo</span>
+                      <span className="font-bold">{viewingPop.autoridadeResponsavel.cargo || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
+                      <span className="font-bold">
+                        {viewingPop.autoridadeResponsavel.name}
+                        {viewingPop.autoridadeResponsavel.masp
+                          ? ` (MASP ${viewingPop.autoridadeResponsavel.masp})`
+                          : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
+                      <span className="font-bold text-amber-300">
+                        {viewingPop.autoridadeResponsavel.telefone || '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )
             )}
 
             {/* Briefing + QR */}
@@ -6478,32 +8594,144 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               )}
             </div>
 
-            {/* Contato para Logística (visível para todos os vinculados ao POP de Gerência ou Apoio) */}
-            {viewingPop.contatoLogistica &&
-              (viewingPop.contatoLogistica.name || viewingPop.contatoLogistica.telefone) && (
-                <div className="bg-sky-950/30 border border-sky-500/40 rounded-xl p-4">
-                  <div className="font-bold text-sky-400 uppercase flex items-center gap-1.5 mb-2">
-                    <Phone className="w-4 h-4" />
-                    <span>Contato para Logística</span>
+            {/* Banner Aerotático no Visualizador */}
+            {(unitHasAircraft || viewingPop.apoioAerotatico) && (
+              <div className="bg-sky-950/30 border border-sky-500/40 rounded-xl p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-extrabold text-sky-300 uppercase inline-flex items-center gap-1.5">
+                    <Plane className="w-4 h-4" />
+                    <span>Planejamento Aerotático</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-200">
-                    <div>
-                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Cargo</span>
-                      <span className="font-bold">{viewingPop.contatoLogistica.cargo || '-'}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
-                      <span className="font-bold">{viewingPop.contatoLogistica.name || '-'}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
-                      <span className="font-bold text-sky-300">
-                        {viewingPop.contatoLogistica.telefone || '-'}
+                  <button
+                    type="button"
+                    onClick={() => setAeroMapModal({ mode: 'VIEW', pop: viewingPop })}
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <MapIcon className="w-3.5 h-3.5" /> Abrir Mapa Tático Aéreo
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
+                  {viewingPop.tempoVooBaseBriefingMin != null && (
+                    <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 font-bold">
+                      Voo Base → Briefing: {formatFlightMinutesClient(viewingPop.tempoVooBaseBriefingMin)} ({viewingPop.distanciaBaseBriefingKm ?? '-'} km)
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 font-semibold">
+                    Liberação de Coordenadas: {viewingPop.liberarCoordenadasAereo24h ? '24h antes do briefing' : 'Tempo de voo + 2h antes'}
+                  </span>
+                </div>
+                {(viewingPop.pernoiteAeronave || []).length > 0 && (
+                  <div className="text-[11px] text-sky-200">
+                    <strong>Pernoite da Aeronave:</strong>{' '}
+                    {(viewingPop.pernoiteAeronave || []).map(p => `${p.nome}${p.endereco ? ` (${p.endereco})` : ''}`).join(' • ')}
+                  </div>
+                )}
+                {(viewingPop.pontosTaticosAereo || []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {(viewingPop.pontosTaticosAereo || []).map(pt => (
+                      <span
+                        key={pt.id}
+                        className="px-2 py-0.5 rounded bg-slate-950 border border-sky-500/35 text-sky-200 text-[10px] font-semibold"
+                      >
+                        {pt.tipo.replace(/_/g, ' ')}: {pt.nome}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Distâncias entre Alvos (Canil) */}
+            {(viewingPop.distanciasEntreAlvos || []).length > 0 && (
+              <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-4 space-y-2">
+                <div className="font-extrabold text-amber-300 uppercase inline-flex items-center gap-1.5">
+                  <Dog className="w-4 h-4" />
+                  <span>Distâncias Entre Alvos (Planejamento Canil)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {(viewingPop.distanciasEntreAlvos || []).map((d, di) => (
+                    <div
+                      key={`v-dist-${di}`}
+                      className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="font-semibold text-slate-200 truncate">
+                        {d.origemLabel} ↔ {d.destinoLabel}
+                      </span>
+                      <span className="font-mono font-bold text-amber-300 shrink-0 tabular-nums">
+                        {d.distanciaKm} km (~{d.tempoMin ?? '-'} min)
                       </span>
                     </div>
-                  </div>
+                  ))}
                 </div>
-              )}
+              </div>
+            )}
+
+            {/* Contato para Logística (Gerência + Apoio) */}
+            {(viewingPop.contatoLogistica &&
+              (viewingPop.contatoLogistica.name || viewingPop.contatoLogistica.telefone)) ||
+            (viewingPop.contatosLogisticaApoio && viewingPop.contatosLogisticaApoio.length > 0) ? (
+              <div className="bg-sky-950/30 border border-sky-500/40 rounded-xl p-4 space-y-3">
+                <div className="font-bold text-sky-400 uppercase flex items-center gap-1.5">
+                  <Phone className="w-4 h-4" />
+                  <span>Contatos para Logística</span>
+                </div>
+                {viewingPop.contatoLogistica &&
+                  (viewingPop.contatoLogistica.name || viewingPop.contatoLogistica.telefone) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-slate-200">
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">
+                          Cargo (Gerência)
+                        </span>
+                        <span className="font-bold">{viewingPop.contatoLogistica.cargo || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Nome</span>
+                        <span className="font-bold">{viewingPop.contatoLogistica.name || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Telefone</span>
+                        <span className="font-bold text-sky-300">
+                          {viewingPop.contatoLogistica.telefone || '-'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                {(viewingPop.contatosLogisticaApoio || []).length > 0 && (
+                  <div className="pt-2 border-t border-sky-500/20 space-y-1.5">
+                    <div className="text-[10px] uppercase font-extrabold text-cyan-300">
+                      Contatos Logísticos / Chefes de Equipe (Apoio)
+                    </div>
+                    {(viewingPop.contatosLogisticaApoio || []).map(c => (
+                      <div
+                        key={c.id}
+                        className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-bold">
+                            {c.funcaoLabel ||
+                              LOGISTICA_APOIO_FUNCOES.find(f => f.value === c.funcao)?.label ||
+                              c.funcao}
+                          </span>
+                          <span className="font-bold text-slate-100">
+                            {c.cargo ? `${c.cargo} — ` : ''}
+                            {c.name}
+                          </span>
+                          {c.unitName && (
+                            <span className="text-slate-400">({c.unitName})</span>
+                          )}
+                          {c.alvoLabel && (
+                            <span className="text-amber-300">• {c.alvoLabel}</span>
+                          )}
+                        </div>
+                        <span className="font-mono font-bold text-sky-300">
+                          {c.telefone || '-'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
 
             {/* Demanda e Apoio Previsto */}
             {(normalizePopTiposDemanda(viewingPop).length > 0 ||
@@ -6536,7 +8764,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         key={`vu-${u.unitId}`}
                         className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-bold"
                       >
-                        {formatCoeLabelForReports(u.unitName)} ({formatCoeLabelForReports(u.departmentName)})
+                        {u.unitSigla || formatCoeLabelForReports(u.unitName)} ({u.departmentSigla || getShortDeptSigla(u.departmentName)})
                       </span>
                     ))}
                     {(viewingPop.departamentosApoio || [])
@@ -6550,7 +8778,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           key={`vd-${d.departmentId}`}
                           className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-200 font-bold"
                         >
-                          Dept. Externo: {formatCoeLabelForReports(d.departmentName)}
+                          Dept.: {d.departmentSigla || getShortDeptSigla(d.departmentName)}
                         </span>
                       ))}
                   </div>
@@ -6574,13 +8802,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             eq.origem === 'UNIDADE'
                               ? eq.equipeNome || eq.unitName || 'Unidade'
                               : eq.origem === 'EXTERNO'
-                              ? formatCoeLabelForReports(eq.departmentName || 'Departamento Externo')
-                              : `${formatCoeLabelForReports(eq.departmentName || '')}${
+                              ? getShortDeptSigla(eq.departmentName || 'Departamento Externo')
+                              : `${getShortDeptSigla(eq.departmentName || '')}${
                                   eq.unitName ? ` / ${formatCoeLabelForReports(eq.unitName)}` : ''
                                 }`;
                           const quotaTxt =
                             eq.quantidadePoliciais && eq.quantidadePoliciais > 0
-                              ? ` • Exigido: ${eq.quantidadePoliciais} pol.`
+                              ? ` • ${eq.quantidadePoliciais} pol.`
+                              : '';
+                          const caesTxt =
+                            eq.quantidadeCaes && eq.quantidadeCaes > 0
+                              ? ` • ${eq.quantidadeCaes} cão(es)`
                               : '';
                           const vtrTxt =
                             eq.viaturas && eq.viaturas.length > 0
@@ -6596,7 +8828,10 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]"
                             >
                               <strong className="text-cyan-300">{baseLabel}</strong>
-                              <span className="text-amber-300">{quotaTxt}</span>
+                              <span className="text-amber-300">{quotaTxt}{caesTxt}</span>
+                              {eq.mesclarUnidades && (
+                                <span className="text-purple-300"> • Mesclado</span>
+                              )}
                               <span className="text-sky-300">{vtrTxt}</span>
                               <span className="text-emerald-300">{membersTxt}</span>
                             </span>
@@ -6616,11 +8851,18 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-extrabold text-amber-300 inline-flex items-center gap-1.5">
                             <Lock className="w-3.5 h-3.5" />
-                            <span>Endereço Alvo #{idx + 1} (Sigiloso até 30 min após o briefing)</span>
+                            <span>Endereço Alvo #{idx + 1} (Sigiloso)</span>
                           </span>
-                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 font-bold text-[11px]">
-                            {qtd} alvo(s) neste endereço
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {rawAlvo.solicitarApoioCanino && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                                <Dog className="w-3 h-3" /> Apoio Canino
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 font-bold text-[11px]">
+                              {qtd} alvo(s) neste endereço
+                            </span>
+                          </div>
                         </div>
                         {(rawAlvo.periculosidades || []).length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -6674,14 +8916,19 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             >
                               {possuiBusca ? 'Com Mandado de Busca' : 'Sem Mandado de Busca'}
                             </span>
+                            {a.solicitarApoioCanino && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                                <Dog className="w-3 h-3" /> Apoio Canino
+                              </span>
+                            )}
                           </div>
                           {a.lat != null && a.lng != null && (
-                            <div className="font-mono text-[11px] text-emerald-300">
+                            <div className="font-mono text-[11px] text-emerald-300 tabular-nums">
                               Coord.: {Number(a.lat).toFixed(6)}, {Number(a.lng).toFixed(6)}
                             </div>
                           )}
                           {(a.distanciaBriefingKm != null || nearestHosp || nearestVet) && (
-                            <div className="flex flex-wrap gap-1.5 text-[11px]">
+                            <div className="flex flex-wrap gap-1.5 text-[11px] tabular-nums">
                               {a.distanciaBriefingKm != null && (
                                 <span className="px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 font-semibold">
                                   Briefing → Alvo: {a.distanciaBriefingKm} km (~{a.tempoBriefingMin ?? '-'} min)
@@ -6689,29 +8936,41 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               )}
                               {nearestHosp && (
                                 <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 font-semibold">
-                                  Alvo → Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km (~
+                                  Hospital ({nearestHosp.nome}): {nearestHosp.distanciaKm} km (~
                                   {nearestHosp.tempoMin} min)
                                 </span>
                               )}
                               {nearestVet && (
                                 <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-semibold">
-                                  Alvo → Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km (~
+                                  Clínica Vet ({nearestVet.nome}): {nearestVet.distanciaKm} km (~
                                   {nearestVet.tempoMin} min)
                                 </span>
                               )}
                             </div>
                           )}
                           {a.distanciaReferenciaKm != null && (
-                            <div className="text-cyan-300 font-bold">
+                            <div className="text-cyan-300 font-bold tabular-nums">
                               Distância aérea: {a.distanciaReferenciaKm} km • Tempo aprox. voo:{' '}
-                              {a.tempoVooAproximadoMin} min
+                              {a.tempoVooAproximadoMin ?? estimateFlightTimeMinClient(a.distanciaReferenciaKm)} min
                             </div>
                           )}
                           {a.guia && (
                             <div className="text-cyan-300 font-semibold">
-                              <strong>Guia de Navegação:</strong> {a.guia.name}
+                              <strong>Guia de Navegação:</strong>{' '}
+                              {a.guia.cargo ? `${a.guia.cargo} — ` : ''}
+                              {a.guia.name}
+                              {a.guia.telefone ? ` • Tel: ${a.guia.telefone}` : ''}
                               {a.guia.masp ? ` (MASP ${a.guia.masp})` : ''}
                               {a.guia.unitName ? ` — ${formatCoeLabelForReports(a.guia.unitName)}` : ''}
+                              {a.guia.externo ? ' [Externo]' : ''}
+                            </div>
+                          )}
+                          {a.informacoesComplementares && (
+                            <div className="bg-slate-900/90 border border-slate-700/80 rounded-lg p-2 text-[11px] text-slate-200">
+                              <span className="text-[10px] uppercase font-bold text-amber-300 block">
+                                Informações Complementares do Alvo
+                              </span>
+                              <span className="whitespace-pre-wrap">{a.informacoesComplementares}</span>
                             </div>
                           )}
                           {(a.pessoas || []).map((p, pi) => (
@@ -6736,11 +8995,27 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               </div>
             )}
 
+            {/* Aviso de sigilo de Hospitais e Clínicas Veterinárias */}
+            {viewingPop.hospitaisSigilosos && (
+              <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3 flex items-center gap-2 text-amber-200">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  <strong>Hospitais de Referência e Clínicas Veterinárias:</strong> sob sigilo — exibidos automaticamente 30 minutos após o início do briefing.
+                </span>
+              </div>
+            )}
+
             {/* Hospedagens, Hospitais, Clínicas Vet, Aeródromos */}
             {[
               { title: 'Hospedagens', items: viewingPop.hospedagens || [] },
-              { title: 'Hospitais de Referência', items: viewingPop.hospitais || [] },
-              { title: 'Clínicas Veterinárias K9', items: viewingPop.clinicasVeterinarias || [] },
+              {
+                title: 'Hospitais de Referência',
+                items: viewingPop.hospitaisSigilosos ? [] : viewingPop.hospitais || []
+              },
+              {
+                title: 'Clínicas Veterinárias K9',
+                items: viewingPop.hospitaisSigilosos ? [] : viewingPop.clinicasVeterinarias || []
+              },
               { title: 'Aeroportos / Heliportos', items: viewingPop.aeroportosHeliportos || [] }
             ]
               .filter(sec => sec.items.length > 0)
@@ -6785,7 +9060,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                             </div>
                             <div className="text-[11px] text-slate-400">{item.endereco}</div>
                             {hospDist && (
-                              <div className="text-[11px] text-cyan-300 font-bold">
+                              <div className="text-[11px] text-cyan-300 font-bold tabular-nums">
                                 Hospedagem → Briefing: {hospDist.km} km ({hospDist.min ?? '-'} min)
                               </div>
                             )}
@@ -6804,44 +9079,53 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               ))}
 
             {/* Locais de Encerramento */}
-            {(viewingPop.locaisEncerramento || []).length > 0 && (
-              <div className="space-y-2">
-                <div className="font-bold text-emerald-400 uppercase flex items-center gap-1.5">
-                  <Flag className="w-4 h-4" />
-                  <span>Locais de Encerramento ({viewingPop.locaisEncerramento!.length})</span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {viewingPop.locaisEncerramento!.map(loc => (
-                    <div
-                      key={loc.id}
-                      className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-bold text-slate-100">
-                            {loc.nome || 'Local de Encerramento'}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                            {loc.tipoDescricao}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`}
-                        </div>
-                        {loc.observacao && (
-                          <div className="text-[10px] text-slate-500">Obs.: {loc.observacao}</div>
-                        )}
-                      </div>
-                      <QrNavPreview
-                        lat={loc.lat}
-                        lng={loc.lng}
-                        address={loc.endereco || loc.nome}
-                        compact
-                      />
-                    </div>
-                  ))}
-                </div>
+            {viewingPop.locaisEncerramentoSigilosos ? (
+              <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3 flex items-center gap-2 text-amber-200">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  <strong>Locais de Encerramento:</strong> sob sigilo — exibidos automaticamente 30 minutos após o início do briefing.
+                </span>
               </div>
+            ) : (
+              (viewingPop.locaisEncerramento || []).length > 0 && (
+                <div className="space-y-2">
+                  <div className="font-bold text-emerald-400 uppercase flex items-center gap-1.5">
+                    <Flag className="w-4 h-4" />
+                    <span>Locais de Encerramento ({viewingPop.locaisEncerramento!.length})</span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {viewingPop.locaisEncerramento!.map(loc => (
+                      <div
+                        key={loc.id}
+                        className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-slate-100">
+                              {loc.nome || 'Local de Encerramento'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                              {loc.tipoDescricao}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {loc.endereco || `${loc.cidade || ''}${loc.uf ? `/${loc.uf}` : ''}`}
+                          </div>
+                          {loc.observacao && (
+                            <div className="text-[10px] text-slate-500">Obs.: {loc.observacao}</div>
+                          )}
+                        </div>
+                        <QrNavPreview
+                          lat={loc.lat}
+                          lng={loc.lng}
+                          address={loc.endereco || loc.nome}
+                          compact
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
             )}
 
             {(viewingPop.informacoesComplementares || viewingPop.observacoes) && (
@@ -6882,15 +9166,140 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         />
       )}
 
+      {/* MODAL DE MAPA TÁTICO AEROTÁTICO (SATÉLITE / RUAS + PONTOS TÁTICOS + TEMPO DE VOO) */}
+      {aeroMapModal && (
+        <PopAerotaticoMapModal
+          popCode={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.codigoUnico || aeroMapModal.pop?.tituloPop || 'POP'
+              : editingPop?.codigoUnico || form.tituloPop || 'POP'
+          }
+          briefing={
+            aeroMapModal.mode === 'VIEW'
+              ? {
+                  endereco: aeroMapModal.pop?.enderecoBriefing,
+                  cidade: aeroMapModal.pop?.cidadeBriefing,
+                  uf: aeroMapModal.pop?.estadoBriefing,
+                  lat: aeroMapModal.pop?.briefingLat,
+                  lng: aeroMapModal.pop?.briefingLng
+                }
+              : {
+                  endereco: form.enderecoBriefing,
+                  cidade: form.cidadeBriefing,
+                  uf: form.estadoBriefing,
+                  lat: form.briefingLat,
+                  lng: form.briefingLng
+                }
+          }
+          alvos={aeroMapModal.mode === 'VIEW' ? aeroMapModal.pop?.alvos || [] : form.alvos}
+          hospitais={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.hospitaisSigilosos
+                ? []
+                : aeroMapModal.pop?.hospitais || []
+              : supportMeta.hospitaisSigilosos
+              ? []
+              : form.hospitais
+          }
+          veterinarias={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.hospitaisSigilosos
+                ? []
+                : aeroMapModal.pop?.clinicasVeterinarias || []
+              : supportMeta.hospitaisSigilosos
+              ? []
+              : form.clinicasVeterinarias
+          }
+          aeroportosHeliportos={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.aeroportosHeliportos || []
+              : form.aeroportosHeliportos
+          }
+          pernoiteAeronave={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.pernoiteAeronave || []
+              : form.pernoiteAeronave
+          }
+          pontosTaticosAereo={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.pontosTaticosAereo || []
+              : form.pontosTaticosAereo
+          }
+          tempoVooBaseBriefingMin={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.tempoVooBaseBriefingMin
+              : supportMeta.tempoVooBaseBriefingMin
+          }
+          distanciaBaseBriefingKm={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.distanciaBaseBriefingKm
+              : supportMeta.distanciaBaseBriefingKm
+          }
+          canEdit={unitHasAircraft || isGeral || aeroMapModal.mode === 'FORM'}
+          saving={savingAeroMap}
+          onClose={() => setAeroMapModal(null)}
+          onSave={async payload => {
+            if (aeroMapModal.mode === 'FORM') {
+              setForm(prev => ({
+                ...prev,
+                pontosTaticosAereo: payload.pontosTaticosAereo,
+                aeroportosHeliportos: payload.aeroportosHeliportos.map(a => ({
+                  ...a,
+                  tipo: (a.tipo as PopAerodromoTipo) || 'HELIPORTO'
+                })),
+                pernoiteAeronave: payload.pernoiteAeronave
+              }));
+              setAeroMapModal(null);
+              return;
+            }
+            if (aeroMapModal.pop) {
+              setSavingAeroMap(true);
+              try {
+                const res = await storage.savePopTacticalAerialPoints(aeroMapModal.pop.id, {
+                  pontosTaticosAereo: payload.pontosTaticosAereo,
+                  aeroportosHeliportos: payload.aeroportosHeliportos,
+                  pernoiteAeronave: payload.pernoiteAeronave
+                });
+                if (!res.success) {
+                  setFeedback({
+                    type: 'error',
+                    message: res.error || 'Erro ao salvar pontos táticos aerotáticos.'
+                  });
+                } else {
+                  setViewingPop(prev =>
+                    prev && prev.id === aeroMapModal.pop?.id
+                      ? {
+                          ...prev,
+                          pontosTaticosAereo: res.data?.pontosTaticosAereo || payload.pontosTaticosAereo,
+                          aeroportosHeliportos: (res.data?.aeroportosHeliportos || payload.aeroportosHeliportos) as PopAerodromo[],
+                          pernoiteAeronave: res.data?.pernoiteAeronave || payload.pernoiteAeronave
+                        }
+                      : prev
+                  );
+                  await loadPops();
+                  setAeroMapModal(null);
+                  setFeedback({
+                    type: 'success',
+                    message: 'Pontos táticos aerotáticos e pousos salvos com sucesso.'
+                  });
+                }
+              } finally {
+                setSavingAeroMap(false);
+              }
+            }
+          }}
+        />
+      )}
+
       {/* MODAL DE DESIGNAÇÃO DE EQUIPE E VIATURA PELA UNIDADE (POP DE APOIO) */}
       {designatingPop && (
         <PopDesignarEquipeUnidadeModal
           pop={designatingPop}
-          unitId={effectiveUnitId}
-          unitName={activeUnitName}
-          unitUsers={unitUsers}
-          unitEquipes={unitEquipes}
-          unitViaturas={unitViaturas}
+          currentUser={currentUser}
+          effectiveUnitId={effectiveUnitId}
+          activeUnitName={activeUnitName}
+          units={units}
+          allUsers={allUsers}
           onClose={() => setDesignatingPop(null)}
           onSaved={async () => {
             setDesignatingPop(null);

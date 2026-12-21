@@ -9051,6 +9051,30 @@ class StorageService {
     }
   }
 
+  public async savePopTacticalAerialPoints(
+    popId: string,
+    payload: {
+      pontosTaticosAereo?: PopOperacional['pontosTaticosAereo'];
+      aeroportosHeliportos?: PopOperacional['aeroportosHeliportos'];
+      pernoiteAeronave?: PopOperacional['pernoiteAeronave'];
+    }
+  ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
+    try {
+      const res = await fetch(`/api/pops/${encodeURIComponent(popId)}/pontos-taticos-aereo`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, error: data?.error || 'Erro ao salvar pontos táticos aerotáticos.' };
+      }
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Erro ao salvar pontos táticos aerotáticos.' };
+    }
+  }
+
   public async updateOperationBaseArrival(
     tipo: 'POLICIAL' | 'CAT' | 'CANIL',
     reportId: string,
