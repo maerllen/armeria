@@ -9,6 +9,7 @@ import {
   UsuarioAfastamento,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
   RelatorioPlantaoNumeroPreview,
@@ -6264,7 +6265,13 @@ class StorageService {
     unitId: string;
     fileName: string;
     base64Data: string;
-  }): Promise<{ success: boolean; text?: string; warnings?: string[]; error?: string }> {
+  }): Promise<{
+    success: boolean;
+    text?: string;
+    images?: RelatorioPlantaoImagem[];
+    warnings?: string[];
+    error?: string;
+  }> {
     try {
       const res = await fetch('/api/relatorios-plantao/extrair-documento', {
         method: 'POST',
@@ -6276,6 +6283,7 @@ class StorageService {
       return {
         success: true,
         text: String(data?.text || ''),
+        images: Array.isArray(data?.images) ? data.images : [],
         warnings: Array.isArray(data?.warnings) ? data.warnings : []
       };
     } catch (err: any) {
@@ -6341,6 +6349,7 @@ class StorageService {
     sinopseModo: RelatorioPlantaoSinopseModo;
     sinopseGeral: string;
     sinopsesPorTopico: Record<string, string>;
+    imagensSinopse?: RelatorioPlantaoImagem[];
     encerrarAgora: boolean;
     origemRegistro?: RelatorioPlantaoOrigem;
     avisosImportacao?: RelatorioPlantaoImportWarning[];
@@ -6382,6 +6391,7 @@ class StorageService {
       sinopseModo: RelatorioPlantaoSinopseModo;
       sinopseGeral: string;
       sinopsesPorTopico: Record<string, string>;
+      imagensSinopse?: RelatorioPlantaoImagem[];
       avisosImportacao?: RelatorioPlantaoImportWarning[];
     }>;
   }): Promise<{
@@ -6451,6 +6461,7 @@ class StorageService {
       sinopseModo: RelatorioPlantaoSinopseModo;
       sinopseGeral: string;
       sinopsesPorTopico: Record<string, string>;
+      imagensSinopse?: RelatorioPlantaoImagem[];
       encerrarAgora: boolean;
       avisosImportacao?: RelatorioPlantaoImportWarning[];
     }
@@ -6464,6 +6475,21 @@ class StorageService {
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar relatório de plantão.' };
       return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteRelatorioPlantao(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/relatorios-plantao/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir relatório de plantão.' };
+      return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

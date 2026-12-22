@@ -4423,7 +4423,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         ))}
                       </select>
                       <p className="text-[10px] text-slate-400">
-                        Cargos de chefia/coordenação/inspeção/titularidade admitem apenas 1 ocupante por departamento ou unidade. Chefe de Equipe e 2º Chefe de Equipe permitem múltiplos ocupantes.
+                        Cargos de chefia/coordenação/inspeção/titularidade admitem apenas 1 ocupante por departamento ou unidade. Chefe de Equipe e 2º Chefe de Equipe estão liberados para usuários de qualquer departamento, unidade, regional, divisão ou coordenação e permitem múltiplos ocupantes.
                       </p>
                     </div>
                   );

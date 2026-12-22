@@ -12,17 +12,20 @@ import {
   FileSpreadsheet,
   FileText,
   FileUp,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Lock,
   Save,
   Sparkles,
+  Trash2,
   Upload,
   Users,
   X
 } from 'lucide-react';
 import {
   EquipeUnidade,
+  RelatorioPlantaoImagem,
   RelatorioPlantaoRecord,
   RelatorioPlantaoTurno,
   User,
@@ -31,9 +34,12 @@ import {
 import { storage } from '../services/storage';
 import { formatDateBr } from '../utils/plantaoSchedule';
 import {
+  MAX_RELATORIO_PLANTAO_IMAGES,
   ParsedRelatorioPlantaoShift,
   extractDocumentForRelatorioPlantao,
-  parseRelatorioPlantaoContent
+  extractImagesFromPastedHtml,
+  parseRelatorioPlantaoContent,
+  readImageFilesToRelatorioPlantaoImagens
 } from '../utils/relatorioPlantaoParser';
 
 interface ModalImportarTranscreverPlantaoProps {
@@ -68,7 +74,11 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   onSavedSuccessfully
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pasteImageInputRef = useRef<HTMLInputElement | null>(null);
+  const shiftImageInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeImageTargetShiftId, setActiveImageTargetShiftId] = useState<string | null>(null);
   const [pastedText, setPastedText] = useState('');
+  const [pastedImages, setPastedImages] = useState<RelatorioPlantaoImagem[]>([]);
   const [selectedFileName, setSelectedFileName] = useState('');
   const [processing, setProcessing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -106,6 +116,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
       const parsed = parseRelatorioPlantaoContent({
         text: extracted.text,
         tabularRows: extracted.tabularRows,
+        images: extracted.images,
         sourceName: extracted.fileName,
         unitEquipes,
         unitUsers,
@@ -134,17 +145,111 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
     }
   };
 
+  const handlePasteInTextarea = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+
+    // 1. Direct pasted image files from clipboard
+    const imageFiles: File[] = [];
+    for (let i = 0; i < cd.items.length; i++) {
+      const item = cd.items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      const { images, errors } = await readImageFilesToRelatorioPlantaoImagens(imageFiles, pastedImages.length);
+      if (images.length > 0) {
+        setPastedImages((prev) => [...prev, ...images].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+      }
+      if (errors.length > 0) setErrorMsg(errors[0]);
+    }
+
+    // 2. Embedded data:image/* inside rich HTML paste (e.g., copied from Word/SEI)
+    const html = cd.getData('text/html');
+    if (html && html.includes('<img')) {
+      const extractedHtmlImgs = extractImagesFromPastedHtml(html);
+      if (extractedHtmlImgs.length > 0) {
+        setPastedImages((prev) => [...prev, ...extractedHtmlImgs].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+      }
+    }
+  };
+
+  const handleAddPastedImageFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setErrorMsg('');
+    const { images, errors } = await readImageFilesToRelatorioPlantaoImagens(files, pastedImages.length);
+    if (images.length > 0) {
+      setPastedImages((prev) => [...prev, ...images].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+    }
+    if (errors.length > 0) setErrorMsg(errors[0]);
+    if (pasteImageInputRef.current) pasteImageInputRef.current.value = '';
+  };
+
+  const handleAddShiftImageFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    const targetId = activeImageTargetShiftId;
+    if (!files || files.length === 0 || !targetId) return;
+    setErrorMsg('');
+    const targetShift = shifts.find((s) => s.tempId === targetId);
+    const existingCount = targetShift?.imagensSinopse?.length || 0;
+    const { images, errors } = await readImageFilesToRelatorioPlantaoImagens(files, existingCount);
+    if (images.length > 0) {
+      setShifts((prev) =>
+        prev.map((s) =>
+          s.tempId === targetId
+            ? {
+                ...s,
+                imagensSinopse: [...(s.imagensSinopse || []), ...images].slice(0, MAX_RELATORIO_PLANTAO_IMAGES)
+              }
+            : s
+        )
+      );
+    }
+    if (errors.length > 0) setErrorMsg(errors[0]);
+    if (shiftImageInputRef.current) shiftImageInputRef.current.value = '';
+    setActiveImageTargetShiftId(null);
+  };
+
+  const handleRemoveShiftImage = (tempId: string, imageId: string) => {
+    setShifts((prev) =>
+      prev.map((s) =>
+        s.tempId === tempId
+          ? { ...s, imagensSinopse: (s.imagensSinopse || []).filter((img) => img.id !== imageId) }
+          : s
+      )
+    );
+  };
+
+  const handleUpdateShiftImageLegenda = (tempId: string, imageId: string, legenda: string) => {
+    setShifts((prev) =>
+      prev.map((s) =>
+        s.tempId === tempId
+          ? {
+              ...s,
+              imagensSinopse: (s.imagensSinopse || []).map((img) =>
+                img.id === imageId ? { ...img, legenda: legenda.slice(0, 240) } : img
+              )
+            }
+          : s
+      )
+    );
+  };
+
   const handleAnalyzePastedText = () => {
     setErrorMsg('');
     setBatchResult(null);
-    if (!pastedText.trim()) {
-      setErrorMsg('Cole o texto do relatório de plantão na área acima para extrair as informações.');
+    if (!pastedText.trim() && pastedImages.length === 0) {
+      setErrorMsg('Cole o texto do relatório de plantão (ou anexe imagens) na área acima para extrair as informações.');
       return;
     }
     setProcessing(true);
     try {
       const parsed = parseRelatorioPlantaoContent({
         text: pastedText,
+        images: pastedImages,
         sourceName: 'Texto Transcrito',
         unitEquipes,
         unitUsers,
@@ -256,6 +361,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         sinopseModo: shift.sinopseModo,
         sinopseGeral: shift.sinopseGeral,
         sinopsesPorTopico: shift.sinopsesPorTopico,
+        imagensSinopse: shift.imagensSinopse || [],
         encerrarAgora,
         origemRegistro,
         avisosImportacao: shift.avisosDuvidosos
@@ -314,6 +420,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
           sinopseModo: shift.sinopseModo,
           sinopseGeral: shift.sinopseGeral,
           sinopsesPorTopico: shift.sinopsesPorTopico,
+          imagensSinopse: shift.imagensSinopse || [],
           avisosImportacao: shift.avisosDuvidosos
         }))
       });
@@ -423,7 +530,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt"
+                    accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp,.gif"
                     onChange={handleFileChange}
                     className="hidden"
                   />
@@ -437,10 +544,10 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                         : 'Selecione o documento de relatório de plantão'}
                     </p>
                     <p className="text-xs text-slate-400 max-w-xl mx-auto">
-                      Aceita arquivos <strong>Word (.docx, .doc)</strong>, <strong>Excel (.xlsx, .xls, .csv)</strong> ou{' '}
-                      <strong>PDF (.pdf)</strong> com um ou vários plantões. O sistema vinculará automaticamente data,
-                      horário, equipe, policiais, viaturas, tópicos e sinopse — exibindo uma prévia completa com alertas
-                      das partes duvidosas antes de salvar.
+                      Aceita arquivos <strong>Word (.docx, .doc)</strong>, <strong>Excel (.xlsx, .xls, .csv)</strong>,{' '}
+                      <strong>PDF (.pdf)</strong> ou <strong>Imagens (.png, .jpg)</strong> com um ou vários plantões.
+                      Cabeçalhos institucionais, logos da unidade e rodapés SEI são desconsiderados automaticamente, e
+                      imagens do corpo do relatório são vinculadas à sinopse.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
@@ -452,6 +559,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 flex items-center gap-1.5">
                       <FileText className="w-3.5 h-3.5 text-rose-400" /> PDF (.pdf)
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-amber-400" /> Imagens (.png / .jpg)
                     </span>
                   </div>
                   <button
@@ -466,23 +576,74 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
-                    Cole aqui o texto copiado do relatório (pode conter um ou vários plantões)
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Cole aqui o texto copiado do relatório (pode conter um ou vários plantões e imagens)
+                    </label>
+                    <input
+                      ref={pasteImageInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      multiple
+                      onChange={handleAddPastedImageFiles}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => pasteImageInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      Anexar Imagens à Sinopse ({pastedImages.length}/{MAX_RELATORIO_PLANTAO_IMAGES})
+                    </button>
+                  </div>
                   <textarea
                     value={pastedText}
                     onChange={(e) => setPastedText(e.target.value)}
-                    rows={12}
-                    placeholder={`Exemplo:\nDATA: 19/12/2026 HORÁRIO: 07:00 às 19:00\nEQUIPE: Equipe Alpha\nPoliciais: Fulano de Tal (MASP 123456-7), Beltrano...\nViaturas: ABC-1234 sem alterações...\nCumprimentos de MP: Realizado cumprimento de mandado...\nSinopse: Durante o plantão diurno...`}
+                    onPaste={handlePasteInTextarea}
+                    rows={11}
+                    placeholder={`Cole o conteúdo do relatório (inclusive copiado direto do SEI ou Word — imagens coladas serão anexadas automaticamente à sinopse).\n\nExemplo:\nQXW-4E37 Km final:  Alteração: Sim ( ) Não ( X )\nTEF0B42 Km final:  Alteração : Sim (X) Não ( ) Necessário reparo no Giroflex\nSenhor Inspetor,\nDurante o plantão...\nNada mais havendo a relatar. Respeitosamente,`}
                     className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 outline-none p-4 text-sm text-slate-100 placeholder:text-slate-600 font-mono leading-relaxed"
                   />
+                  {pastedImages.length > 0 && (
+                    <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                      <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        {pastedImages.length} imagem(ns) pronta(s) para inserção na sinopse
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {pastedImages.map((img) => (
+                          <div
+                            key={img.id}
+                            className="relative rounded-lg overflow-hidden border border-slate-700 bg-slate-900 p-1.5"
+                          >
+                            <img
+                              src={img.dataUrl}
+                              alt={img.nome}
+                              className="w-full h-20 object-cover rounded"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setPastedImages((prev) => prev.filter((item) => item.id !== img.id))}
+                              className="absolute top-2 right-2 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 text-white"
+                              title="Remover imagem"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                            <p className="text-[10px] text-slate-400 truncate mt-1">{img.nome}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs text-slate-400">
                       {pastedText.trim().length} caracteres colados
+                      {pastedImages.length > 0 ? ` • ${pastedImages.length} imagem(ns)` : ''}
                     </span>
                     <button
                       type="button"
-                      disabled={processing || !pastedText.trim()}
+                      disabled={processing || (!pastedText.trim() && pastedImages.length === 0)}
                       onClick={handleAnalyzePastedText}
                       className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-sm inline-flex items-center gap-2"
                     >
@@ -682,19 +843,26 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                         {singleShift.viaturas.length === 0 ? (
                           <p className="text-[11px] text-slate-500">Nenhuma viatura cadastrada na unidade.</p>
                         ) : (
-                          <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                          <div className="space-y-1.5 max-h-36 overflow-y-auto">
                             {singleShift.viaturas.map((v) => (
-                              <div key={v.viaturaId} className="text-[11px] flex items-center justify-between gap-2">
-                                <span className="font-mono text-slate-300">{v.placa}</span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold ${
-                                    v.teveAlteracao
-                                      ? 'bg-amber-500/20 text-amber-300'
-                                      : 'bg-emerald-500/15 text-emerald-300'
-                                  }`}
-                                >
-                                  {v.teveAlteracao ? 'Com alteração' : 'Sem alterações'}
-                                </span>
+                              <div key={v.viaturaId} className="text-[11px] space-y-0.5 pb-1 border-b border-slate-800/70 last:border-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-slate-200 font-bold">{v.placa}</span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded font-bold ${
+                                      v.teveAlteracao
+                                        ? 'bg-amber-500/20 text-amber-300'
+                                        : 'bg-emerald-500/15 text-emerald-300'
+                                    }`}
+                                  >
+                                    {v.teveAlteracao ? 'Com alteração' : 'Sem alterações'}
+                                  </span>
+                                </div>
+                                {v.teveAlteracao && v.alteracaoDescricao && (
+                                  <p className="text-[11px] text-amber-200/90 leading-snug">
+                                    {v.alteracaoDescricao}
+                                  </p>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -729,12 +897,31 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                       </div>
                     </div>
 
-                    {/* Synopsis Preview & Edit */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
+                    {/* Synopsis Preview & Edit + Images */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-200">
                           Sinopse Extraída ({singleShift.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Sinopse Única'})
                         </p>
+                        <input
+                          ref={shiftImageInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          multiple
+                          onChange={handleAddShiftImageFiles}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveImageTargetShiftId(singleShift.tempId);
+                            shiftImageInputRef.current?.click();
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1.5"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          Inserir Imagem na Sinopse ({(singleShift.imagensSinopse || []).length}/{MAX_RELATORIO_PLANTAO_IMAGES})
+                        </button>
                       </div>
                       {singleShift.sinopseModo === 'POR_TOPICO' && singleShift.topicos.length > 0 ? (
                         <div className="space-y-2">
@@ -762,6 +949,46 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                           onChange={(e) => updateShiftField(singleShift.tempId, 'sinopseGeral', e.target.value)}
                           className="w-full rounded-lg bg-slate-900 border border-slate-700 p-3 text-xs text-slate-100 leading-relaxed"
                         />
+                      )}
+
+                      {(singleShift.imagensSinopse || []).length > 0 && (
+                        <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                          <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            Imagens da Sinopse ({singleShift.imagensSinopse.length})
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            {singleShift.imagensSinopse.map((img) => (
+                              <div
+                                key={img.id}
+                                className="relative rounded-lg border border-slate-700 bg-slate-950 p-2 space-y-1.5"
+                              >
+                                <img
+                                  src={img.dataUrl}
+                                  alt={img.legenda || img.nome}
+                                  className="w-full h-28 object-contain rounded bg-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveShiftImage(singleShift.tempId, img.id)}
+                                  className="absolute top-3 right-3 p-1 rounded-md bg-rose-600/90 hover:bg-rose-500 text-white"
+                                  title="Remover imagem"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                                <input
+                                  type="text"
+                                  value={img.legenda || ''}
+                                  onChange={(e) =>
+                                    handleUpdateShiftImageLegenda(singleShift.tempId, img.id, e.target.value)
+                                  }
+                                  placeholder="Legenda opcional da imagem..."
+                                  className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>

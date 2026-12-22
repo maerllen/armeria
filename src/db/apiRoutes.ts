@@ -35230,6 +35230,7 @@ async function ensureRelatorioPlantaoTables(pool: any) {
         \`SINOPSE_MODO\` VARCHAR(20) NOT NULL DEFAULT 'UNICA',
         \`SINOPSE_GERAL\` LONGTEXT DEFAULT NULL,
         \`SINOPSES_POR_TOPICO_JSON\` LONGTEXT DEFAULT NULL,
+        \`IMAGENS_SINOPSE_JSON\` LONGTEXT DEFAULT NULL,
         \`STATUS\` VARCHAR(20) NOT NULL DEFAULT 'RASCUNHO',
         \`ENCERRADO_EM\` DATETIME DEFAULT NULL,
         \`EDITAVEL_ATE\` DATETIME DEFAULT NULL,
@@ -35258,6 +35259,7 @@ async function ensureRelatorioPlantaoTables(pool: any) {
     `);
 
     const requiredCols: Array<{ name: string; ddl: string }> = [
+      { name: 'IMAGENS_SINOPSE_JSON', ddl: 'LONGTEXT DEFAULT NULL' },
       { name: 'ORIGEM_REGISTRO', ddl: "VARCHAR(24) NOT NULL DEFAULT 'MANUAL'" },
       { name: 'LOTE_IMPORTACAO_ID', ddl: 'VARCHAR(64) DEFAULT NULL' },
       { name: 'IMPORTADO_EM', ddl: 'DATETIME DEFAULT NULL' },
@@ -35554,6 +35556,7 @@ function mapRelatorioPlantaoRow(r: any) {
     sinopseModo: String(r.SINOPSE_MODO || 'UNICA').toUpperCase() === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA',
     sinopseGeral: r.SINOPSE_GERAL ? String(r.SINOPSE_GERAL) : '',
     sinopsesPorTopico: safeParseJsonField<Record<string, string>>(r.SINOPSES_POR_TOPICO_JSON, {}),
+    imagensSinopse: safeParseJsonField<any[]>(r.IMAGENS_SINOPSE_JSON, []),
     status,
     isLocked,
     encerradoEm,
@@ -36086,6 +36089,7 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
     if (!allowed) return res.status(403).json({ error: 'Sem permissão para importar documentos nesta unidade.' });
 
     const warnings: string[] = [];
+    const extractedImages: Array<{ id: string; nome: string; dataUrl: string; legenda?: string }> = [];
     let text = '';
 
     if (lower.endsWith('.txt')) {
@@ -36095,6 +36099,85 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
       const mammoth = mammothMod.default || mammothMod;
       const result = await mammoth.extractRawText({ buffer });
       text = String(result?.value || '');
+
+      // Extract embedded body images (skipping institutional/unit header logos)
+      try {
+        const rawImages: Array<{ marker: string; contentType: string; base64: string }> = [];
+        const allowedImageTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+        const htmlResult = await mammoth.convertToHtml(
+          { buffer },
+          {
+            convertImage: mammoth.images.imgElement(async (image: any) => {
+              const contentType = String(image?.contentType || '').toLowerCase().trim();
+              if (!allowedImageTypes.has(contentType)) {
+                return { src: '' };
+              }
+              const b64 = await image.read('base64');
+              if (!b64 || b64.length > 3_500_000) {
+                return { src: '' };
+              }
+              const marker = `__DOCX_IMG_${rawImages.length}__`;
+              rawImages.push({ marker, contentType, base64: b64 });
+              return { src: marker };
+            })
+          }
+        );
+
+        const htmlStr = String(htmlResult?.value || '');
+        const normHtml = htmlStr
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+
+        // Find position of the first salutation / body start to identify header logo images before it
+        const bodyAnchorMatch = normHtml.match(
+          /senhor(?:a)?\s+(?:inspetor|coordenador|delegad|sub\s*coordenador|sub\s*inspetor)|viaturas?|alterac(?:ao|oes)|sinopse|comunicacao\s+pcmg/i
+        );
+        const bodyAnchorPos = bodyAnchorMatch && bodyAnchorMatch.index !== undefined ? bodyAnchorMatch.index : -1;
+
+        for (let idx = 0; idx < rawImages.length && extractedImages.length < 15; idx++) {
+          const img = rawImages[idx];
+          const markerPos = htmlStr.indexOf(img.marker);
+          const beforeText = markerPos >= 0
+            ? htmlStr
+                .slice(0, markerPos)
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+            : '';
+          const aroundText = markerPos >= 0
+            ? htmlStr
+                .slice(Math.max(0, markerPos - 350), Math.min(htmlStr.length, markerPos + 350))
+                .replace(/<[^>]+>/g, ' ')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase()
+            : '';
+
+          // Skip institutional/unit logo appearing in the opening header block
+          const isHeaderLogo =
+            (beforeText.length < 280 &&
+              (aroundText.includes('governo do estado') ||
+                aroundText.includes('policia civil') ||
+                aroundText.includes('patrulha unificada') ||
+                aroundText.includes('/coe/') ||
+                aroundText.includes('pcmg'))) ||
+            (idx === 0 && beforeText.length < 120 && (bodyAnchorPos < 0 || markerPos < bodyAnchorPos));
+
+          if (isHeaderLogo) continue;
+
+          const ext = img.contentType === 'image/png' ? 'png' : img.contentType === 'image/webp' ? 'webp' : img.contentType === 'image/gif' ? 'gif' : 'jpg';
+          extractedImages.push({
+            id: `img-doc-${Date.now()}-${idx}`,
+            nome: `Imagem ${extractedImages.length + 1} (${fileName.slice(0, 40)}).${ext}`,
+            dataUrl: `data:${img.contentType};base64,${img.base64}`,
+            legenda: ''
+          });
+        }
+      } catch {
+        // Non-fatal: continue with extracted text
+      }
+
       if (Array.isArray(result?.messages) && result.messages.length > 0) {
         warnings.push('O arquivo Word contém formatações especiais; revise o texto extraído antes de confirmar.');
       }
@@ -36115,13 +36198,13 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
       );
     }
 
-    if (!text.trim()) {
+    if (!text.trim() && extractedImages.length === 0) {
       return res.status(422).json({
         error: 'Não foi possível extrair texto legível deste documento. Tente salvar como .docx, .pdf ou usar "Transcrever Documento".'
       });
     }
 
-    return res.json({ text, fileName, warnings });
+    return res.json({ text, images: extractedImages, fileName, warnings });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Erro ao ler documento Word.' });
   }
@@ -36303,13 +36386,33 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
     }
   }
 
+  const safeDataUrlRe = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+  const imagensSinopse = Array.isArray(b.imagensSinopse)
+    ? b.imagensSinopse
+        .slice(0, 15)
+        .map((img: any, idx: number) => {
+          const dataUrl = String(img?.dataUrl || '').trim();
+          if (!dataUrl || dataUrl.length > 3_500_000 || !safeDataUrlRe.test(dataUrl)) {
+            return null;
+          }
+          return {
+            id: String(img?.id || `img-plt-${Date.now()}-${idx}`).trim().slice(0, 64),
+            nome: String(img?.nome || `Imagem ${idx + 1}`).trim().slice(0, 160),
+            dataUrl,
+            legenda: String(img?.legenda || '').trim().slice(0, 240)
+          };
+        })
+        .filter(Boolean)
+    : [];
+
   return {
     integrantes,
     viaturas,
     topicos,
     sinopseModo,
     sinopseGeral,
-    sinopsesPorTopico
+    sinopsesPorTopico,
+    imagensSinopse
   };
 }
 
@@ -36433,11 +36536,11 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
         CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
         INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
-        SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON,
+        SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON, IMAGENS_SINOPSE_JSON,
         STATUS, ENCERRADO_EM, EDITAVEL_ATE,
         ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
         CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         relId,
         unitId,
@@ -36464,6 +36567,7 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         sanitized.sinopseModo,
         sanitized.sinopseGeral,
         JSON.stringify(sanitized.sinopsesPorTopico),
+        sanitized.imagensSinopse.length > 0 ? JSON.stringify(sanitized.imagensSinopse) : null,
         status,
         encerradoEm,
         editavelAte,
@@ -36627,11 +36731,11 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
           EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
           CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
           INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
-          SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON,
+          SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON, IMAGENS_SINOPSE_JSON,
           STATUS, ENCERRADO_EM, EDITAVEL_ATE,
           ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
           CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           relId,
           unitId,
@@ -36658,6 +36762,7 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
           sanitized.sinopseModo,
           sanitized.sinopseGeral,
           JSON.stringify(sanitized.sinopsesPorTopico),
+          sanitized.imagensSinopse.length > 0 ? JSON.stringify(sanitized.imagensSinopse) : null,
           status,
           encerradoEm,
           editavelAte,
@@ -36888,6 +36993,7 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
            SINOPSE_MODO = ?,
            SINOPSE_GERAL = ?,
            SINOPSES_POR_TOPICO_JSON = ?,
+           IMAGENS_SINOPSE_JSON = ?,
            STATUS = ?,
            ENCERRADO_EM = ?,
            EDITAVEL_ATE = ?,
@@ -36915,6 +37021,7 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
         sanitized.sinopseModo,
         sanitized.sinopseGeral,
         JSON.stringify(sanitized.sinopsesPorTopico),
+        sanitized.imagensSinopse.length > 0 ? JSON.stringify(sanitized.imagensSinopse) : null,
         nextStatus,
         nextEncerradoEm,
         nextEditavelAte,
@@ -36943,6 +37050,51 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
     return res.json(mapRelatorioPlantaoRow(refreshed[0]));
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Erro ao atualizar relatório de plantão.' });
+  }
+});
+
+// DELETE /api/relatorios-plantao/:id (Exclusão exclusiva por usuário com perfil Geral)
+apiRouter.delete('/relatorios-plantao/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || req.query.actorId || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+    if (!id) return res.status(400).json({ error: 'Relatório inválido.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    if (!roles.has('Geral')) {
+      return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem excluir relatórios de plantão.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT ID_RELATORIO, COMUNICACAO_NUMERO, DATA_PLANTAO, TURNO, EQUIPE_NOME FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Relatório de plantão não encontrado.' });
+    }
+    const target = existingRows[0];
+
+    await pool.query('DELETE FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ?', [id]);
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      'Excluir Relatório de Plantão',
+      `${target.COMUNICACAO_NUMERO} (${relPlantaoDateToIso(target.DATA_PLANTAO)} • ${target.TURNO} • Equipe ${target.EQUIPE_NOME}) excluído por ${dbActor.name}`,
+      b.actor,
+      req.ip
+    );
+
+    return res.json({ success: true, id });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao excluir relatório de plantão.' });
   }
 });
 

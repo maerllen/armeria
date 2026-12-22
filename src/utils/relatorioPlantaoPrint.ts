@@ -144,6 +144,24 @@ export function printRelatorioPlantao(params: {
     }</div>`;
   }
 
+  const safeImgRe = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+  const safeImages = (relatorio.imagensSinopse || []).filter(
+    (img) => img && typeof img.dataUrl === 'string' && safeImgRe.test(img.dataUrl.trim())
+  );
+  const imagensSinopseHtml =
+    safeImages.length > 0
+      ? `<div class="sinopse-images-grid">${safeImages
+          .map(
+            (img, idx) => `
+              <figure class="sinopse-image-card">
+                <img src="${img.dataUrl.trim()}" alt="${escapeHtml(img.legenda || img.nome || `Imagem ${idx + 1}`)}" />
+                <figcaption>${escapeHtml(img.legenda || img.nome || `Imagem ${idx + 1}`)}</figcaption>
+              </figure>
+            `
+          )
+          .join('')}</div>`
+      : '';
+
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -286,6 +304,34 @@ export function printRelatorioPlantao(params: {
       border: none;
       border-radius: 0;
     }
+    .sinopse-images-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .sinopse-image-card {
+      margin: 0;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 6px;
+      background: #f8fafc;
+      page-break-inside: avoid;
+      text-align: center;
+    }
+    .sinopse-image-card img {
+      max-width: 100%;
+      max-height: 220px;
+      object-fit: contain;
+      border-radius: 4px;
+      display: block;
+      margin: 0 auto 4px auto;
+    }
+    .sinopse-image-card figcaption {
+      font-size: 9px;
+      color: #334155;
+      word-break: break-word;
+    }
     .footer {
       margin-top: 16px;
       padding-top: 6px;
@@ -355,6 +401,7 @@ export function printRelatorioPlantao(params: {
 
   <div class="section-title">4. Sinopse do Plantão (${relatorio.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})</div>
   ${sinopseHtml}
+  ${imagensSinopseHtml}
 
   ${
     relatorio.cienteEm

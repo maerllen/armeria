@@ -4,6 +4,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   EquipeUnidade,
   RelatorioPlantaoChefeMotivo,
+  RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
   RelatorioPlantaoRecord,
@@ -44,6 +45,7 @@ export interface ParsedRelatorioPlantaoShift {
   sinopseModo: RelatorioPlantaoSinopseModo;
   sinopseGeral: string;
   sinopsesPorTopico: Record<string, string>;
+  imagensSinopse: RelatorioPlantaoImagem[];
   avisosDuvidosos: RelatorioPlantaoImportWarning[];
   alreadyExistsComunicacao: string | null;
 }
@@ -57,9 +59,20 @@ export interface RelatorioPlantaoParseResult {
 export interface ExtractedFilePayload {
   text: string;
   tabularRows?: Array<Record<string, string>>;
+  images: RelatorioPlantaoImagem[];
   warnings: string[];
   fileName: string;
 }
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif'
+]);
+
+export const MAX_RELATORIO_PLANTAO_IMAGES = 15;
 
 function normalizeStr(s: string): string {
   return String(s || '')
@@ -83,6 +96,206 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...chunk);
   }
   return btoa(binary);
+}
+
+/**
+ * Lê e valida arquivos de imagem (PNG, JPG, WEBP, GIF), redimensionando se necessário
+ * para manter cada imagem leve e segura dentro do relatório.
+ */
+export async function readImageFilesToRelatorioPlantaoImagens(
+  files: FileList | File[],
+  existingCount = 0
+): Promise<{ images: RelatorioPlantaoImagem[]; errors: string[] }> {
+  const list = Array.from(files || []);
+  const images: RelatorioPlantaoImagem[] = [];
+  const errors: string[] = [];
+  let remaining = Math.max(0, MAX_RELATORIO_PLANTAO_IMAGES - existingCount);
+
+  for (const file of list) {
+    if (remaining <= 0) {
+      errors.push(`Limite máximo de ${MAX_RELATORIO_PLANTAO_IMAGES} imagens por relatório atingido.`);
+      break;
+    }
+    const mime = String(file.type || '').toLowerCase().trim();
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+      errors.push(`Arquivo "${file.name || 'imagem'}" ignorado: formato não suportado (use PNG, JPG, WEBP ou GIF).`);
+      continue;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      errors.push(`Arquivo "${file.name || 'imagem'}" excede 10 MB.`);
+      continue;
+    }
+
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+        reader.readAsDataURL(file);
+      });
+
+      const finalDataUrl =
+        rawDataUrl.length > 1_800_000 && mime !== 'image/gif'
+          ? await compressImageDataUrl(rawDataUrl, 1600, 0.82)
+          : rawDataUrl;
+
+      if (finalDataUrl.length > 3_400_000) {
+        errors.push(`Imagem "${file.name || 'imagem'}" continua muito grande após compressão.`);
+        continue;
+      }
+
+      images.push({
+        id: `img-plt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        nome: (file.name || `Imagem ${existingCount + images.length + 1}`).slice(0, 160),
+        dataUrl: finalDataUrl,
+        legenda: ''
+      });
+      remaining--;
+    } catch {
+      errors.push(`Não foi possível processar a imagem "${file.name || 'imagem'}".`);
+    }
+  }
+
+  return { images, errors };
+}
+
+function compressImageDataUrl(dataUrl: string, maxDim = 1600, quality = 0.82): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * Extrai imagens data:image/... eventualmente coladas em HTML rico (ex.: Ctrl+V do Word/SEI),
+ * descartando imagens que estejam no cabeçalho institucional / logo da unidade.
+ */
+export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImagem[] {
+  if (!html || !html.includes('<img')) return [];
+  const results: RelatorioPlantaoImagem[] = [];
+  const safeDataUrlRe = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+  const imgTagRe = /<img\b[^>]*src=["']([^"']+)["'][^>]*>/gi;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = imgTagRe.exec(html)) !== null && results.length < MAX_RELATORIO_PLANTAO_IMAGES) {
+    const src = String(match[1] || '').trim();
+    if (!safeDataUrlRe.test(src) || src.length > 3_400_000) {
+      idx++;
+      continue;
+    }
+
+    const pos = match.index;
+    const beforePlain = html
+      .slice(0, pos)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const aroundNorm = normalizeStr(
+      html
+        .slice(Math.max(0, pos - 350), Math.min(html.length, pos + 350))
+        .replace(/<[^>]+>/g, ' ')
+    );
+
+    const isHeaderLogo =
+      beforePlain.length < 280 &&
+      (aroundNorm.includes('governo do estado') ||
+        aroundNorm.includes('policia civil') ||
+        aroundNorm.includes('patrulha unificada') ||
+        aroundNorm.includes('/coe/') ||
+        aroundNorm.includes('pcmg'));
+
+    if (!isHeaderLogo) {
+      results.push({
+        id: `img-paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        nome: `Imagem colada ${results.length + 1}`,
+        dataUrl: src,
+        legenda: ''
+      });
+    }
+    idx++;
+  }
+
+  return results;
+}
+
+/**
+ * Remove cabeçalhos institucionais PCMG/MG/Unidade, datas por extenso de cidade
+ * ("Belo Horizonte, 19 de dezembro de 2026."), e blocos de assinatura/autenticidade SEI.
+ */
+function stripInstitutionalNoiseAndSeiFooter(rawText: string): string {
+  let text = String(rawText || '').replace(/\r\n/g, '\n');
+
+  // 1. Remove blocos de assinatura eletrônica SEI / autenticidade / referência de processo
+  // Pode haver múltiplos blocos SEI se o arquivo contiver vários plantões concatenados.
+  text = text.replace(
+    /Documento\s+assinado\s+eletronicamente\s+por[\s\S]*?(?:(?:Refer[eê]ncia\s*:\s*Processo\s*n[º°o]?\.?\s*[\d./\-]+(?:\s+SEI\s*n[º°o]?\.?\s*\d+|\s+S\b)?)|(?:c[óo]digo\s+CRC\s+[A-Z0-9]+\.?))[^\n]*/gi,
+    '\n'
+  );
+  // Caso o bloco SEI esteja truncado ou sem a linha de referência final
+  text = text.replace(/Documento\s+assinado\s+eletronicamente\s+por[^\n]*(?:\n[^\n]*Decreto\s+n[º°o]?\s*47\.222[^\n]*)?/gi, '\n');
+  text = text.replace(/A\s+autenticidade\s+deste\s+documento\s+pode\s+ser\s+conferida[\s\S]*?(?:c[óo]digo\s+CRC\s+[A-Z0-9]+\.?|acesso_externo=0[^\n]*)/gi, '\n');
+  text = text.replace(/^\s*Refer[eê]ncia\s*:\s*Processo\s*n[º°o]?\.?\s*[\d./\-]+.*$/gim, '');
+  text = text.replace(/^\s*SEI\s*n[º°o]?\.?\s*\d+\s*$/gim, '');
+
+  // 2. Remove cabeçalho institucional PCMG / Governo de MG / Patrulha Unificada / COE / PCMG
+  // Tanto em linha única concatenada quanto em múltiplas linhas
+  text = text.replace(
+    /GOVERNO\s+DO\s+ESTADO\s+DE\s+MINAS\s+GERAIS(?:\s+POL[IÍ]CIA\s+CIVIL\s+DO\s+ESTADO\s+DE\s+MINAS\s+GERAIS)?(?:\s+Patrulha\s+Unificada\s+Metropolitana\s+de\s+Apoio\s*\/\s*COE\s*\/\s*BELO\s+HORIZONTE\s*\/\s*PCMG)?/gi,
+    ''
+  );
+  text = text.replace(/^\s*GOVERNO\s+DO\s+ESTADO\s+DE\s+MINAS\s+GERAIS\s*$/gim, '');
+  text = text.replace(/^\s*POL[IÍ]CIA\s+CIVIL\s+DO\s+ESTADO\s+DE\s+MINAS\s+GERAIS\s*$/gim, '');
+  text = text.replace(
+    /^\s*Patrulha\s+Unificada\s+Metropolitana\s+de\s+Apoio\s*\/\s*COE\s*\/\s*BELO\s+HORIZONTE\s*\/\s*PCMG\s*$/gim,
+    ''
+  );
+  text = text.replace(
+    /Patrulha\s+Unificada\s+Metropolitana\s+de\s+Apoio\s*\/\s*COE\s*\/\s*BELO\s+HORIZONTE\s*\/\s*PCMG/gi,
+    ''
+  );
+  // Cabeçalho genérico de unidade no padrão SEI: "<Nome Unidade>/<Sigla>/<Cidade>/PCMG"
+  text = text.replace(/^\s*[^\n]{4,100}\/(?:COE|CORE|DEIC|DHPP|DENARC|DEOSP|PCMG)[^\n]*\/PCMG\s*$/gim, '');
+
+  // 3. Desconsidera data por extenso de cabeçalho/localidade: "Belo Horizonte, 19 de dezembro de 2026."
+  text = text.replace(
+    /(?:^|\n)[ \t]*[A-ZÀ-Ý][A-Za-zÀ-ÿ\s.\-]{2,48},\s*\d{1,2}\s+de\s+(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+20\d{2}\.?\s*(?=\n|$)/gim,
+    '\n'
+  );
+  // Mesmo se colada em linha única junto a outro texto (ex.: "Belo Horizonte, 19 de dezembro de 2026.")
+  text = text.replace(
+    /\bBelo\s+Horizonte\s*,\s*\d{1,2}\s+de\s+(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+20\d{2}\.?/gi,
+    ''
+  );
+
+  // Limpa linhas em branco excessivas
+  return text.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 const PT_MONTHS: Record<string, string> = {
@@ -168,7 +381,7 @@ function parseDateStringToIso(raw: string): string | null {
     }
   }
 
-  // "19 de dezembro de 2026"
+  // "19 de dezembro de 2026" (apenas se não for linha de localidade já removida)
   const norm = normalizeStr(s);
   const extM = norm.match(/\b(\d{1,2})\s+de\s+([a-z]+)\s+de\s+(20\d{2})\b/);
   if (extM && PT_MONTHS[extM[2]]) {
@@ -283,13 +496,11 @@ function matchTopicsInText(text: string, availableTopics: string[]): string[] {
     const tNorm = normalizeStr(topic);
     if (!tNorm) continue;
 
-    // 1. Direct normalized inclusion
     if (norm.includes(tNorm)) {
       matched.push(topic);
       continue;
     }
 
-    // 2. Significant token match (all meaningful words >= 4 chars present)
     const stopWords = new Set(['para', 'com', 'sem', 'dos', 'das', 'nos', 'nas', 'por', 'uma', 'uns', 'pelo', 'pela', 'sobre']);
     const tokens = tNorm
       .split(/[^a-z0-9]+/)
@@ -299,7 +510,6 @@ function matchTopicsInText(text: string, availableTopics: string[]): string[] {
       continue;
     }
 
-    // 3. Domain synonyms
     const syn = TOPIC_SYNONYMS.find((s) => tNorm.includes(s.targetNormSubstr));
     if (syn && syn.keywords.some((kw) => norm.includes(kw))) {
       matched.push(topic);
@@ -307,6 +517,47 @@ function matchTopicsInText(text: string, availableTopics: string[]): string[] {
   }
 
   return Array.from(new Set(matched));
+}
+
+/**
+ * Recorta a sinopse considerando:
+ * - Início em saudações como "Senhor Inspetor", "Senhor Coordenador", "Senhor Delegado",
+ *   "Senhor Sub Coordenador", "Senhor Sub Inspetor" (ou rótulo "Sinopse:").
+ * - Final nas frases "Nada mais havendo a relatar.", "É o que temos a comunicar",
+ *   "Respeitosamente," (juntas, separadas, todas ou qualquer uma delas), descartando
+ *   tudo o que vier após esse encerramento (assinaturas, SEI, verificadores, etc.).
+ */
+function trimToReportClosingPhrases(input: string): string {
+  const text = String(input || '').trim();
+  if (!text) return '';
+
+  // Matches any of the closing phrases (individually or sequentially combined)
+  const closingRe =
+    /(?:nada\s+mais\s+havendo\s+a\s+relatar[\s.,;:]*|[ée]\s+o\s+que\s+temos\s+a\s+(?:comunicar|relatar)[\s.,;:]*|respeitosamente[\s.,;:]*)+/gi;
+
+  let lastEnd = -1;
+  let m: RegExpExecArray | null;
+  while ((m = closingRe.exec(text)) !== null) {
+    if (m[0].trim().length >= 10) {
+      lastEnd = m.index + m[0].length;
+    }
+  }
+
+  if (lastEnd > 0) {
+    return text.slice(0, lastEnd).trim();
+  }
+  return text;
+}
+
+const SALUTATION_START_RE =
+  /(?:^|\n)[ \t]*(?:(?:ao|à|ilmo\.?|ilma\.?|exmo\.?|exma\.?|excelent[íi]ssimo|excelent[íi]ssima)\s+)?(?:senhor(?:a)?|sr\.?a?)\s+(?:inspetor(?:a)?|coordenador(?:a)?|delegad[oa]|sub[\s\-]*coordenador(?:a)?|sub[\s\-]*inspetor(?:a)?)\b/i;
+
+function extractSalutationBoundedSinopse(text: string): string | null {
+  const m = text.match(SALUTATION_START_RE);
+  if (!m || m.index === undefined) return null;
+  const startIdx = m.index + (m[0].startsWith('\n') ? 1 : 0);
+  const sliced = text.slice(startIdx).trim();
+  return trimToReportClosingPhrases(sliced);
 }
 
 function buildPerTopicSinopsesIfDetected(
@@ -317,7 +568,11 @@ function buildPerTopicSinopsesIfDetected(
   sinopseGeral: string;
   sinopsesPorTopico: Record<string, string>;
 } {
-  const lines = text.split(/\r?\n/);
+  // Primeiro tenta recortar pela saudação oficial ("Senhor Inspetor / Coordenador / Delegado / Sub Coordenador / Sub Inspetor")
+  const salutationSinopse = extractSalutationBoundedSinopse(text);
+  const effectiveSource = salutationSinopse || trimToReportClosingPhrases(text);
+
+  const lines = effectiveSource.split(/\r?\n/);
   const topicLineIndexes: Array<{ idx: number; topic: string; inlineRest: string }> = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -341,7 +596,6 @@ function buildPerTopicSinopsesIfDetected(
     }
   }
 
-  // Only switch to POR_TOPICO if at least 2 distinct matched topics appear as structured headings
   const uniqueHeadings = new Set(topicLineIndexes.map((x) => x.topic));
   if (uniqueHeadings.size >= 2) {
     const sinopsesPorTopico: Record<string, string> = {};
@@ -354,7 +608,7 @@ function buildPerTopicSinopsesIfDetected(
         const l = lines[j].trim();
         if (l) bodyLines.push(l);
       }
-      const combined = bodyLines.join('\n').trim();
+      const combined = trimToReportClosingPhrases(bodyLines.join('\n').trim());
       if (combined) {
         sinopsesPorTopico[cur.topic] = sinopsesPorTopico[cur.topic]
           ? `${sinopsesPorTopico[cur.topic]}\n${combined}`
@@ -370,7 +624,15 @@ function buildPerTopicSinopsesIfDetected(
     }
   }
 
-  // Otherwise extract Sinopse section if labeled, or clean full text
+  if (salutationSinopse) {
+    return {
+      sinopseModo: 'UNICA',
+      sinopseGeral: salutationSinopse.slice(0, 20000),
+      sinopsesPorTopico: {}
+    };
+  }
+
+  // Otherwise extract Sinopse section if labeled, or clean full text bounded by closing phrases
   const sinopseStart = lines.findIndex((l) =>
     /^(?:\d+[\.\)]\s*)?(?:sinopse|relato|ocorrencias|resumo do plantao|historico|atividades|fatos)\b/i.test(
       normalizeStr(l)
@@ -385,9 +647,9 @@ function buildPerTopicSinopsesIfDetected(
       .map((l) => l.trimEnd())
       .join('\n')
       .trim();
-    sinopseGeral = body;
+    sinopseGeral = trimToReportClosingPhrases(body);
   } else {
-    sinopseGeral = text.trim();
+    sinopseGeral = effectiveSource.trim();
   }
 
   return {
@@ -397,11 +659,67 @@ function buildPerTopicSinopsesIfDetected(
   };
 }
 
+/**
+ * Interpreta o segmento textual logo após a placa de uma viatura, reconhecendo:
+ * - "QXW-4E37 Km final:  Alteração: Sim ( ) Não ( X )" -> teveAlteracao = false
+ * - "TEF0B42 Km final:  Alteração : Sim (X) Não ( ) Necessário reparo no Giroflex (pouca luminosidade)"
+ *   -> teveAlteracao = true, alteracaoDescricao = "Necessário reparo no Giroflex (pouca luminosidade)"
+ */
+function parseViaturaAlteracaoFromSegment(segment: string): {
+  recognized: boolean;
+  teveAlteracao: boolean;
+  alteracaoDescricao: string;
+  truncated: boolean;
+} {
+  const seg = String(segment || '').trim();
+  if (!seg) {
+    return { recognized: false, teveAlteracao: false, alteracaoDescricao: '', truncated: false };
+  }
+
+  // 1. Checkbox explícito com X em SIM: "Alteração : Sim (X) Não ( ) <descrição>"
+  const simCheckedRe =
+    /altera[çc][aã]o\s*[:\-]?\s*sim\s*[\(\[]\s*[xX✓✔]\s*[\)\]]\s*(?:n[aã]o\s*[\(\[]\s*[\)\]])?\s*[:\-–—]?\s*([\s\S]*)/i;
+  const simM = seg.match(simCheckedRe);
+  if (simM) {
+    // Recorta descrição antes de próxima placa, cabeçalho ou saudação da sinopse
+    let rawDesc = String(simM[1] || '').trim();
+    const stopIdx = rawDesc.search(
+      /(?:\b[A-Z]{3}[-\s]?\d[A-Z0-9]\d{2}\b|\b(?:senhor(?:a)?|sr\.?a?)\s+(?:inspetor|coordenador|delegad|sub[\s\-]*coordenador|sub[\s\-]*inspetor)\b|\b(?:sinopse|t[óo]picos|equipe\s*[:\-]|policiais\s*[:\-]|integrantes\s*[:\-]|nada\s+mais\s+havendo)\b)/i
+    );
+    if (stopIdx >= 0) {
+      rawDesc = rawDesc.slice(0, stopIdx).trim();
+    }
+    rawDesc = rawDesc.replace(/\s+/g, ' ').replace(/^[\s:;\-–—]+/, '').trim();
+    const truncated = rawDesc.length > 200;
+    return {
+      recognized: true,
+      teveAlteracao: true,
+      alteracaoDescricao: rawDesc.slice(0, 200),
+      truncated
+    };
+  }
+
+  // 2. Checkbox explícito com X em NÃO: "Alteração: Sim ( ) Não ( X )" ou "Não (X) Sim ( )"
+  const naoCheckedRe =
+    /altera[çc][aã]o\s*[:\-]?\s*(?:sim\s*[\(\[]\s*[\)\]]\s*)?n[aã]o\s*[\(\[]\s*[xX✓✔]\s*[\)\]]/i;
+  const naoCheckedAltRe =
+    /n[aã]o\s*[\(\[]\s*[xX✓✔]\s*[\)\]]\s*(?:sim\s*[\(\[]\s*[\)\]])?/i;
+  if (naoCheckedRe.test(seg) || (seg.toLowerCase().includes('altera') && naoCheckedAltRe.test(seg))) {
+    return {
+      recognized: true,
+      teveAlteracao: false,
+      alteracaoDescricao: '',
+      truncated: false
+    };
+  }
+
+  return { recognized: false, teveAlteracao: false, alteracaoDescricao: '', truncated: false };
+}
+
 function splitMultiShiftText(rawText: string): string[] {
   const cleaned = rawText.replace(/\r\n/g, '\n').trim();
   if (!cleaned) return [];
 
-  // Look for repeated shift block markers
   const lines = cleaned.split('\n');
   const splitIndices: number[] = [];
 
@@ -412,12 +730,10 @@ function splitMultiShiftText(rawText: string): string[] {
     const norm = normalizeStr(lines[i]);
     if (!norm) continue;
     if (headerRegex.test(norm)) {
-      // Avoid splitting two adjacent header lines (e.g. "Comunicação PCMG..." followed immediately by "DATA: 19/12/2026")
       const prevIdx = splitIndices[splitIndices.length - 1];
       if (prevIdx !== undefined && i - prevIdx <= 3) {
         continue;
       }
-      // Verify the upcoming slice actually has some substance or date
       const lookahead = lines.slice(i, i + 6).join(' ');
       if (parseDateStringToIso(lookahead) || /comunicacao|relatorio|plantao|equipe/i.test(normalizeStr(lookahead))) {
         splitIndices.push(i);
@@ -456,6 +772,7 @@ function parseSingleBlockToShift(params: {
   unitViaturas: ViaturaUnidade[];
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
+  imagensSinopse?: RelatorioPlantaoImagem[];
   extraWarnings?: string[];
   explicitFields?: {
     dataPlantao?: string;
@@ -469,7 +786,7 @@ function parseSingleBlockToShift(params: {
   };
 }): ParsedRelatorioPlantaoShift {
   const {
-    blockText,
+    blockText: rawBlockText,
     sourceLabel,
     index,
     unitEquipes,
@@ -478,9 +795,14 @@ function parseSingleBlockToShift(params: {
     unitViaturas,
     availableTopics,
     existingReports,
+    imagensSinopse = [],
     extraWarnings = [],
     explicitFields
   } = params;
+
+  // Limpa cabeçalho institucional PCMG/MG/COE, datas de localidade ("Belo Horizonte, 19 de dezembro de 2026.")
+  // e blocos de assinatura eletrônica SEI antes de extrair qualquer campo!
+  const blockText = stripInstitutionalNoiseAndSeiFooter(rawBlockText);
 
   const avisos: RelatorioPlantaoImportWarning[] = [];
   for (const w of extraWarnings) {
@@ -488,7 +810,9 @@ function parseSingleBlockToShift(params: {
   }
 
   // 1. Date
-  const dateSource = explicitFields?.dataPlantao || blockText;
+  const dateSource = explicitFields?.dataPlantao
+    ? stripInstitutionalNoiseAndSeiFooter(explicitFields.dataPlantao)
+    : blockText;
   let dataPlantao = parseDateStringToIso(dateSource);
   if (!dataPlantao) {
     dataPlantao = getTodayBrazilIso();
@@ -518,13 +842,11 @@ function parseSingleBlockToShift(params: {
   let equipeNome = '';
   let equipeAbreviacao = '';
 
-  // Try explicit "Equipe: X" label first
   const explicitTeamLabelMatch = (explicitFields?.equipe || blockText).match(
     /(?:equipe(?:\s+de\s+plant[aã]o)?|plant[aã]o\s+da\s+equipe)\s*[:\-]\s*([^\n,;]{2,80})/i
   );
   const extractedTeamHint = explicitFields?.equipe?.trim() || explicitTeamLabelMatch?.[1]?.trim() || '';
 
-  // Match against registered unit teams
   for (const eq of unitEquipes) {
     const eqNameNorm = normalizeStr(eq.nome);
     const eqAbbrNorm = normalizeStr(eq.abreviacao || '');
@@ -572,16 +894,16 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 4. Officers / Integrantes matching
+  // 4. Officers / Integrantes matching (somente na parte anterior ao encerramento do relatório)
+  const boundedBlockText = trimToReportClosingPhrases(blockText);
   const allUsersMap = new Map<string, User>();
   for (const u of allUsers) allUsersMap.set(u.id, u);
   for (const u of unitUsers) allUsersMap.set(u.id, u);
 
-  const memberSearchRaw = explicitFields?.integrantes || blockText;
+  const memberSearchRaw = explicitFields?.integrantes || boundedBlockText;
   const memberSearchNorm = normalizeStr(memberSearchRaw);
   const blockLines = memberSearchRaw.split(/\r?\n/);
 
-  // Detect MASP numbers in text (6 to 8 digits, optionally with hyphen or dots)
   const maspTokensFound = new Set<string>();
   const maspRegex = /\b\d{1,3}\.?\d{3,4}[-.\s]?\d\b/g;
   let mMatch: RegExpExecArray | null;
@@ -608,7 +930,6 @@ function parseSingleBlockToShift(params: {
       mentionedUsers.set(u.id, u);
       continue;
     }
-    // Check first + last name combination if both >= 3 chars
     const parts = uNameNorm.split(' ').filter((p) => p.length >= 3);
     if (parts.length >= 2) {
       const firstLast = `${parts[0]} ${parts[parts.length - 1]}`;
@@ -618,10 +939,8 @@ function parseSingleBlockToShift(params: {
     }
   }
 
-  // Flag unmatched MASPs (probable officer not linked or typo)
   for (const digits of maspTokensFound) {
     if (!matchedMasps.has(digits)) {
-      // Check if it looks like a date/REDS/year rather than MASP
       if (!/^20\d{4,}/.test(digits)) {
         const foundAnywhere = allUsers.find((u) => onlyDigits(u.masp || '') === digits);
         if (foundAnywhere) {
@@ -691,7 +1010,6 @@ function parseSingleBlockToShift(params: {
       };
     });
 
-    // Add extra mentioned officers not in the base team
     const baseIds = new Set(integrantes.map((i) => i.userId));
     for (const u of mentionedUsers.values()) {
       if (!baseIds.has(u.id)) {
@@ -739,15 +1057,20 @@ function parseSingleBlockToShift(params: {
 
   const chief = resolveActingChief(integrantes);
 
-  // 5. Viaturas matching
-  const vtrSource = explicitFields?.viaturas || blockText;
+  // 5. Viaturas matching (com suporte completo a "PLACA Km final: Alteração: Sim ( ) Não ( X )" e "Sim (X) Não ( ) <descrição>")
+  const vtrSource = explicitFields?.viaturas || boundedBlockText;
   const vtrLines = vtrSource.split(/\r?\n/);
-  const foundPlatesInText = new Set<string>();
+  const plateOccurrences: Array<{ plateClean: string; startIdx: number; endIdx: number }> = [];
   const plateRegex = /\b([A-Z]{3}[-\s]?\d[A-Z0-9]\d{2})\b/gi;
   let pMatch: RegExpExecArray | null;
   while ((pMatch = plateRegex.exec(vtrSource)) !== null) {
-    foundPlatesInText.add(pMatch[1].replace(/[-\s]/g, '').toUpperCase());
+    plateOccurrences.push({
+      plateClean: pMatch[1].replace(/[-\s]/g, '').toUpperCase(),
+      startIdx: pMatch.index,
+      endIdx: pMatch.index + pMatch[0].length
+    });
   }
+  const foundPlatesInText = new Set(plateOccurrences.map((o) => o.plateClean));
 
   const matchedPlates = new Set<string>();
   const viaturas: RelatorioPlantaoViaturaItem[] = unitViaturas.map((v) => {
@@ -755,14 +1078,9 @@ function parseSingleBlockToShift(params: {
     const descLabel = (v.descricao || '').trim() || v.placa;
     const descNorm = normalizeStr(descLabel);
 
-    const matchedLine = vtrLines.find((l) => {
-      const lPlate = l.replace(/[-\s]/g, '').toUpperCase();
-      if (plateClean && lPlate.includes(plateClean)) return true;
-      if (descNorm.length >= 4 && normalizeStr(l).includes(descNorm)) {
-        return true;
-      }
-      return false;
-    });
+    const occIndex = plateClean
+      ? plateOccurrences.findIndex((o) => o.plateClean === plateClean)
+      : -1;
 
     if (plateClean && foundPlatesInText.has(plateClean)) {
       matchedPlates.add(plateClean);
@@ -770,33 +1088,86 @@ function parseSingleBlockToShift(params: {
 
     let teveAlteracao = false;
     let alteracaoDescricao = '';
-    if (matchedLine) {
-      const ln = normalizeStr(matchedLine);
-      const isNoChange =
-        /\b(sem alterac|s\/\s*alterac|sem novidades|normal|operante|em ordem|ok|nao teve alterac)\b/.test(ln);
-      const hasAlterKeyword =
-        /\b(alterac|avaria|defeito|manutencao|oficina|pneu|batida|colisao|farol|sirene|giroflex|bateria|guincho|problema|danific|arranh|quebr|sim\b)\b/.test(
-          ln
-        );
+    let handledByCheckbox = false;
 
-      if (!isNoChange && hasAlterKeyword) {
-        teveAlteracao = true;
-        const cleanDesc = matchedLine.trim();
-        if (cleanDesc.length > 200) {
+    if (occIndex >= 0) {
+      const occ = plateOccurrences[occIndex];
+      const nextOccStart =
+        occIndex + 1 < plateOccurrences.length
+          ? plateOccurrences[occIndex + 1].startIdx
+          : Math.min(vtrSource.length, occ.endIdx + 360);
+      const segment = vtrSource.slice(occ.endIdx, Math.min(nextOccStart, occ.endIdx + 360));
+      const parsedCb = parseViaturaAlteracaoFromSegment(segment);
+      if (parsedCb.recognized) {
+        handledByCheckbox = true;
+        teveAlteracao = parsedCb.teveAlteracao;
+        alteracaoDescricao = parsedCb.alteracaoDescricao;
+        if (parsedCb.truncated) {
           avisos.push({
             campo: `Viatura ${v.placa}`,
             nivel: 'AVISO',
             mensagem: `Descrição de alteração da viatura ${v.placa} excedeu 200 caracteres e foi resumida automaticamente. Revise o texto.`
           });
+        } else if (teveAlteracao && !alteracaoDescricao) {
+          avisos.push({
+            campo: `Viatura ${v.placa}`,
+            nivel: 'AVISO',
+            mensagem: `A viatura ${v.placa} foi marcada com Alteração = SIM, mas não havia descrição logo após. Informe o motivo da alteração.`
+          });
         }
-        alteracaoDescricao = cleanDesc.slice(0, 200);
-      } else if (!isNoChange && descNorm && ln.length > 25) {
-        // Mentioned with extra text that didn't explicitly say "sem alterações" -> flag for review
-        avisos.push({
-          campo: `Viatura ${v.placa}`,
-          nivel: 'AVISO',
-          mensagem: `A viatura ${v.placa} foi citada no texto ("${matchedLine.trim().slice(0, 90)}"). Confirme se houve alteração ou se está sem alterações.`
-        });
+      }
+    }
+
+    if (!handledByCheckbox) {
+      const matchedLine = vtrLines.find((l) => {
+        const lPlate = l.replace(/[-\s]/g, '').toUpperCase();
+        if (plateClean && lPlate.includes(plateClean)) return true;
+        if (descNorm.length >= 4 && normalizeStr(l).includes(descNorm)) {
+          return true;
+        }
+        return false;
+      });
+
+      if (matchedLine) {
+        const parsedLineCb = parseViaturaAlteracaoFromSegment(matchedLine);
+        if (parsedLineCb.recognized) {
+          teveAlteracao = parsedLineCb.teveAlteracao;
+          alteracaoDescricao = parsedLineCb.alteracaoDescricao;
+          if (parsedLineCb.truncated) {
+            avisos.push({
+              campo: `Viatura ${v.placa}`,
+              nivel: 'AVISO',
+              mensagem: `Descrição de alteração da viatura ${v.placa} excedeu 200 caracteres e foi resumida automaticamente. Revise o texto.`
+            });
+          }
+        } else {
+          const ln = normalizeStr(matchedLine);
+          const isNoChange =
+            /\b(sem alterac|s\/\s*alterac|sem novidades|normal|operante|em ordem|ok|nao teve alterac)\b/.test(ln);
+          const hasAlterKeyword =
+            /\b(alterac|avaria|defeito|manutencao|oficina|pneu|batida|colisao|farol|sirene|giroflex|bateria|guincho|problema|danific|arranh|quebr|sim\b)\b/.test(
+              ln
+            );
+
+          if (!isNoChange && hasAlterKeyword) {
+            teveAlteracao = true;
+            const cleanDesc = matchedLine.trim();
+            if (cleanDesc.length > 200) {
+              avisos.push({
+                campo: `Viatura ${v.placa}`,
+                nivel: 'AVISO',
+                mensagem: `Descrição de alteração da viatura ${v.placa} excedeu 200 caracteres e foi resumida automaticamente. Revise o texto.`
+              });
+            }
+            alteracaoDescricao = cleanDesc.slice(0, 200);
+          } else if (!isNoChange && descNorm && ln.length > 25) {
+            avisos.push({
+              campo: `Viatura ${v.placa}`,
+              nivel: 'AVISO',
+              mensagem: `A viatura ${v.placa} foi citada no texto ("${matchedLine.trim().slice(0, 90)}"). Confirme se houve alteração ou se está sem alterações.`
+            });
+          }
+        }
       }
     }
 
@@ -812,7 +1183,6 @@ function parseSingleBlockToShift(params: {
   // Unrecognized vehicle plates
   for (const plate of foundPlatesInText) {
     if (!matchedPlates.has(plate)) {
-      // Ignore common acronyms like "PCMG" / "REDS" if somehow matched (regex requires digits so safe)
       avisos.push({
         campo: 'Viaturas',
         nivel: 'AVISO',
@@ -821,8 +1191,11 @@ function parseSingleBlockToShift(params: {
     }
   }
 
-  // 6. Topics matching
-  const topicSource = [explicitFields?.topicos, explicitFields?.sinopse, blockText].filter(Boolean).join('\n');
+  // 6. Topics matching (usa a sinopse limpa / texto sem ruído SEI)
+  const sinopseSource = explicitFields?.sinopse
+    ? stripInstitutionalNoiseAndSeiFooter(explicitFields.sinopse)
+    : blockText;
+  const topicSource = [explicitFields?.topicos, sinopseSource].filter(Boolean).join('\n');
   const topicos = matchTopicsInText(topicSource, availableTopics);
   if (topicos.length === 0) {
     avisos.push({
@@ -833,8 +1206,7 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 7. Synopsis
-  const sinopseSource = explicitFields?.sinopse || blockText;
+  // 7. Synopsis (início na saudação "Senhor Inspetor / Coordenador / Delegado..." e fim em "Nada mais havendo a relatar / É o que temos a comunicar / Respeitosamente")
   const { sinopseModo, sinopseGeral, sinopsesPorTopico } = buildPerTopicSinopsesIfDetected(
     sinopseSource,
     topicos
@@ -843,7 +1215,7 @@ function parseSingleBlockToShift(params: {
     sinopseModo === 'UNICA'
       ? sinopseGeral.trim().length
       : Object.values(sinopsesPorTopico).join('').trim().length;
-  if (totalSinopseLen < 15) {
+  if (totalSinopseLen < 15 && imagensSinopse.length === 0) {
     avisos.push({
       campo: 'Sinopse',
       nivel: 'AVISO',
@@ -884,9 +1256,126 @@ function parseSingleBlockToShift(params: {
     sinopseModo,
     sinopseGeral,
     sinopsesPorTopico,
+    imagensSinopse: [...imagensSinopse],
     avisosDuvidosos: avisos,
     alreadyExistsComunicacao: dup?.comunicacaoNumero || null
   };
+}
+
+/**
+ * Extrai imagens embutidas no corpo do PDF (desconsiderando a primeira imagem de cabeçalho/logo na página 1).
+ */
+async function extractPdfBodyImages(pdf: any, fileName: string): Promise<RelatorioPlantaoImagem[]> {
+  if (typeof document === 'undefined') return [];
+  const images: RelatorioPlantaoImagem[] = [];
+  const seenKeys = new Set<string>();
+  const OPS = (pdfjsLib as any).OPS || {};
+  const paintXObj = OPS.paintImageXObject;
+  const paintJpeg = OPS.paintJpegXObject;
+
+  try {
+    for (let pageNum = 1; pageNum <= pdf.numPages && images.length < MAX_RELATORIO_PLANTAO_IMAGES; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      // Warm up resources with tiny offscreen render if needed, or inspect operator list directly
+      const opList = await page.getOperatorList();
+      if (!opList || !Array.isArray(opList.fnArray)) continue;
+
+      let pageImgIdx = 0;
+      for (let i = 0; i < opList.fnArray.length && images.length < MAX_RELATORIO_PLANTAO_IMAGES; i++) {
+        const fn = opList.fnArray[i];
+        if (fn !== paintXObj && fn !== paintJpeg) continue;
+        const imgName = opList.argsArray?.[i]?.[0];
+        if (!imgName || typeof imgName !== 'string') continue;
+
+        const key = `${pageNum}:${imgName}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        // Desconsidera a logo institucional/da unidade no topo da página 1
+        const isFirstPageLogoCandidate = pageNum === 1 && pageImgIdx === 0;
+        pageImgIdx++;
+
+        try {
+          const imgObj: any = await new Promise((resolve) => {
+            try {
+              if (page.objs?.has?.(imgName)) {
+                page.objs.get(imgName, (obj: any) => resolve(obj));
+              } else if (page.commonObjs?.has?.(imgName)) {
+                page.commonObjs.get(imgName, (obj: any) => resolve(obj));
+              } else {
+                resolve(null);
+              }
+            } catch {
+              resolve(null);
+            }
+          });
+          if (!imgObj) continue;
+
+          const width = Number(imgObj.width || imgObj.bitmap?.width || 0);
+          const height = Number(imgObj.height || imgObj.bitmap?.height || 0);
+          if (width < 40 || height < 40) continue;
+
+          // Se for a 1ª imagem da página 1 e parecer brasão/logo (pequena/quadrada ou banner curto), pula
+          if (isFirstPageLogoCandidate && (width <= 420 || height <= 260)) {
+            continue;
+          }
+
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 1400 / Math.max(width, height));
+          const targetW = Math.max(1, Math.round(width * scale));
+          const targetH = Math.max(1, Math.round(height * scale));
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+
+          if (imgObj.bitmap) {
+            ctx.drawImage(imgObj.bitmap, 0, 0, targetW, targetH);
+          } else if (imgObj.data) {
+            const tmpCanvas = document.createElement('canvas');
+            tmpCanvas.width = width;
+            tmpCanvas.height = height;
+            const tmpCtx = tmpCanvas.getContext('2d');
+            if (!tmpCtx) continue;
+            const imgData = tmpCtx.createImageData(width, height);
+            const src = imgObj.data;
+            if (src.length === width * height * 4) {
+              imgData.data.set(src);
+            } else if (src.length === width * height * 3) {
+              let p = 0;
+              for (let k = 0; k < src.length; k += 3) {
+                imgData.data[p++] = src[k];
+                imgData.data[p++] = src[k + 1];
+                imgData.data[p++] = src[k + 2];
+                imgData.data[p++] = 255;
+              }
+            } else {
+              continue;
+            }
+            tmpCtx.putImageData(imgData, 0, 0);
+            ctx.drawImage(tmpCanvas, 0, 0, targetW, targetH);
+          } else {
+            continue;
+          }
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          if (dataUrl && dataUrl.length < 3_400_000) {
+            images.push({
+              id: `img-pdf-${Date.now()}-${pageNum}-${pageImgIdx}`,
+              nome: `Imagem ${images.length + 1} (${fileName.slice(0, 35)} p.${pageNum}).jpg`,
+              dataUrl,
+              legenda: ''
+            });
+          }
+        } catch {
+          // ignore unreadable image object
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: continue with PDF text
+  }
+  return images;
 }
 
 export async function extractDocumentForRelatorioPlantao(
@@ -899,6 +1388,28 @@ export async function extractDocumentForRelatorioPlantao(
 
   if (file.size > 12 * 1024 * 1024) {
     throw new Error('O arquivo excede o tamanho máximo permitido de 12 MB.');
+  }
+
+  // 0. Direct image file import -> attach directly into synopsis
+  if (
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.webp') ||
+    lower.endsWith('.gif')
+  ) {
+    const { images, errors } = await readImageFilesToRelatorioPlantaoImagens([file], 0);
+    if (images.length === 0) {
+      throw new Error(errors[0] || 'Não foi possível importar esta imagem.');
+    }
+    return {
+      text: '',
+      images,
+      warnings: [
+        'Imagem importada diretamente para a sinopse do relatório. Preencha ou revise data, turno, equipe e texto complementar antes de salvar.'
+      ],
+      fileName
+    };
   }
 
   // 1. Excel / CSV
@@ -915,7 +1426,6 @@ export async function extractDocumentForRelatorioPlantao(
       const nonEmptyRows = matrix.filter((r) => Array.isArray(r) && r.some((c) => String(c || '').trim() !== ''));
       if (nonEmptyRows.length === 0) continue;
 
-      // Detect if row 0 looks like a multi-shift table header (has date + equipe/sinopse/turno/ocorrencia)
       const headerRow = nonEmptyRows[0].map((c) => normalizeStr(String(c || '')));
       const hasDateCol = headerRow.some((h) => /\b(data|dia|plantao)\b/.test(h));
       const hasContentCol = headerRow.some((h) =>
@@ -939,7 +1449,6 @@ export async function extractDocumentForRelatorioPlantao(
           }
         }
       } else {
-        // Treat sheet as free-form vertical document
         const sheetText = nonEmptyRows
           .map((r) =>
             r
@@ -959,6 +1468,7 @@ export async function extractDocumentForRelatorioPlantao(
     return {
       text: textChunks.join('\n\n========\n\n'),
       tabularRows: allTabularRows.length > 0 ? allTabularRows : undefined,
+      images: [],
       warnings,
       fileName
     };
@@ -995,17 +1505,18 @@ export async function extractDocumentForRelatorioPlantao(
       pageTexts.push(pageLines.join('\n'));
     }
 
+    const pdfImages = await extractPdfBodyImages(pdf, fileName);
     const fullText = pageTexts.join('\n').trim();
-    if (!fullText) {
+    if (!fullText && pdfImages.length === 0) {
       throw new Error(
         'O PDF não possui camada de texto selecionável (pode ser imagem digitalizada). Copie o texto e utilize "Transcrever Documento".'
       );
     }
 
-    return { text: fullText, warnings, fileName };
+    return { text: fullText, images: pdfImages, warnings, fileName };
   }
 
-  // 3. Word (.docx / .doc) or .txt -> authenticated server extraction via mammoth
+  // 3. Word (.docx / .doc) or .txt -> authenticated server extraction via mammoth (text + body images)
   if (lower.endsWith('.docx') || lower.endsWith('.doc') || lower.endsWith('.txt')) {
     const ab = await file.arrayBuffer();
     const base64Data = arrayBufferToBase64(ab);
@@ -1014,22 +1525,26 @@ export async function extractDocumentForRelatorioPlantao(
       fileName,
       base64Data
     });
-    if (!res.success || !res.text) {
+    if (!res.success || (!res.text && (!res.images || res.images.length === 0))) {
       throw new Error(res.error || 'Não foi possível extrair o conteúdo do documento.');
     }
     return {
-      text: res.text,
+      text: res.text || '',
+      images: res.images || [],
       warnings: res.warnings || [],
       fileName
     };
   }
 
-  throw new Error('Formato não suportado. Selecione um arquivo Word (.docx, .doc), Excel (.xlsx, .xls, .csv) ou PDF (.pdf).');
+  throw new Error(
+    'Formato não suportado. Selecione um arquivo Word (.docx, .doc), Excel (.xlsx, .xls, .csv), PDF (.pdf) ou imagem (.png, .jpg).'
+  );
 }
 
 export function parseRelatorioPlantaoContent(params: {
   text?: string;
   tabularRows?: Array<Record<string, string>>;
+  images?: RelatorioPlantaoImagem[];
   sourceName?: string;
   unitEquipes: EquipeUnidade[];
   unitUsers: User[];
@@ -1042,6 +1557,7 @@ export function parseRelatorioPlantaoContent(params: {
   const {
     text = '',
     tabularRows,
+    images = [],
     sourceName = 'Documento',
     unitEquipes,
     unitUsers,
@@ -1089,6 +1605,7 @@ export function parseRelatorioPlantaoContent(params: {
           unitViaturas,
           availableTopics,
           existingReports,
+          imagensSinopse: idx === 0 && tabularRows.length === 1 ? images : [],
           explicitFields: {
             dataPlantao: dataVal,
             turno: turnoVal,
@@ -1104,9 +1621,10 @@ export function parseRelatorioPlantaoContent(params: {
     });
   }
 
-  // 2. Parse free text blocks (Word, PDF, non-tabular Excel, or Pasted Transcription)
-  if (text.trim()) {
-    const blocks = splitMultiShiftText(text);
+  // 2. Parse free text blocks (Word, PDF, non-tabular Excel, Pasted Transcription, or direct image)
+  if (text.trim() || (shifts.length === 0 && images.length > 0)) {
+    const cleanedFull = stripInstitutionalNoiseAndSeiFooter(text);
+    const blocks = cleanedFull ? splitMultiShiftText(cleanedFull) : [''];
     blocks.forEach((block, idx) => {
       shifts.push(
         parseSingleBlockToShift({
@@ -1122,6 +1640,7 @@ export function parseRelatorioPlantaoContent(params: {
           unitViaturas,
           availableTopics,
           existingReports,
+          imagensSinopse: idx === 0 ? images : [],
           extraWarnings: idx === 0 ? extraWarnings : []
         })
       );

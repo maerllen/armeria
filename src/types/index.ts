@@ -160,83 +160,70 @@ export function getAllowedOcupacoesEstrategicas(
   const isDel = isDelegadoCargo(cargo);
   const isInvOrEsc = isInvestigadorOuEscrivaoCargo(cargo);
 
+  const base: OcupacaoEstrategica[] = [];
+
   if (struct === 'COORDENACAO') {
     if (level === 'SEDE_COORDENADORIA' || level === 'DEPARTAMENTO') {
       if (isDel) {
-        return [
+        base.push(
           'Coordenador',
           'Subcoordenador',
           'Coordenador Administrativo',
           'Coordenador Operacional'
-        ];
+        );
+      } else {
+        base.push('Coordenador Operacional', 'Inspetor');
       }
-      return ['Coordenador Operacional', 'Inspetor'];
-    }
-    if (level === 'COORDENACAO' || level === 'UNIDADE') {
+    } else if (level === 'COORDENACAO' || level === 'UNIDADE') {
       if (isDel) {
-        return ['Coordenador de Coordenação'];
+        base.push('Coordenador de Coordenação');
+      } else {
+        base.push(
+          'Coordenador de Coordenação',
+          'Subcoordenador de Coordenação',
+          'Subinspetor'
+        );
       }
-      return [
-        'Coordenador de Coordenação',
-        'Subcoordenador de Coordenação',
-        'Subinspetor',
-        'Chefe de Equipe',
-        '2º Chefe de Equipe'
-      ];
     }
-    return [];
-  }
-
-  if (struct === 'DIVISAO') {
+  } else if (struct === 'DIVISAO') {
     if (level === 'DEPARTAMENTO') {
-      if (isDel) return ['Chefe de Departamento'];
-      if (isInvOrEsc) return ['Inspetor de Departamento'];
-      return [];
+      if (isDel) base.push('Chefe de Departamento');
+      else if (isInvOrEsc) base.push('Inspetor de Departamento');
+    } else if (level === 'DIVISAO') {
+      if (isDel) base.push('Divisionário');
+      else if (isInvOrEsc) base.push('Inspetor de Divisão');
+    } else if (level === 'UNIDADE') {
+      if (isDel) base.push('Delegado Titular');
+      else if (isInvOrEsc) base.push('Subinspetor');
     }
-    if (level === 'DIVISAO') {
-      if (isDel) return ['Divisionário'];
-      if (isInvOrEsc) return ['Inspetor de Divisão'];
-      return [];
-    }
-    if (level === 'UNIDADE') {
-      if (isDel) return ['Delegado Titular'];
-      if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
-      return [];
-    }
-    return [];
-  }
-
-  if (struct === 'REGIONAL') {
+  } else if (struct === 'REGIONAL') {
     if (level === 'DEPARTAMENTO') {
-      if (isDel) return ['Chefe de Departamento'];
-      if (isInvOrEsc) return ['Inspetor de Departamento'];
-      return [];
+      if (isDel) base.push('Chefe de Departamento');
+      else if (isInvOrEsc) base.push('Inspetor de Departamento');
+    } else if (level === 'REGIONAL') {
+      if (isDel) base.push('Regional');
+      else if (isInvOrEsc) base.push('Inspetor da Regional');
+    } else if (level === 'UNIDADE') {
+      if (isDel) base.push('Delegado Titular');
+      else if (isInvOrEsc) base.push('Subinspetor');
     }
-    if (level === 'REGIONAL') {
-      if (isDel) return ['Regional'];
-      if (isInvOrEsc) return ['Inspetor da Regional'];
-      return [];
+  } else {
+    // PADRAO (inclui Academia de Polícia e departamentos diretos)
+    if (level === 'DEPARTAMENTO') {
+      if (isDel) base.push('Chefe de Departamento');
+      else if (isInvOrEsc) base.push('Inspetor de Departamento');
+    } else if (level === 'UNIDADE') {
+      if (isDel) base.push('Delegado Titular');
+      else if (isInvOrEsc) base.push('Subinspetor');
     }
-    if (level === 'UNIDADE') {
-      if (isDel) return ['Delegado Titular'];
-      if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
-      return [];
-    }
-    return [];
   }
 
-  // PADRAO (inclui Academia de Polícia e departamentos diretos)
-  if (level === 'DEPARTAMENTO') {
-    if (isDel) return ['Chefe de Departamento'];
-    if (isInvOrEsc) return ['Inspetor de Departamento'];
-    return [];
-  }
-  if (level === 'UNIDADE') {
-    if (isDel) return ['Delegado Titular'];
-    if (isInvOrEsc) return ['Subinspetor', 'Chefe de Equipe', '2º Chefe de Equipe'];
-    return [];
-  }
-  return [];
+  // Qualquer usuário lotado em equipes — de qualquer departamento, unidade,
+  // regional, divisão ou coordenação — pode exercer Chefe de Equipe ou 2º Chefe de Equipe.
+  if (!base.includes('Chefe de Equipe')) base.push('Chefe de Equipe');
+  if (!base.includes('2º Chefe de Equipe')) base.push('2º Chefe de Equipe');
+
+  return base;
 }
 
 export function sanitizeOcupacaoEstrategica(raw?: string | null): OcupacaoEstrategica | null {
@@ -5790,6 +5777,13 @@ export type RelatorioPlantaoOrigem =
   | 'IMPORTACAO_LOTE'
   | 'TRANSCRICAO_LOTE';
 
+export interface RelatorioPlantaoImagem {
+  id: string;
+  nome: string;
+  dataUrl: string;
+  legenda?: string;
+}
+
 export interface RelatorioPlantaoRecord {
   id: string;
   unitId: string;
@@ -5816,6 +5810,7 @@ export interface RelatorioPlantaoRecord {
   sinopseModo: RelatorioPlantaoSinopseModo;
   sinopseGeral: string;
   sinopsesPorTopico: Record<string, string>;
+  imagensSinopse?: RelatorioPlantaoImagem[];
   status: 'RASCUNHO' | 'ENCERRADO';
   isLocked: boolean;
   encerradoEm?: string | null;

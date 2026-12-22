@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building,
@@ -17,6 +17,7 @@ import {
   FileText,
   FileUp,
   History,
+  Image as ImageIcon,
   Layers,
   Lock,
   Plus,
@@ -38,6 +39,7 @@ import {
   PlantaoEscalaConfig,
   RelatorioPlantaoChefeMotivo,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
   RelatorioPlantaoIntegranteStatus,
@@ -73,7 +75,12 @@ import {
 } from '../utils/plantaoSchedule';
 import { printRelatorioPlantao } from '../utils/relatorioPlantaoPrint';
 import { ModalImportarTranscreverPlantao } from './ModalImportarTranscreverPlantao';
-import { ParsedRelatorioPlantaoShift } from '../utils/relatorioPlantaoParser';
+import {
+  MAX_RELATORIO_PLANTAO_IMAGES,
+  ParsedRelatorioPlantaoShift,
+  extractImagesFromPastedHtml,
+  readImageFilesToRelatorioPlantaoImagens
+} from '../utils/relatorioPlantaoParser';
 
 interface ModuloRelatorioPlantaoProps {
   currentUser: User;
@@ -326,13 +333,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [sinopseModo, setSinopseModo] = useState<RelatorioPlantaoSinopseModo>('UNICA');
   const [sinopseGeral, setSinopseGeral] = useState<string>('');
   const [sinopsesPorTopico, setSinopsesPorTopico] = useState<Record<string, string>>({});
+  const [imagensSinopse, setImagensSinopse] = useState<RelatorioPlantaoImagem[]>([]);
+  const sinopseImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [savingReport, setSavingReport] = useState(false);
   const [feedbackError, setFeedbackError] = useState('');
   const [feedbackSuccess, setFeedbackSuccess] = useState('');
 
-  // View Details Modal
+  // View Details Modal & Geral Delete Confirmation
   const [viewingReport, setViewingReport] = useState<RelatorioPlantaoRecord | null>(null);
+  const [reportPendingDelete, setReportPendingDelete] = useState<RelatorioPlantaoRecord | null>(null);
+  const [deletingReport, setDeletingReport] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -738,6 +749,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setSinopseModo(rep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
     setSinopseGeral(rep.sinopseGeral || '');
     setSinopsesPorTopico(rep.sinopsesPorTopico || {});
+    setImagensSinopse(Array.isArray(rep.imagensSinopse) ? rep.imagensSinopse : []);
     setImportAvisos(Array.isArray(rep.avisosImportacao) ? rep.avisosImportacao : []);
     setFeedbackError('');
     setFeedbackSuccess('');
@@ -783,6 +795,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           setSinopseModo('UNICA');
           setSinopseGeral('');
           setSinopsesPorTopico({});
+          setImagensSinopse([]);
         }
       })
       .finally(() => {
@@ -1026,11 +1039,84 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setSinopseModo(shift.sinopseModo);
     setSinopseGeral(shift.sinopseGeral);
     setSinopsesPorTopico(shift.sinopsesPorTopico || {});
+    setImagensSinopse(Array.isArray(shift.imagensSinopse) ? shift.imagensSinopse : []);
     setActiveSubTab('RELATAR');
     setFeedbackSuccess(
       'Dados extraídos carregados no formulário! Revise os avisos destacados e confirme para salvar ou encerrar.'
     );
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAddSinopseImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setFeedbackError('');
+    const { images, errors } = await readImageFilesToRelatorioPlantaoImagens(files, imagensSinopse.length);
+    if (images.length > 0) {
+      setImagensSinopse((prev) => [...prev, ...images].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+    }
+    if (errors.length > 0) {
+      setFeedbackError(errors[0]);
+    }
+    if (sinopseImageInputRef.current) sinopseImageInputRef.current.value = '';
+  };
+
+  const handlePasteSinopseImage = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (isEditingLocked) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const imgFiles: File[] = [];
+    for (let i = 0; i < cd.items.length; i++) {
+      const item = cd.items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      const { images, errors } = await readImageFilesToRelatorioPlantaoImagens(imgFiles, imagensSinopse.length);
+      if (images.length > 0) {
+        setImagensSinopse((prev) => [...prev, ...images].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+      }
+      if (errors.length > 0) setFeedbackError(errors[0]);
+    }
+    const html = cd.getData('text/html');
+    if (html && html.includes('<img')) {
+      const htmlImgs = extractImagesFromPastedHtml(html);
+      if (htmlImgs.length > 0) {
+        setImagensSinopse((prev) => [...prev, ...htmlImgs].slice(0, MAX_RELATORIO_PLANTAO_IMAGES));
+      }
+    }
+  };
+
+  const handleConfirmDeleteReport = async () => {
+    if (!reportPendingDelete || !isGeral) return;
+    setDeletingReport(true);
+    setFeedbackError('');
+    setFeedbackSuccess('');
+    try {
+      const res = await storage.deleteRelatorioPlantao(reportPendingDelete.id);
+      if (!res.success) {
+        setFeedbackError(res.error || 'Erro ao excluir relatório de plantão.');
+        return;
+      }
+      const deletedNum = reportPendingDelete.comunicacaoNumero;
+      if (viewingReport?.id === reportPendingDelete.id) {
+        setViewingReport(null);
+      }
+      if (editingReportId === reportPendingDelete.id) {
+        setEditingReportId(null);
+        setEditingReportMeta(null);
+      }
+      setReportPendingDelete(null);
+      setFeedbackSuccess(`Relatório ${deletedNum} excluído permanentemente.`);
+      if (activeUnitButton?.id) {
+        await loadUnitWorkspace(activeUnitButton.id, historyYear);
+      }
+      if (onRefresh) onRefresh();
+    } finally {
+      setDeletingReport(false);
+    }
   };
 
   const handleUpdateIntegrante = (
@@ -1146,9 +1232,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     if (encerrarAgora) {
       const hasAnySynopsis =
         sinopseModo === 'UNICA'
-          ? Boolean(sinopseGeral.trim())
+          ? Boolean(sinopseGeral.trim()) || imagensSinopse.length > 0
           : topicos.some((t) => Boolean((sinopsesPorTopico[t] || '').trim())) ||
-            Boolean(sinopseGeral.trim());
+            Boolean(sinopseGeral.trim()) ||
+            imagensSinopse.length > 0;
       if (!hasAnySynopsis) {
         setFeedbackError(
           'Preencha a sinopse do plantão (ou relate que o plantão transcorreu sem alterações) antes de encerrar o relatório.'
@@ -1174,6 +1261,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         sinopseModo,
         sinopseGeral,
         sinopsesPorTopico,
+        imagensSinopse,
         encerrarAgora,
         avisosImportacao: []
       };
@@ -1410,6 +1498,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               <Printer className="w-3.5 h-3.5 text-cyan-400" />
               <span>Imprimir</span>
             </button>
+            {isGeral && (
+              <button
+                type="button"
+                onClick={() => setReportPendingDelete(rep)}
+                className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-bold text-rose-200 transition flex items-center gap-1.5"
+                title="Excluir relatório (exclusivo perfil Geral)"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                <span>Excluir</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1418,6 +1517,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
             {(rep.integrantes || []).length} integrante(s)
           </span>
+          {(rep.imagensSinopse || []).length > 0 && (
+            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-semibold inline-flex items-center gap-1">
+              <ImageIcon className="w-3 h-3" />
+              {rep.imagensSinopse!.length} imagem(ns)
+            </span>
+          )}
           {feriasCount > 0 && (
             <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-semibold">
               {feriasCount} em férias
@@ -2721,11 +2826,90 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   disabled={isEditingLocked}
                   value={sinopseGeral}
                   onChange={(e) => setSinopseGeral(e.target.value)}
-                  placeholder="Relate de forma objetiva os fatos, diligências, apoios e ocorrências registradas ao longo do plantão (pode ser salvo como rascunho durante o turno)..."
+                  onPaste={handlePasteSinopseImage}
+                  placeholder="Relate de forma objetiva os fatos, diligências, apoios e ocorrências registradas ao longo do plantão (pode colar imagens diretamente aqui ou usar o botão abaixo)..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-amber-500 disabled:opacity-60"
                 />
               </div>
             )}
+
+            {/* Imagens da Sinopse */}
+            <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4 text-amber-400" />
+                    <span>Imagens da Sinopse ({imagensSinopse.length}/{MAX_RELATORIO_PLANTAO_IMAGES})</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    Anexe fotos/prints relevantes ao relato do plantão (imagens importadas de Word/PDF ou coladas entram aqui automaticamente).
+                  </p>
+                </div>
+                {!isEditingLocked && (
+                  <>
+                    <input
+                      ref={sinopseImageInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      multiple
+                      onChange={handleAddSinopseImages}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={imagensSinopse.length >= MAX_RELATORIO_PLANTAO_IMAGES}
+                      onClick={() => sinopseImageInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Importar Imagens</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {imagensSinopse.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {imagensSinopse.map((img) => (
+                    <div
+                      key={img.id}
+                      className="relative rounded-xl border border-slate-700 bg-slate-900 p-2 space-y-2"
+                    >
+                      <img
+                        src={img.dataUrl}
+                        alt={img.legenda || img.nome}
+                        className="w-full h-36 object-contain rounded-lg bg-slate-950"
+                      />
+                      {!isEditingLocked && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setImagensSinopse((prev) => prev.filter((item) => item.id !== img.id))
+                          }
+                          className="absolute top-3 right-3 p-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white shadow"
+                          title="Remover imagem"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <input
+                        type="text"
+                        disabled={isEditingLocked}
+                        value={img.legenda || ''}
+                        onChange={(e) => {
+                          const val = e.target.value.slice(0, 240);
+                          setImagensSinopse((prev) =>
+                            prev.map((item) => (item.id === img.id ? { ...item, legenda: val } : item))
+                          );
+                        }}
+                        placeholder="Legenda da imagem (opcional)..."
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Barra de Ações */}
             <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -3012,6 +3196,16 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   <Printer className="w-3.5 h-3.5" />
                   <span>Imprimir / PDF</span>
                 </button>
+                {isGeral && (
+                  <button
+                    type="button"
+                    onClick={() => setReportPendingDelete(viewingReport)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setViewingReport(null)}
@@ -3208,6 +3402,32 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     {viewingReport.sinopseGeral || 'Sem relato informado.'}
                   </div>
                 )}
+
+                {(viewingReport.imagensSinopse || []).length > 0 && (
+                  <div className="pt-2 space-y-2">
+                    <p className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      Imagens Anexadas à Sinopse ({viewingReport.imagensSinopse!.length})
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {viewingReport.imagensSinopse!.map((img, idx) => (
+                        <figure
+                          key={img.id || idx}
+                          className="rounded-xl border border-slate-800 bg-slate-950 p-2 space-y-1.5"
+                        >
+                          <img
+                            src={img.dataUrl}
+                            alt={img.legenda || img.nome || `Imagem ${idx + 1}`}
+                            className="w-full max-h-60 object-contain rounded-lg bg-slate-900"
+                          />
+                          <figcaption className="text-[11px] text-slate-400 text-center">
+                            {img.legenda || img.nome || `Imagem ${idx + 1}`}
+                          </figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               {/* Ciente da equipe seguinte (se registrado) */}
               {viewingReport.cienteEm && (
@@ -3220,6 +3440,57 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   </span>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação de Exclusão (Exclusivo Usuário Geral) */}
+      {isGeral && reportPendingDelete && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 bg-rose-950/30 flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-white">Excluir Relatório de Plantão</h3>
+                <p className="text-[11px] text-rose-200/80">Ação exclusiva do perfil Geral — irreversível</p>
+              </div>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-200">
+              <p>
+                Confirma a exclusão definitiva do relatório{' '}
+                <strong className="text-white">{reportPendingDelete.comunicacaoNumero}</strong>?
+              </p>
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-[11px] text-slate-300">
+                <div>
+                  <strong>Data / Turno:</strong> {formatDateBr(reportPendingDelete.dataPlantao)} •{' '}
+                  {reportPendingDelete.horaInicio} às {reportPendingDelete.horaFim} ({reportPendingDelete.turno})
+                </div>
+                <div>
+                  <strong>Equipe:</strong> {reportPendingDelete.equipeNome}
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/70 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingReport}
+                onClick={() => setReportPendingDelete(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingReport}
+                onClick={handleConfirmDeleteReport}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingReport ? 'Excluindo...' : 'Confirmar Exclusão'}</span>
+              </button>
             </div>
           </div>
         </div>
