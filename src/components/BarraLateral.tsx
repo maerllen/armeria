@@ -229,6 +229,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       visible: allowedModules.includes('operacoes')
     },
     {
+      id: 'relatorio-plantao',
+      label: 'Relatório de Plantão',
+      icon: ClipboardList,
+      visible: allowedModules.includes('relatorio-plantao')
+    },
+    {
       id: 'relatorio',
       label: 'Relatórios',
       icon: FileText,

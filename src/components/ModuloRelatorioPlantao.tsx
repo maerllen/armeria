@@ -1,0 +1,2689 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Building,
+  Building2,
+  Calendar,
+  Car,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Dog,
+  Edit2,
+  Eye,
+  FilePlus2,
+  FileText,
+  History,
+  Layers,
+  Lock,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  Shield,
+  Trash2,
+  UserCheck,
+  Users,
+  X
+} from 'lucide-react';
+import {
+  Department,
+  EquipeUnidade,
+  PlantaoEscalaConfig,
+  RelatorioPlantaoChefeMotivo,
+  RelatorioPlantaoConfig,
+  RelatorioPlantaoIntegrante,
+  RelatorioPlantaoIntegranteStatus,
+  RelatorioPlantaoNumeroPreview,
+  RelatorioPlantaoRecord,
+  RelatorioPlantaoReserva,
+  RelatorioPlantaoSinopseModo,
+  RelatorioPlantaoTurno,
+  RelatorioPlantaoViaturaItem,
+  TOPICOS_RELATORIO_PLANTAO,
+  Unit,
+  User,
+  UsuarioAfastamento,
+  UsuarioFerias,
+  ViaturaUnidade,
+  canOrgNodeHaveCanil,
+  compareTeamUsersByHierarchyAndMasp,
+  compareUnitsByDisplayOrder,
+  formatCoeLabelForReports,
+  isCocUnitName,
+  parseMaspNumeric
+} from '../types';
+import { storage } from '../services/storage';
+import { formatMasp } from '../utils/masks';
+import {
+  formatDateBr,
+  generatePlantaoTimelineCalendarMonth,
+  getPlantaoTrackKey,
+  sortPlantaoTrackVersions
+} from '../utils/plantaoSchedule';
+import { printRelatorioPlantao } from '../utils/relatorioPlantaoPrint';
+
+interface ModuloRelatorioPlantaoProps {
+  currentUser: User;
+  departments: Department[];
+  units: Unit[];
+  users: User[];
+  onRefresh?: () => void;
+}
+
+interface PlantaoUnitButton {
+  id: string;
+  name: string;
+  sigla?: string;
+  departmentId: string;
+  departmentName: string;
+  departmentCode?: string;
+  ordemExibicao?: number;
+  isCoc: boolean;
+  isExternalTeamUnit?: boolean;
+}
+
+type SubTabType = 'RELATAR' | 'MEUS' | 'UNIDADE';
+
+function getTodayBrazilIso(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback
+  }
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function getDefaultTurnoBrazil(): RelatorioPlantaoTurno {
+  try {
+    const hourStr = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      hour: '2-digit',
+      hour12: false
+    }).format(new Date());
+    const h = Number.parseInt(hourStr, 10);
+    if (Number.isFinite(h)) {
+      return h >= 7 && h < 19 ? 'DIURNO' : 'NOTURNO';
+    }
+  } catch {
+    // fallback
+  }
+  const h = new Date().getHours();
+  return h >= 7 && h < 19 ? 'DIURNO' : 'NOTURNO';
+}
+
+function computeShiftDeadlineMs(
+  dateStr: string,
+  turno: RelatorioPlantaoTurno,
+  horaInicio: string,
+  horaFim: string
+): { startMs: number; endMs: number; deadlineMs: number } {
+  const sH = /^\d{2}:\d{2}$/.test(horaInicio) ? horaInicio : turno === 'DIURNO' ? '07:00' : '19:00';
+  const eH = /^\d{2}:\d{2}$/.test(horaFim) ? horaFim : turno === 'DIURNO' ? '19:00' : '07:00';
+  const startMs = new Date(`${dateStr}T${sH}:00-03:00`).getTime();
+  let endMs = new Date(`${dateStr}T${eH}:00-03:00`).getTime();
+  if (turno === 'NOTURNO' || endMs <= startMs) {
+    endMs += 24 * 60 * 60 * 1000;
+  }
+  return { startMs, endMs, deadlineMs: endMs + 24 * 60 * 60 * 1000 };
+}
+
+function formatDateTimeBr(isoOrMs?: string | number | null): string {
+  if (!isoOrMs) return '—';
+  const d = new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function resolveActingChief(
+  integrantes: RelatorioPlantaoIntegrante[]
+): {
+  userId: string | null;
+  name: string | null;
+  masp: string | null;
+  motivo: RelatorioPlantaoChefeMotivo | null;
+} {
+  // 1. Titular Chefe de Equipe if PRESENTE
+  const titular = integrantes.find((m) => m.isChefeOriginal && m.status === 'PRESENTE');
+  if (titular) {
+    return {
+      userId: titular.userId,
+      name: titular.name,
+      masp: titular.masp || null,
+      motivo: 'TITULAR'
+    };
+  }
+
+  // 2. 2º Chefe de Equipe if PRESENTE
+  const segundo = integrantes.find((m) => m.isSegundoChefeOriginal && m.status === 'PRESENTE');
+  if (segundo) {
+    return {
+      userId: segundo.userId,
+      name: segundo.name,
+      masp: segundo.masp || null,
+      motivo: 'SEGUNDO_CHEFE'
+    };
+  }
+
+  // 3. Lowest numeric MASP among all actually working officers (PRESENTE + active substitutes)
+  const workingCandidates: Array<{ userId: string; name: string; masp: string }> = [];
+  const seen = new Set<string>();
+  for (const m of integrantes) {
+    if (m.status === 'PRESENTE' && m.userId && !seen.has(m.userId)) {
+      seen.add(m.userId);
+      workingCandidates.push({ userId: m.userId, name: m.name, masp: m.masp || '' });
+    } else if (m.status === 'SUBSTITUIDO' && m.substitutoUserId && !seen.has(m.substitutoUserId)) {
+      seen.add(m.substitutoUserId);
+      workingCandidates.push({
+        userId: m.substitutoUserId,
+        name: m.substitutoUserName || 'Substituto',
+        masp: m.substitutoUserMasp || ''
+      });
+    }
+  }
+
+  if (workingCandidates.length === 0) {
+    return { userId: null, name: null, masp: null, motivo: null };
+  }
+
+  workingCandidates.sort((a, b) => {
+    const ma = parseMaspNumeric(a.masp);
+    const mb = parseMaspNumeric(b.masp);
+    if (ma !== mb) return ma - mb;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+
+  const best = workingCandidates[0];
+  return {
+    userId: best.userId,
+    name: best.name,
+    masp: best.masp || null,
+    motivo: 'MENOR_MASP'
+  };
+}
+
+function getChefeMotivoLabel(motivo?: string | null): string {
+  if (motivo === 'TITULAR') return 'Chefe de Equipe Titular';
+  if (motivo === 'SEGUNDO_CHEFE') return '2º Chefe de Equipe (na ausência do Chefe Titular)';
+  if (motivo === 'MENOR_MASP') return 'Menor MASP (na ausência do Chefe e do 2º Chefe)';
+  return 'Chefe de Equipe';
+}
+
+const isCocUnitRecord = (unit?: Unit | null, depts?: Department[]): boolean => {
+  if (!unit) return false;
+  const dept = Array.isArray(depts) ? depts.find((d) => d.id === unit.departmentId) || null : null;
+  return canOrgNodeHaveCanil(unit, dept) || isCocUnitName(unit.name) || isCocUnitName(unit.sigla);
+};
+
+export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
+  currentUser,
+  departments = [],
+  units = [],
+  users = [],
+  onRefresh
+}) => {
+  const effectiveRole = currentUser.activeRole || currentUser.role;
+  const isGeral = effectiveRole === 'Geral';
+  const isAdministradorRole = effectiveRole === 'Administrador';
+  const isArmeiroRole = effectiveRole === 'Armeiro';
+  const isDeptScoped =
+    !isGeral &&
+    (isAdministradorRole ||
+      ((isArmeiroRole || effectiveRole === 'Explosivista') &&
+        currentUser.managementScope === 'department'));
+
+  const [dataVersion, setDataVersion] = useState(0);
+  const [activeUnitId, setActiveUnitId] = useState<string>('');
+  const [activeSubTab, setActiveSubTab] = useState<SubTabType>('RELATAR');
+
+  // Unit-scoped server data
+  const [unitEquipes, setUnitEquipes] = useState<EquipeUnidade[]>([]);
+  const [unitViaturas, setUnitViaturas] = useState<ViaturaUnidade[]>([]);
+  const [unitEscalas, setUnitEscalas] = useState<PlantaoEscalaConfig[]>([]);
+  const [feriasList, setFeriasList] = useState<UsuarioFerias[]>([]);
+  const [afastamentosList, setAfastamentosList] = useState<UsuarioAfastamento[]>([]);
+  const [relatoriosList, setRelatoriosList] = useState<RelatorioPlantaoRecord[]>([]);
+  const [reservasList, setReservasList] = useState<RelatorioPlantaoReserva[]>([]);
+  const [unitConfig, setUnitConfig] = useState<RelatorioPlantaoConfig | null>(null);
+  const [loadingUnitData, setLoadingUnitData] = useState(false);
+
+  // History filters & starting counter config
+  const currentYearRef = new Date().getFullYear();
+  const [historyYear, setHistoryYear] = useState<number>(currentYearRef);
+  const [historySearch, setHistorySearch] = useState('');
+  const [startNumberInput, setStartNumberInput] = useState<string>('1');
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // Form state ("Relatar")
+  const [editingReportId, setEditingReportId] = useState<string | null>(null);
+  const [editingReportMeta, setEditingReportMeta] = useState<RelatorioPlantaoRecord | null>(null);
+  const [dataPlantao, setDataPlantao] = useState<string>(() => getTodayBrazilIso());
+  const [turno, setTurno] = useState<RelatorioPlantaoTurno>(() => getDefaultTurnoBrazil());
+  const [horaInicio, setHoraInicio] = useState<string>(() =>
+    getDefaultTurnoBrazil() === 'DIURNO' ? '07:00' : '19:00'
+  );
+  const [horaFim, setHoraFim] = useState<string>(() =>
+    getDefaultTurnoBrazil() === 'DIURNO' ? '19:00' : '07:00'
+  );
+  const [numeroPreview, setNumeroPreview] = useState<RelatorioPlantaoNumeroPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  const [equipeId, setEquipeId] = useState<string>('');
+  const [equipeNome, setEquipeNome] = useState<string>('');
+  const [equipeAbreviacao, setEquipeAbreviacao] = useState<string>('');
+  const [teveAlteracaoEquipe, setTeveAlteracaoEquipe] = useState<boolean>(false);
+  const [integrantes, setIntegrantes] = useState<RelatorioPlantaoIntegrante[]>([]);
+  const [extraMemberSelectId, setExtraMemberSelectId] = useState<string>('');
+
+  const [viaturas, setViaturas] = useState<RelatorioPlantaoViaturaItem[]>([]);
+  const [topicos, setTopicos] = useState<string[]>([]);
+  const [sinopseModo, setSinopseModo] = useState<RelatorioPlantaoSinopseModo>('UNICA');
+  const [sinopseGeral, setSinopseGeral] = useState<string>('');
+  const [sinopsesPorTopico, setSinopsesPorTopico] = useState<Record<string, string>>({});
+
+  const [savingReport, setSavingReport] = useState(false);
+  const [feedbackError, setFeedbackError] = useState('');
+  const [feedbackSuccess, setFeedbackSuccess] = useState('');
+
+  // View Details Modal
+  const [viewingReport, setViewingReport] = useState<RelatorioPlantaoRecord | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    storage
+      .refreshFromServer()
+      .then(() => {
+        if (active) setDataVersion((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id, effectiveRole]);
+
+  const allDepartments = useMemo(() => {
+    const full = storage.getAllDepartments();
+    return full.length > 0 ? full : departments;
+  }, [departments, dataVersion]);
+
+  const allUnits = useMemo(() => {
+    const full = storage.getAllUnits();
+    return full.length > 0 ? full : units;
+  }, [units, dataVersion]);
+
+  const allUsersList = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of storage.getAllUsersForLookup()) map.set(u.id, u);
+    for (const u of users) map.set(u.id, u);
+    map.set(currentUser.id, currentUser);
+    return Array.from(map.values());
+  }, [users, currentUser, dataVersion]);
+
+  const allUsersById = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of allUsersList) map.set(u.id, u);
+    return map;
+  }, [allUsersList]);
+
+  const getDeptName = (deptId?: string | null) =>
+    formatCoeLabelForReports((deptId && allDepartments.find((d) => d.id === deptId)?.name) || deptId || '-');
+
+  const getDeptCode = (deptId?: string | null) =>
+    (deptId && allDepartments.find((d) => d.id === deptId)?.code) || '';
+
+  // Unit selector buttons matching ModuloOperacoes.tsx exactly
+  const unitButtons = useMemo<PlantaoUnitButton[]>(() => {
+    const baseAccessible = isGeral
+      ? allUnits
+      : isDeptScoped
+      ? allUnits.filter((u) => u.departmentId === currentUser.departmentId)
+      : allUnits.filter((u) => u.id === currentUser.unitId);
+
+    const accessibleMap = new Map<string, Unit>();
+    for (const u of baseAccessible) accessibleMap.set(u.id, u);
+
+    const accessibleIds = new Set(accessibleMap.keys());
+    const externalTeamUnitIds = new Set<string>();
+    for (const eq of storage.getEquipesUnidade()) {
+      if (!eq.unitId || accessibleIds.has(eq.unitId)) continue;
+      if (
+        eq.chefeEquipeId === currentUser.id ||
+        eq.segundoChefeEquipeId === currentUser.id ||
+        eq.substitutoUserId === currentUser.id ||
+        (eq.membros || []).some((m) => m.userId === currentUser.id)
+      ) {
+        externalTeamUnitIds.add(eq.unitId);
+      }
+    }
+
+    const mapped: PlantaoUnitButton[] = Array.from(accessibleMap.values()).map((u) => ({
+      id: u.id,
+      name: u.name,
+      sigla: (u.sigla || '').trim(),
+      departmentId: u.departmentId || '',
+      departmentName: getDeptName(u.departmentId),
+      departmentCode: getDeptCode(u.departmentId),
+      ordemExibicao: Number(u.ordemExibicao ?? 0),
+      isCoc: isCocUnitRecord(u, allDepartments),
+      isExternalTeamUnit: false
+    }));
+
+    for (const extId of externalTeamUnitIds) {
+      const u = allUnits.find((item) => item.id === extId);
+      if (!u) continue;
+      mapped.push({
+        id: u.id,
+        name: u.name,
+        sigla: (u.sigla || '').trim(),
+        departmentId: u.departmentId || '',
+        departmentName: getDeptName(u.departmentId),
+        departmentCode: getDeptCode(u.departmentId),
+        ordemExibicao: Number(u.ordemExibicao ?? 0),
+        isCoc: isCocUnitRecord(u, allDepartments),
+        isExternalTeamUnit: true
+      });
+    }
+
+    return mapped.sort((a, b) => {
+      if (Boolean(a.isExternalTeamUnit) !== Boolean(b.isExternalTeamUnit)) {
+        return a.isExternalTeamUnit ? 1 : -1;
+      }
+      return compareUnitsByDisplayOrder(
+        { name: a.name, departmentId: a.departmentId, ordemExibicao: a.ordemExibicao },
+        { name: b.name, departmentId: b.departmentId, ordemExibicao: b.ordemExibicao },
+        allDepartments
+      );
+    });
+  }, [
+    allUnits,
+    allDepartments,
+    isGeral,
+    isDeptScoped,
+    currentUser.id,
+    currentUser.departmentId,
+    currentUser.unitId,
+    dataVersion
+  ]);
+
+  const activeUnitButton = useMemo(() => {
+    if (unitButtons.length === 0) return undefined;
+    const found = unitButtons.find((b) => b.id === activeUnitId);
+    if (found) return found;
+    const own = currentUser.unitId ? unitButtons.find((b) => b.id === currentUser.unitId) : undefined;
+    return own || unitButtons[0];
+  }, [unitButtons, activeUnitId, currentUser.unitId]);
+
+  const selectedUnitObj = useMemo(
+    () => (activeUnitButton ? allUnits.find((u) => u.id === activeUnitButton.id) || null : null),
+    [activeUnitButton, allUnits]
+  );
+
+  const selectedDeptObj = useMemo(
+    () =>
+      selectedUnitObj
+        ? allDepartments.find((d) => d.id === selectedUnitObj.departmentId) || null
+        : null,
+    [selectedUnitObj, allDepartments]
+  );
+
+  const selectedRegionalObj = useMemo(
+    () =>
+      selectedUnitObj?.parentUnitId
+        ? allUnits.find((u) => u.id === selectedUnitObj.parentUnitId) || null
+        : null,
+    [selectedUnitObj, allUnits]
+  );
+
+  const activeUnitDisplayName = useMemo(
+    () => (activeUnitButton ? formatCoeLabelForReports(activeUnitButton.name) : 'Unidade'),
+    [activeUnitButton]
+  );
+
+  const loadUnitWorkspace = async (uId: string, yr: number) => {
+    if (!uId) return;
+    setLoadingUnitData(true);
+    try {
+      const [relData, escalasRes, feriasRes, afastRes, eqRes, viatRes] = await Promise.all([
+        storage.getRelatoriosPlantao({ unitId: uId, ano: yr }),
+        storage.getPlantaoEscalas(uId),
+        storage.getUsuariosFerias({ unitId: uId }),
+        storage.getUsuariosAfastamentos({ unitId: uId }),
+        fetch('/api/equipes-unidade')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch('/api/viaturas')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      ]);
+
+      setRelatoriosList(relData.relatorios);
+      setReservasList(relData.reservas);
+      setUnitConfig(relData.config);
+      if (relData.config) {
+        setStartNumberInput(String(relData.config.numeroInicial || 1));
+      }
+      setUnitEscalas(escalasRes);
+      setFeriasList(feriasRes);
+      setAfastamentosList(afastRes);
+
+      const allEqs: EquipeUnidade[] = Array.isArray(eqRes) ? eqRes : storage.getEquipesUnidade();
+      setUnitEquipes(
+        allEqs
+          .filter((eq) => eq.unitId === uId)
+          .sort((a, b) => {
+            const oa = Number(a.ordemExibicao ?? 0);
+            const ob = Number(b.ordemExibicao ?? 0);
+            if (oa !== ob) return oa - ob;
+            return a.nome.localeCompare(b.nome, 'pt-BR');
+          })
+      );
+
+      const allViats: ViaturaUnidade[] = Array.isArray(viatRes) ? viatRes : storage.getViaturas();
+      setUnitViaturas(
+        allViats
+          .filter((v) => v.unitId === uId)
+          .sort((a, b) => (a.placa || '').localeCompare(b.placa || '', 'pt-BR'))
+      );
+    } finally {
+      setLoadingUnitData(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeUnitButton?.id) return;
+    setEditingReportId(null);
+    setEditingReportMeta(null);
+    setFeedbackError('');
+    setFeedbackSuccess('');
+    loadUnitWorkspace(activeUnitButton.id, historyYear);
+  }, [activeUnitButton?.id, historyYear]);
+
+  // Build fresh vehicle checklist from unit's registered viaturas
+  const buildDefaultViaturasList = (
+    existingItems?: RelatorioPlantaoViaturaItem[]
+  ): RelatorioPlantaoViaturaItem[] => {
+    const existingById = new Map<string, RelatorioPlantaoViaturaItem>();
+    for (const item of existingItems || []) {
+      existingById.set(item.viaturaId || item.placa, item);
+    }
+    const merged: RelatorioPlantaoViaturaItem[] = unitViaturas.map((v) => {
+      const prev = existingById.get(v.id) || existingById.get(v.placa);
+      return {
+        viaturaId: v.id,
+        placa: v.placa,
+        descricao: v.descricao,
+        teveAlteracao: prev ? Boolean(prev.teveAlteracao) : false,
+        alteracaoDescricao: prev && prev.teveAlteracao ? prev.alteracaoDescricao || '' : ''
+      };
+    });
+    // Preserve any historical vehicle that might have been removed from fleet later
+    for (const item of existingItems || []) {
+      const found = merged.some(
+        (m) => (item.viaturaId && m.viaturaId === item.viaturaId) || m.placa === item.placa
+      );
+      if (!found) merged.push(item);
+    }
+    return merged;
+  };
+
+  // Resolve scheduled team & members for (dataPlantao, turno) from active scale
+  const resolveScheduledShiftForForm = (targetDate: string, targetTurno: RelatorioPlantaoTurno) => {
+    const [yrStr, moStr] = targetDate.split('-');
+    const year = Number.parseInt(yrStr, 10) || new Date().getFullYear();
+    const month = Number.parseInt(moStr, 10) || new Date().getMonth() + 1;
+
+    // Pick primary track for this unit (prefer ESCALA_EQUIPES; otherwise first track)
+    const tracks = new Map<string, PlantaoEscalaConfig[]>();
+    for (const esc of unitEscalas) {
+      const k = getPlantaoTrackKey(esc);
+      const list = tracks.get(k) || [];
+      list.push(esc);
+      tracks.set(k, list);
+    }
+    let chosenVersions: PlantaoEscalaConfig[] = [];
+    for (const [, vList] of tracks.entries()) {
+      const sorted = sortPlantaoTrackVersions(vList);
+      if (sorted[sorted.length - 1]?.tipoEscala === 'ESCALA_EQUIPES') {
+        chosenVersions = sorted;
+        break;
+      }
+      if (chosenVersions.length === 0) chosenVersions = sorted;
+    }
+
+    let resolvedHoraInicio = targetTurno === 'DIURNO' ? '07:00' : '19:00';
+    let resolvedHoraFim = targetTurno === 'DIURNO' ? '19:00' : '07:00';
+    let resolvedEquipeId = '';
+    let resolvedEquipeNome = '';
+    let resolvedEquipeAbrev = '';
+    let resolvedIntegrantes: RelatorioPlantaoIntegrante[] = [];
+
+    if (chosenVersions.length > 0) {
+      const timeline = generatePlantaoTimelineCalendarMonth({
+        versions: chosenVersions,
+        year,
+        month,
+        equipes: unitEquipes,
+        allUsersById,
+        feriasList,
+        afastamentosList
+      });
+
+      const primaryVer = timeline.primaryVersion || chosenVersions[chosenVersions.length - 1];
+      const hD = primaryVer?.horaInicioDiurno || '07:00';
+      const hN = primaryVer?.horaInicioNoturno || '19:00';
+      resolvedHoraInicio = targetTurno === 'DIURNO' ? hD : hN;
+      resolvedHoraFim = targetTurno === 'DIURNO' ? hN : hD;
+
+      const dayObj = timeline.schedule.daysInMonth.find((d) => d.dateStr === targetDate);
+      const slot = dayObj ? (targetTurno === 'DIURNO' ? dayObj.diurnoInfo : dayObj.noturnoInfo) : null;
+
+      if (slot && (slot.competitor || slot.replacedCompetitor)) {
+        const comp = slot.competitor || slot.replacedCompetitor!;
+        const matchedEq =
+          unitEquipes.find((e) => e.id === comp.id) ||
+          (primaryVer?.equipeUnicaId
+            ? unitEquipes.find((e) => e.id === primaryVer.equipeUnicaId)
+            : undefined);
+
+        resolvedEquipeId = matchedEq?.id || comp.id;
+        resolvedEquipeNome = matchedEq?.nome || comp.nome;
+        resolvedEquipeAbrev = matchedEq?.abreviacao || comp.abreviacao || '';
+
+        const vacNameSet = new Set(slot.vacationMemberNames || []);
+        const afastNameSet = new Set(slot.afastadoVisibleMemberNames || []);
+
+        const membersToBuild = comp.membros || [];
+        resolvedIntegrantes = membersToBuild
+          .map((m) => {
+            const fullU = allUsersById.get(m.userId);
+            const isChefeOrig =
+              Boolean(m.isChefe) ||
+              Boolean(matchedEq?.chefeEquipeId && matchedEq.chefeEquipeId === m.userId) ||
+              fullU?.ocupacaoEstrategica === 'Chefe de Equipe';
+            const isSegundoOrig =
+              Boolean(m.isSegundoChefe) ||
+              Boolean(matchedEq?.segundoChefeEquipeId && matchedEq.segundoChefeEquipeId === m.userId) ||
+              fullU?.ocupacaoEstrategica === '2º Chefe de Equipe';
+
+            let st: RelatorioPlantaoIntegranteStatus = 'PRESENTE';
+            if (vacNameSet.has(m.name) || slot.isVacationVacant) {
+              st = 'FERIAS';
+            } else if (afastNameSet.has(m.name) || slot.isAfastadoVacant) {
+              st = 'AFASTADO';
+            }
+
+            // Handle 6th substitute automatic replacement
+            if (slot.isSubstitution && slot.replacedCompetitor && slot.competitor) {
+              const repMember = slot.replacedCompetitor.membros[0];
+              const subMember = slot.competitor.membros[0];
+              if (repMember && subMember && m.userId === subMember.userId) {
+                const repUser = allUsersById.get(repMember.userId);
+                return {
+                  userId: repMember.userId,
+                  name: repMember.name,
+                  masp: repMember.masp || repUser?.masp || '',
+                  cargo: repMember.cargo || repUser?.cargo || '',
+                  ocupacaoEstrategica: repUser?.ocupacaoEstrategica || null,
+                  isChefeOriginal: Boolean(repMember.isChefe),
+                  isSegundoChefeOriginal: Boolean(repMember.isSegundoChefe),
+                  status: 'SUBSTITUIDO' as RelatorioPlantaoIntegranteStatus,
+                  observacao: slot.statusNote || 'Substituído pelo 6º plantonista',
+                  substitutoUserId: subMember.userId,
+                  substitutoUserName: subMember.name,
+                  substitutoUserMasp: subMember.masp || fullU?.masp || ''
+                };
+              }
+            }
+
+            return {
+              userId: m.userId,
+              name: m.name,
+              masp: m.masp || fullU?.masp || '',
+              cargo: m.cargo || fullU?.cargo || '',
+              ocupacaoEstrategica: fullU?.ocupacaoEstrategica || null,
+              isChefeOriginal: isChefeOrig,
+              isSegundoChefeOriginal: isSegundoOrig,
+              status: st,
+              observacao: '',
+              substitutoUserId: null,
+              substitutoUserName: null,
+              substitutoUserMasp: null
+            };
+          })
+          .sort((a, b) =>
+            compareTeamUsersByHierarchyAndMasp(
+              { id: a.userId, name: a.name, masp: a.masp, ocupacaoEstrategica: a.ocupacaoEstrategica as any },
+              { id: b.userId, name: b.name, masp: b.masp, ocupacaoEstrategica: b.ocupacaoEstrategica as any },
+              { equipe: matchedEq || null, unit: selectedUnitObj, department: selectedDeptObj }
+            )
+          );
+      }
+    }
+
+    return {
+      horaInicio: resolvedHoraInicio,
+      horaFim: resolvedHoraFim,
+      equipeId: resolvedEquipeId,
+      equipeNome: resolvedEquipeNome,
+      equipeAbreviacao: resolvedEquipeAbrev,
+      integrantes: resolvedIntegrantes
+    };
+  };
+
+  // Load existing report into the Relatar form
+  const populateFormFromReport = (rep: RelatorioPlantaoRecord) => {
+    setEditingReportId(rep.id);
+    setEditingReportMeta(rep);
+    setDataPlantao(rep.dataPlantao);
+    setTurno(rep.turno);
+    setHoraInicio(rep.horaInicio);
+    setHoraFim(rep.horaFim);
+    setEquipeId(rep.equipeId || '');
+    setEquipeNome(rep.equipeNome);
+    setEquipeAbreviacao(rep.equipeAbreviacao || '');
+    setTeveAlteracaoEquipe(Boolean(rep.teveAlteracaoEquipe));
+    setIntegrantes(rep.integrantes || []);
+    setViaturas(buildDefaultViaturasList(rep.viaturas || []));
+    setTopicos(rep.topicos || []);
+    setSinopseModo(rep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
+    setSinopseGeral(rep.sinopseGeral || '');
+    setSinopsesPorTopico(rep.sinopsesPorTopico || {});
+    setFeedbackError('');
+    setFeedbackSuccess('');
+  };
+
+  // Load fresh shift preview & prefill when unit, date, or turno changes (when not explicitly locked to another report)
+  useEffect(() => {
+    if (!activeUnitButton?.id || !dataPlantao) return;
+    let cancelled = false;
+    setLoadingPreview(true);
+    storage
+      .previewRelatorioPlantaoNumero({
+        unitId: activeUnitButton.id,
+        dataPlantao,
+        turno
+      })
+      .then((preview) => {
+        if (cancelled) return;
+        setNumeroPreview(preview);
+        if (preview?.existingReport) {
+          populateFormFromReport(preview.existingReport);
+        } else {
+          setEditingReportId(null);
+          setEditingReportMeta(null);
+          const resolved = resolveScheduledShiftForForm(dataPlantao, turno);
+          setHoraInicio(resolved.horaInicio);
+          setHoraFim(resolved.horaFim);
+          setEquipeId(resolved.equipeId);
+          setEquipeNome(resolved.equipeNome);
+          setEquipeAbreviacao(resolved.equipeAbreviacao);
+          setIntegrantes(resolved.integrantes);
+          setTeveAlteracaoEquipe(
+            resolved.integrantes.some(
+              (m) => m.status === 'SUBSTITUIDO' || m.status === 'AUSENTE' || m.status === 'AFASTADO'
+            )
+          );
+          setViaturas(buildDefaultViaturasList());
+          setTopicos([]);
+          setSinopseModo('UNICA');
+          setSinopseGeral('');
+          setSinopsesPorTopico({});
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPreview(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUnitButton?.id, dataPlantao, turno, unitEscalas, unitEquipes, unitViaturas, feriasList, afastamentosList]);
+
+  // Manual team switch handler (if unit has no active schedule or user needs to override)
+  const handleSelectManualEquipe = (selectedEqId: string) => {
+    setEquipeId(selectedEqId);
+    const eq = unitEquipes.find((e) => e.id === selectedEqId);
+    if (!eq) return;
+    setEquipeNome(eq.nome);
+    setEquipeAbreviacao(eq.abreviacao || '');
+    const members: RelatorioPlantaoIntegrante[] = (eq.membros || [])
+      .map((m) => {
+        const u = allUsersById.get(m.userId);
+        return {
+          userId: m.userId,
+          name: m.userName || u?.name || 'Policial',
+          masp: m.userMasp || u?.masp || '',
+          cargo: m.userCargo || u?.cargo || '',
+          ocupacaoEstrategica: u?.ocupacaoEstrategica || null,
+          isChefeOriginal:
+            Boolean(eq.chefeEquipeId && eq.chefeEquipeId === m.userId) ||
+            u?.ocupacaoEstrategica === 'Chefe de Equipe',
+          isSegundoChefeOriginal:
+            Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId) ||
+            u?.ocupacaoEstrategica === '2º Chefe de Equipe',
+          status: 'PRESENTE' as RelatorioPlantaoIntegranteStatus,
+          observacao: '',
+          substitutoUserId: null,
+          substitutoUserName: null,
+          substitutoUserMasp: null
+        };
+      })
+      .sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(
+          { id: a.userId, name: a.name, masp: a.masp, ocupacaoEstrategica: a.ocupacaoEstrategica as any },
+          { id: b.userId, name: b.name, masp: b.masp, ocupacaoEstrategica: b.ocupacaoEstrategica as any },
+          { equipe: eq, unit: selectedUnitObj, department: selectedDeptObj }
+        )
+      );
+    setIntegrantes(members);
+  };
+
+  // Live acting chief calculation
+  const actingChief = useMemo(() => resolveActingChief(integrantes), [integrantes]);
+
+  // Candidate officers for substitution or extra duty (prioritize same unit, then department/system)
+  const substituteCandidates = useMemo(() => {
+    const unitId = activeUnitButton?.id;
+    const deptId = selectedUnitObj?.departmentId;
+    return [...allUsersList].sort((a, b) => {
+      const aUnit = a.unitId === unitId ? 0 : a.departmentId === deptId ? 1 : 2;
+      const bUnit = b.unitId === unitId ? 0 : b.departmentId === deptId ? 1 : 2;
+      if (aUnit !== bUnit) return aUnit - bUnit;
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+  }, [allUsersList, activeUnitButton?.id, selectedUnitObj?.departmentId]);
+
+  const shiftTimingInfo = useMemo(() => {
+    if (!dataPlantao) return null;
+    const win = computeShiftDeadlineMs(dataPlantao, turno, horaInicio, horaFim);
+    const now = Date.now();
+    return {
+      ...win,
+      isExpiredForNew: now > win.deadlineMs
+    };
+  }, [dataPlantao, turno, horaInicio, horaFim]);
+
+  const isEditingLocked = Boolean(editingReportMeta?.isLocked);
+  const canSubmitForm =
+    !savingReport &&
+    !isEditingLocked &&
+    (Boolean(editingReportId) || isGeral || !shiftTimingInfo?.isExpiredForNew);
+
+  const handleUpdateIntegrante = (
+    idx: number,
+    patch: Partial<RelatorioPlantaoIntegrante>
+  ) => {
+    setIntegrantes((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleAddExtraMember = () => {
+    if (!extraMemberSelectId) return;
+    if (integrantes.some((m) => m.userId === extraMemberSelectId)) {
+      setExtraMemberSelectId('');
+      return;
+    }
+    const u = allUsersById.get(extraMemberSelectId);
+    if (!u) return;
+    setIntegrantes((prev) => [
+      ...prev,
+      {
+        userId: u.id,
+        name: u.name,
+        masp: u.masp || '',
+        cargo: u.cargo || '',
+        ocupacaoEstrategica: u.ocupacaoEstrategica || null,
+        isChefeOriginal: false,
+        isSegundoChefeOriginal: false,
+        isExtra: true,
+        status: 'PRESENTE',
+        observacao: 'Incluído no plantão (permuta / reforço)',
+        substitutoUserId: null,
+        substitutoUserName: null,
+        substitutoUserMasp: null
+      }
+    ]);
+    setExtraMemberSelectId('');
+  };
+
+  const handleToggleTopico = (topic: string) => {
+    setTopicos((prev) =>
+      prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]
+    );
+  };
+
+  const handleSaveConfigStartNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeUnitButton?.id) return;
+    setFeedbackError('');
+    setFeedbackSuccess('');
+    const parsed = Number.parseInt(startNumberInput, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setFeedbackError('Informe um número inicial válido (maior ou igual a 1).');
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      const res = await storage.saveRelatorioPlantaoConfig({
+        unitId: activeUnitButton.id,
+        ano: historyYear,
+        numeroInicial: parsed
+      });
+      if (!res.success) {
+        setFeedbackError(res.error || 'Erro ao salvar início da contagem.');
+        return;
+      }
+      setFeedbackSuccess(
+        `Início da contagem para ${historyYear} configurado para nº ${String(parsed).padStart(2, '0')}/${historyYear}.`
+      );
+      await loadUnitWorkspace(activeUnitButton.id, historyYear);
+      const prev = await storage.previewRelatorioPlantaoNumero({
+        unitId: activeUnitButton.id,
+        dataPlantao,
+        turno
+      });
+      if (prev) setNumeroPreview(prev);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleSaveReport = async (encerrarAgora: boolean) => {
+    if (!activeUnitButton?.id) return;
+    setFeedbackError('');
+    setFeedbackSuccess('');
+
+    if (!equipeNome.trim()) {
+      setFeedbackError('Informe o nome da equipe de plantão antes de salvar.');
+      return;
+    }
+
+    const invalidSub = integrantes.find(
+      (m) => m.status === 'SUBSTITUIDO' && !m.substitutoUserId
+    );
+    if (invalidSub) {
+      setFeedbackError(
+        `Selecione o policial substituto para ${invalidSub.name} ou altere a situação.`
+      );
+      return;
+    }
+
+    const invalidViatura = viaturas.find(
+      (v) => v.teveAlteracao && !v.alteracaoDescricao.trim()
+    );
+    if (invalidViatura) {
+      setFeedbackError(
+        `Descreva a alteração registrada para a viatura ${invalidViatura.placa || invalidViatura.descricao} (até 200 caracteres).`
+      );
+      return;
+    }
+
+    if (encerrarAgora) {
+      const hasAnySynopsis =
+        sinopseModo === 'UNICA'
+          ? Boolean(sinopseGeral.trim())
+          : topicos.some((t) => Boolean((sinopsesPorTopico[t] || '').trim())) ||
+            Boolean(sinopseGeral.trim());
+      if (!hasAnySynopsis) {
+        setFeedbackError(
+          'Preencha a sinopse do plantão (ou relate que o plantão transcorreu sem alterações) antes de encerrar o relatório.'
+        );
+        return;
+      }
+    }
+
+    setSavingReport(true);
+    try {
+      const commonPayload = {
+        equipeId: equipeId || null,
+        equipeNome: equipeNome.trim(),
+        equipeAbreviacao: equipeAbreviacao.trim() || undefined,
+        teveAlteracaoEquipe,
+        chefeEfetivoId: actingChief.userId,
+        chefeEfetivoNome: actingChief.name,
+        chefeEfetivoMasp: actingChief.masp,
+        chefeEfetivoMotivo: actingChief.motivo,
+        integrantes,
+        viaturas,
+        topicos,
+        sinopseModo,
+        sinopseGeral,
+        sinopsesPorTopico,
+        encerrarAgora
+      };
+
+      const res = editingReportId
+        ? await storage.updateRelatorioPlantao(editingReportId, commonPayload)
+        : await storage.createRelatorioPlantao({
+            unitId: activeUnitButton.id,
+            dataPlantao,
+            turno,
+            horaInicio,
+            horaFim,
+            ...commonPayload
+          });
+
+      if (!res.success || !res.data) {
+        setFeedbackError(res.error || 'Erro ao salvar relatório de plantão.');
+        return;
+      }
+
+      populateFormFromReport(res.data);
+      setFeedbackSuccess(
+        encerrarAgora
+          ? `Relatório ${res.data.comunicacaoNumero} encerrado com sucesso! Ele permanecerá editável por 24 horas (${formatDateTimeBr(res.data.editavelAte)}).`
+          : `Rascunho ${res.data.comunicacaoNumero} salvo com sucesso! Você pode continuar preenchendo ao longo do plantão.`
+      );
+      await loadUnitWorkspace(activeUnitButton.id, historyYear);
+      if (onRefresh) onRefresh();
+    } finally {
+      setSavingReport(false);
+    }
+  };
+
+  // Filtered lists for "Meus Relatórios" and "Relatórios da Unidade"
+  const myReports = useMemo(() => {
+    const uid = currentUser.id;
+    return relatoriosList.filter(
+      (r) =>
+        r.criadoPorId === uid ||
+        r.chefeEfetivoId === uid ||
+        (r.integrantes || []).some((m) => m.userId === uid || m.substitutoUserId === uid)
+    );
+  }, [relatoriosList, currentUser.id]);
+
+  // Combined timeline for "Relatórios da Unidade" (reports + reserved pending slots sorted by sequential number descending)
+  const unitHistoryTimeline = useMemo(() => {
+    type TimelineEntry =
+      | { kind: 'REPORT'; seq: number; report: RelatorioPlantaoRecord }
+      | { kind: 'RESERVA'; seq: number; reserva: RelatorioPlantaoReserva };
+
+    const term = historySearch.trim().toLowerCase();
+    const list: TimelineEntry[] = [];
+
+    for (const r of relatoriosList) {
+      if (term) {
+        const hay = [
+          r.comunicacaoNumero,
+          r.equipeNome,
+          r.chefeEfetivoNome || '',
+          r.criadoPorNome,
+          r.sinopseGeral,
+          ...(r.topicos || []),
+          ...Object.values(r.sinopsesPorTopico || {}),
+          formatDateBr(r.dataPlantao)
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(term)) continue;
+      }
+      list.push({ kind: 'REPORT', seq: r.numeroSequencial, report: r });
+    }
+
+    for (const res of reservasList) {
+      if (term) {
+        const hay = [res.comunicacaoNumero, formatDateBr(res.dataPlantao), res.turno, 'reservado']
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(term)) continue;
+      }
+      list.push({ kind: 'RESERVA', seq: res.numeroSequencial, reserva: res });
+    }
+
+    list.sort((a, b) => b.seq - a.seq);
+    return list;
+  }, [relatoriosList, reservasList, historySearch]);
+
+  const handleOpenReportForEdit = (rep: RelatorioPlantaoRecord) => {
+    populateFormFromReport(rep);
+    setActiveSubTab('RELATAR');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenReservedSlotToFile = (res: RelatorioPlantaoReserva) => {
+    setEditingReportId(null);
+    setEditingReportMeta(null);
+    setDataPlantao(res.dataPlantao);
+    setTurno(res.turno);
+    setActiveSubTab('RELATAR');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePrintReport = (rep: RelatorioPlantaoRecord) => {
+    printRelatorioPlantao({
+      relatorio: rep,
+      unidadeNome: activeUnitDisplayName,
+      departamentoNome: selectedDeptObj ? formatCoeLabelForReports(selectedDeptObj.name) : undefined,
+      regionalNome: selectedRegionalObj ? formatCoeLabelForReports(selectedRegionalObj.name) : undefined,
+      geradoPorNome: currentUser.name
+    });
+  };
+
+  const renderStatusBadge = (rep: RelatorioPlantaoRecord) => {
+    if (rep.status === 'RASCUNHO') {
+      return (
+        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold uppercase inline-flex items-center gap-1">
+          <Clock className="w-3 h-3" />
+          <span>Em Andamento (Rascunho)</span>
+        </span>
+      );
+    }
+    if (rep.isLocked) {
+      return (
+        <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold uppercase inline-flex items-center gap-1">
+          <Lock className="w-3 h-3 text-slate-400" />
+          <span>Encerrado • Definitivo</span>
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold uppercase inline-flex items-center gap-1">
+        <CheckCircle2 className="w-3 h-3" />
+        <span>Encerrado • Editável até {formatDateTimeBr(rep.editavelAte)}</span>
+      </span>
+    );
+  };
+
+  const renderReportCard = (rep: RelatorioPlantaoRecord) => {
+    const vehicleAltsCount = (rep.viaturas || []).filter((v) => v.teveAlteracao).length;
+    const feriasCount = (rep.integrantes || []).filter((m) => m.status === 'FERIAS').length;
+    const subsCount = (rep.integrantes || []).filter((m) => m.status === 'SUBSTITUIDO').length;
+    const ausentesCount = (rep.integrantes || []).filter(
+      (m) => m.status === 'AUSENTE' || m.status === 'AFASTADO'
+    ).length;
+
+    return (
+      <div
+        key={rep.id}
+        className="bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-2xl p-4 space-y-3 transition"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-black text-amber-400 tracking-tight">
+                {rep.comunicacaoNumero}
+              </span>
+              {renderStatusBadge(rep)}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+              <span className="font-mono font-bold text-cyan-300">
+                DATA {formatDateBr(rep.dataPlantao)} • HORÁRIO: {rep.horaInicio} às {rep.horaFim}
+              </span>
+              <span>
+                Equipe: <strong className="text-slate-100">{rep.equipeNome}</strong>
+                {rep.equipeAbreviacao ? ` (${rep.equipeAbreviacao})` : ''}
+              </span>
+              {rep.chefeEfetivoNome && (
+                <span>
+                  Chefe: <strong className="text-emerald-300">{rep.chefeEfetivoNome}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setViewingReport(rep)}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition flex items-center gap-1.5"
+            >
+              <Eye className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Visualizar</span>
+            </button>
+            {!rep.isLocked && (
+              <button
+                type="button"
+                onClick={() => handleOpenReportForEdit(rep)}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-200 transition flex items-center gap-1.5"
+              >
+                <Edit2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>{rep.status === 'RASCUNHO' ? 'Continuar' : 'Editar (24h)'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handlePrintReport(rep)}
+              className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-bold text-cyan-200 transition flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Imprimir</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Quick indicators */}
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+            {(rep.integrantes || []).length} integrante(s)
+          </span>
+          {feriasCount > 0 && (
+            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 font-semibold">
+              {feriasCount} em férias
+            </span>
+          )}
+          {subsCount > 0 && (
+            <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-200 font-semibold">
+              {subsCount} substituição(ões)
+            </span>
+          )}
+          {ausentesCount > 0 && (
+            <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200 font-semibold">
+              {ausentesCount} ausência(s)
+            </span>
+          )}
+          <span
+            className={`px-2 py-0.5 rounded border font-semibold ${
+              vehicleAltsCount > 0
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            }`}
+          >
+            {vehicleAltsCount > 0
+              ? `${vehicleAltsCount} viatura(s) com alteração`
+              : `${(rep.viaturas || []).length} viatura(s) sem alteração`}
+          </span>
+        </div>
+
+        {(rep.topicos || []).length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {rep.topicos.map((t) => (
+              <span
+                key={t}
+                className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/35 text-blue-200 text-[10px] font-semibold"
+              >
+                {t}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+          <span>
+            Relatado por <strong className="text-slate-300">{rep.criadoPorNome}</strong>
+          </span>
+          {rep.updatedAt && <span>Atualizado em {formatDateTimeBr(rep.updatedAt)}</span>}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Cabeçalho + Seletor de Unidades (mesmo padrão visual do Módulo Operações) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4 print:hidden">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center space-x-3">
+            <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400">
+              <ClipboardList className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-lg sm:text-xl font-black text-slate-100 tracking-tight">
+                Relatório de Plantão
+              </h1>
+              <p className="text-xs text-slate-400">
+                Comunicações sequenciais de plantão por unidade, equipe escalada, viaturas, atendimentos e sinopse do turno.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 flex items-center space-x-2.5 text-xs">
+            <Layers className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="block text-[10px] uppercase font-bold text-slate-400">
+                Unidade Selecionada
+              </span>
+              <span className="font-bold text-emerald-300 truncate block">
+                {activeUnitDisplayName}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Seletor de Unidades por Sigla na ordem configurada */}
+        {unitButtons.length > 0 && (
+          <div className="pt-3 border-t border-slate-800 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+              <div className="flex items-center space-x-2">
+                <Building className="w-4 h-4 text-amber-400" />
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                  Unidades ({unitButtons.length})
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Selecione a unidade para relatar ou consultar relatórios de plantão
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {unitButtons.map((btn) => {
+                const isSelected = activeUnitButton?.id === btn.id;
+                const formattedFullName = formatCoeLabelForReports(btn.name);
+                const buttonSiglaLabel =
+                  btn.sigla && btn.sigla.trim() ? btn.sigla.trim() : formattedFullName;
+                const buttonTooltip =
+                  btn.departmentName && btn.departmentName !== '-'
+                    ? `${formattedFullName} — ${btn.departmentName}`
+                    : formattedFullName;
+                const showDeptCodeBadge =
+                  isGeral &&
+                  Boolean(btn.departmentCode && btn.departmentCode.trim()) &&
+                  btn.departmentCode!.trim().toUpperCase() !== buttonSiglaLabel.toUpperCase();
+
+                return (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    title={buttonTooltip}
+                    onClick={() => setActiveUnitId(btn.id)}
+                    className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition flex items-center space-x-2 ${
+                      isSelected
+                        ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-lg shadow-amber-500/20'
+                        : btn.isCoc
+                        ? 'bg-slate-950/90 text-amber-300 border-amber-500/40 hover:bg-amber-500/10 hover:border-amber-400'
+                        : 'bg-slate-950/80 text-slate-300 border-slate-700 hover:bg-slate-800 hover:text-slate-100 hover:border-slate-500'
+                    }`}
+                  >
+                    {btn.isCoc ? (
+                      <Dog className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Building2 className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{buttonSiglaLabel}</span>
+                    {btn.isExternalTeamUnit && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                          isSelected
+                            ? 'bg-slate-950/20 text-slate-950'
+                            : 'bg-sky-500/20 border border-sky-500/40 text-sky-300'
+                        }`}
+                      >
+                        Externo
+                      </span>
+                    )}
+                    {showDeptCodeBadge && (
+                      <span
+                        className={`text-[10px] font-medium ${
+                          isSelected ? 'text-slate-900/80' : 'text-slate-500'
+                        }`}
+                      >
+                        • {btn.departmentCode}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Sub-abas da Unidade: Relatar | Meus Relatórios | Relatórios da Unidade */}
+        {activeUnitButton && (
+          <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('RELATAR')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+                  activeSubTab === 'RELATAR'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                <FilePlus2 className="w-4 h-4" />
+                <span>Relatar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('MEUS')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+                  activeSubTab === 'MEUS'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Meus Relatórios</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                    activeSubTab === 'MEUS'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {myReports.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('UNIDADE')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+                  activeSubTab === 'UNIDADE'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                <History className="w-4 h-4" />
+                <span>Relatórios da Unidade</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
+                    activeSubTab === 'UNIDADE'
+                      ? 'bg-slate-950/20 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {relatoriosList.length}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => loadUnitWorkspace(activeUnitButton.id, historyYear)}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
+              title="Atualizar dados da unidade"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingUnitData ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Feedback alerts */}
+      {feedbackError && (
+        <div className="bg-rose-500/15 border border-rose-500/40 text-rose-200 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{feedbackError}</span>
+          </div>
+          <button type="button" onClick={() => setFeedbackError('')} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {feedbackSuccess && (
+        <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{feedbackSuccess}</span>
+          </div>
+          <button type="button" onClick={() => setFeedbackSuccess('')} className="text-emerald-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {!activeUnitButton ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
+          Nenhuma unidade disponível para o seu perfil.
+        </div>
+      ) : activeSubTab === 'RELATAR' ? (
+        <div className="space-y-5">
+          {/* Configuração de Início da Contagem (somente se histórico do ano estiver vazio) */}
+          {unitConfig && !unitConfig.hasReports && !editingReportId && (
+            <form
+              onSubmit={handleSaveConfigStartNumber}
+              className="bg-blue-950/40 border border-blue-500/40 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <Settings className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-bold text-cyan-200">
+                    Histórico de {unitConfig.ano} vazio — Configurar Início da Contagem (Opcional)
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Por padrão o primeiro relatório do ano inicia no nº 01/{unitConfig.ano}. Caso deseje iniciar em outro número sequencial, informe abaixo antes de registrar o primeiro plantão.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <label className="text-[11px] text-slate-300 font-semibold">Iniciar no nº:</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={99999}
+                  value={startNumberInput}
+                  onChange={(e) => setStartNumberInput(e.target.value)}
+                  className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-amber-300 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition disabled:opacity-50"
+                >
+                  {savingConfig ? 'Salvando...' : 'Definir'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Bloco 0: Data, Turno e Número Único da Comunicação */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  Número Único da Comunicação
+                </span>
+                <div className="text-base sm:text-lg font-black text-amber-400 mt-0.5">
+                  {loadingPreview
+                    ? 'Calculando numeração sequencial...'
+                    : editingReportMeta?.comunicacaoNumero ||
+                      numeroPreview?.comunicacaoNumero ||
+                      'Selecione a data e turno'}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {editingReportMeta ? (
+                  renderStatusBadge(editingReportMeta)
+                ) : numeroPreview?.isFromReservation ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[11px] font-bold">
+                    Assumindo Número Reservado (dentro do prazo de 24h)
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold">
+                    Novo Relatório
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                  Data do Plantão
+                </label>
+                <div className="relative">
+                  <Calendar className="w-4 h-4 text-amber-400 absolute left-3 top-2.5 pointer-events-none" />
+                  <input
+                    type="date"
+                    value={dataPlantao}
+                    onChange={(e) => setDataPlantao(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                  Turno / Horário do Plantão
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTurno('DIURNO')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition ${
+                      turno === 'DIURNO'
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    Diurno (07h–19h)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTurno('NOTURNO')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition ${
+                      turno === 'NOTURNO'
+                        ? 'bg-sky-500 text-slate-950 border-sky-400'
+                        : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    Noturno (19h–07h)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
+                  Data / Horário Oficial do Registro
+                </label>
+                <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono text-cyan-300 font-bold">
+                  DATA {formatDateBr(dataPlantao)} • HORÁRIO: {horaInicio} às {horaFim}
+                </div>
+              </div>
+            </div>
+
+            {/* Avisos de reserva automática ou prazo de 24h */}
+            {!editingReportId &&
+              numeroPreview &&
+              numeroPreview.pendingReservationsToCreate.length > 0 && (
+                <div className="bg-sky-500/10 border border-sky-500/40 rounded-xl px-4 py-2.5 text-xs text-sky-200 flex items-start gap-2">
+                  <Clock className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Reserva automática de sequência:</strong> Ao salvar este relatório,{' '}
+                    {numeroPreview.pendingReservationsToCreate.map((nr) => (
+                      <span key={`${nr.dataPlantao}-${nr.turno}`} className="font-bold text-amber-300">
+                        {nr.comunicacaoNumero} ({formatDateBr(nr.dataPlantao)} —{' '}
+                        {nr.turno === 'DIURNO' ? 'Diurno' : 'Noturno'})
+                      </span>
+                    ))}{' '}
+                    ficará reservado para a equipe anterior que ainda está dentro do prazo de 24h.
+                  </div>
+                </div>
+              )}
+
+            {shiftTimingInfo && !editingReportId && (
+              <div
+                className={`rounded-xl px-4 py-2.5 text-xs flex items-center gap-2 border ${
+                  shiftTimingInfo.isExpiredForNew
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                }`}
+              >
+                <Clock
+                  className={`w-4 h-4 shrink-0 ${
+                    shiftTimingInfo.isExpiredForNew ? 'text-rose-400' : 'text-cyan-400'
+                  }`}
+                />
+                {shiftTimingInfo.isExpiredForNew ? (
+                  <span>
+                    O prazo de 24 horas após o término deste plantão encerrou em{' '}
+                    <strong>{formatDateTimeBr(shiftTimingInfo.deadlineMs)}</strong>.
+                    {isGeral
+                      ? ' (Perfil Geral habilitado para lançamento administrativo excepcional.)'
+                      : ' Não é possível iniciar um novo relatório para este turno.'}
+                  </span>
+                ) : (
+                  <span>
+                    Prazo para registro deste plantão (até 24h após o término):{' '}
+                    <strong className="text-cyan-300">
+                      {formatDateTimeBr(shiftTimingInfo.deadlineMs)}
+                    </strong>
+                    . Você pode salvar como rascunho durante o turno e encerrar ao final.
+                  </span>
+                )}
+              </div>
+            )}
+
+            {isEditingLocked && (
+              <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>
+                  Este relatório foi encerrado há mais de 24 horas e está definitivamente bloqueado para edição.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Bloco 1: Equipe de Plantão e Integrantes */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-cyan-400" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                  1. Equipe de Plantão e Integrantes (Escala Vigente)
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400 font-semibold">
+                  Alteração nos integrantes?
+                </span>
+                <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setTeveAlteracaoEquipe(false)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      !teveAlteracaoEquipe
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Não
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setTeveAlteracaoEquipe(true)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      teveAlteracaoEquipe
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Sim — Ausências e Trocas
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Seleção / nome da equipe */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {unitEquipes.length > 0 && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 uppercase mb-1">
+                    Equipe Escalada na Unidade
+                  </label>
+                  <select
+                    value={equipeId}
+                    disabled={isEditingLocked}
+                    onChange={(e) => handleSelectManualEquipe(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                  >
+                    <option value="">Selecione ou confirme a equipe...</option>
+                    {unitEquipes.map((eq) => (
+                      <option key={eq.id} value={eq.id}>
+                        {eq.nome} {eq.abreviacao ? `(${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-400 uppercase mb-1">
+                  Nome da Equipe no Relatório
+                </label>
+                <input
+                  type="text"
+                  value={equipeNome}
+                  disabled={isEditingLocked}
+                  onChange={(e) => setEquipeNome(e.target.value)}
+                  placeholder="Ex.: ALFA, BRAVO, Equipe Plantão..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            {/* Banner automático do Chefe de Equipe no Plantão */}
+            <div className="bg-emerald-500/10 border border-emerald-500/35 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Shield className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Chefe de Equipe no Plantão (Automático)
+                  </div>
+                  <div className="text-xs font-bold text-slate-100 mt-0.5">
+                    {actingChief.name ? (
+                      <>
+                        {actingChief.name}
+                        {actingChief.masp ? ` • MASP ${formatMasp(actingChief.masp)}` : ''}
+                      </>
+                    ) : (
+                      <span className="text-slate-400 italic">Nenhum policial presente definido</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              {actingChief.motivo && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                  {getChefeMotivoLabel(actingChief.motivo)}
+                </span>
+              )}
+            </div>
+
+            {/* Tabela de Integrantes */}
+            <div className="overflow-x-auto border border-slate-800 rounded-xl">
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="bg-slate-950/80 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-3">Policial / Função</th>
+                    <th className="py-2.5 px-3 w-32">MASP</th>
+                    <th className="py-2.5 px-3 w-44">Situação no Plantão</th>
+                    <th className="py-2.5 px-3">Substituição / Observação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {integrantes.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-500 italic">
+                        Nenhum integrante carregado. Selecione uma equipe acima ou adicione policiais manualmente.
+                      </td>
+                    </tr>
+                  ) : (
+                    integrantes.map((m, idx) => {
+                      const isActing = actingChief.userId && actingChief.userId === m.userId;
+                      return (
+                        <tr key={`${m.userId}-${idx}`} className="hover:bg-slate-800/25">
+                          <td className="py-2.5 px-3 align-top">
+                            <div className="font-bold text-slate-100 flex flex-wrap items-center gap-1.5">
+                              <span>{m.name}</span>
+                              {isActing && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[9px] font-black uppercase">
+                                  Chefe no Plantão
+                                </span>
+                              )}
+                              {!isActing && m.isChefeOriginal && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
+                                  Chefe Titular
+                                </span>
+                              )}
+                              {!isActing && m.isSegundoChefeOriginal && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold uppercase">
+                                  2º Chefe
+                                </span>
+                              )}
+                              {m.isExtra && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-200 text-[9px] font-bold uppercase">
+                                  Extra
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{m.cargo || 'Policial'}</div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top font-mono text-slate-300">
+                            {formatMasp(m.masp || '')}
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            {teveAlteracaoEquipe && !isEditingLocked ? (
+                              <select
+                                value={m.status}
+                                onChange={(e) => {
+                                  const nextSt = e.target.value as RelatorioPlantaoIntegranteStatus;
+                                  handleUpdateIntegrante(idx, {
+                                    status: nextSt,
+                                    ...(nextSt !== 'SUBSTITUIDO'
+                                      ? {
+                                          substitutoUserId: null,
+                                          substitutoUserName: null,
+                                          substitutoUserMasp: null
+                                        }
+                                      : {})
+                                  });
+                                }}
+                                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                              >
+                                <option value="PRESENTE">Presente</option>
+                                <option value="FERIAS">Férias</option>
+                                <option value="AUSENTE">Ausente</option>
+                                <option value="SUBSTITUIDO">Substituído (Troca)</option>
+                                <option value="AFASTADO">Afastado</option>
+                              </select>
+                            ) : (
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                                  m.status === 'PRESENTE'
+                                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                    : m.status === 'FERIAS'
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                    : m.status === 'SUBSTITUIDO'
+                                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                    : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                                }`}
+                              >
+                                {m.status === 'PRESENTE'
+                                  ? 'Presente'
+                                  : m.status === 'FERIAS'
+                                  ? 'Férias'
+                                  : m.status === 'SUBSTITUIDO'
+                                  ? 'Substituído'
+                                  : m.status === 'AFASTADO'
+                                  ? 'Afastado'
+                                  : 'Ausente'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 align-top space-y-1.5">
+                            {m.status === 'SUBSTITUIDO' && (
+                              <div>
+                                {teveAlteracaoEquipe && !isEditingLocked ? (
+                                  <select
+                                    value={m.substitutoUserId || ''}
+                                    onChange={(e) => {
+                                      const subId = e.target.value;
+                                      const subUser = allUsersById.get(subId);
+                                      handleUpdateIntegrante(idx, {
+                                        substitutoUserId: subId || null,
+                                        substitutoUserName: subUser?.name || null,
+                                        substitutoUserMasp: subUser?.masp || null
+                                      });
+                                    }}
+                                    className="w-full bg-slate-950 border border-sky-500/50 rounded-lg px-2 py-1.5 text-xs text-sky-100 focus:outline-none focus:border-sky-400"
+                                  >
+                                    <option value="">Selecione quem assumiu o plantão...</option>
+                                    {substituteCandidates
+                                      .filter((u) => u.id !== m.userId)
+                                      .map((u) => (
+                                        <option key={u.id} value={u.id}>
+                                          {u.name} — MASP {formatMasp(u.masp)}
+                                        </option>
+                                      ))}
+                                  </select>
+                                ) : (
+                                  <div className="text-[11px] text-sky-200">
+                                    Substituído por:{' '}
+                                    <strong>
+                                      {m.substitutoUserName || 'Não informado'}
+                                      {m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : ''}
+                                    </strong>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {teveAlteracaoEquipe && !isEditingLocked ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={200}
+                                  value={m.observacao || ''}
+                                  onChange={(e) =>
+                                    handleUpdateIntegrante(idx, { observacao: e.target.value })
+                                  }
+                                  placeholder="Observação opcional (ex.: motivo ausência/troca)..."
+                                  className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                                />
+                                {m.isExtra && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setIntegrantes((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    className="p-1 text-slate-400 hover:text-rose-400"
+                                    title="Remover policial extra"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              m.observacao && (
+                                <div className="text-[11px] text-slate-400">{m.observacao}</div>
+                              )
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Adicionar policial extra / reforço quando há alterações na equipe */}
+            {teveAlteracaoEquipe && !isEditingLocked && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <select
+                  value={extraMemberSelectId}
+                  onChange={(e) => setExtraMemberSelectId(e.target.value)}
+                  className="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="">+ Incluir policial extra / reforço no plantão...</option>
+                  {substituteCandidates
+                    .filter((u) => !integrantes.some((m) => m.userId === u.id))
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} — MASP {formatMasp(u.masp)} ({u.cargo})
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAddExtraMember}
+                  disabled={!extraMemberSelectId}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bloco 2: Viaturas da Unidade */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Car className="w-4 h-4 text-amber-400" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  2. Viaturas da Unidade ({viaturas.length})
+                </h2>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Informe se houve alteração de qualquer natureza em cada viatura (máx. 200 caracteres)
+              </span>
+            </div>
+
+            {viaturas.length === 0 ? (
+              <div className="text-xs text-slate-500 italic bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-4">
+                Nenhuma viatura cadastrada nesta unidade. Cadastre viaturas no módulo Unidades para listá-las automaticamente aqui.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {viaturas.map((v, vIdx) => (
+                  <div
+                    key={`${v.viaturaId || v.placa}-${vIdx}`}
+                    className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                      v.teveAlteracao
+                        ? 'bg-amber-500/10 border-amber-500/45'
+                        : 'bg-slate-950/70 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
+                          {v.placa || 'SEM PLACA'}
+                        </span>
+                        <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
+                          {v.descricao || 'Viatura da Unidade'}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 flex flex-col items-end gap-1">
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          Teve alteração?
+                        </span>
+                        <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                          <button
+                            type="button"
+                            disabled={isEditingLocked}
+                            onClick={() =>
+                              setViaturas((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === vIdx
+                                    ? { ...item, teveAlteracao: false, alteracaoDescricao: '' }
+                                    : item
+                                )
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              !v.teveAlteracao
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Não
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isEditingLocked}
+                            onClick={() =>
+                              setViaturas((prev) =>
+                                prev.map((item, idx) =>
+                                  idx === vIdx ? { ...item, teveAlteracao: true } : item
+                                )
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              v.teveAlteracao
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Sim
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {v.teveAlteracao ? (
+                      <div className="space-y-1">
+                        <textarea
+                          rows={2}
+                          maxLength={200}
+                          disabled={isEditingLocked}
+                          value={v.alteracaoDescricao}
+                          onChange={(e) =>
+                            setViaturas((prev) =>
+                              prev.map((item, idx) =>
+                                idx === vIdx
+                                  ? { ...item, alteracaoDescricao: e.target.value.slice(0, 200) }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="Descreva a alteração verificada na viatura (avaria, manutenção, abastecimento, equipamento, etc.)..."
+                          className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                        />
+                        <div className="text-right text-[10px] font-mono text-amber-300">
+                          {v.alteracaoDescricao.length}/200 caracteres
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-emerald-400/80 flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Sem alterações</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-cyan-400" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                  3. Tipos de Atendimento Realizados ({topicos.length} selecionado(s))
+                </h2>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Marque um ou mais tópicos atendidos durante o plantão
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {TOPICOS_RELATORIO_PLANTAO.map((topic) => {
+                const checked = topicos.includes(topic);
+                return (
+                  <button
+                    key={topic}
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => handleToggleTopico(topic)}
+                    className={`text-left px-3 py-2.5 rounded-xl border text-xs font-semibold transition flex items-center gap-2.5 disabled:opacity-60 ${
+                      checked
+                        ? 'bg-blue-500/20 border-blue-400 text-blue-100 shadow-sm'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
+                        checked
+                          ? 'bg-blue-500 border-blue-400 text-slate-950'
+                          : 'bg-slate-900 border-slate-700'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                    </span>
+                    <span className="leading-snug">{topic}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bloco 4: Sinopse do Plantão */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-amber-400" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  4. Sinopse do Plantão
+                </h2>
+              </div>
+
+              <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
+                <button
+                  type="button"
+                  disabled={isEditingLocked}
+                  onClick={() => setSinopseModo('UNICA')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    sinopseModo === 'UNICA'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Sinopse Única (Todos os Tópicos)
+                </button>
+                <button
+                  type="button"
+                  disabled={isEditingLocked}
+                  onClick={() => setSinopseModo('POR_TOPICO')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    sinopseModo === 'POR_TOPICO'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Sinopse Por Tópico
+                </button>
+              </div>
+            </div>
+
+            {sinopseModo === 'POR_TOPICO' && topicos.length > 0 ? (
+              <div className="space-y-3">
+                {topicos.map((topic) => (
+                  <div
+                    key={topic}
+                    className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5"
+                  >
+                    <label className="block text-xs font-bold text-blue-300">{topic}</label>
+                    <textarea
+                      rows={3}
+                      disabled={isEditingLocked}
+                      value={sinopsesPorTopico[topic] || ''}
+                      onChange={(e) =>
+                        setSinopsesPorTopico((prev) => ({ ...prev, [topic]: e.target.value }))
+                      }
+                      placeholder={`Descreva o ocorrido referente a "${topic}"...`}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                    />
+                  </div>
+                ))}
+
+                <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-300">
+                    Observações Gerais Complementares (Opcional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    disabled={isEditingLocked}
+                    value={sinopseGeral}
+                    onChange={(e) => setSinopseGeral(e.target.value)}
+                    placeholder="Informações complementares do plantão..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {sinopseModo === 'POR_TOPICO' && topicos.length === 0 && (
+                  <p className="text-[11px] text-amber-300">
+                    Selecione um ou mais tópicos acima para habilitar campos individuais por tópico, ou preencha o relato geral abaixo.
+                  </p>
+                )}
+                <textarea
+                  rows={6}
+                  disabled={isEditingLocked}
+                  value={sinopseGeral}
+                  onChange={(e) => setSinopseGeral(e.target.value)}
+                  placeholder="Relate de forma objetiva os fatos, diligências, apoios e ocorrências registradas ao longo do plantão (pode ser salvo como rascunho durante o turno)..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-amber-500 disabled:opacity-60"
+                />
+              </div>
+            )}
+
+            {/* Barra de Ações */}
+            <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-[11px] text-slate-400">
+                {editingReportMeta?.status === 'ENCERRADO' && !isEditingLocked ? (
+                  <span>
+                    Relatório encerrado — você ainda pode corrigir e salvar até{' '}
+                    <strong className="text-emerald-300">
+                      {formatDateTimeBr(editingReportMeta.editavelAte)}
+                    </strong>
+                    .
+                  </span>
+                ) : (
+                  <span>
+                    Após clicar em <strong>Encerrar Relatório</strong>, o documento ficará editável por 24 horas e depois será bloqueado definitivamente.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {editingReportMeta && (
+                  <button
+                    type="button"
+                    onClick={() => handlePrintReport(editingReportMeta)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs transition flex items-center gap-1.5"
+                  >
+                    <Printer className="w-4 h-4 text-cyan-400" />
+                    <span>Imprimir / PDF</span>
+                  </button>
+                )}
+
+                {(!editingReportMeta || editingReportMeta.status === 'RASCUNHO') && (
+                  <button
+                    type="button"
+                    disabled={!canSubmitForm}
+                    onClick={() => handleSaveReport(false)}
+                    className="px-4 py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/50 text-cyan-100 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingReport ? 'Salvando...' : 'Salvar Rascunho'}</span>
+                  </button>
+                )}
+
+                {editingReportMeta?.status === 'ENCERRADO' ? (
+                  !isEditingLocked && (
+                    <button
+                      type="button"
+                      disabled={!canSubmitForm}
+                      onClick={() => handleSaveReport(false)}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow transition flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{savingReport ? 'Salvando...' : 'Salvar Alterações (Janela 24h)'}</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canSubmitForm}
+                    onClick={() => handleSaveReport(true)}
+                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow transition flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{savingReport ? 'Encerrando...' : 'Encerrar Relatório'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : activeSubTab === 'MEUS' ? (
+        <div className="space-y-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-100">
+                Meus Relatórios de Plantão — {activeUnitDisplayName}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Relatórios registrados por você ou em que você participou da equipe de plantão no ano de {historyYear}.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-slate-400 font-semibold">Ano:</label>
+              <select
+                value={historyYear}
+                onChange={(e) => setHistoryYear(Number(e.target.value))}
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100"
+              >
+                {[currentYearRef - 1, currentYearRef, currentYearRef + 1].map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {myReports.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+              <ClipboardList className="w-8 h-8 text-slate-500 mx-auto" />
+              <p className="text-sm font-bold text-slate-200">
+                Nenhum relatório de plantão seu encontrado em {historyYear}.
+              </p>
+              <p className="text-xs text-slate-400">
+                Acesse a aba <strong>Relatar</strong> para iniciar ou encerrar a comunicação do seu plantão.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">{myReports.map(renderReportCard)}</div>
+          )}
+        </div>
+      ) : (
+        /* Sub-aba: RELATÓRIOS DA UNIDADE */
+        <div className="space-y-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-100">
+                Histórico de Relatórios da Unidade — {activeUnitDisplayName}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Sequência linear de comunicações de plantão (incluindo números reservados para turnos dentro do prazo de 24h).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Buscar nº, equipe, chefe, tópico..."
+                  className="bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 w-56 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <select
+                value={historyYear}
+                onChange={(e) => setHistoryYear(Number(e.target.value))}
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-100"
+              >
+                {[currentYearRef - 1, currentYearRef, currentYearRef + 1].map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {unitConfig && !unitConfig.hasReports && (
+            <form
+              onSubmit={handleSaveConfigStartNumber}
+              className="bg-blue-950/40 border border-blue-500/40 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <Settings className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-bold text-cyan-200">
+                    Início da Contagem de {historyYear} (Histórico Vazio)
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Defina o número inicial das comunicações desta unidade para {historyYear} (atual: nº{' '}
+                    {String(unitConfig.numeroInicial).padStart(2, '0')}/{historyYear}).
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="number"
+                  min={1}
+                  max={99999}
+                  value={startNumberInput}
+                  onChange={(e) => setStartNumberInput(e.target.value)}
+                  className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-amber-300"
+                />
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition"
+                >
+                  {savingConfig ? 'Salvando...' : 'Salvar Início'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {unitHistoryTimeline.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+              <History className="w-8 h-8 text-slate-500 mx-auto" />
+              <p className="text-sm font-bold text-slate-200">
+                Nenhum relatório registrado nesta unidade para {historyYear}.
+              </p>
+              <p className="text-xs text-slate-400">
+                Inicie o primeiro relatório na aba <strong>Relatar</strong>.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {unitHistoryTimeline.map((entry) => {
+                if (entry.kind === 'REPORT') {
+                  return renderReportCard(entry.report);
+                }
+                const res = entry.reserva;
+                return (
+                  <div
+                    key={res.id}
+                    className="bg-sky-950/30 border border-dashed border-sky-500/50 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-black text-sky-300">
+                          {res.comunicacaoNumero}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                            res.expirada
+                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                              : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                          }`}
+                        >
+                          {res.expirada
+                            ? 'Número Reservado (Prazo 24h Expirado)'
+                            : 'Número Reservado — Aguardando Equipe (Prazo 24h)'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-300 font-mono">
+                        DATA {formatDateBr(res.dataPlantao)} •{' '}
+                        {res.turno === 'DIURNO' ? 'Diurno (07:00 às 19:00)' : 'Noturno (19:00 às 07:00)'} •
+                        Prazo: {formatDateTimeBr(res.prazoLimite)}
+                      </div>
+                    </div>
+
+                    {(!res.expirada || isGeral) && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenReservedSlotToFile(res)}
+                        className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" />
+                        <span>Relatar este Plantão</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal de Visualização Detalhada do Relatório */}
+      {viewingReport && (
+        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden my-4">
+            <div className="bg-slate-950 px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Relatório de Plantão — {activeUnitDisplayName}
+                </div>
+                <h3 className="text-base font-black text-amber-400">
+                  {viewingReport.comunicacaoNumero}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                {!viewingReport.isLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingReport;
+                      setViewingReport(null);
+                      handleOpenReportForEdit(target);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handlePrintReport(viewingReport)}
+                  className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingReport(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 text-xs text-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                    Data e Horário
+                  </span>
+                  <strong className="font-mono text-cyan-300">
+                    DATA {formatDateBr(viewingReport.dataPlantao)} • HORÁRIO:{' '}
+                    {viewingReport.horaInicio} às {viewingReport.horaFim}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                    Equipe de Plantão
+                  </span>
+                  <strong>
+                    {viewingReport.equipeNome}
+                    {viewingReport.equipeAbreviacao ? ` (${viewingReport.equipeAbreviacao})` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                    Chefe de Equipe no Plantão
+                  </span>
+                  <strong className="text-emerald-300">
+                    {viewingReport.chefeEfetivoNome || 'Não informado'}
+                    {viewingReport.chefeEfetivoMasp
+                      ? ` • MASP ${formatMasp(viewingReport.chefeEfetivoMasp)}`
+                      : ''}
+                  </strong>
+                  {viewingReport.chefeEfetivoMotivo && (
+                    <span className="block text-[10px] text-slate-400">
+                      {getChefeMotivoLabel(viewingReport.chefeEfetivoMotivo)}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                    Situação do Documento
+                  </span>
+                  <div className="mt-0.5">{renderStatusBadge(viewingReport)}</div>
+                </div>
+              </div>
+
+              {/* Integrantes */}
+              <div className="space-y-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                  Integrantes da Equipe{' '}
+                  {viewingReport.teveAlteracaoEquipe ? '(Ausências e Trocas Registradas)' : '(Sem Alterações)'}
+                </h4>
+                <div className="border border-slate-800 rounded-xl overflow-hidden">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3">Policial</th>
+                        <th className="py-2 px-3">MASP</th>
+                        <th className="py-2 px-3">Situação</th>
+                        <th className="py-2 px-3">Detalhes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {(viewingReport.integrantes || []).map((m, i) => (
+                        <tr key={`${m.userId}-${i}`}>
+                          <td className="py-2 px-3 font-semibold text-slate-100">
+                            {m.name}
+                            {viewingReport.chefeEfetivoId === m.userId && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase">
+                                Chefe
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-300">
+                            {formatMasp(m.masp || '')}
+                          </td>
+                          <td className="py-2 px-3">
+                            <span className="font-bold">{m.status}</span>
+                          </td>
+                          <td className="py-2 px-3 text-slate-300">
+                            {m.status === 'SUBSTITUIDO' && m.substitutoUserName && (
+                              <div className="text-sky-300">
+                                Substituído por: <strong>{m.substitutoUserName}</strong>
+                                {m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : ''}
+                              </div>
+                            )}
+                            {m.observacao && <div className="text-slate-400">{m.observacao}</div>}
+                            {!m.observacao && !(m.status === 'SUBSTITUIDO' && m.substitutoUserName) && '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Viaturas */}
+              <div className="space-y-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                  Viaturas da Unidade
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(viewingReport.viaturas || []).length === 0 ? (
+                    <div className="text-slate-500 italic">Nenhuma viatura registrada.</div>
+                  ) : (
+                    viewingReport.viaturas.map((v, i) => (
+                      <div
+                        key={`${v.viaturaId || v.placa}-${i}`}
+                        className={`p-3 rounded-xl border ${
+                          v.teveAlteracao
+                            ? 'bg-amber-500/10 border-amber-500/40'
+                            : 'bg-slate-950/70 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                          <span
+                            className={`text-[10px] font-bold uppercase ${
+                              v.teveAlteracao ? 'text-amber-300' : 'text-emerald-400'
+                            }`}
+                          >
+                            {v.teveAlteracao ? 'Com Alteração' : 'Sem Alteração'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">{v.descricao}</div>
+                        {v.teveAlteracao && (
+                          <div className="text-xs text-amber-100 mt-1.5 pt-1.5 border-t border-amber-500/30">
+                            {v.alteracaoDescricao}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Tópicos */}
+              <div className="space-y-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                  Tipos de Atendimento
+                </h4>
+                {(viewingReport.topicos || []).length === 0 ? (
+                  <p className="text-slate-500 italic">Nenhum tópico selecionado.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {viewingReport.topicos.map((t) => (
+                      <span
+                        key={t}
+                        className="px-2.5 py-1 rounded-lg bg-blue-500/20 border border-blue-400/40 text-blue-200 text-xs font-semibold"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Sinopse */}
+              <div className="space-y-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                  Sinopse ({viewingReport.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})
+                </h4>
+                {viewingReport.sinopseModo === 'POR_TOPICO' && (viewingReport.topicos || []).length > 0 ? (
+                  <div className="space-y-2.5">
+                    {viewingReport.topicos.map((t) => (
+                      <div key={t} className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                        <div className="text-xs font-bold text-blue-300 mb-1">{t}</div>
+                        <div className="whitespace-pre-wrap text-slate-200">
+                          {viewingReport.sinopsesPorTopico?.[t] || 'Sem relato informado.'}
+                        </div>
+                      </div>
+                    ))}
+                    {viewingReport.sinopseGeral && (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                        <div className="text-xs font-bold text-slate-300 mb-1">
+                          Observações Complementares
+                        </div>
+                        <div className="whitespace-pre-wrap text-slate-200">
+                          {viewingReport.sinopseGeral}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 whitespace-pre-wrap text-slate-200 leading-relaxed">
+                    {viewingReport.sinopseGeral || 'Sem relato informado.'}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

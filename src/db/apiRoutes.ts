@@ -35147,6 +35147,1061 @@ apiRouter.patch('/relatorios-operacoes-canil/:id/retorno-base', (req: Request, r
   handleBaseArrivalPatch('CANIL', req, res)
 );
 
+// ============================================================================
+// MÓDULO RELATÓRIO DE PLANTÃO (COMUNICAÇÕES SEQUENCIAIS POR UNIDADE E TURNO)
+// ============================================================================
+
+let relatorioPlantaoTablesEnsured = false;
+
+async function ensureRelatorioPlantaoTables(pool: any) {
+  if (relatorioPlantaoTablesEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`RELATORIO_PLANTAO_CONFIG\` (
+        \`ID_CONFIG\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`ANO\` INT NOT NULL,
+        \`NUMERO_INICIAL\` INT NOT NULL DEFAULT 1,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(160) DEFAULT NULL,
+        \`DATA_ATUALIZACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_CONFIG\`),
+        UNIQUE KEY \`UQ_REL_PLT_CFG_UNIT_YEAR\` (\`UNIDADE_ID\`, \`ANO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`RELATORIO_PLANTAO_RESERVAS\` (
+        \`ID_RESERVA\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`ANO\` INT NOT NULL,
+        \`DATA_PLANTAO\` DATE NOT NULL,
+        \`TURNO\` VARCHAR(16) NOT NULL,
+        \`NUMERO_SEQUENCIAL\` INT NOT NULL,
+        \`COMUNICACAO_NUMERO\` VARCHAR(160) NOT NULL,
+        \`PRAZO_LIMITE\` DATETIME NOT NULL,
+        \`DATA_CRIACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_RESERVA\`),
+        UNIQUE KEY \`UQ_REL_PLT_RES_SLOT\` (\`UNIDADE_ID\`, \`DATA_PLANTAO\`, \`TURNO\`),
+        UNIQUE KEY \`UQ_REL_PLT_RES_NUM\` (\`UNIDADE_ID\`, \`ANO\`, \`NUMERO_SEQUENCIAL\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`RELATORIOS_PLANTAO\` (
+        \`ID_RELATORIO\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`REGIONAL_ID\` VARCHAR(64) DEFAULT NULL,
+        \`ANO\` INT NOT NULL,
+        \`NUMERO_SEQUENCIAL\` INT NOT NULL,
+        \`COMUNICACAO_NUMERO\` VARCHAR(160) NOT NULL,
+        \`DATA_PLANTAO\` DATE NOT NULL,
+        \`TURNO\` VARCHAR(16) NOT NULL,
+        \`HORA_INICIO\` VARCHAR(8) NOT NULL DEFAULT '07:00',
+        \`HORA_FIM\` VARCHAR(8) NOT NULL DEFAULT '19:00',
+        \`EQUIPE_ID\` VARCHAR(64) DEFAULT NULL,
+        \`EQUIPE_NOME\` VARCHAR(140) NOT NULL,
+        \`EQUIPE_ABREVIACAO\` VARCHAR(32) DEFAULT NULL,
+        \`TEVE_ALTERACAO_EQUIPE\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`CHEFE_EFETIVO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CHEFE_EFETIVO_NOME\` VARCHAR(160) DEFAULT NULL,
+        \`CHEFE_EFETIVO_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`CHEFE_EFETIVO_MOTIVO\` VARCHAR(32) DEFAULT NULL,
+        \`INTEGRANTES_JSON\` LONGTEXT NOT NULL,
+        \`VIATURAS_JSON\` LONGTEXT NOT NULL,
+        \`TOPICOS_JSON\` LONGTEXT NOT NULL,
+        \`SINOPSE_MODO\` VARCHAR(20) NOT NULL DEFAULT 'UNICA',
+        \`SINOPSE_GERAL\` LONGTEXT DEFAULT NULL,
+        \`SINOPSES_POR_TOPICO_JSON\` LONGTEXT DEFAULT NULL,
+        \`STATUS\` VARCHAR(20) NOT NULL DEFAULT 'RASCUNHO',
+        \`ENCERRADO_EM\` DATETIME DEFAULT NULL,
+        \`EDITAVEL_ATE\` DATETIME DEFAULT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) NOT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(160) NOT NULL,
+        \`ATUALIZADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`ATUALIZADO_POR_NOME\` VARCHAR(160) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_RELATORIO\`),
+        UNIQUE KEY \`UQ_REL_PLT_UNIT_SLOT\` (\`UNIDADE_ID\`, \`DATA_PLANTAO\`, \`TURNO\`),
+        UNIQUE KEY \`UQ_REL_PLT_UNIT_NUM\` (\`UNIDADE_ID\`, \`ANO\`, \`NUMERO_SEQUENCIAL\`),
+        KEY \`IDX_REL_PLT_UNIT_DATE\` (\`UNIDADE_ID\`, \`DATA_PLANTAO\`),
+        KEY \`IDX_REL_PLT_CREATOR\` (\`CRIADO_POR_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    relatorioPlantaoTablesEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao verificar tabelas de RELATORIOS_PLANTAO:', err);
+  }
+}
+
+const REL_PLANTAO_EPOCH_MS = Date.UTC(2020, 0, 1);
+
+function relPlantaoDateToIso(raw: any): string {
+  if (!raw) return '';
+  if (raw instanceof Date) {
+    const y = raw.getUTCFullYear();
+    const m = String(raw.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(raw.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return String(raw).slice(0, 10);
+}
+
+function relPlantaoShiftSlotIndex(dateStr: string, turno: 'DIURNO' | 'NOTURNO'): number {
+  const [y, m, d] = dateStr.split('-').map((n) => Number.parseInt(n, 10));
+  const dayUtc = Date.UTC(y, (m || 1) - 1, d || 1);
+  const dayOffset = Math.round((dayUtc - REL_PLANTAO_EPOCH_MS) / 86400000);
+  return dayOffset * 2 + (turno === 'NOTURNO' ? 1 : 0);
+}
+
+function relPlantaoSlotIndexToShift(slotIdx: number): { dateStr: string; turno: 'DIURNO' | 'NOTURNO' } {
+  const dayOffset = Math.floor(slotIdx / 2);
+  const turno: 'DIURNO' | 'NOTURNO' = slotIdx % 2 === 0 ? 'DIURNO' : 'NOTURNO';
+  const dt = new Date(REL_PLANTAO_EPOCH_MS + dayOffset * 86400000);
+  const dateStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  return { dateStr, turno };
+}
+
+function relPlantaoShiftWindowMs(
+  dateStr: string,
+  turno: 'DIURNO' | 'NOTURNO',
+  horaInicio?: string,
+  horaFim?: string
+): { startMs: number; endMs: number; deadlineMs: number } {
+  const startH = /^\d{2}:\d{2}$/.test(String(horaInicio || ''))
+    ? String(horaInicio)
+    : turno === 'DIURNO'
+    ? '07:00'
+    : '19:00';
+  const endH = /^\d{2}:\d{2}$/.test(String(horaFim || ''))
+    ? String(horaFim)
+    : turno === 'DIURNO'
+    ? '19:00'
+    : '07:00';
+
+  const startMs = new Date(`${dateStr}T${startH}:00-03:00`).getTime();
+  let endMs = new Date(`${dateStr}T${endH}:00-03:00`).getTime();
+  if (turno === 'NOTURNO' || endMs <= startMs) {
+    endMs += 24 * 60 * 60 * 1000;
+  }
+  const deadlineMs = endMs + 24 * 60 * 60 * 1000;
+  return { startMs, endMs, deadlineMs };
+}
+
+function formatComunicacaoPlantaoNumero(params: {
+  deptSigla: string;
+  regionalSigla?: string | null;
+  unitSigla: string;
+  numeroSequencial: number;
+  ano: number;
+}): string {
+  const parts = ['PCMG'];
+  const clean = (v?: string | null) =>
+    String(v || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toUpperCase();
+  const dSig = clean(params.deptSigla);
+  const rSig = clean(params.regionalSigla);
+  const uSig = clean(params.unitSigla);
+  if (dSig) parts.push(dSig);
+  if (rSig && rSig !== dSig && rSig !== uSig) parts.push(rSig);
+  if (uSig && uSig !== dSig) parts.push(uSig);
+  const seqStr = String(Math.max(1, Number(params.numeroSequencial) || 1)).padStart(2, '0');
+  return `Comunicação ${parts.join('/')} nº. ${seqStr}/${params.ano}`;
+}
+
+async function resolveUnitSiglasForRelatorioPlantao(pool: any, unitId: string): Promise<{
+  unitId: string;
+  unitName: string;
+  unitSigla: string;
+  departmentId: string | null;
+  deptSigla: string;
+  regionalId: string | null;
+  regionalSigla: string | null;
+} | null> {
+  const [uRows]: any = await pool.query(
+    `SELECT u.ID_UNIDADES, u.NOME_UNIDADES, u.SIGLA_UNIDADES, u.PARENT_UNIDADE_ID, u.DEPARTAMENTO_ID_UNIDADES,
+            p.ID_UNIDADES AS PAI_ID, p.NOME_UNIDADES AS PAI_NOME, p.SIGLA_UNIDADES AS PAI_SIGLA, p.TIPO_UNIDADE AS PAI_TIPO,
+            d.ID_DEPARTAMENTOS, d.NOME_DEPARTAMENTOS, d.CODIGO_DEPARTAMENTOS
+     FROM UNIDADES u
+     LEFT JOIN UNIDADES p ON p.ID_UNIDADES = u.PARENT_UNIDADE_ID
+     LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_UNIDADES
+     WHERE u.ID_UNIDADES = ?
+     LIMIT 1`,
+    [unitId]
+  );
+  if (!uRows || uRows.length === 0) return null;
+  const r = uRows[0];
+  const deptSigla = String(r.CODIGO_DEPARTAMENTOS || r.NOME_DEPARTAMENTOS || 'PCMG').trim();
+  const unitSigla = String(r.SIGLA_UNIDADES || r.NOME_UNIDADES || 'UNIDADE').trim();
+  const paiTipo = String(r.PAI_TIPO || '').toUpperCase();
+  const hasRegionalParent =
+    Boolean(r.PAI_ID) &&
+    (paiTipo === 'REGIONAL' || paiTipo === 'DIVISAO' || paiTipo === 'COORDENACAO' || Boolean(r.PAI_SIGLA));
+  const regionalId = hasRegionalParent ? String(r.PAI_ID) : null;
+  const regionalSigla = hasRegionalParent
+    ? String(r.PAI_SIGLA || r.PAI_NOME || '').trim() || null
+    : null;
+  return {
+    unitId: String(r.ID_UNIDADES),
+    unitName: String(r.NOME_UNIDADES || ''),
+    unitSigla,
+    departmentId: r.DEPARTAMENTO_ID_UNIDADES ? String(r.DEPARTAMENTO_ID_UNIDADES) : null,
+    deptSigla,
+    regionalId,
+    regionalSigla
+  };
+}
+
+function safeParseJsonField<T>(raw: any, fallback: T): T {
+  if (!raw) return fallback;
+  if (typeof raw === 'object') return raw as T;
+  try {
+    return JSON.parse(String(raw)) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mapRelatorioPlantaoRow(r: any) {
+  const encerradoEm = r.ENCERRADO_EM ? new Date(r.ENCERRADO_EM).toISOString() : null;
+  const editavelAte = r.EDITAVEL_ATE ? new Date(r.EDITAVEL_ATE).toISOString() : null;
+  const status = String(r.STATUS || 'RASCUNHO').toUpperCase() === 'ENCERRADO' ? 'ENCERRADO' : 'RASCUNHO';
+  const nowMs = Date.now();
+  const isLocked = status === 'ENCERRADO' && Boolean(editavelAte) && nowMs > new Date(editavelAte!).getTime();
+
+  return {
+    id: String(r.ID_RELATORIO || ''),
+    unitId: String(r.UNIDADE_ID || ''),
+    departmentId: r.DEPARTAMENTO_ID ? String(r.DEPARTAMENTO_ID) : undefined,
+    regionalId: r.REGIONAL_ID ? String(r.REGIONAL_ID) : undefined,
+    ano: Number(r.ANO || new Date().getFullYear()),
+    numeroSequencial: Number(r.NUMERO_SEQUENCIAL || 1),
+    comunicacaoNumero: String(r.COMUNICACAO_NUMERO || ''),
+    dataPlantao: relPlantaoDateToIso(r.DATA_PLANTAO),
+    turno: String(r.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO',
+    horaInicio: String(r.HORA_INICIO || '07:00'),
+    horaFim: String(r.HORA_FIM || '19:00'),
+    equipeId: r.EQUIPE_ID ? String(r.EQUIPE_ID) : null,
+    equipeNome: String(r.EQUIPE_NOME || ''),
+    equipeAbreviacao: r.EQUIPE_ABREVIACAO ? String(r.EQUIPE_ABREVIACAO) : undefined,
+    teveAlteracaoEquipe: Boolean(Number(r.TEVE_ALTERACAO_EQUIPE || 0)),
+    chefeEfetivoId: r.CHEFE_EFETIVO_ID ? String(r.CHEFE_EFETIVO_ID) : null,
+    chefeEfetivoNome: r.CHEFE_EFETIVO_NOME ? String(r.CHEFE_EFETIVO_NOME) : null,
+    chefeEfetivoMasp: r.CHEFE_EFETIVO_MASP ? String(r.CHEFE_EFETIVO_MASP) : null,
+    chefeEfetivoMotivo: r.CHEFE_EFETIVO_MOTIVO ? String(r.CHEFE_EFETIVO_MOTIVO) : null,
+    integrantes: safeParseJsonField<any[]>(r.INTEGRANTES_JSON, []),
+    viaturas: safeParseJsonField<any[]>(r.VIATURAS_JSON, []),
+    topicos: safeParseJsonField<string[]>(r.TOPICOS_JSON, []),
+    sinopseModo: String(r.SINOPSE_MODO || 'UNICA').toUpperCase() === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA',
+    sinopseGeral: r.SINOPSE_GERAL ? String(r.SINOPSE_GERAL) : '',
+    sinopsesPorTopico: safeParseJsonField<Record<string, string>>(r.SINOPSES_POR_TOPICO_JSON, {}),
+    status,
+    isLocked,
+    encerradoEm,
+    editavelAte,
+    criadoPorId: String(r.CRIADO_POR_ID || ''),
+    criadoPorNome: String(r.CRIADO_POR_NOME || ''),
+    atualizadoPorId: r.ATUALIZADO_POR_ID ? String(r.ATUALIZADO_POR_ID) : undefined,
+    atualizadoPorNome: r.ATUALIZADO_POR_NOME ? String(r.ATUALIZADO_POR_NOME) : undefined,
+    createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : undefined,
+    updatedAt: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
+  };
+}
+
+function mapReservaRelatorioPlantaoRow(r: any) {
+  const prazoLimite = r.PRAZO_LIMITE ? new Date(r.PRAZO_LIMITE).toISOString() : '';
+  return {
+    id: String(r.ID_RESERVA || ''),
+    unitId: String(r.UNIDADE_ID || ''),
+    ano: Number(r.ANO || new Date().getFullYear()),
+    dataPlantao: relPlantaoDateToIso(r.DATA_PLANTAO),
+    turno: String(r.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO',
+    numeroSequencial: Number(r.NUMERO_SEQUENCIAL || 1),
+    comunicacaoNumero: String(r.COMUNICACAO_NUMERO || ''),
+    prazoLimite,
+    expirada: prazoLimite ? Date.now() > new Date(prazoLimite).getTime() : false,
+    createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : undefined
+  };
+}
+
+async function canActorAccessUnitForRelatorioPlantao(pool: any, dbActor: any, unitId: string, targetDeptId: string | null): Promise<boolean> {
+  const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+  if (roles.has('Geral')) return true;
+  if (String(dbActor.unitId || '') === unitId) return true;
+  if (
+    targetDeptId &&
+    String(dbActor.departmentId || '') === targetDeptId &&
+    (roles.has('Administrador') ||
+      ((roles.has('Armeiro') || roles.has('Explosivista')) && dbActor.managementScope === 'department'))
+  ) {
+    return true;
+  }
+  try {
+    const [mRows]: any = await pool.query(
+      'SELECT 1 FROM EQUIPES_UNIDADE_MEMBROS WHERE UNIDADE_ID = ? AND USUARIO_ID = ? LIMIT 1',
+      [unitId, dbActor.id]
+    );
+    if (mRows && mRows.length > 0) return true;
+  } catch {
+    // ignore fallback check errors
+  }
+  return false;
+}
+
+/**
+ * Calcula (e opcionalmente persiste reservas de turnos intermediários dentro do prazo de 24h)
+ * o número sequencial linear do relatório de plantão para (unitId, dataPlantao, turno).
+ */
+async function computeNextNumberAndReservations(
+  pool: any,
+  params: {
+    unitId: string;
+    dataPlantao: string;
+    turno: 'DIURNO' | 'NOTURNO';
+    siglas: { deptSigla: string; regionalSigla: string | null; unitSigla: string };
+    persistReservations: boolean;
+  }
+): Promise<{
+  ano: number;
+  numeroSequencial: number;
+  comunicacaoNumero: string;
+  fromExistingReservationId: string | null;
+  newReservations: Array<{
+    dataPlantao: string;
+    turno: 'DIURNO' | 'NOTURNO';
+    numeroSequencial: number;
+    comunicacaoNumero: string;
+    prazoLimiteIso: string;
+  }>;
+}> {
+  const ano = Number.parseInt(params.dataPlantao.slice(0, 4), 10) || new Date().getFullYear();
+  const targetSlot = relPlantaoShiftSlotIndex(params.dataPlantao, params.turno);
+  const nowMs = Date.now();
+
+  const [cfgRows]: any = await pool.query(
+    'SELECT NUMERO_INICIAL FROM RELATORIO_PLANTAO_CONFIG WHERE UNIDADE_ID = ? AND ANO = ? LIMIT 1',
+    [params.unitId, ano]
+  );
+  const numeroInicial = Math.max(1, Number(cfgRows?.[0]?.NUMERO_INICIAL || 1));
+
+  const [repRows]: any = await pool.query(
+    'SELECT ID_RELATORIO, DATA_PLANTAO, TURNO, NUMERO_SEQUENCIAL FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ?',
+    [params.unitId, ano]
+  );
+  const [resRows]: any = await pool.query(
+    'SELECT ID_RESERVA, DATA_PLANTAO, TURNO, NUMERO_SEQUENCIAL, COMUNICACAO_NUMERO, PRAZO_LIMITE FROM RELATORIO_PLANTAO_RESERVAS WHERE UNIDADE_ID = ? AND ANO = ?',
+    [params.unitId, ano]
+  );
+
+  // 1. Check if this exact slot already has a reservation
+  const existingRes = (resRows || []).find(
+    (r: any) =>
+      relPlantaoDateToIso(r.DATA_PLANTAO) === params.dataPlantao &&
+      String(r.TURNO || '').toUpperCase() === params.turno
+  );
+  if (existingRes) {
+    const seq = Number(existingRes.NUMERO_SEQUENCIAL);
+    return {
+      ano,
+      numeroSequencial: seq,
+      comunicacaoNumero:
+        String(existingRes.COMUNICACAO_NUMERO || '') ||
+        formatComunicacaoPlantaoNumero({
+          deptSigla: params.siglas.deptSigla,
+          regionalSigla: params.siglas.regionalSigla,
+          unitSigla: params.siglas.unitSigla,
+          numeroSequencial: seq,
+          ano
+        }),
+      fromExistingReservationId: String(existingRes.ID_RESERVA),
+      newReservations: []
+    };
+  }
+
+  // Build combined timeline of all occupied (reports + reservations) in this year
+  const occupied: Array<{ slotIdx: number; num: number }> = [];
+  const usedNums = new Set<number>();
+  for (const r of repRows || []) {
+    const dIso = relPlantaoDateToIso(r.DATA_PLANTAO);
+    const t = String(r.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+    const num = Number(r.NUMERO_SEQUENCIAL || 0);
+    occupied.push({ slotIdx: relPlantaoShiftSlotIndex(dIso, t), num });
+    if (num > 0) usedNums.add(num);
+  }
+  for (const r of resRows || []) {
+    const dIso = relPlantaoDateToIso(r.DATA_PLANTAO);
+    const t = String(r.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+    const num = Number(r.NUMERO_SEQUENCIAL || 0);
+    occupied.push({ slotIdx: relPlantaoShiftSlotIndex(dIso, t), num });
+    if (num > 0) usedNums.add(num);
+  }
+  occupied.sort((a, b) => a.slotIdx - b.slotIdx);
+
+  const pickNextFree = (candidate: number): number => {
+    let n = Math.max(numeroInicial, candidate);
+    while (usedNums.has(n)) n += 1;
+    usedNums.add(n);
+    return n;
+  };
+
+  if (occupied.length === 0) {
+    const seq = pickNextFree(numeroInicial);
+    return {
+      ano,
+      numeroSequencial: seq,
+      comunicacaoNumero: formatComunicacaoPlantaoNumero({
+        deptSigla: params.siglas.deptSigla,
+        regionalSigla: params.siglas.regionalSigla,
+        unitSigla: params.siglas.unitSigla,
+        numeroSequencial: seq,
+        ano
+      }),
+      fromExistingReservationId: null,
+      newReservations: []
+    };
+  }
+
+  const prevEntries = occupied.filter((o) => o.slotIdx < targetSlot);
+  const latestPrev = prevEntries.length > 0 ? prevEntries[prevEntries.length - 1] : null;
+  const maxUsedBefore = prevEntries.reduce((acc, item) => Math.max(acc, item.num), numeroInicial - 1);
+
+  const newReservations: Array<{
+    dataPlantao: string;
+    turno: 'DIURNO' | 'NOTURNO';
+    numeroSequencial: number;
+    comunicacaoNumero: string;
+    prazoLimiteIso: string;
+  }> = [];
+
+  let cursorNum = latestPrev ? Math.max(latestPrev.num, maxUsedBefore) : numeroInicial - 1;
+
+  // Reserve any intermediate shift slots between latestPrev and targetSlot that are still within their 24h filing window!
+  if (latestPrev && targetSlot - latestPrev.slotIdx > 1) {
+    // Limit lookback window to max 6 slots (3 days) so only genuinely pending 24h shifts are inspected
+    const startCheckSlot = Math.max(latestPrev.slotIdx + 1, targetSlot - 6);
+    for (let s = startCheckSlot; s < targetSlot; s++) {
+      const { dateStr: interDate, turno: interTurno } = relPlantaoSlotIndexToShift(s);
+      const interYear = Number.parseInt(interDate.slice(0, 4), 10);
+      if (interYear !== ano) continue;
+      const win = relPlantaoShiftWindowMs(interDate, interTurno);
+      // Reserve if this intermediate shift has started/ended and is still within 24h post-shift deadline
+      if (nowMs <= win.deadlineMs) {
+        const resNum = pickNextFree(cursorNum + 1);
+        cursorNum = resNum;
+        const comNum = formatComunicacaoPlantaoNumero({
+          deptSigla: params.siglas.deptSigla,
+          regionalSigla: params.siglas.regionalSigla,
+          unitSigla: params.siglas.unitSigla,
+          numeroSequencial: resNum,
+          ano
+        });
+        newReservations.push({
+          dataPlantao: interDate,
+          turno: interTurno,
+          numeroSequencial: resNum,
+          comunicacaoNumero: comNum,
+          prazoLimiteIso: new Date(win.deadlineMs).toISOString()
+        });
+      }
+    }
+  }
+
+  const assignedNum = pickNextFree(cursorNum + 1);
+  const assignedCom = formatComunicacaoPlantaoNumero({
+    deptSigla: params.siglas.deptSigla,
+    regionalSigla: params.siglas.regionalSigla,
+    unitSigla: params.siglas.unitSigla,
+    numeroSequencial: assignedNum,
+    ano
+  });
+
+  if (params.persistReservations && newReservations.length > 0) {
+    for (const nr of newReservations) {
+      const resId = `plt-res-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      await pool.query(
+        `INSERT IGNORE INTO RELATORIO_PLANTAO_RESERVAS (
+          ID_RESERVA, UNIDADE_ID, ANO, DATA_PLANTAO, TURNO,
+          NUMERO_SEQUENCIAL, COMUNICACAO_NUMERO, PRAZO_LIMITE
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          resId,
+          params.unitId,
+          ano,
+          nr.dataPlantao,
+          nr.turno,
+          nr.numeroSequencial,
+          nr.comunicacaoNumero,
+          new Date(nr.prazoLimiteIso)
+        ]
+      );
+    }
+  }
+
+  return {
+    ano,
+    numeroSequencial: assignedNum,
+    comunicacaoNumero: assignedCom,
+    fromExistingReservationId: null,
+    newReservations
+  };
+}
+
+// GET /api/relatorios-plantao?unitId=...&ano=...
+apiRouter.get('/relatorios-plantao', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const unitId = String(req.query.unitId || '').trim();
+    const anoParam = Number.parseInt(String(req.query.ano || ''), 10);
+    const ano = Number.isFinite(anoParam) && anoParam >= 2020 ? anoParam : new Date().getFullYear();
+
+    const whereParts: string[] = [];
+    const params: any[] = [];
+    if (unitId) {
+      whereParts.push('UNIDADE_ID = ?');
+      params.push(unitId);
+    }
+    if (req.query.ano) {
+      whereParts.push('ANO = ?');
+      params.push(ano);
+    }
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+
+    const [repRows]: any = await pool.query(
+      `SELECT * FROM RELATORIOS_PLANTAO ${whereSql} ORDER BY ANO DESC, NUMERO_SEQUENCIAL DESC, DATA_PLANTAO DESC`,
+      params
+    );
+
+    const [resRows]: any = await pool.query(
+      `SELECT * FROM RELATORIO_PLANTAO_RESERVAS ${whereSql} ORDER BY ANO DESC, NUMERO_SEQUENCIAL DESC`,
+      params
+    );
+
+    let config: { unitId: string; ano: number; numeroInicial: number; hasReports: boolean } | null = null;
+    if (unitId) {
+      const [cfgRows]: any = await pool.query(
+        'SELECT NUMERO_INICIAL FROM RELATORIO_PLANTAO_CONFIG WHERE UNIDADE_ID = ? AND ANO = ? LIMIT 1',
+        [unitId, ano]
+      );
+      const [cntRows]: any = await pool.query(
+        'SELECT COUNT(*) AS TOTAL FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ?',
+        [unitId, ano]
+      );
+      config = {
+        unitId,
+        ano,
+        numeroInicial: Math.max(1, Number(cfgRows?.[0]?.NUMERO_INICIAL || 1)),
+        hasReports: Number(cntRows?.[0]?.TOTAL || 0) > 0
+      };
+    }
+
+    return res.json({
+      relatorios: (repRows || []).map(mapRelatorioPlantaoRow),
+      reservas: (resRows || []).map(mapReservaRelatorioPlantaoRow),
+      config
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao carregar relatórios de plantão.' });
+  }
+});
+
+// GET /api/relatorios-plantao/preview-numero?unitId=...&dataPlantao=...&turno=...
+apiRouter.get('/relatorios-plantao/preview-numero', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const unitId = String(req.query.unitId || '').trim();
+    const dataPlantao = String(req.query.dataPlantao || '').trim();
+    const turno = String(req.query.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+
+    if (!unitId || !/^\d{4}-\d{2}-\d{2}$/.test(dataPlantao)) {
+      return res.status(400).json({ error: 'Informe unitId e dataPlantao válidos.' });
+    }
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+
+    // Check if a report already exists for this exact shift
+    const [existing]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
+      [unitId, dataPlantao, turno]
+    );
+    if (existing && existing.length > 0) {
+      const mapped = mapRelatorioPlantaoRow(existing[0]);
+      return res.json({
+        existingReport: mapped,
+        ano: mapped.ano,
+        numeroSequencial: mapped.numeroSequencial,
+        comunicacaoNumero: mapped.comunicacaoNumero,
+        isFromReservation: false,
+        pendingReservationsToCreate: []
+      });
+    }
+
+    const preview = await computeNextNumberAndReservations(pool, {
+      unitId,
+      dataPlantao,
+      turno,
+      siglas,
+      persistReservations: false
+    });
+
+    return res.json({
+      existingReport: null,
+      ano: preview.ano,
+      numeroSequencial: preview.numeroSequencial,
+      comunicacaoNumero: preview.comunicacaoNumero,
+      isFromReservation: Boolean(preview.fromExistingReservationId),
+      pendingReservationsToCreate: preview.newReservations
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao prever numeração do relatório.' });
+  }
+});
+
+// PUT /api/relatorios-plantao/config (Configura início da contagem quando o histórico do ano está vazio)
+apiRouter.put('/relatorios-plantao/config', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const unitId = String(b.unitId || '').trim().slice(0, 64);
+    const ano = Number.parseInt(String(b.ano || new Date().getFullYear()), 10);
+    const numeroInicial = Number.parseInt(String(b.numeroInicial || 1), 10);
+
+    if (!unitId) return res.status(400).json({ error: 'Informe a unidade.' });
+    if (!Number.isFinite(ano) || ano < 2020 || ano > 2100) {
+      return res.status(400).json({ error: 'Ano inválido.' });
+    }
+    if (!Number.isFinite(numeroInicial) || numeroInicial < 1 || numeroInicial > 99999) {
+      return res.status(400).json({ error: 'Informe um número inicial válido (mínimo 1).' });
+    }
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas.departmentId);
+    if (!allowed) {
+      return res.status(403).json({ error: 'Você não possui permissão para configurar relatórios desta unidade.' });
+    }
+
+    const [cntRows]: any = await pool.query(
+      'SELECT COUNT(*) AS TOTAL FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ?',
+      [unitId, ano]
+    );
+    if (Number(cntRows?.[0]?.TOTAL || 0) > 0) {
+      return res.status(409).json({
+        error: `O início da contagem só pode ser alterado quando o histórico de relatórios da unidade em ${ano} estiver vazio.`
+      });
+    }
+
+    const cfgId = `plt-cfg-${unitId}-${ano}`.slice(0, 64);
+    await pool.query(
+      `INSERT INTO RELATORIO_PLANTAO_CONFIG (ID_CONFIG, UNIDADE_ID, ANO, NUMERO_INICIAL, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         NUMERO_INICIAL = VALUES(NUMERO_INICIAL),
+         CRIADO_POR_ID = VALUES(CRIADO_POR_ID),
+         CRIADO_POR_NOME = VALUES(CRIADO_POR_NOME)`,
+      [cfgId, unitId, ano, numeroInicial, dbActor.id, dbActor.name]
+    );
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      'Configurar Início da Contagem',
+      `Início da contagem definido para nº ${String(numeroInicial).padStart(2, '0')}/${ano} na unidade ${siglas.unitName}`,
+      b.actor,
+      req.ip
+    );
+
+    return res.json({ unitId, ano, numeroInicial, hasReports: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao salvar configuração de numeração.' });
+  }
+});
+
+// Sanitize integrantes & viaturas payloads
+function sanitizeRelatorioPlantaoPayload(b: any) {
+  const integrantes = Array.isArray(b.integrantes)
+    ? b.integrantes.slice(0, 100).map((m: any) => ({
+        userId: String(m?.userId || '').trim().slice(0, 64),
+        name: String(m?.name || '').trim().slice(0, 160),
+        masp: String(m?.masp || '').trim().slice(0, 32),
+        cargo: String(m?.cargo || '').trim().slice(0, 80),
+        ocupacaoEstrategica: m?.ocupacaoEstrategica ? String(m.ocupacaoEstrategica).trim().slice(0, 80) : null,
+        isChefeOriginal: Boolean(m?.isChefeOriginal),
+        isSegundoChefeOriginal: Boolean(m?.isSegundoChefeOriginal),
+        isExtra: Boolean(m?.isExtra),
+        status: ['PRESENTE', 'FERIAS', 'AUSENTE', 'SUBSTITUIDO', 'AFASTADO'].includes(String(m?.status || '').toUpperCase())
+          ? String(m.status).toUpperCase()
+          : 'PRESENTE',
+        observacao: String(m?.observacao || '').trim().slice(0, 200),
+        substitutoUserId: m?.substitutoUserId ? String(m.substitutoUserId).trim().slice(0, 64) : null,
+        substitutoUserName: m?.substitutoUserName ? String(m.substitutoUserName).trim().slice(0, 160) : null,
+        substitutoUserMasp: m?.substitutoUserMasp ? String(m.substitutoUserMasp).trim().slice(0, 32) : null
+      }))
+    : [];
+
+  const viaturas = Array.isArray(b.viaturas)
+    ? b.viaturas.slice(0, 100).map((v: any) => {
+        const teveAlteracao = Boolean(v?.teveAlteracao);
+        return {
+          viaturaId: String(v?.viaturaId || v?.id || '').trim().slice(0, 64),
+          placa: String(v?.placa || '').trim().slice(0, 24),
+          descricao: String(v?.descricao || '').trim().slice(0, 140),
+          teveAlteracao,
+          alteracaoDescricao: teveAlteracao ? String(v?.alteracaoDescricao || '').trim().slice(0, 200) : ''
+        };
+      })
+    : [];
+
+  const topicos = Array.isArray(b.topicos)
+    ? Array.from(new Set(b.topicos.map((t: any) => String(t || '').trim().slice(0, 120)).filter(Boolean)))
+    : [];
+
+  const sinopseModo: 'UNICA' | 'POR_TOPICO' =
+    String(b.sinopseModo || 'UNICA').toUpperCase() === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA';
+  const sinopseGeral = String(b.sinopseGeral || '').trim().slice(0, 20000);
+
+  const sinopsesPorTopico: Record<string, string> = {};
+  if (b.sinopsesPorTopico && typeof b.sinopsesPorTopico === 'object') {
+    for (const [k, v] of Object.entries(b.sinopsesPorTopico)) {
+      const key = String(k || '').trim().slice(0, 120);
+      if (key) {
+        sinopsesPorTopico[key] = String(v || '').trim().slice(0, 8000);
+      }
+    }
+  }
+
+  return {
+    integrantes,
+    viaturas,
+    topicos,
+    sinopseModo,
+    sinopseGeral,
+    sinopsesPorTopico
+  };
+}
+
+// POST /api/relatorios-plantao (Cria rascunho ou relatório já encerrado)
+apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const unitId = String(b.unitId || dbActor.unitId || '').trim().slice(0, 64);
+    const dataPlantao = String(b.dataPlantao || '').trim();
+    const turno: 'DIURNO' | 'NOTURNO' = String(b.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+    const horaInicio = /^\d{2}:\d{2}$/.test(String(b.horaInicio || '').trim())
+      ? String(b.horaInicio).trim()
+      : turno === 'DIURNO'
+      ? '07:00'
+      : '19:00';
+    const horaFim = /^\d{2}:\d{2}$/.test(String(b.horaFim || '').trim())
+      ? String(b.horaFim).trim()
+      : turno === 'DIURNO'
+      ? '19:00'
+      : '07:00';
+
+    if (!unitId) return res.status(400).json({ error: 'Selecione a unidade do relatório de plantão.' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPlantao)) {
+      return res.status(400).json({ error: 'Informe uma data de plantão válida (AAAA-MM-DD).' });
+    }
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas.departmentId);
+    if (!allowed) {
+      return res.status(403).json({ error: 'Você só pode registrar relatórios de plantão da sua unidade ou equipe vinculada.' });
+    }
+
+    // Check if report already exists for this exact shift slot
+    const [existingRows]: any = await pool.query(
+      'SELECT ID_RELATORIO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
+      [unitId, dataPlantao, turno]
+    );
+    if (existingRows && existingRows.length > 0) {
+      return res.status(409).json({
+        error: 'Já existe um relatório de plantão registrado para esta data e turno nesta unidade. Abra o relatório existente para continuar editando.'
+      });
+    }
+
+    // Enforce 24h post-shift creation deadline (with Geral administrative override if needed)
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const win = relPlantaoShiftWindowMs(dataPlantao, turno, horaInicio, horaFim);
+    if (!isGeral && Date.now() > win.deadlineMs) {
+      return res.status(403).json({
+        error: 'O prazo de 24 horas após o término deste plantão já foi encerrado. Não é mais possível iniciar um novo relatório para este turno.'
+      });
+    }
+
+    const equipeNome = String(b.equipeNome || '').trim().slice(0, 140);
+    if (!equipeNome) {
+      return res.status(400).json({ error: 'Informe o nome da equipe de plantão.' });
+    }
+    const equipeId = b.equipeId ? String(b.equipeId).trim().slice(0, 64) : null;
+    const equipeAbreviacao = b.equipeAbreviacao ? String(b.equipeAbreviacao).trim().slice(0, 32) : null;
+
+    const sanitized = sanitizeRelatorioPlantaoPayload(b);
+
+    // Validate vehicle alteration descriptions when teveAlteracao === true
+    const invalidViatura = sanitized.viaturas.find((v: any) => v.teveAlteracao && !v.alteracaoDescricao);
+    if (invalidViatura) {
+      return res.status(400).json({
+        error: `Descreva a alteração da viatura ${invalidViatura.placa || invalidViatura.descricao} (até 200 caracteres).`
+      });
+    }
+
+    const encerrarAgora = Boolean(b.encerrarAgora);
+    const status = encerrarAgora ? 'ENCERRADO' : 'RASCUNHO';
+    const encerradoEm = encerrarAgora ? new Date() : null;
+    const editavelAte = encerrarAgora ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null;
+
+    const numbering = await computeNextNumberAndReservations(pool, {
+      unitId,
+      dataPlantao,
+      turno,
+      siglas,
+      persistReservations: true
+    });
+
+    const relId = `rel-plt-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+
+    await pool.query(
+      `INSERT INTO RELATORIOS_PLANTAO (
+        ID_RELATORIO, UNIDADE_ID, DEPARTAMENTO_ID, REGIONAL_ID,
+        ANO, NUMERO_SEQUENCIAL, COMUNICACAO_NUMERO,
+        DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM,
+        EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
+        CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
+        INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
+        SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON,
+        STATUS, ENCERRADO_EM, EDITAVEL_ATE,
+        CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        relId,
+        unitId,
+        siglas.departmentId,
+        siglas.regionalId,
+        numbering.ano,
+        numbering.numeroSequencial,
+        numbering.comunicacaoNumero,
+        dataPlantao,
+        turno,
+        horaInicio,
+        horaFim,
+        equipeId,
+        equipeNome,
+        equipeAbreviacao,
+        b.teveAlteracaoEquipe ? 1 : 0,
+        b.chefeEfetivoId ? String(b.chefeEfetivoId).trim().slice(0, 64) : null,
+        b.chefeEfetivoNome ? String(b.chefeEfetivoNome).trim().slice(0, 160) : null,
+        b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
+        b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
+        JSON.stringify(sanitized.integrantes),
+        JSON.stringify(sanitized.viaturas),
+        JSON.stringify(sanitized.topicos),
+        sanitized.sinopseModo,
+        sanitized.sinopseGeral,
+        JSON.stringify(sanitized.sinopsesPorTopico),
+        status,
+        encerradoEm,
+        editavelAte,
+        dbActor.id,
+        dbActor.name,
+        dbActor.id,
+        dbActor.name
+      ]
+    );
+
+    if (numbering.fromExistingReservationId) {
+      await pool.query('DELETE FROM RELATORIO_PLANTAO_RESERVAS WHERE ID_RESERVA = ?', [
+        numbering.fromExistingReservationId
+      ]);
+    }
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      encerrarAgora ? 'Encerrar Relatório de Plantão' : 'Criar Rascunho de Relatório de Plantão',
+      `${numbering.comunicacaoNumero} (${dataPlantao} ${horaInicio}-${horaFim} • Equipe ${equipeNome}) criado por ${dbActor.name}`,
+      b.actor,
+      req.ip
+    );
+
+    const [created]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [relId]
+    );
+    return res.status(201).json(mapRelatorioPlantaoRow(created[0]));
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao salvar relatório de plantão.' });
+  }
+});
+
+// PUT /api/relatorios-plantao/:id (Edita rascunho ou relatório encerrado dentro de 24h; permite encerrar)
+apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Relatório de plantão não encontrado.' });
+    }
+    const current = existingRows[0];
+    const unitId = String(current.UNIDADE_ID || '');
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+
+    const allowed = await canActorAccessUnitForRelatorioPlantao(
+      pool,
+      dbActor,
+      unitId,
+      siglas?.departmentId || (current.DEPARTAMENTO_ID ? String(current.DEPARTAMENTO_ID) : null)
+    );
+    if (!allowed) {
+      return res.status(403).json({ error: 'Você não possui permissão para editar relatórios desta unidade.' });
+    }
+
+    // Enforce 24h post-close edit lock strictly on the server!
+    const currentStatus = String(current.STATUS || 'RASCUNHO').toUpperCase();
+    if (currentStatus === 'ENCERRADO' && current.EDITAVEL_ATE) {
+      if (Date.now() > new Date(current.EDITAVEL_ATE).getTime()) {
+        return res.status(403).json({
+          error: 'O prazo de 24 horas para edição após o encerramento já expirou. Este relatório está bloqueado definitivamente.'
+        });
+      }
+    }
+
+    const equipeNome = String(b.equipeNome || current.EQUIPE_NOME || '').trim().slice(0, 140);
+    if (!equipeNome) {
+      return res.status(400).json({ error: 'Informe o nome da equipe de plantão.' });
+    }
+
+    const sanitized = sanitizeRelatorioPlantaoPayload(b);
+    const invalidViatura = sanitized.viaturas.find((v: any) => v.teveAlteracao && !v.alteracaoDescricao);
+    if (invalidViatura) {
+      return res.status(400).json({
+        error: `Descreva a alteração da viatura ${invalidViatura.placa || invalidViatura.descricao} (até 200 caracteres).`
+      });
+    }
+
+    const encerrarAgora = Boolean(b.encerrarAgora);
+    let nextStatus = currentStatus;
+    let nextEncerradoEm = current.ENCERRADO_EM ? new Date(current.ENCERRADO_EM) : null;
+    let nextEditavelAte = current.EDITAVEL_ATE ? new Date(current.EDITAVEL_ATE) : null;
+
+    if (encerrarAgora && currentStatus !== 'ENCERRADO') {
+      nextStatus = 'ENCERRADO';
+      nextEncerradoEm = new Date();
+      nextEditavelAte = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    }
+
+    await pool.query(
+      `UPDATE RELATORIOS_PLANTAO
+       SET EQUIPE_ID = ?,
+           EQUIPE_NOME = ?,
+           EQUIPE_ABREVIACAO = ?,
+           TEVE_ALTERACAO_EQUIPE = ?,
+           CHEFE_EFETIVO_ID = ?,
+           CHEFE_EFETIVO_NOME = ?,
+           CHEFE_EFETIVO_MASP = ?,
+           CHEFE_EFETIVO_MOTIVO = ?,
+           INTEGRANTES_JSON = ?,
+           VIATURAS_JSON = ?,
+           TOPICOS_JSON = ?,
+           SINOPSE_MODO = ?,
+           SINOPSE_GERAL = ?,
+           SINOPSES_POR_TOPICO_JSON = ?,
+           STATUS = ?,
+           ENCERRADO_EM = ?,
+           EDITAVEL_ATE = ?,
+           ATUALIZADO_POR_ID = ?,
+           ATUALIZADO_POR_NOME = ?
+       WHERE ID_RELATORIO = ?`,
+      [
+        b.equipeId !== undefined ? (b.equipeId ? String(b.equipeId).trim().slice(0, 64) : null) : current.EQUIPE_ID,
+        equipeNome,
+        b.equipeAbreviacao !== undefined
+          ? b.equipeAbreviacao
+            ? String(b.equipeAbreviacao).trim().slice(0, 32)
+            : null
+          : current.EQUIPE_ABREVIACAO,
+        b.teveAlteracaoEquipe ? 1 : 0,
+        b.chefeEfetivoId ? String(b.chefeEfetivoId).trim().slice(0, 64) : null,
+        b.chefeEfetivoNome ? String(b.chefeEfetivoNome).trim().slice(0, 160) : null,
+        b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
+        b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
+        JSON.stringify(sanitized.integrantes),
+        JSON.stringify(sanitized.viaturas),
+        JSON.stringify(sanitized.topicos),
+        sanitized.sinopseModo,
+        sanitized.sinopseGeral,
+        JSON.stringify(sanitized.sinopsesPorTopico),
+        nextStatus,
+        nextEncerradoEm,
+        nextEditavelAte,
+        dbActor.id,
+        dbActor.name,
+        id
+      ]
+    );
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      encerrarAgora && currentStatus !== 'ENCERRADO'
+        ? 'Encerrar Relatório de Plantão'
+        : 'Atualizar Relatório de Plantão',
+      `${current.COMUNICACAO_NUMERO} atualizado por ${dbActor.name}`,
+      b.actor,
+      req.ip
+    );
+
+    const [refreshed]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    return res.json(mapRelatorioPlantaoRow(refreshed[0]));
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao atualizar relatório de plantão.' });
+  }
+});
+
+
 
 
 

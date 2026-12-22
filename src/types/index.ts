@@ -27,7 +27,8 @@ export type ModuleType =
   | 'whatsapp'
   | 'qr-code'
   | 'permutas-aulas'
-  | 'escala';
+  | 'escala'
+  | 'relatorio-plantao';
 
 export type UserCargo = 
   | 'DELEGADO' 
@@ -4069,6 +4070,7 @@ export const getAllowedModulesForUser = (
       'certificados',
       'veterinario',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'whatsapp',
       'qr-code',
@@ -4093,6 +4095,7 @@ export const getAllowedModulesForUser = (
       'materiais',
       'permutas-aulas',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'manual'
     ]);
@@ -4122,6 +4125,7 @@ export const getAllowedModulesForUser = (
       'certificados',
       'veterinario',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'whatsapp',
       'qr-code',
@@ -4142,6 +4146,7 @@ export const getAllowedModulesForUser = (
       'unidade',
       'cofre',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'manual'
     ]);
@@ -4153,6 +4158,7 @@ export const getAllowedModulesForUser = (
       'meu-perfil',
       'veterinario',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'manual'
     ]);
@@ -4166,6 +4172,7 @@ export const getAllowedModulesForUser = (
       'cautela-municoes',
       'cautela-materiais',
       'operacoes',
+      'relatorio-plantao',
       'relatorio',
       'manual'
     ];
@@ -5623,6 +5630,134 @@ export interface PopEncerramentoPreviewResponse {
   pendingSupportUnits: string[];
   resumoSugerido: PopResumoEncerramento;
 }
+
+// --- MÓDULO RELATÓRIO DE PLANTÃO ---
+export type RelatorioPlantaoTurno = 'DIURNO' | 'NOTURNO';
+
+export type RelatorioPlantaoIntegranteStatus =
+  | 'PRESENTE'
+  | 'FERIAS'
+  | 'AUSENTE'
+  | 'SUBSTITUIDO'
+  | 'AFASTADO';
+
+export type RelatorioPlantaoSinopseModo = 'UNICA' | 'POR_TOPICO';
+
+export type RelatorioPlantaoChefeMotivo = 'TITULAR' | 'SEGUNDO_CHEFE' | 'MENOR_MASP';
+
+export const TOPICOS_RELATORIO_PLANTAO = [
+  'Cumprimentos de MP',
+  'Condução de policial civil',
+  'Apoio à policial civil',
+  'Apoio em operações policial / MBA',
+  'Escolta ou apoio em escolta de autoridade',
+  'Averiguação de informações',
+  'Representação em velórios',
+  'Visita gratidão',
+  'Prisão em flagrante',
+  'Apreensão ou recuperação de produtos de crime',
+  'Transporte de presos',
+  'Apoio a unidade policial',
+  'Representação em eventos'
+] as const;
+
+export interface RelatorioPlantaoIntegrante {
+  userId: string;
+  name: string;
+  masp: string;
+  cargo?: string;
+  ocupacaoEstrategica?: string | null;
+  isChefeOriginal?: boolean;
+  isSegundoChefeOriginal?: boolean;
+  isExtra?: boolean;
+  status: RelatorioPlantaoIntegranteStatus;
+  observacao?: string;
+  substitutoUserId?: string | null;
+  substitutoUserName?: string | null;
+  substitutoUserMasp?: string | null;
+}
+
+export interface RelatorioPlantaoViaturaItem {
+  viaturaId: string;
+  placa: string;
+  descricao: string;
+  teveAlteracao: boolean;
+  alteracaoDescricao: string;
+}
+
+export interface RelatorioPlantaoRecord {
+  id: string;
+  unitId: string;
+  departmentId?: string;
+  regionalId?: string;
+  ano: number;
+  numeroSequencial: number;
+  comunicacaoNumero: string;
+  dataPlantao: string; // YYYY-MM-DD
+  turno: RelatorioPlantaoTurno;
+  horaInicio: string; // HH:mm
+  horaFim: string; // HH:mm
+  equipeId?: string | null;
+  equipeNome: string;
+  equipeAbreviacao?: string;
+  teveAlteracaoEquipe: boolean;
+  chefeEfetivoId?: string | null;
+  chefeEfetivoNome?: string | null;
+  chefeEfetivoMasp?: string | null;
+  chefeEfetivoMotivo?: RelatorioPlantaoChefeMotivo | string | null;
+  integrantes: RelatorioPlantaoIntegrante[];
+  viaturas: RelatorioPlantaoViaturaItem[];
+  topicos: string[];
+  sinopseModo: RelatorioPlantaoSinopseModo;
+  sinopseGeral: string;
+  sinopsesPorTopico: Record<string, string>;
+  status: 'RASCUNHO' | 'ENCERRADO';
+  isLocked: boolean;
+  encerradoEm?: string | null;
+  editavelAte?: string | null;
+  criadoPorId: string;
+  criadoPorNome: string;
+  atualizadoPorId?: string;
+  atualizadoPorNome?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface RelatorioPlantaoReserva {
+  id: string;
+  unitId: string;
+  ano: number;
+  dataPlantao: string;
+  turno: RelatorioPlantaoTurno;
+  numeroSequencial: number;
+  comunicacaoNumero: string;
+  prazoLimite: string;
+  expirada: boolean;
+  createdAt?: string;
+}
+
+export interface RelatorioPlantaoConfig {
+  unitId: string;
+  ano: number;
+  numeroInicial: number;
+  hasReports: boolean;
+}
+
+export interface RelatorioPlantaoNumeroPreview {
+  existingReport: RelatorioPlantaoRecord | null;
+  ano: number;
+  numeroSequencial: number;
+  comunicacaoNumero: string;
+  isFromReservation: boolean;
+  pendingReservationsToCreate: Array<{
+    dataPlantao: string;
+    turno: RelatorioPlantaoTurno;
+    numeroSequencial: number;
+    comunicacaoNumero: string;
+    prazoLimiteIso: string;
+  }>;
+}
+
 
 
 

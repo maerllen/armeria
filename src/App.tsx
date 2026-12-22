@@ -16,6 +16,7 @@ import { WeaponModule } from './components/ModuloArmas';
 import { ModuloExplosivos } from './components/ModuloExplosivos';
 import { MovementModule } from './components/ModuloMovimentacoes';
 import { ModuloOperacoes } from './components/ModuloOperacoes';
+import { ModuloRelatorioPlantao } from './components/ModuloRelatorioPlantao';
 import { ReportModule } from './components/ModuloRelatorios';
 import { MaterialModule } from './components/ModuloMateriais';
 import { AcademyModule } from './components/ModuloAcademia';
@@ -66,6 +67,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'certificados': 'Verificação de Certificados',
   'veterinario': 'CANIL',
   'operacoes': 'Operações',
+  'relatorio-plantao': 'Relatório de Plantão',
   'relatorio': 'Relatórios e Consultas',
   'whatsapp': 'WhatsApp',
   'manual': 'Manual do Policial'
@@ -868,7 +870,7 @@ export default function App() {
         <main className="flex-1 p-3 sm:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 overflow-y-auto max-w-[1700px] mx-auto w-full min-w-0 min-h-0 space-y-4 sm:space-y-6">
           
           {/* Dashboard Summary Cards (Oculto nos módulos especificados a pedido) */}
-          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'escala', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'gerencia-cursos', 'ensino-continuado', 'calendario', 'permutas-aulas', 'veterinario', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
+          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'escala', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'gerencia-cursos', 'ensino-continuado', 'calendario', 'permutas-aulas', 'veterinario', 'relatorio-plantao', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 print:hidden">
               <div className="glass-card hover:border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex items-center space-x-3.5 transition-all">
                 <div className="p-2 sm:p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20 shrink-0">
@@ -1193,6 +1195,16 @@ export default function App() {
 
           {activeModule === 'operacoes' && effectiveUser && (
             <ModuloOperacoes
+              currentUser={effectiveUser}
+              departments={departments}
+              units={units}
+              users={allUsers}
+              onRefresh={refreshData}
+            />
+          )}
+
+          {activeModule === 'relatorio-plantao' && effectiveUser && (
+            <ModuloRelatorioPlantao
               currentUser={effectiveUser}
               departments={departments}
               units={units}
