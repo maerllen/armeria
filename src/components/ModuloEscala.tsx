@@ -72,7 +72,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const [viewYear, setViewYear] = useState<number>(nowRef.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(nowRef.getMonth() + 1);
 
-  const allEquipes = useMemo(() => storage.getEquipesUnidade(), []);
+  const [allEquipes, setAllEquipes] = useState<EquipeUnidade[]>(() => storage.getEquipesUnidade());
   const allUnits = useMemo(() => {
     const map = new Map<string, Unit>();
     for (const u of storage.getAllUnits()) map.set(u.id, u);
@@ -89,6 +89,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
   const allUsersById = useMemo(() => {
     const map = new Map<string, User>();
+    for (const u of storage.getAllUsersForLookup()) map.set(u.id, u);
     for (const u of storage.getAllUsers()) map.set(u.id, u);
     for (const u of users) map.set(u.id, u);
     map.set(currentUser.id, currentUser);
@@ -98,8 +99,18 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const loadEscalas = async () => {
     setLoading(true);
     try {
-      const list = await storage.getPlantaoEscalas();
+      const [list, freshEquipes] = await Promise.all([
+        storage.getPlantaoEscalas(),
+        fetch('/api/equipes-unidade')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      ]);
       setSavedEscalas(list);
+      if (Array.isArray(freshEquipes)) {
+        setAllEquipes(freshEquipes);
+      } else {
+        setAllEquipes(storage.getEquipesUnidade());
+      }
     } finally {
       setLoading(false);
     }
@@ -117,13 +128,19 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     const isUserInEquipe = (eq: EquipeUnidade): boolean => {
       if (eq.substitutoUserId && eq.substitutoUserId === uid) return true;
       if (eq.chefeEquipeId === uid || eq.segundoChefeEquipeId === uid) return true;
-      return (eq.membros || []).some((m) => m.userId === uid);
+      if ((eq.membros || []).some((m) => m.userId === uid)) return true;
+      if ((eq.subequipes || []).some((sub) => (sub.membroUserIds || []).includes(uid))) return true;
+      return false;
     };
 
     for (const esc of savedEscalas) {
       const unitEqs = allEquipes.filter((eq) => eq.unitId === esc.unitId && eq.concorreEscala);
       let participates = false;
-      if (esc.substitutoUserId && esc.substitutoUserId === uid) {
+      if (
+        (esc.substitutoUserId && esc.substitutoUserId === uid) ||
+        esc.competidorInicioId === uid ||
+        (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid))
+      ) {
         participates = true;
       } else if (esc.tipoEscala === 'ESCALA_INDIVIDUAL') {
         const eq = unitEqs.find((e) => e.id === esc.equipeUnicaId);
@@ -658,12 +675,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                 {renderShiftCell(
                                   day.diurnoInfo,
                                   'D',
-                                  `${activeScale.config.horaInicioDiurno || '07:00'}–${activeScale.config.horaInicioNoturno || '19:00'}`
+                                  `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`
                                 )}
                                 {renderShiftCell(
                                   day.noturnoInfo,
                                   'N',
-                                  `${activeScale.config.horaInicioNoturno || '19:00'}–${activeScale.config.horaInicioDiurno || '07:00'}`
+                                  `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`
                                 )}
                               </div>
                             )}

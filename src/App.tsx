@@ -225,14 +225,6 @@ export default function App() {
     return all.length > 0 ? all : departments;
   }, [departments, dataSyncTick]);
 
-  useEffect(() => {
-    if (!currentUser) return;
-    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess);
-    if (!allowed.includes(activeModule)) {
-      setActiveModule(allowed[0] || 'meu-perfil');
-    }
-  }, [currentUser, activeModule, allUnitsForAccess, allDepartmentsForAccess]);
-
   // "O usuário administrador não poderá movimentar armas, munições ou materiais, apenas cadastrar e visualizar."
   const effectiveUser = useMemo(() => {
     if (!currentUser) return null;
@@ -248,6 +240,82 @@ export default function App() {
     }
     return currentUser;
   }, [currentUser]);
+
+  // Determina se o usuário logado participa de alguma escala de plantão (módulo "Escala" visível somente para quem está na escala)
+  const [hasSavedScaleParticipation, setHasSavedScaleParticipation] = useState(false);
+  const [scaleParticipationLoading, setScaleParticipationLoading] = useState(false);
+
+  const isInCompetingEquipe = useMemo(() => {
+    if (!effectiveUser?.id) return false;
+    const uid = effectiveUser.id;
+    const equipes = storage.getEquipesUnidade();
+    return equipes.some(
+      (eq) =>
+        Boolean(eq.concorreEscala) &&
+        (eq.substitutoUserId === uid ||
+          eq.chefeEquipeId === uid ||
+          eq.segundoChefeEquipeId === uid ||
+          (eq.membros || []).some((m) => m.userId === uid) ||
+          (eq.subequipes || []).some((sub) => (sub.membroUserIds || []).includes(uid)))
+    );
+  }, [effectiveUser?.id, dataSyncTick]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveUser?.id) {
+      setHasSavedScaleParticipation(false);
+      setScaleParticipationLoading(false);
+      return;
+    }
+    if (isInCompetingEquipe) {
+      setHasSavedScaleParticipation(true);
+      setScaleParticipationLoading(false);
+      return;
+    }
+    setScaleParticipationLoading(true);
+    storage
+      .getPlantaoEscalas()
+      .then((escalas) => {
+        if (cancelled) return;
+        const uid = effectiveUser.id;
+        const found = escalas.some(
+          (esc) =>
+            esc.substitutoUserId === uid ||
+            esc.competidorInicioId === uid ||
+            (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid))
+        );
+        setHasSavedScaleParticipation(found);
+      })
+      .finally(() => {
+        if (!cancelled) setScaleParticipationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveUser?.id, isInCompetingEquipe, dataSyncTick]);
+
+  const isUserInAnyScale = isInCompetingEquipe || hasSavedScaleParticipation;
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess);
+    if (activeModule === 'escala') {
+      if (!scaleParticipationLoading && !isUserInAnyScale) {
+        setActiveModule(allowed[0] || 'meu-perfil');
+      }
+      return;
+    }
+    if (!allowed.includes(activeModule)) {
+      setActiveModule(allowed[0] || 'meu-perfil');
+    }
+  }, [
+    currentUser,
+    activeModule,
+    allUnitsForAccess,
+    allDepartmentsForAccess,
+    isUserInAnyScale,
+    scaleParticipationLoading
+  ]);
 
   const handleLoginSubmit = async (maspDigits: string, passwordInput: string, chosenRole?: string) => {
     setLoginError('');
@@ -646,57 +714,6 @@ export default function App() {
     ? (units.find(u => u.id === currentUser.unitId) || storage.getAllUnits().find(u => u.id === currentUser.unitId) || null)
     : null;
   const currentLogo = getSystemLogo(userUnit, userDepartment);
-
-  // Determina se o usuário logado participa de alguma escala de plantão (módulo "Escala" visível somente para quem está na escala)
-  const [hasSavedScaleParticipation, setHasSavedScaleParticipation] = useState(false);
-
-  const isInCompetingEquipe = useMemo(() => {
-    if (!effectiveUser?.id) return false;
-    const uid = effectiveUser.id;
-    const equipes = storage.getEquipesUnidade();
-    return equipes.some(
-      (eq) =>
-        Boolean(eq.concorreEscala) &&
-        (eq.substitutoUserId === uid ||
-          eq.chefeEquipeId === uid ||
-          eq.segundoChefeEquipeId === uid ||
-          (eq.membros || []).some((m) => m.userId === uid))
-    );
-  }, [effectiveUser?.id, dataSyncTick]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!effectiveUser?.id) {
-      setHasSavedScaleParticipation(false);
-      return;
-    }
-    if (isInCompetingEquipe) {
-      setHasSavedScaleParticipation(true);
-      return;
-    }
-    storage.getPlantaoEscalas().then((escalas) => {
-      if (cancelled) return;
-      const uid = effectiveUser.id;
-      const found = escalas.some(
-        (esc) =>
-          esc.substitutoUserId === uid ||
-          esc.competidorInicioId === uid ||
-          (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid))
-      );
-      setHasSavedScaleParticipation(found);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveUser?.id, isInCompetingEquipe, dataSyncTick]);
-
-  const isUserInAnyScale = isInCompetingEquipe || hasSavedScaleParticipation;
-
-  useEffect(() => {
-    if (activeModule === 'escala' && !isUserInAnyScale && effectiveUser) {
-      setActiveModule('meu-perfil');
-    }
-  }, [activeModule, isUserInAnyScale, effectiveUser]);
 
   // Sincroniza logo ativa com o preloader
   useEffect(() => {
