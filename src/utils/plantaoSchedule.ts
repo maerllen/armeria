@@ -1,4 +1,12 @@
-import { EquipeSubequipe, EquipeUnidade, PlantaoEscalaConfig, User, UsuarioAfastamento, UsuarioFerias } from '../types';
+import {
+  EquipeSubequipe,
+  EquipeUnidade,
+  PlantaoEscalaConfig,
+  User,
+  UsuarioAfastamento,
+  UsuarioFerias,
+  compareTeamUsersByHierarchyAndMasp
+} from '../types';
 
 export interface PlantaoCompetitorMember {
   userId: string;
@@ -591,19 +599,39 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
     );
     raw = eligible.map((eq, idx) => {
       const abrev = (eq.abreviacao || '').trim() || suggestEquipeAbreviacao(eq.nome) || eq.nome.slice(0, 3).toUpperCase();
-      const membros: PlantaoCompetitorMember[] = (eq.membros || []).map((m) => {
-        const u = allUsersById.get(m.userId);
-        return {
-          userId: m.userId,
-          name: m.userName || u?.name || 'Policial',
-          masp: m.userMasp || u?.masp || '',
-          cargo: m.userCargo || u?.cargo || '',
-          isChefe: Boolean(eq.chefeEquipeId && eq.chefeEquipeId === m.userId),
-          isSegundoChefe: Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId),
-          isExterno: Boolean(m.isExterno),
-          originUnitName: m.userOriginUnitName
-        };
-      });
+      const membros: PlantaoCompetitorMember[] = (eq.membros || [])
+        .map((m) => {
+          const u = allUsersById.get(m.userId);
+          return {
+            userId: m.userId,
+            name: m.userName || u?.name || 'Policial',
+            masp: m.userMasp || u?.masp || '',
+            cargo: m.userCargo || u?.cargo || '',
+            isChefe: Boolean(eq.chefeEquipeId && eq.chefeEquipeId === m.userId),
+            isSegundoChefe: Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId),
+            isExterno: Boolean(m.isExterno),
+            originUnitName: m.userOriginUnitName
+          };
+        })
+        .sort((a, b) => {
+          const ua = allUsersById.get(a.userId);
+          const ub = allUsersById.get(b.userId);
+          return compareTeamUsersByHierarchyAndMasp(
+            {
+              id: a.userId,
+              name: a.name,
+              masp: a.masp || '',
+              ocupacaoEstrategica: ua?.ocupacaoEstrategica
+            },
+            {
+              id: b.userId,
+              name: b.name,
+              masp: b.masp || '',
+              ocupacaoEstrategica: ub?.ocupacaoEstrategica
+            },
+            { equipe: eq }
+          );
+        });
       return {
         id: eq.id,
         tipo: 'EQUIPE',
@@ -634,6 +662,26 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
       });
     }
 
+    const sortTargetMembers = (a: PlantaoCompetitorMember, b: PlantaoCompetitorMember) => {
+      const ua = allUsersById.get(a.userId);
+      const ub = allUsersById.get(b.userId);
+      return compareTeamUsersByHierarchyAndMasp(
+        {
+          id: a.userId,
+          name: a.name,
+          masp: a.masp || '',
+          ocupacaoEstrategica: ua?.ocupacaoEstrategica
+        },
+        {
+          id: b.userId,
+          name: b.name,
+          masp: b.masp || '',
+          ocupacaoEstrategica: ub?.ocupacaoEstrategica
+        },
+        { equipe: targetEq }
+      );
+    };
+
     const validSubequipes: EquipeSubequipe[] = (targetEq.subequipes || []).filter(
       (sub) => sub && sub.id && (sub.membroUserIds || []).length > 0
     );
@@ -642,7 +690,8 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
       raw = validSubequipes.map((sub, idx) => {
         const subMembers = (sub.membroUserIds || [])
           .map((uid) => membersMap.get(uid))
-          .filter((m): m is PlantaoCompetitorMember => Boolean(m));
+          .filter((m): m is PlantaoCompetitorMember => Boolean(m))
+          .sort(sortTargetMembers);
         const abrev = (sub.abreviacao || '').trim() || suggestEquipeAbreviacao(sub.nome) || `S${idx + 1}`;
         return {
           id: sub.id,
@@ -654,9 +703,7 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
         };
       });
     } else {
-      const memberList = Array.from(membersMap.values()).sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR')
-      );
+      const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
       allIndividualCandidates = memberList;
 
       // Compute disambiguated first names across ALL members (including 6th substitute!)

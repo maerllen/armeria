@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -1851,8 +1851,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
   };
 
   const filteredUnitUsers = useMemo(() => {
-    return usersInSelectedUnit.filter(userMatchesUnitFilters);
-  }, [usersInSelectedUnit, searchTerm, cargoFilter, roleFilter, accessFilter]);
+    return usersInSelectedUnit
+      .filter(userMatchesUnitFilters)
+      .sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(a, b, {
+          unit: selectedUnitObj,
+          department: selectedUnitDeptObj
+        })
+      );
+  }, [usersInSelectedUnit, searchTerm, cargoFilter, roleFilter, accessFilter, selectedUnitObj, selectedUnitDeptObj]);
 
   const allUsersByIdMap = useMemo(() => {
     const map = new Map<string, User>();
@@ -1941,9 +1948,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const handleAutoGenerateSubequipes = (groupSize: number) => {
     const merged = getMergedEquipeModalMembers();
     const sorted = [...merged].sort((a, b) => {
-      const ua = allUsersByIdMap.get(a)?.name || '';
-      const ub = allUsersByIdMap.get(b)?.name || '';
-      return ua.localeCompare(ub, 'pt-BR');
+      const ua = allUsersByIdMap.get(a);
+      const ub = allUsersByIdMap.get(b);
+      if (!ua || !ub) return (ua?.name || '').localeCompare(ub?.name || '', 'pt-BR');
+      return compareTeamUsersByHierarchyAndMasp(ua, ub, {
+        equipe: {
+          chefeEquipeId: equipeChefeId || null,
+          segundoChefeEquipeId: equipeSegundoChefeId || null
+        },
+        unit: selectedUnitObj,
+        department: selectedUnitDeptObj
+      });
     });
     const basePrefix = (equipeAbreviacaoInput.trim() || suggestEquipeAbreviacao(equipeNomeInput) || 'S').slice(0, 4);
     const nextSubs: EquipeSubequipe[] = [];
@@ -3648,6 +3663,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       }
                     }
                   }
+                  memberUsers.sort((a, b) =>
+                    compareTeamUsersByHierarchyAndMasp(a.user, b.user, {
+                      equipe: eq,
+                      unit: selectedUnitObj,
+                      department: selectedUnitDeptObj
+                    })
+                  );
                   const extTotal = (eq.membros || []).filter(m => m.isExterno).length;
 
                   const globalEqIdx = unitEquipes.findIndex(item => item.id === eq.id);
@@ -6226,7 +6248,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       if (!t) return true;
                       return u.name.toLowerCase().includes(t) || u.masp.includes(t) || (u.numeroOperador || '').includes(t);
                     })
-                    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                    .sort((a, b) =>
+                      compareTeamUsersByHierarchyAndMasp(a, b, {
+                        equipe: {
+                          chefeEquipeId: equipeChefeId || null,
+                          segundoChefeEquipeId: equipeSegundoChefeId || null
+                        },
+                        unit: selectedUnitObj,
+                        department: selectedUnitDeptObj
+                      })
+                    )
                     .map(u => {
                       const checked = equipeMembroIds.includes(u.id);
                       return (

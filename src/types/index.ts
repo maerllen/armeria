@@ -296,6 +296,118 @@ export function canUserManagePops(
   return Boolean(user.gerenciarPops);
 }
 
+export interface TeamUserSortContext {
+  equipe?: Pick<EquipeUnidade, 'chefeEquipeId' | 'segundoChefeEquipeId'> | null;
+  unit?: Pick<Unit, 'coordenadorId' | 'subcoordenadorId' | 'delegadoTitularId' | 'subinspetorId'> | null;
+  department?: Pick<
+    Department,
+    | 'chefeDepartamentoId'
+    | 'coordenadorId'
+    | 'subcoordenadorId'
+    | 'coordenadorAdministrativoId'
+    | 'coordenadorOperacionalId'
+    | 'inspetorId'
+  > | null;
+}
+
+export function parseMaspNumeric(masp?: string | null): number {
+  const digits = String(masp || '').replace(/\D/g, '');
+  if (!digits) return Number.MAX_SAFE_INTEGER;
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+}
+
+function getOcupacaoHierarchyRank(ocupacao?: string | null): number {
+  const norm = String(ocupacao || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[º°]/g, 'o')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  if (!norm) return 100;
+
+  if (norm === 'chefe de departamento' || norm === 'chefe do departamento') return 10;
+  if (norm === 'coordenador') return 11;
+  if (norm === 'coordenador de coordenacao') return 12;
+  if (norm === 'subcoordenador' || norm === 'sub coordenador') return 20;
+  if (
+    norm === 'subcoordenador de coordenacao' ||
+    norm === 'sub coordenador de coordenacao' ||
+    norm === 'sub coordenado de coordenacao'
+  ) {
+    return 21;
+  }
+  if (norm === 'regional' || norm === 'divisionario') return 25;
+  if (norm === 'delegado titular') return 28;
+  if (norm === 'coordenador administrativo') return 30;
+  if (norm === 'coordenador operacional' || norm === 'coordenador de operacoes') return 35;
+  if (
+    norm === 'inspetor de departamento' ||
+    norm === 'inspetor do departamento' ||
+    norm === 'inspetor'
+  ) {
+    return 40;
+  }
+  if (norm === 'inspetor da regional' || norm === 'inspetor de divisao') return 45;
+  if (norm === 'subinspetor' || norm === 'sub inspetor') return 50;
+  if (norm === 'chefe de equipe' || norm === '1o chefe de equipe') return 60;
+  if (
+    norm === '2o chefe de equipe' ||
+    norm === '2 chefe de equipe' ||
+    norm === 'segundo chefe de equipe'
+  ) {
+    return 70;
+  }
+  return 100;
+}
+
+export function getUserHierarchyOrderRank(
+  user?: Pick<User, 'id' | 'ocupacaoEstrategica'> | null,
+  ctx?: TeamUserSortContext
+): number {
+  if (!user) return 100;
+  let rank = getOcupacaoHierarchyRank(user.ocupacaoEstrategica);
+  const uid = user.id;
+
+  if (uid && ctx?.department) {
+    if (ctx.department.chefeDepartamentoId === uid) rank = Math.min(rank, 10);
+    if (ctx.department.coordenadorId === uid) rank = Math.min(rank, 11);
+    if (ctx.department.subcoordenadorId === uid) rank = Math.min(rank, 20);
+    if (ctx.department.coordenadorAdministrativoId === uid) rank = Math.min(rank, 30);
+    if (ctx.department.coordenadorOperacionalId === uid) rank = Math.min(rank, 35);
+    if (ctx.department.inspetorId === uid) rank = Math.min(rank, 40);
+  }
+  if (uid && ctx?.unit) {
+    if (ctx.unit.coordenadorId === uid) rank = Math.min(rank, 12);
+    if (ctx.unit.subcoordenadorId === uid) rank = Math.min(rank, 21);
+    if (ctx.unit.delegadoTitularId === uid) rank = Math.min(rank, 28);
+    if (ctx.unit.subinspetorId === uid) rank = Math.min(rank, 50);
+  }
+  if (uid && ctx?.equipe) {
+    if (ctx.equipe.chefeEquipeId === uid) rank = Math.min(rank, 60);
+    if (ctx.equipe.segundoChefeEquipeId === uid) rank = Math.min(rank, 70);
+  }
+
+  return rank;
+}
+
+export function compareTeamUsersByHierarchyAndMasp(
+  a: Pick<User, 'id' | 'name' | 'masp' | 'ocupacaoEstrategica'>,
+  b: Pick<User, 'id' | 'name' | 'masp' | 'ocupacaoEstrategica'>,
+  ctx?: TeamUserSortContext
+): number {
+  const rankA = getUserHierarchyOrderRank(a, ctx);
+  const rankB = getUserHierarchyOrderRank(b, ctx);
+  if (rankA !== rankB) return rankA - rankB;
+
+  const maspA = parseMaspNumeric(a.masp);
+  const maspB = parseMaspNumeric(b.masp);
+  if (maspA !== maspB) return maspA - maspB;
+
+  return String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+}
+
 export type TeacherSubject = 'MEAF' | 'TAP' | 'DP';
 
 export type TeacherLevel = '01' | '02' | '03';
