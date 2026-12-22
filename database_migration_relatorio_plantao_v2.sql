@@ -1,0 +1,371 @@
+-- ============================================================================
+-- SCRIPT SQL DE ATUALIZAÇÃO (v2): RELATÓRIO DE PLANTÃO
+-- Banco de Dados: MySQL 5.7+ / 8.0+ / MariaDB 10.4+
+-- Sistema ARMARIA - Polícia Civil de Minas Gerais
+-- ============================================================================
+-- Migração 100% idempotente (segura para executar em bancos novos ou existentes).
+--
+-- Alterações incluídas nesta atualização:
+--   1. Garante a existência das tabelas base do módulo:
+--        - RELATORIO_PLANTAO_CONFIG
+--        - RELATORIO_PLANTAO_RESERVAS
+--        - RELATORIOS_PLANTAO
+--   2. Cria a nova tabela RELATORIO_PLANTAO_TOPICOS para permitir inserir,
+--      editar e excluir tópicos de forma persistente por unidade.
+--   3. Adiciona em RELATORIOS_PLANTAO as colunas de:
+--        - Importação / Transcrição e lotes (30 dias para revisão):
+--            ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM,
+--            AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON
+--        - Ciente único do relatório da equipe anterior ("joinha"):
+--            CIENTE_POR_ID, CIENTE_POR_NOME, CIENTE_POR_MASP,
+--            CIENTE_EQUIPE_NOME, CIENTE_EM
+--   4. Cria índices de desempenho para auto-encerramento (24h/30 dias),
+--      lotes de importação e consulta de ciente.
+--   5. Realiza backfill seguro de rascunhos existentes e pré-popula os 13
+--      tópicos padrão apenas para unidades que ainda não possuem tópicos.
+-- ============================================================================
+
+-- ----------------------------------------------------------------------------
+-- 1. Tabelas base (caso a migração v1 ainda não tenha sido aplicada)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `RELATORIO_PLANTAO_CONFIG` (
+  `ID_CONFIG` VARCHAR(64) NOT NULL,
+  `UNIDADE_ID` VARCHAR(64) NOT NULL,
+  `ANO` INT NOT NULL,
+  `NUMERO_INICIAL` INT NOT NULL DEFAULT 1,
+  `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL,
+  `CRIADO_POR_NOME` VARCHAR(160) DEFAULT NULL,
+  `DATA_ATUALIZACAO` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`ID_CONFIG`),
+  UNIQUE KEY `UQ_REL_PLT_CFG_UNIT_YEAR` (`UNIDADE_ID`, `ANO`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `RELATORIO_PLANTAO_RESERVAS` (
+  `ID_RESERVA` VARCHAR(64) NOT NULL,
+  `UNIDADE_ID` VARCHAR(64) NOT NULL,
+  `ANO` INT NOT NULL,
+  `DATA_PLANTAO` DATE NOT NULL,
+  `TURNO` VARCHAR(16) NOT NULL,
+  `NUMERO_SEQUENCIAL` INT NOT NULL,
+  `COMUNICACAO_NUMERO` VARCHAR(160) NOT NULL,
+  `PRAZO_LIMITE` DATETIME NOT NULL,
+  `DATA_CRIACAO` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`ID_RESERVA`),
+  UNIQUE KEY `UQ_REL_PLT_RES_SLOT` (`UNIDADE_ID`, `DATA_PLANTAO`, `TURNO`),
+  UNIQUE KEY `UQ_REL_PLT_RES_NUM` (`UNIDADE_ID`, `ANO`, `NUMERO_SEQUENCIAL`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 2. Nova tabela de Tópicos editáveis por unidade
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `RELATORIO_PLANTAO_TOPICOS` (
+  `ID_TOPICO` VARCHAR(64) NOT NULL,
+  `UNIDADE_ID` VARCHAR(64) NOT NULL,
+  `TITULO` VARCHAR(160) NOT NULL,
+  `ORDEM` INT NOT NULL DEFAULT 0,
+  `ATIVO` TINYINT(1) NOT NULL DEFAULT 1,
+  `CRIADO_POR_ID` VARCHAR(64) DEFAULT NULL,
+  `CRIADO_POR_NOME` VARCHAR(160) DEFAULT NULL,
+  `DATA_CRIACAO` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  `DATA_ATUALIZACAO` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`ID_TOPICO`),
+  KEY `IDX_REL_PLT_TOP_UNIT` (`UNIDADE_ID`, `ORDEM`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 3. Tabela principal RELATORIOS_PLANTAO (com todas as colunas v1 + v2)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `RELATORIOS_PLANTAO` (
+  `ID_RELATORIO` VARCHAR(64) NOT NULL,
+  `UNIDADE_ID` VARCHAR(64) NOT NULL,
+  `DEPARTAMENTO_ID` VARCHAR(64) DEFAULT NULL,
+  `REGIONAL_ID` VARCHAR(64) DEFAULT NULL,
+  `ANO` INT NOT NULL,
+  `NUMERO_SEQUENCIAL` INT NOT NULL,
+  `COMUNICACAO_NUMERO` VARCHAR(160) NOT NULL,
+  `DATA_PLANTAO` DATE NOT NULL,
+  `TURNO` VARCHAR(16) NOT NULL,
+  `HORA_INICIO` VARCHAR(8) NOT NULL DEFAULT '07:00',
+  `HORA_FIM` VARCHAR(8) NOT NULL DEFAULT '19:00',
+  `EQUIPE_ID` VARCHAR(64) DEFAULT NULL,
+  `EQUIPE_NOME` VARCHAR(140) NOT NULL,
+  `EQUIPE_ABREVIACAO` VARCHAR(32) DEFAULT NULL,
+  `TEVE_ALTERACAO_EQUIPE` TINYINT(1) NOT NULL DEFAULT 0,
+  `CHEFE_EFETIVO_ID` VARCHAR(64) DEFAULT NULL,
+  `CHEFE_EFETIVO_NOME` VARCHAR(160) DEFAULT NULL,
+  `CHEFE_EFETIVO_MASP` VARCHAR(32) DEFAULT NULL,
+  `CHEFE_EFETIVO_MOTIVO` VARCHAR(32) DEFAULT NULL,
+  `INTEGRANTES_JSON` LONGTEXT NOT NULL,
+  `VIATURAS_JSON` LONGTEXT NOT NULL,
+  `TOPICOS_JSON` LONGTEXT NOT NULL,
+  `SINOPSE_MODO` VARCHAR(20) NOT NULL DEFAULT 'UNICA',
+  `SINOPSE_GERAL` LONGTEXT DEFAULT NULL,
+  `SINOPSES_POR_TOPICO_JSON` LONGTEXT DEFAULT NULL,
+  `STATUS` VARCHAR(20) NOT NULL DEFAULT 'RASCUNHO',
+  `ENCERRADO_EM` DATETIME DEFAULT NULL,
+  `EDITAVEL_ATE` DATETIME DEFAULT NULL,
+  `ORIGEM_REGISTRO` VARCHAR(24) NOT NULL DEFAULT 'MANUAL',
+  `LOTE_IMPORTACAO_ID` VARCHAR(64) DEFAULT NULL,
+  `IMPORTADO_EM` DATETIME DEFAULT NULL,
+  `AUTO_ENCERRAR_EM` DATETIME DEFAULT NULL,
+  `AVISOS_IMPORTACAO_JSON` LONGTEXT DEFAULT NULL,
+  `CIENTE_POR_ID` VARCHAR(64) DEFAULT NULL,
+  `CIENTE_POR_NOME` VARCHAR(160) DEFAULT NULL,
+  `CIENTE_POR_MASP` VARCHAR(32) DEFAULT NULL,
+  `CIENTE_EQUIPE_NOME` VARCHAR(140) DEFAULT NULL,
+  `CIENTE_EM` DATETIME DEFAULT NULL,
+  `CRIADO_POR_ID` VARCHAR(64) NOT NULL,
+  `CRIADO_POR_NOME` VARCHAR(160) NOT NULL,
+  `ATUALIZADO_POR_ID` VARCHAR(64) DEFAULT NULL,
+  `ATUALIZADO_POR_NOME` VARCHAR(160) DEFAULT NULL,
+  `DATA_CRIACAO` DATETIME DEFAULT CURRENT_TIMESTAMP,
+  `DATA_ATUALIZACAO` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`ID_RELATORIO`),
+  UNIQUE KEY `UQ_REL_PLT_UNIT_SLOT` (`UNIDADE_ID`, `DATA_PLANTAO`, `TURNO`),
+  UNIQUE KEY `UQ_REL_PLT_UNIT_NUM` (`UNIDADE_ID`, `ANO`, `NUMERO_SEQUENCIAL`),
+  KEY `IDX_REL_PLT_UNIT_DATE` (`UNIDADE_ID`, `DATA_PLANTAO`),
+  KEY `IDX_REL_PLT_CREATOR` (`CRIADO_POR_ID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 4. Alterações idempotentes em RELATORIOS_PLANTAO (bancos já existentes)
+-- ----------------------------------------------------------------------------
+
+-- 4.1 ORIGEM_REGISTRO ('MANUAL' | 'IMPORTADO' | 'TRANSCRITO')
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'ORIGEM_REGISTRO'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `ORIGEM_REGISTRO` VARCHAR(24) NOT NULL DEFAULT ''MANUAL'' AFTER `EDITAVEL_ATE`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.2 LOTE_IMPORTACAO_ID
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'LOTE_IMPORTACAO_ID'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `LOTE_IMPORTACAO_ID` VARCHAR(64) DEFAULT NULL AFTER `ORIGEM_REGISTRO`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.3 IMPORTADO_EM
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'IMPORTADO_EM'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `IMPORTADO_EM` DATETIME DEFAULT NULL AFTER `LOTE_IMPORTACAO_ID`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.4 AUTO_ENCERRAR_EM (24h após fim/inatividade ou 30 dias após importação em lote)
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'AUTO_ENCERRAR_EM'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `AUTO_ENCERRAR_EM` DATETIME DEFAULT NULL AFTER `IMPORTADO_EM`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.5 AVISOS_IMPORTACAO_JSON (partes duvidosas / alertas de importação ou transcrição)
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'AVISOS_IMPORTACAO_JSON'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `AVISOS_IMPORTACAO_JSON` LONGTEXT DEFAULT NULL AFTER `AUTO_ENCERRAR_EM`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.6 CIENTE_POR_ID
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'CIENTE_POR_ID'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `CIENTE_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `AVISOS_IMPORTACAO_JSON`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.7 CIENTE_POR_NOME
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'CIENTE_POR_NOME'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `CIENTE_POR_NOME` VARCHAR(160) DEFAULT NULL AFTER `CIENTE_POR_ID`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.8 CIENTE_POR_MASP
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'CIENTE_POR_MASP'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `CIENTE_POR_MASP` VARCHAR(32) DEFAULT NULL AFTER `CIENTE_POR_NOME`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.9 CIENTE_EQUIPE_NOME
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'CIENTE_EQUIPE_NOME'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `CIENTE_EQUIPE_NOME` VARCHAR(140) DEFAULT NULL AFTER `CIENTE_POR_MASP`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 4.10 CIENTE_EM
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND COLUMN_NAME = 'CIENTE_EM'
+);
+SET @sql := IF(
+  @col_exists = 0,
+  'ALTER TABLE `RELATORIOS_PLANTAO` ADD COLUMN `CIENTE_EM` DATETIME DEFAULT NULL AFTER `CIENTE_EQUIPE_NOME`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- ----------------------------------------------------------------------------
+-- 5. Índices adicionais para desempenho (idempotentes)
+-- ----------------------------------------------------------------------------
+SET @idx_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND INDEX_NAME = 'IDX_REL_PLT_AUTO_CLOSE'
+);
+SET @sql := IF(
+  @idx_exists = 0,
+  'CREATE INDEX `IDX_REL_PLT_AUTO_CLOSE` ON `RELATORIOS_PLANTAO` (`STATUS`, `AUTO_ENCERRAR_EM`)',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND INDEX_NAME = 'IDX_REL_PLT_LOTE'
+);
+SET @sql := IF(
+  @idx_exists = 0,
+  'CREATE INDEX `IDX_REL_PLT_LOTE` ON `RELATORIOS_PLANTAO` (`LOTE_IMPORTACAO_ID`)',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'RELATORIOS_PLANTAO'
+    AND INDEX_NAME = 'IDX_REL_PLT_CIENTE'
+);
+SET @sql := IF(
+  @idx_exists = 0,
+  'CREATE INDEX `IDX_REL_PLT_CIENTE` ON `RELATORIOS_PLANTAO` (`UNIDADE_ID`, `CIENTE_EM`)',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- ----------------------------------------------------------------------------
+-- 6. Backfill seguro para registros antigos em RELATORIOS_PLANTAO
+-- ----------------------------------------------------------------------------
+UPDATE `RELATORIOS_PLANTAO`
+SET `ORIGEM_REGISTRO` = 'MANUAL'
+WHERE `ORIGEM_REGISTRO` IS NULL OR TRIM(`ORIGEM_REGISTRO`) = '';
+
+-- Define AUTO_ENCERRAR_EM para rascunhos manuais antigos ainda sem prazo preenchido
+-- (24 horas após o término do plantão ou última atualização, o que for maior)
+UPDATE `RELATORIOS_PLANTAO`
+SET `AUTO_ENCERRAR_EM` = GREATEST(
+  DATE_ADD(
+    CASE
+      WHEN UPPER(`TURNO`) = 'NOITE'
+        THEN TIMESTAMP(DATE_ADD(`DATA_PLANTAO`, INTERVAL 1 DAY), CONCAT(LEFT(COALESCE(NULLIF(TRIM(`HORA_FIM`), ''), '07:00'), 5), ':00'))
+      ELSE TIMESTAMP(`DATA_PLANTAO`, CONCAT(LEFT(COALESCE(NULLIF(TRIM(`HORA_FIM`), ''), '19:00'), 5), ':00'))
+    END,
+    INTERVAL 24 HOUR
+  ),
+  DATE_ADD(COALESCE(`DATA_ATUALIZACAO`, `DATA_CRIACAO`, NOW()), INTERVAL 24 HOUR)
+)
+WHERE `STATUS` = 'RASCUNHO'
+  AND `AUTO_ENCERRAR_EM` IS NULL;
+
+-- ----------------------------------------------------------------------------
+-- 7. Carga inicial idempotente dos 13 tópicos padrão por unidade existente
+--    (executa apenas para unidades em UNIDADES que ainda não possuem tópicos)
+-- ----------------------------------------------------------------------------
+INSERT IGNORE INTO `RELATORIO_PLANTAO_TOPICOS` (`ID_TOPICO`, `UNIDADE_ID`, `TITULO`, `ORDEM`, `ATIVO`)
+SELECT
+  LEFT(CONCAT('top-', u.`ID_UNIDADES`, '-', t.`ORDEM`), 64) AS `ID_TOPICO`,
+  u.`ID_UNIDADES` AS `UNIDADE_ID`,
+  t.`TITULO`,
+  t.`ORDEM`,
+  1 AS `ATIVO`
+FROM `UNIDADES` u
+CROSS JOIN (
+  SELECT 1 AS `ORDEM`, 'Cumprimentos de MP' AS `TITULO`
+  UNION ALL SELECT 2, 'Condução de policial civil'
+  UNION ALL SELECT 3, 'Apoio à policial civil'
+  UNION ALL SELECT 4, 'Apoio em operações policial / MBA'
+  UNION ALL SELECT 5, 'Escolta ou apoio em escolta de autoridade'
+  UNION ALL SELECT 6, 'Averiguação de informações'
+  UNION ALL SELECT 7, 'Representação em velórios'
+  UNION ALL SELECT 8, 'Visita gratidão'
+  UNION ALL SELECT 9, 'Prisão em flagrante'
+  UNION ALL SELECT 10, 'Apreensão ou recuperação de produtos de crime'
+  UNION ALL SELECT 11, 'Transporte de presos'
+  UNION ALL SELECT 12, 'Apoio a unidade policial'
+  UNION ALL SELECT 13, 'Representação em eventos'
+) t
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM `RELATORIO_PLANTAO_TOPICOS` existing
+  WHERE existing.`UNIDADE_ID` = u.`ID_UNIDADES`
+);
