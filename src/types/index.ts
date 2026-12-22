@@ -5317,6 +5317,8 @@ export interface PopOperacional {
   viewerCanCreateApoio?: boolean;
   viewerCanDesignateUnitTeam?: boolean;
   viewerCanClosePop?: boolean;
+  supportTeamAlreadyDesignated?: boolean;
+  unidadeDestinoId?: string;
   createdPops?: PopOperacional[];
   createdAt: string;
   updatedAt?: string;

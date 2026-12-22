@@ -87,6 +87,21 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
     Boolean(pop.viewerIsFullPowerManager) ||
     (currentUser.id && pop.criadorId === currentUser.id) ||
     Boolean(pop.viewerCanEditFull && canUserManagePops(currentUser));
+  const userHasMultiUnitAccess = useMemo(() => {
+    if (isGeral) return true;
+    const normOcup = String(currentUser.ocupacaoEstrategica || '').toLowerCase().trim();
+    const isInsp =
+      normOcup.includes('inspetor') &&
+      !normOcup.includes('subinspetor') &&
+      !normOcup.includes('sub inspetor');
+    const nivel = String(currentUser.nivelVinculo || 'UNIDADE').toUpperCase();
+    const scope = String(currentUser.managementScope || 'unit').toLowerCase();
+    return Boolean(
+      isInsp ||
+        scope === 'department' ||
+        ['DEPARTAMENTO', 'SEDE_COORDENADORIA', 'DIVISAO', 'REGIONAL'].includes(nivel)
+    );
+  }, [isGeral, currentUser.ocupacaoEstrategica, currentUser.nivelVinculo, currentUser.managementScope]);
 
   const allEquipesCatalog = useMemo(() => storage.getEquipesUnidade(), []);
   const allViaturasCatalog = useMemo(() => storage.getViaturas(), []);
@@ -148,6 +163,20 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
   });
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Estado fallback para POP de Apoio sem slots pré-alocados por alvo (designa equipe da unidade + viatura + saída)
+  const fallbackOwnerUnitId = effectiveUnitId || pop.unidadeCriadoraId || '';
+  const fallbackOwnerUnitName = activeUnitName || pop.unidadeCriadoraNome || 'Unidade';
+  const [fallbackTeamName, setFallbackTeamName] = useState<string>(
+    () => pop.equipesUnidade?.[0]?.nome || fallbackOwnerUnitName
+  );
+  const [fallbackMembers, setFallbackMembers] = useState<PopAlvoEquipeMembro[]>(() =>
+    Array.isArray(pop.equipesUnidade?.[0]?.membros) ? [...pop.equipesUnidade[0].membros] : []
+  );
+  const [fallbackViaturas, setFallbackViaturas] = useState<PopViaturaItem[]>(() =>
+    Array.isArray(pop.viaturas) ? [...pop.viaturas] : []
+  );
+  const [fallbackMemberSearch, setFallbackMemberSearch] = useState('');
 
   const unitLabelById = useMemo(() => {
     const m = new Map<string, string>();
@@ -249,6 +278,38 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
 
   const handleSave = async () => {
     setErrorMsg(null);
+
+    // Fallback: POP de Apoio sem slots pré-alocados por alvo (designa equipe da unidade + viatura + data/hora de saída)
+    if (drafts.length === 0) {
+      if (fallbackMembers.length === 0) {
+        setErrorMsg('Selecione ao menos um policial para compor a equipe da unidade.');
+        return;
+      }
+      setSaving(true);
+      try {
+        const res = await storage.designatePopUnitTeams(pop.id, [], {
+          dataSaidaUnidade: dataSaidaUnidade || undefined,
+          horaSaidaUnidade: horaSaidaUnidade || undefined,
+          equipesUnidade: [
+            {
+              id: pop.equipesUnidade?.[0]?.id || `eq-unit-${Date.now()}`,
+              nome: fallbackTeamName.trim() || fallbackOwnerUnitName,
+              membros: fallbackMembers
+            }
+          ],
+          viaturas: fallbackViaturas
+        });
+        if (!res.success || !res.data) {
+          setErrorMsg(res.error || 'Não foi possível salvar a designação da equipe.');
+          return;
+        }
+        onSaved(res.data);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     // Valida quantidade de policiais exigida em cada slot
     for (const d of drafts) {
       if (d.quantidadePoliciais > 0 && d.membros.length !== d.quantidadePoliciais) {
@@ -396,40 +457,251 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
           </div>
         )}
 
-        {/* Data e Hora de Saída da Unidade */}
-        {drafts.length > 0 && (
-          <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
-                <Calendar className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Data de Saída da Unidade</span>
-              </label>
-              <input
-                type="date"
-                value={dataSaidaUnidade}
-                onChange={e => setDataSaidaUnidade(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
-                <Clock className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Horário de Saída da Unidade</span>
-              </label>
-              <input
-                type="time"
-                value={horaSaidaUnidade}
-                onChange={e => setHoraSaidaUnidade(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
-              />
-            </div>
+        {/* Aviso pós-designação */}
+        {pop.supportTeamAlreadyDesignated && (
+          <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl p-3 flex items-center gap-2 text-emerald-200 text-[11px]">
+            <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              <strong>Equipe já designada:</strong> a partir da designação da equipe, somente os integrantes da equipe designada e gestores autorizados podem visualizar e movimentar este POP de Apoio.
+            </span>
           </div>
         )}
 
-        {drafts.length === 0 ? (
-          <div className="bg-slate-950 border border-slate-800 rounded-xl p-6 text-center text-slate-400">
-            Nenhum alvo atribuído à sua unidade foi encontrado neste POP de Apoio.
+        {/* Data e Hora de Saída da Unidade */}
+        <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
+              <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Data de Saída da Unidade</span>
+            </label>
+            <input
+              type="date"
+              value={dataSaidaUnidade}
+              onChange={e => setDataSaidaUnidade(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
+            />
           </div>
+          <div>
+            <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5 mb-1">
+              <Clock className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Horário de Saída da Unidade</span>
+            </label>
+            <input
+              type="time"
+              value={horaSaidaUnidade}
+              onChange={e => setHoraSaidaUnidade(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 font-mono tabular-nums"
+            />
+          </div>
+        </div>
+
+        {drafts.length === 0 ? (
+          (() => {
+            const unitEquipes = allEquipesCatalog.filter(
+              e => !fallbackOwnerUnitId || e.unitId === fallbackOwnerUnitId
+            );
+            const unitViaturas = allViaturasCatalog.filter(
+              v => !fallbackOwnerUnitId || v.unitId === fallbackOwnerUnitId
+            );
+            const selectedIds = new Set(fallbackMembers.map(m => m.userId));
+            const q = fallbackMemberSearch.trim().toLowerCase();
+            const availableUnitUsers = allUsers
+              .filter(u => !fallbackOwnerUnitId || u.unitId === fallbackOwnerUnitId)
+              .filter(u => !selectedIds.has(u.id))
+              .filter(u =>
+                !q
+                  ? true
+                  : `${u.name || ''} ${u.masp || ''} ${u.cargo || ''}`.toLowerCase().includes(q)
+              )
+              .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+            return (
+              <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                  <div>
+                    <div className="font-extrabold text-cyan-300">
+                      Designação da Equipe e Viatura — {formatCoeLabelForReports(fallbackOwnerUnitName)}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Após salvar a equipe designada, apenas os integrantes da equipe e gestores autorizados poderão movimentar este POP de Apoio.
+                    </p>
+                  </div>
+                </div>
+
+                {unitEquipes.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 font-semibold mb-1">
+                        Importar Equipe Cadastrada da Unidade (opcional)
+                      </label>
+                      <select
+                        value=""
+                        onChange={e => {
+                          const eq = unitEquipes.find(x => x.id === e.target.value);
+                          if (!eq) return;
+                          setFallbackTeamName(eq.nome || fallbackOwnerUnitName);
+                          setFallbackMembers(
+                            (eq.membros || []).map(m => {
+                              const u = allUsers.find(x => x.id === m.userId);
+                              return {
+                                userId: m.userId,
+                                name: u?.name || m.name || '',
+                                masp: u?.masp || m.masp || '',
+                                cargo: u?.cargo || m.cargo || ''
+                              };
+                            })
+                          );
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                      >
+                        <option value="">Selecionar equipe cadastrada...</option>
+                        {unitEquipes.map(eq => (
+                          <option key={eq.id} value={eq.id}>
+                            {eq.nome} ({(eq.membros || []).length} integrantes)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 font-semibold mb-1">
+                        Nome / Identificação da Equipe
+                      </label>
+                      <input
+                        type="text"
+                        value={fallbackTeamName}
+                        onChange={e => setFallbackTeamName(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Viaturas */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
+                      <Car className="w-3.5 h-3.5" />
+                      <span>Viaturas da Unidade ({fallbackViaturas.length})</span>
+                    </span>
+                    <select
+                      value=""
+                      onChange={e => {
+                        const vtr = unitViaturas.find(v => v.id === e.target.value);
+                        if (!vtr) return;
+                        if (fallbackViaturas.some(x => x.placa.toUpperCase() === vtr.placa.toUpperCase())) return;
+                        setFallbackViaturas(prev => [
+                          ...prev,
+                          { id: vtr.id, placa: vtr.placa, descricao: vtr.descricao || '' }
+                        ]);
+                      }}
+                      className="bg-slate-900 border border-cyan-500/40 rounded-lg px-2.5 py-1 text-slate-100 font-semibold"
+                    >
+                      <option value="">+ Adicionar viatura da unidade...</option>
+                      {unitViaturas.map(v => (
+                        <option key={v.id} value={v.id}>
+                          {v.placa} {v.descricao ? `— ${v.descricao}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {fallbackViaturas.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {fallbackViaturas.map(v => (
+                        <span
+                          key={v.placa}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 font-bold"
+                        >
+                          <Car className="w-3 h-3" />
+                          <span>
+                            {v.placa}
+                            {v.descricao ? ` (${v.descricao})` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFallbackViaturas(prev => prev.filter(x => x.placa !== v.placa))
+                            }
+                            className="text-red-300 hover:text-red-200"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Policiais da Unidade */}
+                <div className="space-y-2 bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-3">
+                  <div className="font-bold text-emerald-300 inline-flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Integrantes da Equipe ({fallbackMembers.length})</span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={fallbackMemberSearch}
+                      onChange={e => setFallbackMemberSearch(e.target.value)}
+                      placeholder="Filtrar policial da unidade por nome, MASP ou cargo..."
+                      className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                    <select
+                      value=""
+                      onChange={e => {
+                        const u = availableUnitUsers.find(x => x.id === e.target.value);
+                        if (!u) return;
+                        setFallbackMembers(prev => [
+                          ...prev,
+                          {
+                            userId: u.id,
+                            name: u.name,
+                            masp: u.masp || '',
+                            cargo: u.cargo || ''
+                          }
+                        ]);
+                      }}
+                      className="bg-slate-950 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-slate-100 font-semibold"
+                    >
+                      <option value="">
+                        + Adicionar policial ({availableUnitUsers.length} disponíveis)...
+                      </option>
+                      {availableUnitUsers.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                          {u.masp ? ` (MASP ${u.masp})` : ''}
+                          {u.cargo ? ` • ${u.cargo}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {fallbackMembers.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {fallbackMembers.map(m => (
+                        <span
+                          key={m.userId}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-semibold"
+                        >
+                          <span>
+                            {m.name}
+                            {m.masp ? ` (${m.masp})` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFallbackMembers(prev => prev.filter(x => x.userId !== m.userId))
+                            }
+                            className="text-red-300 hover:text-red-200"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div className="space-y-4">
             {drafts.map(draft => {
@@ -658,19 +930,23 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                       <span>
-                        Você pode selecionar uma equipe cadastrada acima e remover ou acrescentar policiais livremente (inclusive de outras equipes/unidades).
+                        {userHasMultiUnitAccess
+                          ? 'Você pode selecionar uma equipe cadastrada acima e remover ou acrescentar policiais livremente (inclusive de outras equipes/unidades).'
+                          : 'Selecione uma equipe cadastrada acima ou acrescente policiais da sua unidade.'}
                       </span>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-cyan-300 font-semibold select-none">
-                        <input
-                          type="checkbox"
-                          checked={includeOtherUnits}
-                          onChange={e =>
-                            setIncludeOtherUnitsMap(prev => ({ ...prev, [key]: e.target.checked }))
-                          }
-                          className="rounded border-slate-600 bg-slate-900 text-cyan-500"
-                        />
-                        <span>Incluir policiais de outras equipes/unidades</span>
-                      </label>
+                      {userHasMultiUnitAccess && (
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-cyan-300 font-semibold select-none">
+                          <input
+                            type="checkbox"
+                            checked={includeOtherUnits}
+                            onChange={e =>
+                              setIncludeOtherUnitsMap(prev => ({ ...prev, [key]: e.target.checked }))
+                            }
+                            className="rounded border-slate-600 bg-slate-900 text-cyan-500"
+                          />
+                          <span>Incluir policiais de outras equipes/unidades</span>
+                        </label>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -777,7 +1053,7 @@ export const PopDesignarEquipeUnidadeModal: React.FC<PopDesignarEquipeUnidadeMod
           </button>
           <button
             type="button"
-            disabled={saving || drafts.length === 0}
+            disabled={saving || (drafts.length === 0 && fallbackMembers.length === 0)}
             onClick={handleSave}
             className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold inline-flex items-center gap-1.5 shadow"
           >

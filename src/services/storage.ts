@@ -9063,6 +9063,12 @@ class StorageService {
     extra?: {
       dataSaidaUnidade?: string;
       horaSaidaUnidade?: string;
+      equipesUnidade?: Array<{
+        id: string;
+        nome: string;
+        membros: Array<{ userId: string; name: string; masp?: string; cargo?: string }>;
+      }>;
+      viaturas?: Array<{ id: string; placa: string; descricao: string }>;
     }
   ): Promise<{ success: boolean; data?: PopOperacional; error?: string }> {
     try {
@@ -9073,6 +9079,8 @@ class StorageService {
           assignments,
           dataSaidaUnidade: extra?.dataSaidaUnidade,
           horaSaidaUnidade: extra?.horaSaidaUnidade,
+          ...(extra?.equipesUnidade ? { equipesUnidade: extra.equipesUnidade } : {}),
+          ...(extra?.viaturas ? { viaturas: extra.viaturas } : {}),
           actor: this.state.currentUser
         })
       });

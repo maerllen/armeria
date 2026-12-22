@@ -452,6 +452,7 @@ interface PopFormState {
   tipoPop: PopTipo;
   isPadrao: boolean;
   tituloPop: string;
+  unidadeDestinoId: string;
   popReferenciaId: string | null;
   popReferenciaCodigo: string;
   autoridadeResponsavel: PopAutoridadeResponsavel | null;
@@ -508,6 +509,7 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   tipoPop,
   isPadrao: false,
   tituloPop: '',
+  unidadeDestinoId: '',
   popReferenciaId: null,
   popReferenciaCodigo: '',
   autoridadeResponsavel: null,
@@ -595,6 +597,7 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     tipoPop: pop.tipoPop,
     isPadrao: Boolean(pop.isPadrao),
     tituloPop: pop.tituloPop || '',
+    unidadeDestinoId: pop.unidadeCriadoraId || '',
     popReferenciaId: pop.popReferenciaId || null,
     popReferenciaCodigo: pop.popReferenciaCodigo || '',
     autoridadeResponsavel: pop.autoridadeResponsavel ? { ...pop.autoridadeResponsavel } : null,
@@ -689,7 +692,6 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
   const userCanManagePops = canUserManagePops(currentUser);
   const supportCanAssignDepartmentUnits = useMemo(() => {
     if (isGeral) return true;
-    if (!userCanManagePops) return false;
     const normOcup = String(currentUser.ocupacaoEstrategica || '').toLowerCase().trim();
     const unitOnlyRoles = new Set([
       'subinspetor',
@@ -699,8 +701,27 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       '2o chefe de equipe',
       'delegado titular'
     ]);
-    return !unitOnlyRoles.has(normOcup);
-  }, [isGeral, userCanManagePops, currentUser.ocupacaoEstrategica]);
+    if (normOcup && unitOnlyRoles.has(normOcup)) return false;
+    const isInsp =
+      normOcup.includes('inspetor') &&
+      !normOcup.includes('subinspetor') &&
+      !normOcup.includes('sub inspetor');
+    const nivel = String(currentUser.nivelVinculo || 'UNIDADE').toUpperCase();
+    const scope = String(currentUser.managementScope || 'unit').toLowerCase();
+    return Boolean(
+      isInsp ||
+        scope === 'department' ||
+        ['DEPARTAMENTO', 'SEDE_COORDENADORIA', 'DIVISAO', 'REGIONAL'].includes(nivel) ||
+        (!currentUser.unitId && Boolean(currentUser.departmentId))
+    );
+  }, [
+    isGeral,
+    currentUser.ocupacaoEstrategica,
+    currentUser.nivelVinculo,
+    currentUser.managementScope,
+    currentUser.unitId,
+    currentUser.departmentId
+  ]);
 
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveUnitObj = useMemo(
@@ -1989,6 +2010,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     setForm(prev => ({
       ...prev,
       tipoPop: 'APOIO',
+      unidadeDestinoId: supportCanAssignDepartmentUnits
+        ? prev.unidadeDestinoId || effectiveUnitId || ''
+        : effectiveUnitId || '',
       popReferenciaId: refPop.id,
       popReferenciaCodigo: refPop.codigoUnico || fallbackCode || '',
       tituloPop: refPop.tituloPop || prev.tituloPop || '',
@@ -2746,9 +2770,17 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
         };
       });
 
+      const resolvedSupportDestUnitId =
+        form.tipoPop === 'APOIO'
+          ? supportCanAssignDepartmentUnits
+            ? form.unidadeDestinoId || editingPop?.unidadeCriadoraId || effectiveUnitId
+            : effectiveUnitId
+          : undefined;
+
       const res = await storage.savePop(
         {
           ...form,
+          ...(resolvedSupportDestUnitId ? { unidadeDestinoId: resolvedSupportDestUnitId } : {}),
           hospedagens: preparedHospedagens,
           alvos: preparedAlvos,
           tipoDemanda: form.tiposDemanda.join(', '),
@@ -3629,6 +3661,49 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                   <span>Vinculado ao POP de referência: {form.popReferenciaCodigo}</span>
                 </div>
               )}
+
+              {/* UNIDADE DESTINATÁRIA DO POP DE APOIO */}
+              <div className="pt-2 border-t border-cyan-500/25 space-y-1.5">
+                <label className="block text-[11px] font-extrabold text-cyan-200 uppercase">
+                  Unidade Destinatária deste POP de Apoio
+                </label>
+                {supportCanAssignDepartmentUnits ? (
+                  <>
+                    <select
+                      value={form.unidadeDestinoId || effectiveUnitId || ''}
+                      disabled={Boolean(editingPop)}
+                      onChange={e =>
+                        setForm(prev => ({ ...prev, unidadeDestinoId: e.target.value }))
+                      }
+                      className="w-full bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-2 text-xs text-slate-100 font-semibold disabled:opacity-60"
+                    >
+                      <option value="">Selecione a unidade destinatária...</option>
+                      {units
+                        .filter(u => isGeral || !effectiveDeptId || u.departmentId === effectiveDeptId)
+                        .slice()
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                        .map(u => (
+                          <option key={u.id} value={u.id}>
+                            {u.sigla ? `${u.sigla} — ${u.name}` : u.name}
+                          </option>
+                        ))}
+                    </select>
+                    <p className="text-[11px] text-slate-400">
+                      Ao salvar, todos os usuários da unidade selecionada passarão a visualizar este POP de Apoio para preencher equipe, viatura e data/hora de saída. Se mais de uma unidade for alocada nos alvos, será gerado automaticamente 1 POP de Apoio isolado por unidade.
+                    </p>
+                  </>
+                ) : (
+                  <div className="bg-slate-950/80 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-cyan-200">
+                      {effectiveUnitObj?.sigla ? `${effectiveUnitObj.sigla} — ` : ''}
+                      {activeUnitName || effectiveUnitObj?.name || 'Sua Unidade'}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Acesso exclusivo à própria unidade (não é permitido criar POP de Apoio ou equipes para outras unidades).
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -6517,7 +6592,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 alvos={enrichedFormAlvos}
                 mode="edit"
                 supportMode={isSupportLockedRef}
+                restrictTeamsToSupportScope={form.tipoPop === 'APOIO'}
                 supportCanAssignDepartmentUnits={supportCanAssignDepartmentUnits}
+                defaultSupportUnitId={
+                  form.tipoPop === 'APOIO'
+                    ? supportCanAssignDepartmentUnits
+                      ? form.unidadeDestinoId || effectiveUnitId
+                      : effectiveUnitId
+                    : ''
+                }
                 operationName={form.tituloPop || editingPop?.codigoUnico || 'Operação Policial'}
                 viewerContext={viewerWhatsAppCtx}
                 defaultCity={form.cidadesOperacao[0]?.municipio || form.cidadeBriefing || ''}

@@ -182,7 +182,9 @@ interface PopAlvosBlocosEditorProps {
   alvos: PopAlvoEndereco[];
   mode: 'view' | 'edit';
   supportMode?: boolean;
+  restrictTeamsToSupportScope?: boolean;
   supportCanAssignDepartmentUnits?: boolean;
+  defaultSupportUnitId?: string;
   operationName?: string;
   viewerContext?: PopWhatsAppViewerContext | null;
   defaultCity?: string;
@@ -211,7 +213,9 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
   alvos,
   mode,
   supportMode = false,
+  restrictTeamsToSupportScope,
   supportCanAssignDepartmentUnits = true,
+  defaultSupportUnitId = '',
   operationName = 'Operação Policial',
   viewerContext,
   defaultCity = '',
@@ -951,21 +955,36 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
     equipes: PopAlvoEquipe[],
     onUpdateEquipes: (next: PopAlvoEquipe[]) => void
   ) => {
+    const isSupportTeamScope = restrictTeamsToSupportScope ?? supportMode;
+    const defaultSupportUnitObj =
+      defaultSupportUnitId
+        ? allUnits.find((u) => u.id === defaultSupportUnitId) || null
+        : null;
     const addTeamSlot = (origem: 'UNIDADE' | 'DEPARTAMENTO' | 'EXTERNO') => {
+      const preUnit =
+        origem === 'UNIDADE'
+          ? currentUnit
+          : origem === 'DEPARTAMENTO' && isSupportTeamScope && defaultSupportUnitObj
+          ? defaultSupportUnitObj
+          : null;
       const base: PopAlvoEquipe = {
         id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         origem,
         equipeNome:
-          origem === 'UNIDADE'
+          preUnit?.name ||
+          (origem === 'UNIDADE'
             ? currentUnit?.name || 'Equipe da Unidade'
             : origem === 'DEPARTAMENTO'
             ? 'Unidade do Departamento'
-            : 'Departamento Externo',
-        unitId: origem === 'UNIDADE' ? currentUser?.unitId || '' : '',
-        unitName: origem === 'UNIDADE' ? currentUnit?.name || '' : '',
-        departmentId: origem !== 'EXTERNO' ? currentDeptId : '',
-        departmentName: origem !== 'EXTERNO' ? currentDept?.name || '' : '',
-        quantidadePoliciais: supportMode ? 4 : undefined,
+            : 'Departamento Externo'),
+        unitId: preUnit?.id || (origem === 'UNIDADE' ? currentUser?.unitId || '' : ''),
+        unitName: preUnit?.name || (origem === 'UNIDADE' ? currentUnit?.name || '' : ''),
+        departmentId: preUnit?.departmentId || (origem !== 'EXTERNO' ? currentDeptId : ''),
+        departmentName:
+          (preUnit?.departmentId
+            ? allDepartments.find((d) => d.id === preUnit.departmentId)?.name
+            : undefined) || (origem !== 'EXTERNO' ? currentDept?.name || '' : ''),
+        quantidadePoliciais: isSupportTeamScope ? 4 : undefined,
         membros: []
       };
       onUpdateEquipes([...equipes, base]);
@@ -979,14 +998,14 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
             Equipes / Unidades neste Endereço ({equipes.length})
           </span>
           <div className="flex flex-wrap gap-1.5">
-            {supportMode ? (
+            {isSupportTeamScope ? (
               <button
                 type="button"
                 onClick={() => addTeamSlot(supportCanAssignDepartmentUnits ? 'DEPARTAMENTO' : 'UNIDADE')}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold transition"
               >
                 <Plus className="w-3.5 h-3.5" />
-                {supportCanAssignDepartmentUnits ? 'Alocar Unidade do Departamento' : 'Alocar Equipe da Minha Unidade'}
+                {supportCanAssignDepartmentUnits ? 'Alocar Unidade do Departamento' : 'Equipe da Unidade'}
               </button>
             ) : (
               <>
@@ -1046,7 +1065,7 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                   </button>
                 </div>
 
-                {eq.origem === 'EXTERNO' && !supportMode ? (
+                {eq.origem === 'EXTERNO' && !isSupportTeamScope ? (
                   <select
                     value={eq.departmentId || ''}
                     onChange={(e) => {
@@ -1075,11 +1094,11 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] text-slate-400 mb-0.5">
-                        {eq.origem === 'UNIDADE' && !supportMode && unitOperationalTeams.length > 0
+                        {eq.origem === 'UNIDADE' && !isSupportTeamScope && unitOperationalTeams.length > 0
                           ? 'Equipe Operacional / Unidade'
                           : 'Unidade'}
                       </label>
-                      {eq.origem === 'UNIDADE' && !supportMode && unitOperationalTeams.length > 0 ? (
+                      {eq.origem === 'UNIDADE' && !isSupportTeamScope && unitOperationalTeams.length > 0 ? (
                         <select
                           value={eq.equipeUnidadeId || ''}
                           onChange={(e) => {
@@ -1122,14 +1141,14 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                       ) : (
                         <select
                           value={
-                            supportMode && !supportCanAssignDepartmentUnits
+                            isSupportTeamScope && !supportCanAssignDepartmentUnits
                               ? currentUser?.unitId || eq.unitId || ''
                               : eq.unitId || ''
                           }
-                          disabled={supportMode && !supportCanAssignDepartmentUnits}
+                          disabled={isSupportTeamScope && !supportCanAssignDepartmentUnits}
                           onChange={(e) => {
                             const allowedUnits =
-                              supportMode && !supportCanAssignDepartmentUnits
+                              isSupportTeamScope && !supportCanAssignDepartmentUnits
                                 ? sameDeptUnits.filter((u) => u.id === currentUser?.unitId)
                                 : sameDeptUnits;
                             const unit = allowedUnits.find((u) => u.id === e.target.value);
@@ -1148,7 +1167,7 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                           className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 outline-none disabled:opacity-70"
                         >
                           <option value="">Selecione a unidade...</option>
-                          {(supportMode && !supportCanAssignDepartmentUnits
+                          {(isSupportTeamScope && !supportCanAssignDepartmentUnits
                             ? sameDeptUnits.filter((u) => u.id === currentUser?.unitId)
                             : sameDeptUnits
                           ).map((u) => (
