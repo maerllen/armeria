@@ -156,6 +156,7 @@ export async function ensurePopTables(pool: any): Promise<void> {
         ['LIBERAR_COORDENADAS_AEREO_24H', 'TINYINT(1) NOT NULL DEFAULT 0'],
         ['PERNOITE_AERONAVE_JSON', 'LONGTEXT DEFAULT NULL'],
         ['PONTOS_TATICOS_AEREO_JSON', 'LONGTEXT DEFAULT NULL'],
+        ['CIDADE_SUGESTAO_PERNOITE_AEREO_JSON', 'LONGTEXT DEFAULT NULL'],
         ['CONTATOS_LOGISTICA_APOIO_JSON', 'LONGTEXT DEFAULT NULL'],
         ['LOCAL_ENCERRAMENTO_SELECIONADO_ID', 'VARCHAR(100) DEFAULT NULL'],
         ['BRIEFING_NA_PROPRIA_UNIDADE', 'TINYINT(1) NOT NULL DEFAULT 0'],
@@ -382,6 +383,7 @@ function mapPopRow(r: any) {
     aeroportosHeliportos: safeJsonParse(r.AEROPORTOS_HELIPORTOS_JSON, []),
     pernoiteAeronave: safeJsonParse(r.PERNOITE_AERONAVE_JSON, []),
     pontosTaticosAereo: safeJsonParse(r.PONTOS_TATICOS_AEREO_JSON, []),
+    cidadeSugestaoPernoiteAereo: safeJsonParse(r.CIDADE_SUGESTAO_PERNOITE_AEREO_JSON, null),
     locaisEncerramento: normalizeLocaisEncerramento(safeJsonParse(r.LOCAIS_ENCERRAMENTO_JSON, [])),
     localEncerramentoSelecionadoId: r.LOCAL_ENCERRAMENTO_SELECIONADO_ID || null,
     contatoLogistica: safeJsonParse(r.CONTATO_LOGISTICA_JSON, null),
@@ -4483,15 +4485,46 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? refPopForSupport.informacoesComplementares || null
         : String(b.informacoesComplementares || '').trim() || null;
 
-      const finalPernoiteAeronave = Array.isArray(b.pernoiteAeronave)
-        ? b.pernoiteAeronave
+      const sanitizeCidadeSugestaoAereo = (raw: any) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const municipio = String(raw.municipio || raw.cidade || '').trim().slice(0, 120);
+        if (!municipio) return null;
+        const uf = String(raw.uf || 'MG').trim().toUpperCase().slice(0, 2) || 'MG';
+        return { uf, municipio };
+      };
+      const canCreatorEditAircraftPlan = Boolean(creatorCtx.hasAircraft || creatorCtx.isGeral);
+      const finalCidadeSugestaoPernoiteAereo = refPopForSupport
+        ? refPopForSupport.cidadeSugestaoPernoiteAereo || null
+        : sanitizeCidadeSugestaoAereo(b.cidadeSugestaoPernoiteAereo);
+      const finalAeroportosHeliportos = canCreatorEditAircraftPlan
+        ? Array.isArray(b.aeroportosHeliportos)
+          ? b.aeroportosHeliportos
+          : []
+        : refPopForSupport && Array.isArray(refPopForSupport.aeroportosHeliportos)
+        ? refPopForSupport.aeroportosHeliportos
+        : [];
+      const finalPernoiteAeronave = canCreatorEditAircraftPlan
+        ? Array.isArray(b.pernoiteAeronave)
+          ? b.pernoiteAeronave
+          : refPopForSupport && Array.isArray(refPopForSupport.pernoiteAeronave)
+          ? refPopForSupport.pernoiteAeronave
+          : []
         : refPopForSupport && Array.isArray(refPopForSupport.pernoiteAeronave)
         ? refPopForSupport.pernoiteAeronave
         : [];
-      const finalPontosTaticosAereo = Array.isArray(b.pontosTaticosAereo)
-        ? b.pontosTaticosAereo
+      const finalPontosTaticosAereo = canCreatorEditAircraftPlan
+        ? Array.isArray(b.pontosTaticosAereo)
+          ? b.pontosTaticosAereo
+          : refPopForSupport && Array.isArray(refPopForSupport.pontosTaticosAereo)
+          ? refPopForSupport.pontosTaticosAereo
+          : []
         : refPopForSupport && Array.isArray(refPopForSupport.pontosTaticosAereo)
         ? refPopForSupport.pontosTaticosAereo
+        : [];
+      const finalAeronaves = canCreatorEditAircraftPlan
+        ? Array.isArray(b.aeronaves)
+          ? b.aeronaves
+          : []
         : [];
 
       const insertOnePop = async (overrides: {
@@ -4520,7 +4553,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             CIDADES_PERNOITE_JSON, HOSPEDAGENS_JSON,
             EMPREGO_CANINO, APOIO_AEROTATICO, LIBERAR_COORDENADAS_AEREO_24H,
             HOSPITAIS_JSON, CLINICAS_VETERINARIAS_JSON, AEROPORTOS_HELIPORTOS_JSON,
-            PERNOITE_AERONAVE_JSON, PONTOS_TATICOS_AEREO_JSON,
+            PERNOITE_AERONAVE_JSON, PONTOS_TATICOS_AEREO_JSON, CIDADE_SUGESTAO_PERNOITE_AEREO_JSON,
             LOCAIS_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_SELECIONADO_ID,
             CONTATO_LOGISTICA_JSON, CONTATOS_LOGISTICA_APOIO_JSON,
             PREVE_APOIO, APOIO_MESMO_DEPARTAMENTO, APOIO_OUTROS_DEPARTAMENTOS,
@@ -4544,7 +4577,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             ?, ?,
             ?, ?, ?,
             ?, ?, ?,
-            ?, ?,
+            ?, ?, ?,
             ?, ?,
             ?, ?,
             ?, ?, ?,
@@ -4597,9 +4630,10 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             finalLiberarCoordenadasAereo24h ? 1 : 0,
             JSON.stringify(finalHospitais),
             JSON.stringify(finalClinicasVet),
-            JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : []),
+            JSON.stringify(finalAeroportosHeliportos),
             JSON.stringify(finalPernoiteAeronave),
             JSON.stringify(finalPontosTaticosAereo),
+            finalCidadeSugestaoPernoiteAereo ? JSON.stringify(finalCidadeSugestaoPernoiteAereo) : null,
             JSON.stringify(normalizeLocaisEncerramento(finalLocaisEncerramento)),
             finalLocalEncerramentoSelecionadoId,
             finalContatoLogistica ? JSON.stringify(finalContatoLogistica) : null,
@@ -4617,7 +4651,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
             finalEscoltaSubtipo,
             JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : []),
             JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : []),
-            JSON.stringify(Array.isArray(b.aeronaves) ? b.aeronaves : []),
+            JSON.stringify(finalAeronaves),
             finalInformacoesComplementares,
             String(b.observacoes || '').trim() || null
           ]
@@ -5055,12 +5089,40 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         ? parentRefPop.informacoesComplementares || existing.informacoesComplementares || null
         : String(b.informacoesComplementares ?? existing.informacoesComplementares ?? '').trim() || null;
 
-      const nextPernoiteAeronave = Array.isArray(b.pernoiteAeronave)
-        ? b.pernoiteAeronave
+      const canActorEditAircraftPlan = Boolean(actorCtx.hasAircraft || actorCtx.isGeral);
+      const nextCidadeSugestaoPernoiteAereo = parentRefPop
+        ? parentRefPop.cidadeSugestaoPernoiteAereo || existing.cidadeSugestaoPernoiteAereo || null
+        : b.cidadeSugestaoPernoiteAereo !== undefined
+        ? (() => {
+            const raw = b.cidadeSugestaoPernoiteAereo;
+            if (!raw || typeof raw !== 'object') return null;
+            const municipio = String(raw.municipio || raw.cidade || '').trim().slice(0, 120);
+            if (!municipio) return null;
+            const uf = String(raw.uf || 'MG').trim().toUpperCase().slice(0, 2) || 'MG';
+            return { uf, municipio };
+          })()
+        : existing.cidadeSugestaoPernoiteAereo || null;
+
+      const nextAeroportosHeliportos = canActorEditAircraftPlan
+        ? Array.isArray(b.aeroportosHeliportos)
+          ? b.aeroportosHeliportos
+          : existing.aeroportosHeliportos || []
+        : existing.aeroportosHeliportos || [];
+      const nextPernoiteAeronave = canActorEditAircraftPlan
+        ? Array.isArray(b.pernoiteAeronave)
+          ? b.pernoiteAeronave
+          : existing.pernoiteAeronave || []
         : existing.pernoiteAeronave || [];
-      const nextPontosTaticosAereo = Array.isArray(b.pontosTaticosAereo)
-        ? b.pontosTaticosAereo
+      const nextPontosTaticosAereo = canActorEditAircraftPlan
+        ? Array.isArray(b.pontosTaticosAereo)
+          ? b.pontosTaticosAereo
+          : existing.pontosTaticosAereo || []
         : existing.pontosTaticosAereo || [];
+      const nextAeronaves = canActorEditAircraftPlan
+        ? Array.isArray(b.aeronaves)
+          ? b.aeronaves
+          : existing.aeronaves || []
+        : existing.aeronaves || [];
 
       await pool.query(
         `UPDATE POPS_OPERACIONAIS SET
@@ -5098,6 +5160,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           AEROPORTOS_HELIPORTOS_JSON = ?,
           PERNOITE_AERONAVE_JSON = ?,
           PONTOS_TATICOS_AEREO_JSON = ?,
+          CIDADE_SUGESTAO_PERNOITE_AEREO_JSON = ?,
           LOCAIS_ENCERRAMENTO_JSON = ?,
           LOCAL_ENCERRAMENTO_SELECIONADO_ID = ?,
           CONTATO_LOGISTICA_JSON = ?,
@@ -5159,9 +5222,10 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           nextLiberarCoordenadasAereo24h ? 1 : 0,
           JSON.stringify(nextHospitais),
           JSON.stringify(nextClinicasVet),
-          JSON.stringify(Array.isArray(b.aeroportosHeliportos) ? b.aeroportosHeliportos : existing.aeroportosHeliportos),
+          JSON.stringify(nextAeroportosHeliportos),
           JSON.stringify(nextPernoiteAeronave),
           JSON.stringify(nextPontosTaticosAereo),
+          nextCidadeSugestaoPernoiteAereo ? JSON.stringify(nextCidadeSugestaoPernoiteAereo) : null,
           JSON.stringify(normalizeLocaisEncerramento(nextLocaisEncerramento)),
           nextLocalEncerramentoSelecionadoId,
           nextContatoLogistica ? JSON.stringify(nextContatoLogistica) : null,
@@ -5191,7 +5255,7 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           nextEscoltaSubtipo,
           JSON.stringify(Array.isArray(b.equipesUnidade) ? b.equipesUnidade : existing.equipesUnidade),
           JSON.stringify(Array.isArray(b.viaturas) ? b.viaturas : existing.viaturas),
-          JSON.stringify(Array.isArray(b.aeronaves) ? b.aeronaves : existing.aeronaves),
+          JSON.stringify(nextAeronaves),
           nextInformacoesComplementares,
           String(b.observacoes ?? existing.observacoes ?? '').trim() || null,
           id
@@ -5559,13 +5623,14 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         'EXTRACAO_EMERGENCIA',
         'HOSPITAL_APOIO',
         'VETERINARIA_APOIO',
-        'PERNOITE_AERONAVE'
+        'PERNOITE_AERONAVE',
+        'PONTO_OPERACIONAL'
       ]);
       const cleanPoints = (Array.isArray(b.pontosTaticosAereo) ? b.pontosTaticosAereo : [])
         .filter((p: any) => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng)))
         .map((p: any) => ({
           id: String(p.id || `pt-aero-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`).trim(),
-          tipo: validTypes.has(String(p.tipo)) ? String(p.tipo) : 'POUSO_EMERGENCIA',
+          tipo: validTypes.has(String(p.tipo)) ? String(p.tipo) : 'PONTO_OPERACIONAL',
           nome: String(p.nome || 'Ponto Tático').trim().slice(0, 160),
           endereco: String(p.endereco || '').trim().slice(0, 300),
           observacao: String(p.observacao || '').trim().slice(0, 300),
@@ -5576,11 +5641,25 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
           criadoEm: p.criadoEm || new Date().toISOString()
         }));
 
+      const sanitizeLocalAereoList = (arr: any[], defaultTipo: string) =>
+        arr
+          .filter((x: any) => x && typeof x === 'object' && String(x.nome || '').trim())
+          .map((x: any) => ({
+            id: String(x.id || `air-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`).trim(),
+            nome: String(x.nome || '').trim().slice(0, 180),
+            tipo: String(x.tipo || defaultTipo).trim().slice(0, 40),
+            endereco: String(x.endereco || '').trim().slice(0, 300),
+            lat: Number.isFinite(Number(x.lat)) ? Number(Number(x.lat).toFixed(6)) : null,
+            lng: Number.isFinite(Number(x.lng)) ? Number(Number(x.lng).toFixed(6)) : null,
+            observacao: String(x.observacao || '').trim().slice(0, 300) || undefined,
+            origem: x.origem === 'GOOGLE' ? 'GOOGLE' : 'MANUAL'
+          }));
+
       const nextAeroportos = Array.isArray(b.aeroportosHeliportos)
-        ? b.aeroportosHeliportos
+        ? sanitizeLocalAereoList(b.aeroportosHeliportos, 'HELIPONTO')
         : existing.aeroportosHeliportos || [];
       const nextPernoiteAeronave = Array.isArray(b.pernoiteAeronave)
-        ? b.pernoiteAeronave
+        ? sanitizeLocalAereoList(b.pernoiteAeronave, 'PERNOITE_AERONAVE')
         : existing.pernoiteAeronave || [];
 
       await pool.query(

@@ -4847,7 +4847,8 @@ export type PopPontoTaticoAereoTipo =
   | 'EXTRACAO_EMERGENCIA'
   | 'HOSPITAL_APOIO'
   | 'VETERINARIA_APOIO'
-  | 'PERNOITE_AERONAVE';
+  | 'PERNOITE_AERONAVE'
+  | 'PONTO_OPERACIONAL';
 
 export interface PopPontoTaticoAereo {
   id: string;
@@ -4930,6 +4931,15 @@ export interface PopAlvoVeiculo {
   observacoes?: string;
 }
 
+export interface PopOperadorDrone {
+  userId?: string;
+  nome: string;
+  cargo?: string;
+  telefone?: string;
+  unidadeSigla?: string;
+  observacao?: string;
+}
+
 export interface PopAlvoInteligenciaTatica {
   possuiArma?: boolean;
   armaNivel?: PopAlvoArmaNivel | '';
@@ -4954,6 +4964,7 @@ export interface PopAlvoInteligenciaTatica {
   possuiRotasFuga?: boolean;
   rotasFugaDescricao?: string;
   precisaDrones?: boolean;
+  operadorDrone?: PopOperadorDrone | null;
   precisaPerimetro?: boolean;
 }
 
@@ -5255,6 +5266,7 @@ export interface PopOperacional {
   clinicasVeterinarias: PopLocalPonto[];
   aeroportosHeliportos: PopAerodromo[];
   pernoiteAeronave?: PopLocalPonto[];
+  cidadeSugestaoPernoiteAereo?: PopCidadeItem | null;
   pontosTaticosAereo?: PopPontoTaticoAereo[];
   locaisEncerramento?: PopLocalEncerramento[];
   locaisEncerramentoSigilosos?: boolean;

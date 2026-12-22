@@ -479,6 +479,7 @@ interface PopFormState {
   empregoCanino: boolean;
   apoioAerotatico: boolean;
   liberarCoordenadasAereo24h: boolean;
+  cidadeSugestaoPernoiteAereo: PopCidadeItem | null;
   aeroportosHeliportos: PopAerodromo[];
   pernoiteAeronave: PopLocalAereo[];
   pontosTaticosAereo: PopPontoTaticoAereo[];
@@ -534,6 +535,7 @@ const createEmptyForm = (tipoPop: PopTipo, todayIso: string): PopFormState => ({
   empregoCanino: false,
   apoioAerotatico: false,
   liberarCoordenadasAereo24h: true,
+  cidadeSugestaoPernoiteAereo: null,
   aeroportosHeliportos: [],
   pernoiteAeronave: [],
   pontosTaticosAereo: [],
@@ -627,6 +629,9 @@ const popToFormState = (pop: PopOperacional): PopFormState => {
     apoioAerotatico: Boolean(pop.apoioAerotatico),
     liberarCoordenadasAereo24h:
       pop.liberarCoordenadasAereo24h === undefined ? true : Boolean(pop.liberarCoordenadasAereo24h),
+    cidadeSugestaoPernoiteAereo: pop.cidadeSugestaoPernoiteAereo
+      ? { ...pop.cidadeSugestaoPernoiteAereo }
+      : null,
     aeroportosHeliportos: Array.isArray(pop.aeroportosHeliportos) ? [...pop.aeroportosHeliportos] : [],
     pernoiteAeronave: Array.isArray(pop.pernoiteAeronave) ? [...pop.pernoiteAeronave] : [],
     pontosTaticosAereo: Array.isArray(pop.pontosTaticosAereo) ? [...pop.pontosTaticosAereo] : [],
@@ -773,10 +778,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     phone?: string | null,
     operationName?: string,
     contactName?: string,
-    extraClass = ''
+    extraClass = '',
+    recipientCargo?: string | null
   ) => {
     if (!phone) return <span className="text-slate-400">-</span>;
-    const url = buildPopWhatsAppUrl(phone, viewerWhatsAppCtx, operationName || 'Operação Policial');
+    const url = buildPopWhatsAppUrl(
+      phone,
+      viewerWhatsAppCtx,
+      operationName || 'Operação Policial',
+      recipientCargo
+    );
     if (!url) {
       return <span className={`font-mono tabular-nums ${extraClass}`}>{phone}</span>;
     }
@@ -999,8 +1010,16 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       .sort((a, b) => (a.distanciaBriefingKm ?? 99999) - (b.distanciaBriefingKm ?? 99999));
   }, [units, departments, form.briefingLat, form.briefingLng]);
 
-  // Todas as unidades com Aeronaves (com tempo estimado de voo até o Briefing)
+  // Todas as unidades com Aeronaves (com tempo estimado de voo até o Briefing e Alvos)
   const allAircraftUnits = useMemo(() => {
+    const targetCoords = (form.alvos || [])
+      .map((a, idx) =>
+        a.lat != null && a.lng != null && Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng))
+          ? { label: `Alvo ${idx + 1}`, lat: Number(a.lat), lng: Number(a.lng) }
+          : null
+      )
+      .filter((x): x is { label: string; lat: number; lng: number } => Boolean(x));
+
     return units
       .filter(u => {
         const d = departments.find(dep => dep.id === u.departmentId) || null;
@@ -1016,10 +1035,96 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             ? haversineKmClient(Number(u.lat), Number(u.lng), form.briefingLat, form.briefingLng)
             : null;
         const tempoVooMin = straightKm != null ? estimateFlightTimeMinClient(straightKm) : null;
-        return { unit: u, dept: d, distanciaAereaKm: straightKm, tempoVooMin };
+        const targetFlights =
+          u.lat != null && u.lng != null
+            ? targetCoords.map(tc => {
+                const km = haversineKmClient(Number(u.lat), Number(u.lng), tc.lat, tc.lng);
+                return { label: tc.label, km, min: estimateFlightTimeMinClient(km) };
+              })
+            : [];
+        return { unit: u, dept: d, distanciaAereaKm: straightKm, tempoVooMin, targetFlights };
       })
       .sort((a, b) => (a.tempoVooMin ?? 99999) - (b.tempoVooMin ?? 99999));
-  }, [units, departments, form.briefingLat, form.briefingLng]);
+  }, [units, departments, form.briefingLat, form.briefingLng, form.alvos]);
+
+  // Regra automática de dispensa de pernoite (< 60 km E < 2 horas até briefing e alvos)
+  const evaluateUnitPernoiteNeed = (unitObj?: Unit | null) => {
+    if (!unitObj || unitObj.lat == null || unitObj.lng == null) {
+      return null;
+    }
+    const uLat = Number(unitObj.lat);
+    const uLng = Number(unitObj.lng);
+    const destPoints: Array<{ lat: number; lng: number }> = [];
+    if (form.briefingLat != null && form.briefingLng != null) {
+      destPoints.push({ lat: Number(form.briefingLat), lng: Number(form.briefingLng) });
+    }
+    (form.alvos || []).forEach(a => {
+      if (!a.sigiloso && a.lat != null && a.lng != null) {
+        destPoints.push({ lat: Number(a.lat), lng: Number(a.lng) });
+      }
+      (a.enderecosAdicionais || []).forEach(ad => {
+        if (ad.lat != null && ad.lng != null) {
+          destPoints.push({ lat: Number(ad.lat), lng: Number(ad.lng) });
+        }
+      });
+    });
+    if (destPoints.length === 0) return null;
+    let maxDistKm = 0;
+    let maxTempoMin = 0;
+    for (const pt of destPoints) {
+      const est = estimateRoadDistance(uLat, uLng, pt.lat, pt.lng);
+      if (est.distanciaKm > maxDistKm) maxDistKm = est.distanciaKm;
+      if (est.tempoMin > maxTempoMin) maxTempoMin = est.tempoMin;
+    }
+    const dispensado = maxDistKm < 60 && maxTempoMin < 120;
+    return { maxDistKm, maxTempoMin, dispensado };
+  };
+
+  const pernoiteRuleSummary = useMemo(() => {
+    if (form.tipoPop === 'APOIO') {
+      const evalSelf = evaluateUnitPernoiteNeed(effectiveUnitObj);
+      if (!evalSelf) return null;
+      return {
+        allDispensed: evalSelf.dispensado,
+        items: [
+          {
+            unitId: effectiveUnitObj?.id || 'self',
+            label: effectiveUnitObj?.sigla || formatCoeLabelForReports(activeUnitName),
+            ...evalSelf
+          }
+        ]
+      };
+    }
+
+    const candidates: Unit[] = [];
+    if (form.unidadesApoio.length > 0) {
+      form.unidadesApoio.forEach(ua => {
+        const u = units.find(x => x.id === ua.unitId);
+        if (u) candidates.push(u);
+      });
+    } else if (effectiveUnitObj) {
+      candidates.push(effectiveUnitObj);
+    }
+
+    const evaluated = candidates
+      .map(u => {
+        const res = evaluateUnitPernoiteNeed(u);
+        if (!res) return null;
+        return {
+          unitId: u.id,
+          label: u.sigla || formatCoeLabelForReports(u.name),
+          ...res
+        };
+      })
+      .filter((x): x is { unitId: string; label: string; maxDistKm: number; maxTempoMin: number; dispensado: boolean } => Boolean(x));
+
+    if (evaluated.length === 0) return null;
+    return {
+      allDispensed: evaluated.every(e => e.dispensado),
+      items: evaluated
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.tipoPop, form.unidadesApoio, form.briefingLat, form.briefingLng, form.alvos, units, effectiveUnitObj, activeUnitName]);
 
   const requiresVeterinaryClinic = useMemo(() => {
     if (form.empregoCanino || unitHasCanil) return true;
@@ -1261,7 +1366,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
     const allowAutoEnt = entStatus !== 'ALERTA' && entStatus !== 'BLOQUEADO';
 
     for (const city of form.cidadesOperacao) {
-      const searchSig = `${cityKeyOf(city.municipio, city.uf)}|${requiresVeterinaryClinic}|${unitHasAircraft || form.apoioAerotatico}`;
+      const searchSig = `${cityKeyOf(city.municipio, city.uf)}|${requiresVeterinaryClinic}|${unitHasAircraft}`;
       if (!searchedCitiesRef.current.has(searchSig)) {
         searchedCitiesRef.current.add(searchSig);
         if (allowAutoPro) {
@@ -1269,7 +1374,7 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
           if (requiresVeterinaryClinic) {
             runGooglePlacesSearch('veterinary', city.municipio, city.uf);
           }
-          if (unitHasAircraft || form.apoioAerotatico) {
+          if (unitHasAircraft) {
             runGooglePlacesSearch('airport', city.municipio, city.uf);
             runGooglePlacesSearch('heliport', city.municipio, city.uf);
           }
@@ -1929,6 +2034,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
       apoioAerotatico: Boolean(refPop.apoioAerotatico),
       liberarCoordenadasAereo24h:
         refPop.liberarCoordenadasAereo24h === undefined ? true : Boolean(refPop.liberarCoordenadasAereo24h),
+      cidadeSugestaoPernoiteAereo: refPop.cidadeSugestaoPernoiteAereo
+        ? { ...refPop.cidadeSugestaoPernoiteAereo }
+        : prev.cidadeSugestaoPernoiteAereo,
       aeroportosHeliportos:
         Array.isArray(refPop.aeroportosHeliportos) && refPop.aeroportosHeliportos.length > 0
           ? [...refPop.aeroportosHeliportos]
@@ -2962,7 +3070,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                       {renderWhatsAppPhone(
                         pop.contatoLogistica.telefone,
                         pop.tituloPop || pop.codigoUnico,
-                        pop.contatoLogistica.name
+                        pop.contatoLogistica.name,
+                        '',
+                        pop.contatoLogistica.cargo
                       )}
                     </>
                   )}
@@ -3716,7 +3826,13 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         {g.telefone && (
                           <>
                             <span className="text-slate-500">·</span>
-                            {renderWhatsAppPhone(g.telefone, form.tituloPop || editingPop?.codigoUnico, g.name)}
+                            {renderWhatsAppPhone(
+                              g.telefone,
+                              form.tituloPop || editingPop?.codigoUnico,
+                              g.name,
+                              '',
+                              g.cargo
+                            )}
                           </>
                         )}
                       </div>
@@ -4272,6 +4388,38 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 + Cadastrar Hospedagem Manual
               </button>
             </div>
+
+            {/* Regra automática de dispensa de pernoite (< 60 km E < 2 horas até briefing/alvos) */}
+            {pernoiteRuleSummary && (
+              <div
+                className={`rounded-xl p-3 border text-[11px] space-y-1 ${
+                  pernoiteRuleSummary.allDispensed
+                    ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                    : 'bg-amber-950/25 border-amber-500/35 text-amber-200'
+                }`}
+              >
+                <div className="font-bold">
+                  {pernoiteRuleSummary.allDispensed
+                    ? 'Pernoite dispensado automaticamente (< 60 km e < 2h de deslocamento)'
+                    : 'Regra de Pernoite (≥ 60 km ou ≥ 2h de deslocamento exige hospedagem)'}
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
+                  {pernoiteRuleSummary.items.map(it => (
+                    <span
+                      key={it.unitId}
+                      className={`px-2 py-0.5 rounded border ${
+                        it.dispensado
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                      }`}
+                    >
+                      <strong>{it.label}</strong>: máx. {it.maxDistKm} km (~{formatFlightMinutesClient(it.maxTempoMin)}) —{' '}
+                      {it.dispensado ? 'Pernoite dispensado' : 'Pernoite recomendado'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Modo de Pernoite no POP de Gerência: Mesmo local vs Separado por departamento */}
             {form.tipoPop === 'GERENCIA' && (
@@ -5524,7 +5672,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         <div>
                           <div className="font-bold text-slate-100">Apoio Aerotático?</div>
                           <div className="text-[11px] text-slate-400">
-                            Lista unidades com apoio aéreo, tempo estimado de voo, helipontos homologados e pernoite da aeronave.
+                            {unitHasAircraft
+                              ? 'Lista unidades com apoio aéreo, tempo estimado de voo, helipontos homologados e pernoite da aeronave.'
+                              : 'Seleciona unidade aérea de apoio, exibe tempo estimado de voo até briefing/alvos e permite sugerir a cidade de pernoite aéreo.'}
                           </div>
                         </div>
                       </div>
@@ -5533,9 +5683,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           type="button"
                           onClick={() => {
                             setForm(prev => ({ ...prev, apoioAerotatico: true }));
-                            for (const c of form.cidadesOperacao) {
-                              runGooglePlacesSearch('airport', c.municipio, c.uf);
-                              runGooglePlacesSearch('heliport', c.municipio, c.uf);
+                            if (unitHasAircraft) {
+                              for (const c of form.cidadesOperacao) {
+                                runGooglePlacesSearch('airport', c.municipio, c.uf);
+                                runGooglePlacesSearch('heliport', c.municipio, c.uf);
+                              }
                             }
                           }}
                           className={`px-3 py-1.5 rounded-lg font-bold ${
@@ -5562,17 +5714,21 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
 
                     {form.apoioAerotatico && (
                       <div className="space-y-3 pt-2 border-t border-slate-800">
-                        {/* Unidades aéreas com tempo de voo */}
+                        {/* Unidades aéreas com tempo de voo até Briefing e Alvos */}
                         <div className="space-y-1.5">
                           <div className="font-bold text-cyan-300">
-                            Unidades com Apoio Aéreo (tempo estimado Base → Briefing a 210 km/h)
+                            Unidades com Apoio Aéreo (tempo estimado de voo a 210 km/h)
                           </div>
                           {allAircraftUnits.length === 0 ? (
                             <div className="text-[11px] text-slate-500">Nenhuma unidade aérea cadastrada.</div>
                           ) : (
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                              {allAircraftUnits.map(({ unit, dept, distanciaAereaKm, tempoVooMin }) => {
+                              {allAircraftUnits.map(({ unit, dept, distanciaAereaKm, tempoVooMin, targetFlights }) => {
                                 const sel = form.unidadesApoio.some(x => x.unitId === unit.id);
+                                const maxTargetFlight =
+                                  targetFlights.length > 0
+                                    ? targetFlights.reduce((a, b) => (b.min > a.min ? b : a), targetFlights[0])
+                                    : null;
                                 return (
                                   <button
                                     key={`aero-${unit.id}`}
@@ -5614,13 +5770,18 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                                       <div className="text-[10px] text-slate-400 truncate">
                                         {dept ? getShortDeptSigla(dept.name) : ''}
                                       </div>
+                                      {maxTargetFlight && (
+                                        <div className="text-[10px] text-sky-300 mt-0.5 tabular-nums">
+                                          Alvos: até {formatFlightMinutesClient(maxTargetFlight.min)} ({maxTargetFlight.km} km)
+                                        </div>
+                                      )}
                                     </div>
                                     <div className="text-right shrink-0 font-mono tabular-nums">
                                       <div className="text-[11px] font-bold text-cyan-300">
                                         {formatFlightMinutesClient(tempoVooMin)}
                                       </div>
                                       {distanciaAereaKm != null && (
-                                        <div className="text-[10px] text-slate-400">{distanciaAereaKm} km</div>
+                                        <div className="text-[10px] text-slate-400">Briefing · {distanciaAereaKm} km</div>
                                       )}
                                     </div>
                                   </button>
@@ -5628,6 +5789,31 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               })}
                             </div>
                           )}
+
+                          {/* Resumo de Tempo de Voo até cada Alvo (para unidade aérea selecionada) */}
+                          {(() => {
+                            const selectedAero = allAircraftUnits.find(a =>
+                              form.unidadesApoio.some(u => u.unitId === a.unit.id)
+                            );
+                            if (!selectedAero || selectedAero.targetFlights.length === 0) return null;
+                            return (
+                              <div className="bg-slate-900/90 border border-cyan-500/30 rounded-xl p-2.5 space-y-1.5">
+                                <div className="text-[11px] font-bold text-cyan-300">
+                                  Tempo estimado de voo ({selectedAero.unit.sigla || selectedAero.unit.name} → Alvos):
+                                </div>
+                                <div className="flex flex-wrap gap-1.5 text-[11px] tabular-nums">
+                                  {selectedAero.targetFlights.map(tf => (
+                                    <span
+                                      key={tf.label}
+                                      className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-200"
+                                    >
+                                      <strong>{tf.label}:</strong> {formatFlightMinutesClient(tf.min)} ({tf.km} km)
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {/* Liberação antecipada de coordenadas para apoio aéreo */}
@@ -5666,129 +5852,203 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           )}
                         </div>
 
-                        {/* Helipontos/Pistas Homologadas + Pernoite da Aeronave no Mapa */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-cyan-300">
-                                Helipontos / Pistas Homologadas ({form.aeroportosHeliportos.length})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setMapPickerState({
-                                    kind: 'aerodromo_manual',
-                                    title: 'Marcar Heliponto / Pista de Pouso no Mapa',
-                                    initialCity: form.cidadesOperacao[0]?.municipio || form.cidadeBriefing,
-                                    initialUf: form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
-                                    initialLat: form.briefingLat,
-                                    initialLng: form.briefingLng
-                                  })
-                                }
-                                className="px-2 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] inline-flex items-center gap-1"
-                              >
-                                <MapIcon className="w-3 h-3" /> Marcar no Mapa
-                              </button>
-                            </div>
-                            {(googleAirportResults.length > 0 || googleHeliportResults.length > 0) && (
-                              <div className="max-h-36 overflow-y-auto space-y-1">
-                                {[...googleAirportResults, ...googleHeliportResults].map(a => {
-                                  const sel = form.aeroportosHeliportos.some(x => x.id === a.id);
-                                  return (
-                                    <button
-                                      key={a.id}
-                                      type="button"
-                                      onClick={() => toggleAerodromo(a)}
-                                      className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
-                                        sel
-                                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
-                                          : 'bg-slate-950 border-slate-800 text-slate-300'
-                                      }`}
-                                    >
-                                      <span className="font-bold">[{a.tipo}] {a.nome}</span>
-                                    </button>
-                                  );
-                                })}
+                        {/* Sugestão de Cidade de Pernoite Aéreo (para criador não-aéreo) OU Planejamento Completo (para unidade aérea) */}
+                        {!unitHasAircraft ? (
+                          <div className="bg-slate-900 border border-indigo-500/35 rounded-xl p-3.5 space-y-2.5">
+                            <div>
+                              <div className="font-bold text-indigo-300">
+                                Cidade sugerida para pernoite da equipe aérea e da aeronave
                               </div>
-                            )}
-                            {form.aeroportosHeliportos.length > 0 && (
-                              <div className="space-y-1">
-                                {form.aeroportosHeliportos.map(a => (
-                                  <div
-                                    key={a.id}
-                                    className="flex items-center justify-between gap-2 bg-slate-950 border border-cyan-500/30 rounded-lg px-2.5 py-1.5"
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="font-bold text-cyan-200 truncate">{a.nome}</div>
-                                      <div className="text-[10px] text-slate-400 truncate">{a.endereco}</div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleAerodromo(a)}
-                                      className="text-red-400 hover:text-red-300"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-indigo-300">
-                                Pernoite da Aeronave ({form.pernoiteAeronave.length})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setMapPickerState({
-                                    kind: 'pernoite_aeronave',
-                                    title: 'Marcar Local Físico de Pernoite da Aeronave no Mapa',
-                                    initialCity: form.cidadesPernoite[0]?.municipio || form.cidadeBriefing,
-                                    initialUf: form.cidadesPernoite[0]?.uf || form.estadoBriefing || 'MG',
-                                    initialLat: form.briefingLat,
-                                    initialLng: form.briefingLng
-                                  })
-                                }
-                                className="px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold text-[11px] inline-flex items-center gap-1"
-                              >
-                                <MapIcon className="w-3 h-3" /> Marcar no Mapa
-                              </button>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                Os locais de pouso, aeroportos, pernoite da aeronave e marcação de pontos no mapa serão planejados diretamente pela unidade com aeronaves selecionada assim que a operação ficar visível para ela.
+                              </p>
                             </div>
-                            <div className="text-[11px] text-slate-400">
-                              Marque qualquer local físico no mapa adequado para guarda/pernoite da aeronave e hospedagem próxima à tripulação.
-                            </div>
-                            {form.pernoiteAeronave.length > 0 && (
-                              <div className="space-y-1">
-                                {form.pernoiteAeronave.map(p => (
-                                  <div
-                                    key={p.id}
-                                    className="flex items-center justify-between gap-2 bg-slate-950 border border-indigo-500/30 rounded-lg px-2.5 py-1.5"
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="font-bold text-indigo-200 truncate">{p.nome}</div>
-                                      <div className="text-[10px] text-slate-400 truncate">{p.endereco}</div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setForm(prev => ({
-                                          ...prev,
-                                          pernoiteAeronave: prev.pernoiteAeronave.filter(x => x.id !== p.id)
-                                        }))
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] font-semibold text-slate-400 mb-1">UF</label>
+                                <select
+                                  value={form.cidadeSugestaoPernoiteAereo?.uf || form.estadoBriefing || 'MG'}
+                                  onChange={e => {
+                                    const uf = e.target.value;
+                                    ensureUfLoaded(uf);
+                                    setForm(prev => ({
+                                      ...prev,
+                                      cidadeSugestaoPernoiteAereo: {
+                                        uf,
+                                        municipio: prev.cidadeSugestaoPernoiteAereo?.municipio || ''
                                       }
-                                      className="text-red-400 hover:text-red-300"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ))}
+                                    }));
+                                  }}
+                                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                >
+                                  {ESTADOS_BR.map(uf => (
+                                    <option key={uf.sigla} value={uf.sigla}>
+                                      {uf.sigla}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
-                            )}
+                              <div className="sm:col-span-7">
+                                <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+                                  Município sugerido para pernoite aéreo
+                                </label>
+                                <input
+                                  list="pop-aero-sugestao-cidades"
+                                  value={form.cidadeSugestaoPernoiteAereo?.municipio || ''}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    const uf = form.cidadeSugestaoPernoiteAereo?.uf || form.estadoBriefing || 'MG';
+                                    setForm(prev => ({
+                                      ...prev,
+                                      cidadeSugestaoPernoiteAereo: val.trim() ? { uf, municipio: val } : null
+                                    }));
+                                  }}
+                                  placeholder="Ex.: cidade estratégica sugerida para pernoite da tripulação/aeronave"
+                                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                                />
+                                <datalist id="pop-aero-sugestao-cidades">
+                                  {(municipiosCache[form.cidadeSugestaoPernoiteAereo?.uf || form.estadoBriefing || 'MG'] || []).map(m => (
+                                    <option key={m} value={m} />
+                                  ))}
+                                </datalist>
+                              </div>
+                              <div className="sm:col-span-2">
+                                {form.cidadeSugestaoPernoiteAereo?.municipio && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setForm(prev => ({ ...prev, cidadeSugestaoPernoiteAereo: null }))}
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
+                                  >
+                                    Limpar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-cyan-300">
+                                  Helipontos / Pistas Homologadas ({form.aeroportosHeliportos.length})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMapPickerState({
+                                      kind: 'aerodromo_manual',
+                                      title: 'Marcar Heliponto / Pista de Pouso no Mapa',
+                                      initialCity: form.cidadesOperacao[0]?.municipio || form.cidadeBriefing,
+                                      initialUf: form.cidadesOperacao[0]?.uf || form.estadoBriefing || 'MG',
+                                      initialLat: form.briefingLat,
+                                      initialLng: form.briefingLng
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] inline-flex items-center gap-1"
+                                >
+                                  <MapIcon className="w-3 h-3" /> Marcar no Mapa
+                                </button>
+                              </div>
+                              {(googleAirportResults.length > 0 || googleHeliportResults.length > 0) && (
+                                <div className="max-h-36 overflow-y-auto space-y-1">
+                                  {[...googleAirportResults, ...googleHeliportResults].map(a => {
+                                    const sel = form.aeroportosHeliportos.some(x => x.id === a.id);
+                                    return (
+                                      <button
+                                        key={a.id}
+                                        type="button"
+                                        onClick={() => toggleAerodromo(a)}
+                                        className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                                          sel
+                                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                                            : 'bg-slate-950 border-slate-800 text-slate-300'
+                                        }`}
+                                      >
+                                        <span className="font-bold">[{a.tipo}] {a.nome}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {form.aeroportosHeliportos.length > 0 && (
+                                <div className="space-y-1">
+                                  {form.aeroportosHeliportos.map(a => (
+                                    <div
+                                      key={a.id}
+                                      className="flex items-center justify-between gap-2 bg-slate-950 border border-cyan-500/30 rounded-lg px-2.5 py-1.5"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-cyan-200 truncate">{a.nome}</div>
+                                        <div className="text-[10px] text-slate-400 truncate">{a.endereco}</div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleAerodromo(a)}
+                                        className="text-red-400 hover:text-red-300"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-indigo-300">
+                                  Pernoite da Aeronave ({form.pernoiteAeronave.length})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMapPickerState({
+                                      kind: 'pernoite_aeronave',
+                                      title: 'Marcar Local Físico de Pernoite da Aeronave no Mapa',
+                                      initialCity: form.cidadesPernoite[0]?.municipio || form.cidadeBriefing,
+                                      initialUf: form.cidadesPernoite[0]?.uf || form.estadoBriefing || 'MG',
+                                      initialLat: form.briefingLat,
+                                      initialLng: form.briefingLng
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-bold text-[11px] inline-flex items-center gap-1"
+                                >
+                                  <MapIcon className="w-3 h-3" /> Marcar no Mapa
+                                </button>
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                Marque qualquer local físico no mapa adequado para guarda/pernoite da aeronave e hospedagem próxima à tripulação.
+                              </div>
+                              {form.pernoiteAeronave.length > 0 && (
+                                <div className="space-y-1">
+                                  {form.pernoiteAeronave.map(p => (
+                                    <div
+                                      key={p.id}
+                                      className="flex items-center justify-between gap-2 bg-slate-950 border border-indigo-500/30 rounded-lg px-2.5 py-1.5"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-indigo-200 truncate">{p.nome}</div>
+                                        <div className="text-[10px] text-slate-400 truncate">{p.endereco}</div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setForm(prev => ({
+                                            ...prev,
+                                            pernoiteAeronave: prev.pernoiteAeronave.filter(x => x.id !== p.id)
+                                          }))
+                                        }
+                                        className="text-red-400 hover:text-red-300"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -5861,36 +6121,49 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                               Destinação de Hospedagem por Unidade Selecionada (Etapa 2):
                             </div>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                              {form.unidadesApoio.map(u => (
-                                <div
-                                  key={`hosp-unit-${u.unitId}`}
-                                  className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5"
-                                >
-                                  <span className="font-semibold text-slate-200 truncate">
-                                    {u.unitSigla || formatCoeLabelForReports(u.unitName)}
-                                  </span>
-                                  <select
-                                    value={u.grupoHospedagemId || ''}
-                                    onChange={e => {
-                                      const gid = e.target.value || null;
-                                      setForm(prev => ({
-                                        ...prev,
-                                        unidadesApoio: prev.unidadesApoio.map(item =>
-                                          item.unitId === u.unitId ? { ...item, grupoHospedagemId: gid } : item
-                                        )
-                                      }));
-                                    }}
-                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 max-w-[200px]"
+                              {form.unidadesApoio.map(u => {
+                                const unitObj = units.find(x => x.id === u.unitId);
+                                const pernEval = evaluateUnitPernoiteNeed(unitObj);
+                                return (
+                                  <div
+                                    key={`hosp-unit-${u.unitId}`}
+                                    className="flex items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5"
                                   >
-                                    <option value="">Sem hospedagem</option>
-                                    {form.gruposHospedagem.map(g => (
-                                      <option key={g.id} value={g.id}>
-                                        {g.nome} ({g.cidade.municipio}/{g.cidade.uf})
+                                    <div className="min-w-0">
+                                      <span className="font-semibold text-slate-200 truncate block">
+                                        {u.unitSigla || formatCoeLabelForReports(u.unitName)}
+                                      </span>
+                                      {pernEval?.dispensado && (
+                                        <span className="text-[10px] text-emerald-300 font-semibold">
+                                          Dispensado ({pernEval.maxDistKm} km · &lt; 60 km / &lt; 2h)
+                                        </span>
+                                      )}
+                                    </div>
+                                    <select
+                                      value={u.grupoHospedagemId || ''}
+                                      onChange={e => {
+                                        const gid = e.target.value || null;
+                                        setForm(prev => ({
+                                          ...prev,
+                                          unidadesApoio: prev.unidadesApoio.map(item =>
+                                            item.unitId === u.unitId ? { ...item, grupoHospedagemId: gid } : item
+                                          )
+                                        }));
+                                      }}
+                                      className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 max-w-[200px]"
+                                    >
+                                      <option value="">
+                                        {pernEval?.dispensado ? 'Dispensado (< 60 km / < 2h)' : 'Sem hospedagem'}
                                       </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              ))}
+                                      {form.gruposHospedagem.map(g => (
+                                        <option key={g.id} value={g.id}>
+                                          {g.nome} ({g.cidade.municipio}/{g.cidade.uf})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
                         )}
@@ -7263,13 +7536,15 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {(unitHasAircraft || viewingPop.apoioAerotatico) && (
+                {(unitHasAircraft ||
+                  viewingPop.apoioAerotatico ||
+                  (viewingPop.alvos || []).some(a => !a.sigiloso && a.lat != null && a.lng != null)) && (
                   <button
                     type="button"
                     onClick={() => setAeroMapModal({ mode: 'VIEW', pop: viewingPop })}
                     className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold inline-flex items-center gap-1"
                   >
-                    <Plane className="w-3.5 h-3.5" /> Mapa Tático Aéreo
+                    <Plane className="w-3.5 h-3.5" /> Mapa da Operação
                   </button>
                 )}
                 {viewingPop.viewerCanViewDeptConsolidated && (
@@ -7489,7 +7764,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                         {renderWhatsAppPhone(
                           viewingPop.autoridadeResponsavel.telefone,
                           viewingPop.tituloPop || viewingPop.codigoUnico,
-                          viewingPop.autoridadeResponsavel.name
+                          viewingPop.autoridadeResponsavel.name,
+                          '',
+                          viewingPop.autoridadeResponsavel.cargo
                         )}
                       </div>
                     </div>
@@ -7520,7 +7797,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           {renderWhatsAppPhone(
                             g.telefone,
                             viewingPop.tituloPop || viewingPop.codigoUnico,
-                            g.name
+                            g.name,
+                            '',
+                            g.cargo
                           )}
                         </>
                       )}
@@ -7598,6 +7877,12 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                     Liberação de Coordenadas: {viewingPop.liberarCoordenadasAereo24h ? '24h antes do briefing' : 'Tempo de voo + 2h antes'}
                   </span>
                 </div>
+                {viewingPop.cidadeSugestaoPernoiteAereo?.municipio && (
+                  <div className="text-[11px] text-indigo-200">
+                    <strong>Cidade sugerida pela gerência para pernoite aéreo:</strong>{' '}
+                    {viewingPop.cidadeSugestaoPernoiteAereo.municipio}/{viewingPop.cidadeSugestaoPernoiteAereo.uf || 'MG'}
+                  </div>
+                )}
                 {(viewingPop.pernoiteAeronave || []).length > 0 && (
                   <div className="text-[11px] text-sky-200">
                     <strong>Pernoite da Aeronave:</strong>{' '}
@@ -7672,7 +7957,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           {renderWhatsAppPhone(
                             viewingPop.contatoLogistica.telefone,
                             viewingPop.tituloPop || viewingPop.codigoUnico,
-                            viewingPop.contatoLogistica.name
+                            viewingPop.contatoLogistica.name,
+                            '',
+                            viewingPop.contatoLogistica.cargo
                           )}
                         </div>
                       </div>
@@ -7709,7 +7996,9 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
                           {renderWhatsAppPhone(
                             c.telefone,
                             viewingPop.tituloPop || viewingPop.codigoUnico,
-                            c.name
+                            c.name,
+                            '',
+                            c.cargo
                           )}
                         </div>
                       </div>
@@ -7987,6 +8276,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               ? aeroMapModal.pop?.codigoUnico || aeroMapModal.pop?.tituloPop || 'POP'
               : editingPop?.codigoUnico || form.tituloPop || 'POP'
           }
+          operationName={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.tituloPop || aeroMapModal.pop?.codigoUnico || 'Operação Policial'
+              : form.tituloPop || editingPop?.codigoUnico || 'Operação Policial'
+          }
           briefing={
             aeroMapModal.mode === 'VIEW'
               ? {
@@ -8023,6 +8317,14 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               ? []
               : form.clinicasVeterinarias
           }
+          hospedagens={
+            aeroMapModal.mode === 'VIEW' ? aeroMapModal.pop?.hospedagens || [] : form.hospedagens
+          }
+          locaisEncerramento={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.locaisEncerramento || []
+              : form.locaisEncerramento
+          }
           aeroportosHeliportos={
             aeroMapModal.mode === 'VIEW'
               ? aeroMapModal.pop?.aeroportosHeliportos || []
@@ -8032,6 +8334,11 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
             aeroMapModal.mode === 'VIEW'
               ? aeroMapModal.pop?.pernoiteAeronave || []
               : form.pernoiteAeronave
+          }
+          cidadeSugestaoPernoiteAereo={
+            aeroMapModal.mode === 'VIEW'
+              ? aeroMapModal.pop?.cidadeSugestaoPernoiteAereo || null
+              : form.cidadeSugestaoPernoiteAereo
           }
           pontosTaticosAereo={
             aeroMapModal.mode === 'VIEW'
@@ -8048,7 +8355,20 @@ export const ModuloPopPanel: React.FC<ModuloPopPanelProps> = ({
               ? aeroMapModal.pop?.distanciaBaseBriefingKm
               : supportMeta.distanciaBaseBriefingKm
           }
-          canEdit={unitHasAircraft || isGeral || aeroMapModal.mode === 'FORM'}
+          units={units}
+          departments={departments}
+          canEdit={(() => {
+            if (isGeral) return true;
+            if (!unitHasAircraft) return false;
+            if (aeroMapModal.mode === 'FORM') return true;
+            const p = aeroMapModal.pop;
+            if (!p) return false;
+            if (p.unidadeCriadoraId === effectiveUnitId) return true;
+            if ((p.unidadesApoio || []).some(u => u.unitId === effectiveUnitId)) return true;
+            if (effectiveDeptId && (p.departamentosApoio || []).some(d => d.departmentId === effectiveDeptId)) return true;
+            if (effectiveDeptId && p.departamentoCriadorId === effectiveDeptId) return true;
+            return false;
+          })()}
           saving={savingAeroMap}
           onClose={() => setAeroMapModal(null)}
           onSave={async payload => {

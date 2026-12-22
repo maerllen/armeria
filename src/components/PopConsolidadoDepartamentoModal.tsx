@@ -40,9 +40,9 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
   const gerencia = data.gerenciaPop;
   const opName = gerencia.tituloPop || gerencia.codigoUnico || 'Operação Policial';
 
-  const renderWhatsAppLink = (phone?: string | null, label?: string) => {
+  const renderWhatsAppLink = (phone?: string | null, label?: string, cargo?: string | null) => {
     if (!phone) return null;
-    const url = buildPopWhatsAppUrl(phone, viewerContext, opName);
+    const url = buildPopWhatsAppUrl(phone, viewerContext, opName, cargo);
     if (!url) {
       return <span className="text-slate-300 font-mono text-xs tabular-nums">{phone}</span>;
     }
@@ -168,7 +168,8 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
                     <div className="mt-1">
                       {renderWhatsAppLink(
                         gerencia.autoridadeResponsavel.telefone,
-                        gerencia.autoridadeResponsavel.name
+                        gerencia.autoridadeResponsavel.name,
+                        gerencia.autoridadeResponsavel.cargo || 'Delegado'
                       )}
                     </div>
                   </>
@@ -189,7 +190,8 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
                     <div className="mt-1">
                       {renderWhatsAppLink(
                         gerencia.contatoLogistica.telefone,
-                        gerencia.contatoLogistica.name
+                        gerencia.contatoLogistica.name,
+                        gerencia.contatoLogistica.cargo
                       )}
                     </div>
                   </>
@@ -216,7 +218,7 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
                       {g.telefone && (
                         <>
                           <span className="text-slate-500">·</span>
-                          {renderWhatsAppLink(g.telefone, g.name)}
+                          {renderWhatsAppLink(g.telefone, g.name, g.cargo)}
                         </>
                       )}
                     </div>
@@ -344,7 +346,7 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
                                 {ap.contatosLogisticaApoio.map((c, cIdx) => (
                                   <span key={`${c.name}-${cIdx}`} className="inline-flex items-center gap-1.5">
                                     <span className="font-medium text-slate-200">{c.name}</span>
-                                    {renderWhatsAppLink(c.telefone, c.name)}
+                                    {renderWhatsAppLink(c.telefone, c.name, c.cargo)}
                                   </span>
                                 ))}
                               </div>
@@ -396,7 +398,7 @@ export const PopConsolidadoDepartamentoModal: React.FC<PopConsolidadoDepartament
                                         <div className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
                                           <span>Guia:</span>
                                           <strong className="text-slate-200">{alvo.guia.name}</strong>
-                                          {renderWhatsAppLink(alvo.guia.telefone, alvo.guia.name)}
+                                          {renderWhatsAppLink(alvo.guia.telefone, alvo.guia.name, alvo.guia.cargo)}
                                         </div>
                                       )}
                                       {allSlots.length > 0 ? (

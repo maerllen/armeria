@@ -21,13 +21,15 @@ import {
   Upload,
   AlertTriangle,
   Building2,
-  Compass
+  Compass,
+  Radio
 } from 'lucide-react';
 import {
   PopAlvoEndereco,
   PopAlvoEnderecoItem,
   PopAlvoEquipe,
   PopAlvoInteligenciaTatica,
+  PopOperadorDrone,
   PopAlvoPessoa,
   PopAlvoPrioridade,
   PopAlvoApreensaoTipo,
@@ -39,7 +41,11 @@ import {
   EquipeUnidade,
   PopCidadeItem
 } from '../types';
-import { buildPopWhatsAppUrl, PopWhatsAppViewerContext } from '../utils/whatsappHelper';
+import {
+  buildPopWhatsAppUrl,
+  buildDroneOperatorWhatsAppUrl,
+  PopWhatsAppViewerContext
+} from '../utils/whatsappHelper';
 
 const UFS_BR = [
   'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS',
@@ -381,9 +387,9 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
     });
   };
 
-  const renderWhatsAppLink = (phone?: string | null, label?: string) => {
+  const renderWhatsAppLink = (phone?: string | null, label?: string, recipientCargo?: string | null) => {
     if (!phone) return null;
-    const url = buildPopWhatsAppUrl(phone, viewerContext, operationName);
+    const url = buildPopWhatsAppUrl(phone, viewerContext, operationName, recipientCargo);
     if (!url) {
       return <span className="font-mono text-xs text-slate-300 tabular-nums">{phone}</span>;
     }
@@ -694,6 +700,147 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
               placeholder="Descreva as rotas de fuga (muro nos fundos, mata, telhados vizinhos...)..."
               className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-red-500/40 text-xs text-slate-100 outline-none"
             />
+          )}
+          {intel.precisaDrones && (
+            <div className="bg-sky-500/10 border border-sky-500/40 rounded-xl p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>Operador de Drone em Solo (Segurança de Voo)</span>
+                </div>
+                <span className="text-[10px] text-sky-200/80">
+                  Aparecerá no mapa aéreo com botão de contato rápido para baixar o drone
+                </span>
+              </div>
+
+              {allUsers.length > 0 && (
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Selecionar policial cadastrado (opcional)
+                  </label>
+                  <select
+                    value={intel.operadorDrone?.userId || ''}
+                    onChange={(e) => {
+                      const uid = e.target.value;
+                      if (!uid) {
+                        onUpdateIntel({
+                          operadorDrone: intel.operadorDrone
+                            ? { ...intel.operadorDrone, userId: undefined }
+                            : null
+                        });
+                        return;
+                      }
+                      const u = allUsers.find((usr) => usr.id === uid);
+                      if (!u) return;
+                      const unitObj = allUnits.find((un) => un.id === u.unitId);
+                      const deptObj = allDepartments.find(
+                        (d) => d.id === (u.departmentId || unitObj?.departmentId)
+                      );
+                      const sigla =
+                        [deptObj?.sigla, unitObj?.sigla].filter(Boolean).join('/') ||
+                        unitObj?.name ||
+                        deptObj?.name ||
+                        '';
+                      const nextOp: PopOperadorDrone = {
+                        userId: u.id,
+                        nome: u.name,
+                        cargo: u.cargo || '',
+                        telefone: u.telefone || '',
+                        unidadeSigla: sigla,
+                        observacao: intel.operadorDrone?.observacao || ''
+                      };
+                      onUpdateIntel({ operadorDrone: nextOp });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none"
+                  >
+                    <option value="">-- Selecionar operador cadastrado ou digitar abaixo --</option>
+                    {allUsers.map((u) => {
+                      const unitObj = allUnits.find((un) => un.id === u.unitId);
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {u.name} {u.cargo ? `(${u.cargo})` : ''}
+                          {unitObj?.sigla ? ` · ${unitObj.sigla}` : ''}
+                          {u.telefone ? ` · ${u.telefone}` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  value={intel.operadorDrone?.nome || ''}
+                  onChange={(e) =>
+                    onUpdateIntel({
+                      operadorDrone: {
+                        ...(intel.operadorDrone || { nome: '' }),
+                        nome: e.target.value
+                      }
+                    })
+                  }
+                  placeholder="Nome do operador de drone em solo"
+                  className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none"
+                />
+                <input
+                  type="text"
+                  value={intel.operadorDrone?.cargo || ''}
+                  onChange={(e) =>
+                    onUpdateIntel({
+                      operadorDrone: {
+                        ...(intel.operadorDrone || { nome: '' }),
+                        cargo: e.target.value
+                      }
+                    })
+                  }
+                  placeholder="Cargo (ex: Investigador)"
+                  className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none"
+                />
+                <input
+                  type="text"
+                  value={intel.operadorDrone?.telefone || ''}
+                  onChange={(e) =>
+                    onUpdateIntel({
+                      operadorDrone: {
+                        ...(intel.operadorDrone || { nome: '' }),
+                        telefone: e.target.value
+                      }
+                    })
+                  }
+                  placeholder="Telefone / WhatsApp com DDD"
+                  className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-sky-500/50 text-xs text-slate-100 font-mono outline-none"
+                />
+                <input
+                  type="text"
+                  value={intel.operadorDrone?.unidadeSigla || ''}
+                  onChange={(e) =>
+                    onUpdateIntel({
+                      operadorDrone: {
+                        ...(intel.operadorDrone || { nome: '' }),
+                        unidadeSigla: e.target.value
+                      }
+                    })
+                  }
+                  placeholder="Unidade (sigla)"
+                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none"
+                />
+              </div>
+              <input
+                type="text"
+                value={intel.operadorDrone?.observacao || ''}
+                onChange={(e) =>
+                  onUpdateIntel({
+                    operadorDrone: {
+                      ...(intel.operadorDrone || { nome: '' }),
+                      observacao: e.target.value
+                    }
+                  })
+                }
+                placeholder="Observação do drone (ex: modelo, altitude estimada, frequência/canal de rádio)..."
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none"
+              />
+            </div>
           )}
         </div>
       </div>
@@ -1190,6 +1337,9 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
             const hasK9 =
               Boolean(alvo.solicitarApoioCanino) ||
               (alvo.enderecosAdicionais || []).some((ad) => Boolean(ad.solicitarApoioCanino));
+            const hasDrone =
+              Boolean(alvo.inteligenciaTatica?.precisaDrones) ||
+              (alvo.enderecosAdicionais || []).some((ad) => Boolean(ad.inteligenciaTatica?.precisaDrones));
             const tacticalTags = getTacticalTags(alvo);
 
             const riskColor =
@@ -1259,6 +1409,12 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                         <div className="text-[11px] text-amber-300 flex items-center justify-end gap-1 mt-0.5">
                           <Dog className="w-3 h-3" />
                           <span>K9</span>
+                        </div>
+                      )}
+                      {hasDrone && !alvo.sigiloso && (
+                        <div className="text-[11px] text-sky-300 flex items-center justify-end gap-1 mt-0.5">
+                          <Radio className="w-3 h-3" />
+                          <span>Drone</span>
                         </div>
                       )}
                     </div>
@@ -1332,7 +1488,7 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                       <span className="text-slate-400 truncate">
                         Guia: <strong className="text-slate-200">{alvo.guia.name}</strong>
                       </span>
-                      {renderWhatsAppLink(alvo.guia.telefone, alvo.guia.name)}
+                      {renderWhatsAppLink(alvo.guia.telefone, alvo.guia.name, alvo.guia.cargo)}
                     </div>
                   )}
                 </div>
@@ -1562,7 +1718,7 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                       <span className="text-slate-400">Guia de Navegação:</span>
                       <strong className="text-slate-100">{loc.guia.name}</strong>
                       <span className="text-slate-500">({loc.guia.cargo})</span>
-                      {renderWhatsAppLink(loc.guia.telefone, loc.guia.name)}
+                      {renderWhatsAppLink(loc.guia.telefone, loc.guia.name, loc.guia.cargo)}
                     </div>
                   )}
 
@@ -1646,6 +1802,50 @@ export const PopAlvosBlocosEditor: React.FC<PopAlvosBlocosEditorProps> = ({
                             .join(' · ') || 'Padrão'}
                         </p>
                       </div>
+                      {loc.inteligenciaTatica.precisaDrones && (
+                        <div className="mt-2 pt-2 border-t border-sky-500/30 flex flex-wrap items-center justify-between gap-2 text-sky-200 bg-sky-500/10 rounded-lg px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Radio className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                            <span className="font-semibold text-sky-300">Operador de Drone em Solo:</span>
+                            <span>
+                              {loc.inteligenciaTatica.operadorDrone?.nome || 'Não informado'}
+                              {loc.inteligenciaTatica.operadorDrone?.cargo
+                                ? ` (${loc.inteligenciaTatica.operadorDrone.cargo})`
+                                : ''}
+                              {loc.inteligenciaTatica.operadorDrone?.unidadeSigla
+                                ? ` · ${loc.inteligenciaTatica.operadorDrone.unidadeSigla}`
+                                : ''}
+                            </span>
+                            {loc.inteligenciaTatica.operadorDrone?.observacao && (
+                              <span className="text-sky-200/80">
+                                — {loc.inteligenciaTatica.operadorDrone.observacao}
+                              </span>
+                            )}
+                          </div>
+                          {loc.inteligenciaTatica.operadorDrone?.telefone && (() => {
+                            const droneUrl = buildDroneOperatorWhatsAppUrl(
+                              loc.inteligenciaTatica.operadorDrone.telefone,
+                              operationName,
+                              `Alvo #${viewingAlvo.index + 1}`
+                            );
+                            return droneUrl ? (
+                              <a
+                                href={droneUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-mono font-semibold text-xs transition"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>{loc.inteligenciaTatica.operadorDrone.telefone}</span>
+                              </a>
+                            ) : (
+                              <span className="font-mono text-xs text-slate-200">
+                                {loc.inteligenciaTatica.operadorDrone.telefone}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      )}
                     </div>
                   )}
 

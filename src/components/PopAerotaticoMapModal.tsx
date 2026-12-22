@@ -2,13 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
+  Department,
   PopAlvoEndereco,
+  PopAlvoEquipe,
+  PopCidadeItem,
+  PopHospedagem,
   PopHospitalReferencia,
   PopLocalAereo,
+  PopLocalEncerramento,
+  PopOperadorDrone,
   PopPontoTaticoAereo,
-  PopPontoTaticoAereoTipo
+  PopPontoTaticoAereoTipo,
+  Unit
 } from '../types';
 import { storage } from '../services/storage';
+import { buildDroneOperatorWhatsAppUrl } from '../utils/whatsappHelper';
 import {
   X,
   Layers,
@@ -25,11 +33,15 @@ import {
   Navigation,
   ShieldAlert,
   HeartPulse,
-  PawPrint
+  PawPrint,
+  Building2,
+  BedDouble,
+  Radio
 } from 'lucide-react';
 
 export interface PopAerotaticoMapModalProps {
   popCode?: string;
+  operationName?: string;
   briefing?: {
     endereco?: string;
     cidade?: string;
@@ -40,11 +52,16 @@ export interface PopAerotaticoMapModalProps {
   alvos: PopAlvoEndereco[];
   hospitais?: PopHospitalReferencia[];
   veterinarias?: PopHospitalReferencia[];
+  hospedagens?: PopHospedagem[];
+  locaisEncerramento?: PopLocalEncerramento[];
   aeroportosHeliportos?: PopLocalAereo[];
   pernoiteAeronave?: PopLocalAereo[];
+  cidadeSugestaoPernoiteAereo?: PopCidadeItem | null;
   pontosTaticosAereo?: PopPontoTaticoAereo[];
   tempoVooBaseBriefingMin?: number | null;
   distanciaBaseBriefingKm?: number | null;
+  units?: Unit[];
+  departments?: Department[];
   canEdit?: boolean;
   saving?: boolean;
   onClose: () => void;
@@ -104,6 +121,13 @@ const TACTICAL_TYPE_META: Record<
     color: '#6366f1',
     bgClass: 'bg-indigo-500/15 border-indigo-500/40',
     textClass: 'text-indigo-300'
+  },
+  PONTO_OPERACIONAL: {
+    label: 'Ponto Operacional / Livre',
+    short: 'OP',
+    color: '#06b6d4',
+    bgClass: 'bg-cyan-500/15 border-cyan-500/40',
+    textClass: 'text-cyan-300'
   }
 };
 
@@ -139,29 +163,101 @@ function escapeHtml(text: string): string {
 }
 
 function makeBadgeIcon(label: string, bg: string, border = '#0f172a', textColor = '#ffffff') {
+  const approxWidth = Math.max(28, Math.min(170, label.length * 7 + 14));
   return L.divIcon({
     className: 'pop-aero-badge-pin',
-    html: `<div style="min-width:26px;height:26px;padding:0 5px;border-radius:8px;background:${bg};border:2px solid ${border};color:${textColor};font-weight:800;font-size:11px;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(0,0,0,0.5);white-space:nowrap;">${escapeHtml(
+    html: `<div style="min-width:26px;max-width:170px;height:26px;padding:0 6px;border-radius:8px;background:${bg};border:2px solid ${border};color:${textColor};font-weight:800;font-size:11px;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(0,0,0,0.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(
       label
     )}</div>`,
-    iconSize: [28, 26],
-    iconAnchor: [14, 13]
+    iconSize: [approxWidth, 26],
+    iconAnchor: [Math.round(approxWidth / 2), 13]
   });
+}
+
+function makeDroneIcon() {
+  return L.divIcon({
+    className: 'pop-aero-drone-pin',
+    html: `<div title="Drone em operação no alvo — clique para contato do operador em solo" style="width:30px;height:30px;border-radius:9999px;background:#0284c7;border:2px solid #facc15;color:#ffffff;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 12px rgba(2,132,199,0.75);cursor:pointer;">
+      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="5" cy="5" r="2.5"></circle>
+        <circle cx="19" cy="5" r="2.5"></circle>
+        <circle cx="5" cy="19" r="2.5"></circle>
+        <circle cx="19" cy="19" r="2.5"></circle>
+        <path d="M7 7l3 3"></path>
+        <path d="M17 7l-3 3"></path>
+        <path d="M7 17l3-3"></path>
+        <path d="M17 17l-3-3"></path>
+        <rect x="9.5" y="9.5" width="5" height="5" rx="1"></rect>
+      </svg>
+    </div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15]
+  });
+}
+
+function buildDronePopupHtml(
+  alvoLabel: string,
+  op: PopOperadorDrone | null | undefined,
+  operationName?: string
+): string {
+  const nome = op?.nome?.trim() || 'Operador não identificado';
+  const cargo = op?.cargo?.trim() || '';
+  const unidade = op?.unidadeSigla?.trim() || '';
+  const telefone = op?.telefone?.trim() || '';
+  const obs = op?.observacao?.trim() || '';
+  const waUrl = telefone ? buildDroneOperatorWhatsAppUrl(telefone, operationName, alvoLabel) : null;
+  const telDigits = telefone.replace(/\D/g, '');
+  const telHref = telDigits.length >= 8 ? `tel:${telDigits}` : '';
+
+  return `<div style="font-size:12px;line-height:1.45;min-width:220px;max-width:280px;">
+    <div style="font-weight:800;color:#0369a1;margin-bottom:4px;">DRONE EM SOLO • ${escapeHtml(alvoLabel)}</div>
+    <div style="font-size:11px;color:#b45309;font-weight:700;margin-bottom:6px;">Alerta de segurança de voo: contate o operador em solo para baixar o drone antes da aproximação da aeronave.</div>
+    <div><strong>Operador:</strong> ${escapeHtml(nome)}${cargo ? ` (${escapeHtml(cargo)})` : ''}</div>
+    ${unidade ? `<div><strong>Unidade:</strong> ${escapeHtml(unidade)}</div>` : ''}
+    ${telefone ? `<div><strong>Telefone:</strong> <span style="font-family:monospace;">${escapeHtml(telefone)}</span></div>` : '<div style="color:#b91c1c;">Telefone do operador não cadastrado.</div>'}
+    ${obs ? `<div style="color:#475569;margin-top:3px;"><em>${escapeHtml(obs)}</em></div>` : ''}
+    ${
+      waUrl || telHref
+        ? `<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+            ${
+              waUrl
+                ? `<a href="${escapeHtml(
+                    waUrl
+                  )}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#16a34a;color:#ffffff;font-weight:700;text-decoration:none;font-size:11px;">WhatsApp (Baixar Drone)</a>`
+                : ''
+            }
+            ${
+              telHref
+                ? `<a href="${escapeHtml(
+                    telHref
+                  )}" style="display:inline-flex;align-items:center;padding:5px 10px;border-radius:6px;background:#0f172a;color:#ffffff;font-weight:700;text-decoration:none;font-size:11px;">Ligar</a>`
+                : ''
+            }
+          </div>`
+        : ''
+    }
+  </div>`;
 }
 
 type DraftKind = 'TATICO' | 'POUSO' | 'PERNOITE';
 
 export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
   popCode,
+  operationName,
   briefing,
   alvos,
   hospitais = [],
   veterinarias = [],
+  hospedagens = [],
+  locaisEncerramento = [],
   aeroportosHeliportos = [],
   pernoiteAeronave = [],
+  cidadeSugestaoPernoiteAereo = null,
   pontosTaticosAereo = [],
   tempoVooBaseBriefingMin = null,
   distanciaBaseBriefingKm = null,
+  units = [],
+  departments = [],
   canEdit = false,
   saving = false,
   onClose,
@@ -195,6 +291,53 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
   const [reversing, setReversing] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
 
+  const unitMap = useMemo(() => {
+    const m = new Map<string, Unit>();
+    (units || []).forEach(u => m.set(u.id, u));
+    return m;
+  }, [units]);
+
+  const deptMap = useMemo(() => {
+    const m = new Map<string, Department>();
+    (departments || []).forEach(d => m.set(d.id, d));
+    return m;
+  }, [departments]);
+
+  const resolveTeamSiglas = (equipes?: PopAlvoEquipe[] | null): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    (equipes || []).forEach(eq => {
+      const u = eq.unitId ? unitMap.get(eq.unitId) : undefined;
+      const d = eq.departmentId
+        ? deptMap.get(eq.departmentId)
+        : u?.departmentId
+        ? deptMap.get(u.departmentId)
+        : undefined;
+      const eqLegacy = eq as unknown as {
+        unitSigla?: string;
+        departmentSigla?: string;
+        unidadeNome?: string;
+        departamentoNome?: string;
+      };
+      const label =
+        u?.sigla?.trim() ||
+        eqLegacy.unitSigla?.trim() ||
+        d?.sigla?.trim() ||
+        eqLegacy.departmentSigla?.trim() ||
+        eq.unitName?.trim() ||
+        eqLegacy.unidadeNome?.trim() ||
+        eq.departmentName?.trim() ||
+        eqLegacy.departamentoNome?.trim() ||
+        eq.equipeNome?.trim() ||
+        '';
+      if (label && !seen.has(label.toUpperCase())) {
+        seen.add(label.toUpperCase());
+        out.push(label);
+      }
+    });
+    return out;
+  };
+
   const visibleTargets = useMemo(
     () =>
       (alvos || []).filter(
@@ -202,6 +345,17 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
       ),
     [alvos]
   );
+
+  const visibleDroneTargetsCount = useMemo(() => {
+    let count = 0;
+    visibleTargets.forEach(a => {
+      if (a.inteligenciaTatica?.precisaDrones) count += 1;
+      (a.enderecosAdicionais || []).forEach(ad => {
+        if (ad.lat != null && ad.lng != null && ad.inteligenciaTatica?.precisaDrones) count += 1;
+      });
+    });
+    return count;
+  }, [visibleTargets]);
 
   const briefingCoord = useMemo(() => {
     if (
@@ -257,7 +411,14 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
     if (!map) return;
     const pts: Array<[number, number]> = [];
     if (briefingCoord) pts.push([briefingCoord.lat, briefingCoord.lng]);
-    visibleTargets.forEach(a => pts.push([Number(a.lat), Number(a.lng)]));
+    visibleTargets.forEach(a => {
+      pts.push([Number(a.lat), Number(a.lng)]);
+      (a.enderecosAdicionais || []).forEach(ad => {
+        if (ad.lat != null && ad.lng != null && Number.isFinite(Number(ad.lat)) && Number.isFinite(Number(ad.lng))) {
+          pts.push([Number(ad.lat), Number(ad.lng)]);
+        }
+      });
+    });
     localPontos.forEach(p => pts.push([Number(p.lat), Number(p.lng)]));
     localAeroportos.forEach(a => {
       if (a.lat != null && a.lng != null) pts.push([Number(a.lat), Number(a.lng)]);
@@ -270,6 +431,12 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
     });
     veterinarias.forEach(v => {
       if (v.lat != null && v.lng != null) pts.push([Number(v.lat), Number(v.lng)]);
+    });
+    hospedagens.forEach(h => {
+      if (h.lat != null && h.lng != null) pts.push([Number(h.lat), Number(h.lng)]);
+    });
+    locaisEncerramento.forEach(e => {
+      if (e.lat != null && e.lng != null) pts.push([Number(e.lat), Number(e.lng)]);
     });
     if (pts.length >= 2) {
       map.fitBounds(L.latLngBounds(pts), { padding: [44, 44], maxZoom: 16 });
@@ -402,24 +569,80 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
     visibleTargets.forEach((alvo, idx) => {
       const lat = Number(alvo.lat);
       const lng = Number(alvo.lng);
-      const teamSummary = (alvo.equipes || [])
-        .map(e => e.unidadeNome || e.departamentoNome || e.equipeNome || '')
-        .filter(Boolean)
-        .join(', ');
+      const teamSiglas = resolveTeamSiglas(alvo.equipes);
+      const pinText =
+        teamSiglas.length > 0
+          ? `A${idx + 1} · ${teamSiglas.slice(0, 2).join('/')}${teamSiglas.length > 2 ? `+${teamSiglas.length - 2}` : ''}`
+          : `A${idx + 1}`;
       const riskBg =
         alvo.grauRisco === 'ALTO' ? '#dc2626' : alvo.grauRisco === 'MEDIO' ? '#d97706' : '#059669';
+      const hasDrone = Boolean(alvo.inteligenciaTatica?.precisaDrones);
       const m = L.marker([lat, lng], {
-        icon: makeBadgeIcon(`A${idx + 1}`, riskBg, '#ffffff')
+        icon: makeBadgeIcon(pinText, riskBg, '#ffffff')
       }).bindPopup(
-        `<div style="font-size:12px;line-height:1.4;max-width:260px;">
+        `<div style="font-size:12px;line-height:1.4;max-width:270px;">
           <strong>Alvo ${idx + 1} (${escapeHtml(alvo.grauRisco || 'N/I')})</strong><br/>
           ${escapeHtml(alvo.endereco || '')}<br/>
-          ${teamSummary ? `<span><strong>Equipes:</strong> ${escapeHtml(teamSummary)}</span><br/>` : ''}
+          ${teamSiglas.length > 0 ? `<span><strong>Equipes (Siglas):</strong> ${escapeHtml(teamSiglas.join(' · '))}</span><br/>` : ''}
+          ${hasDrone ? `<span style="color:#0369a1;font-weight:700;">Drone em operação no alvo (clique no ícone do drone para contato)</span><br/>` : ''}
           <span style="font-family:monospace;font-size:11px;">${lat.toFixed(6)}, ${lng.toFixed(6)}</span>
         </div>`
       );
       m.addTo(layer);
       markerIndexRef.current.set(`alvo-${alvo.id || idx}`, m);
+
+      if (hasDrone) {
+        const dm = L.marker([lat + 0.00018, lng + 0.00022], {
+          icon: makeDroneIcon(),
+          zIndexOffset: 500
+        }).bindPopup(
+          buildDronePopupHtml(`Alvo ${idx + 1}`, alvo.inteligenciaTatica?.operadorDrone, operationName)
+        );
+        dm.addTo(layer);
+        markerIndexRef.current.set(`drone-${alvo.id || idx}`, dm);
+      }
+
+      // Render additional addresses with coordinates
+      (alvo.enderecosAdicionais || []).forEach((ad, aIdx) => {
+        if (ad.lat == null || ad.lng == null || !Number.isFinite(Number(ad.lat)) || !Number.isFinite(Number(ad.lng))) {
+          return;
+        }
+        const aLat = Number(ad.lat);
+        const aLng = Number(ad.lng);
+        const adSiglas = resolveTeamSiglas(ad.equipes);
+        const adPin =
+          adSiglas.length > 0
+            ? `A${idx + 1}.${aIdx + 2} · ${adSiglas.slice(0, 2).join('/')}`
+            : `A${idx + 1}.${aIdx + 2}`;
+        const adHasDrone = Boolean(ad.inteligenciaTatica?.precisaDrones);
+        const adm = L.marker([aLat, aLng], {
+          icon: makeBadgeIcon(adPin, riskBg, '#ffffff')
+        }).bindPopup(
+          `<div style="font-size:12px;line-height:1.4;max-width:270px;">
+            <strong>Alvo ${idx + 1} · ${escapeHtml(ad.rotulo || `End. #${aIdx + 2}`)}</strong><br/>
+            ${escapeHtml(ad.endereco || '')}<br/>
+            ${adSiglas.length > 0 ? `<span><strong>Equipes (Siglas):</strong> ${escapeHtml(adSiglas.join(' · '))}</span><br/>` : ''}
+            <span style="font-family:monospace;font-size:11px;">${aLat.toFixed(6)}, ${aLng.toFixed(6)}</span>
+          </div>`
+        );
+        adm.addTo(layer);
+        markerIndexRef.current.set(`alvo-${alvo.id || idx}-ad-${aIdx}`, adm);
+
+        if (adHasDrone) {
+          const addm = L.marker([aLat + 0.00018, aLng + 0.00022], {
+            icon: makeDroneIcon(),
+            zIndexOffset: 500
+          }).bindPopup(
+            buildDronePopupHtml(
+              `Alvo ${idx + 1} (${ad.rotulo || `End. #${aIdx + 2}`})`,
+              ad.inteligenciaTatica?.operadorDrone,
+              operationName
+            )
+          );
+          addm.addTo(layer);
+          markerIndexRef.current.set(`drone-${alvo.id || idx}-ad-${aIdx}`, addm);
+        }
+      });
     });
 
     hospitais.forEach((h, idx) => {
@@ -446,6 +669,36 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
       );
       m.addTo(layer);
       markerIndexRef.current.set(`vet-${idx}`, m);
+    });
+
+    hospedagens.forEach((h, idx) => {
+      if (h.lat == null || h.lng == null) return;
+      const m = L.marker([Number(h.lat), Number(h.lng)], {
+        icon: makeBadgeIcon('HOSP', '#7c3aed', '#ffffff')
+      }).bindPopup(
+        `<div style="font-size:12px;line-height:1.4;max-width:250px;"><strong>Hospedagem: ${escapeHtml(
+          h.nome || h.cidade || 'Pernoite'
+        )}</strong><br/>${escapeHtml(h.endereco || '')}${
+          h.cidade ? `<br/>${escapeHtml(h.cidade)}/${escapeHtml(h.uf || '')}` : ''
+        }</div>`
+      );
+      m.addTo(layer);
+      markerIndexRef.current.set(`hospedagem-${h.id || idx}`, m);
+    });
+
+    locaisEncerramento.forEach((enc, idx) => {
+      if (enc.lat == null || enc.lng == null) return;
+      const m = L.marker([Number(enc.lat), Number(enc.lng)], {
+        icon: makeBadgeIcon('ENC', '#0f766e', '#ffffff')
+      }).bindPopup(
+        `<div style="font-size:12px;line-height:1.4;max-width:250px;"><strong>Encerramento: ${escapeHtml(
+          enc.nome || 'Delegacia / Plantão'
+        )}</strong><br/>${escapeHtml(enc.endereco || '')}${
+          enc.cidade ? `<br/>${escapeHtml(enc.cidade)}/${escapeHtml(enc.uf || '')}` : ''
+        }</div>`
+      );
+      m.addTo(layer);
+      markerIndexRef.current.set(`enc-${enc.id || idx}`, m);
     });
 
     localAeroportos.forEach((a, idx) => {
@@ -491,7 +744,21 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
       m.addTo(layer);
       markerIndexRef.current.set(`tatico-${p.id || idx}`, m);
     });
-  }, [briefingCoord, briefing, visibleTargets, hospitais, veterinarias, localAeroportos, localPernoites, localPontos]);
+  }, [
+    briefingCoord,
+    briefing,
+    visibleTargets,
+    hospitais,
+    veterinarias,
+    hospedagens,
+    locaisEncerramento,
+    localAeroportos,
+    localPernoites,
+    localPontos,
+    operationName,
+    unitMap,
+    deptMap
+  ]);
 
   const handleAddDraftPoint = () => {
     if (!draftCoord) return;
@@ -578,6 +845,9 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
               </h3>
               <p className="text-[11px] text-slate-400 truncate">
                 {visibleTargets.length} alvo(s) visível(is) • {localPontos.length} ponto(s) tático(s)
+                {visibleDroneTargetsCount > 0 && (
+                  <span className="text-sky-300 font-semibold"> • {visibleDroneTargetsCount} drone(s)</span>
+                )}
                 {tempoVooBaseBriefingMin != null && (
                   <span className="text-cyan-300 font-semibold tabular-nums">
                     {' '}
@@ -779,7 +1049,10 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
                 { key: 'ALVOS' as const, label: `Alvos (${visibleTargets.length})` },
                 { key: 'TATICOS' as const, label: `Táticos (${localPontos.length})` },
                 { key: 'POUSO' as const, label: `Pouso (${localAeroportos.length + localPernoites.length})` },
-                { key: 'APOIO' as const, label: `Saúde (${hospitais.length + veterinarias.length})` }
+                {
+                  key: 'APOIO' as const,
+                  label: `Apoio (${hospitais.length + veterinarias.length + hospedagens.length + locaisEncerramento.length})`
+                }
               ].map(t => (
                 <button
                   key={t.key}
@@ -837,6 +1110,9 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
                         ? haversineKm(briefingCoord.lat, briefingCoord.lng, lat, lng)
                         : null;
                       const key = `alvo-${alvo.id || idx}`;
+                      const teamSiglas = resolveTeamSiglas(alvo.equipes);
+                      const hasDrone = Boolean(alvo.inteligenciaTatica?.precisaDrones);
+                      const droneOp = alvo.inteligenciaTatica?.operadorDrone;
                       return (
                         <div
                           key={key}
@@ -865,13 +1141,30 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
                             )}
                           </div>
                           <div className="text-[11px] text-slate-300 leading-snug">{alvo.endereco}</div>
-                          {(alvo.equipes || []).length > 0 && (
-                            <div className="text-[10px] text-slate-400">
-                              Equipes:{' '}
-                              {(alvo.equipes || [])
-                                .map(e => e.unidadeNome || e.departamentoNome || e.equipeNome)
-                                .filter(Boolean)
-                                .join(' • ')}
+                          {teamSiglas.length > 0 && (
+                            <div className="text-[10px] text-amber-300 font-semibold">
+                              Equipes: {teamSiglas.join(' · ')}
+                            </div>
+                          )}
+                          {hasDrone && (
+                            <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-[10px] text-sky-200">
+                              <span className="inline-flex items-center gap-1 font-semibold truncate">
+                                <Radio className="w-3 h-3 text-sky-300 shrink-0" />
+                                <span className="truncate">
+                                  Drone: {droneOp?.nome || 'Operador em solo'}
+                                  {droneOp?.telefone ? ` · ${droneOp.telefone}` : ''}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  focusMarker(`drone-${alvo.id || idx}`, lat + 0.00018, lng + 0.00022);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 font-bold shrink-0"
+                              >
+                                Contato
+                              </button>
                             </div>
                           )}
                           <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
@@ -979,6 +1272,16 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
 
               {sidebarTab === 'POUSO' && (
                 <div className="space-y-3">
+                  {cidadeSugestaoPernoiteAereo?.municipio && (
+                    <div className="p-2.5 rounded-xl bg-indigo-500/15 border border-indigo-500/40 text-[11px] space-y-0.5">
+                      <div className="text-[10px] font-extrabold uppercase text-indigo-300">
+                        Cidade sugerida pela gerência para pernoite aéreo
+                      </div>
+                      <div className="font-bold text-slate-100">
+                        {cidadeSugestaoPernoiteAereo.municipio}/{cidadeSugestaoPernoiteAereo.uf || 'MG'}
+                      </div>
+                    </div>
+                  )}
                   <div className="space-y-1.5">
                     <div className="text-[10px] font-extrabold uppercase text-cyan-300">
                       Helipontos / Pistas / Aeroportos ({localAeroportos.length})
@@ -1101,6 +1404,60 @@ export const PopAerotaticoMapModal: React.FC<PopAerotaticoMapModalProps> = ({
                         >
                           <div className="font-bold text-slate-100">{v.nome}</div>
                           <div className="text-[11px] text-slate-400">{v.endereco}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <div className="text-[10px] font-extrabold uppercase text-violet-300 flex items-center gap-1">
+                      <BedDouble className="w-3.5 h-3.5" /> Hospedagens / Pernoite ({hospedagens.length})
+                    </div>
+                    {hospedagens.length === 0 ? (
+                      <div className="text-slate-500 text-[11px]">Nenhuma hospedagem cadastrada.</div>
+                    ) : (
+                      hospedagens.map((h, idx) => (
+                        <div
+                          key={h.id || idx}
+                          onClick={() => {
+                            if (h.lat != null && h.lng != null) {
+                              focusMarker(`hospedagem-${h.id || idx}`, Number(h.lat), Number(h.lng));
+                            }
+                          }}
+                          className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-violet-500/40 cursor-pointer"
+                        >
+                          <div className="font-bold text-slate-100">
+                            {h.nome || h.cidade || `Hospedagem ${idx + 1}`}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {h.endereco || (h.cidade ? `${h.cidade}/${h.uf || ''}` : 'Sem endereço')}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <div className="text-[10px] font-extrabold uppercase text-teal-300 flex items-center gap-1">
+                      <Building2 className="w-3.5 h-3.5" /> Locais de Encerramento ({locaisEncerramento.length})
+                    </div>
+                    {locaisEncerramento.length === 0 ? (
+                      <div className="text-slate-500 text-[11px]">Nenhum local de encerramento cadastrado.</div>
+                    ) : (
+                      locaisEncerramento.map((enc, idx) => (
+                        <div
+                          key={enc.id || idx}
+                          onClick={() => {
+                            if (enc.lat != null && enc.lng != null) {
+                              focusMarker(`enc-${enc.id || idx}`, Number(enc.lat), Number(enc.lng));
+                            }
+                          }}
+                          className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-teal-500/40 cursor-pointer"
+                        >
+                          <div className="font-bold text-slate-100">{enc.nome || `Local ${idx + 1}`}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {enc.endereco || (enc.cidade ? `${enc.cidade}/${enc.uf || ''}` : 'Sem endereço')}
+                          </div>
                         </div>
                       ))
                     )}
