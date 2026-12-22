@@ -38,9 +38,12 @@ import {
   PlantaoShiftSlotInfo,
   buildPlantaoCompetitorsWithSubstitute,
   formatDateBr,
-  generatePlantaoCalendarMonth,
+  formatDateStr,
+  generatePlantaoTimelineCalendarMonth,
+  getPlantaoTrackKey,
   getUserMonthlyStatuses,
-  printPlantaoEscala
+  printPlantaoEscala,
+  sortPlantaoTrackVersions
 } from '../utils/plantaoSchedule';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -169,7 +172,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       setFeriasList(fList);
       setAfastamentosList(aList);
       if (list.length > 0) {
-        applyEscalaToForm(list[0], false);
+        // Select the latest active version chronologically so continuity starts from the current effective scale
+        const sorted = sortPlantaoTrackVersions(list);
+        applyEscalaToForm(sorted[sorted.length - 1], false);
       } else {
         resetNewEscalaForUnit(uid);
       }
@@ -287,27 +292,99 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const effectiveStartCompetitorId = competidorInicioId || competitors[0]?.id || '';
 
-  const schedule = useMemo(() => {
-    return generatePlantaoCalendarMonth({
+  const currentTrackKey = useMemo(
+    () =>
+      getPlantaoTrackKey({
+        unitId: selectedUnitId,
+        tipoEscala,
+        equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null
+      }),
+    [selectedUnitId, tipoEscala, equipeUnicaId]
+  );
+
+  const savedTrackVersions = useMemo(
+    () =>
+      sortPlantaoTrackVersions(
+        savedEscalas.filter((esc) => getPlantaoTrackKey(esc) === currentTrackKey)
+      ),
+    [savedEscalas, currentTrackKey]
+  );
+
+  const activeSavedEscala = useMemo(
+    () => savedEscalas.find((e) => e.id === activeEscalaId) || null,
+    [savedEscalas, activeEscalaId]
+  );
+
+  const effectiveVersionsForCalendar = useMemo<PlantaoEscalaConfig[]>(() => {
+    const draftConfig: PlantaoEscalaConfig = {
+      id: activeEscalaId || '__draft__',
+      unitId: selectedUnitId,
+      departmentId: selectedUnit?.departmentId || currentUser.departmentId,
+      nome: nomeEscala.trim() || 'Escala de Plantão',
+      tipoEscala,
+      equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
+      substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
+      dataInicio,
+      horaInicioDiurno,
+      horaInicioNoturno,
+      competidorInicioId: effectiveStartCompetitorId,
+      ordemCompetidores: competitors.map((c) => c.id),
+      updatedAt: activeSavedEscala?.updatedAt || new Date().toISOString()
+    };
+
+    if (activeEscalaId && savedTrackVersions.some((v) => v.id === activeEscalaId)) {
+      return sortPlantaoTrackVersions(
+        savedTrackVersions.map((v) => (v.id === activeEscalaId ? draftConfig : v))
+      );
+    }
+    if (savedTrackVersions.length > 0 && !activeEscalaId) {
+      return sortPlantaoTrackVersions([...savedTrackVersions, draftConfig]);
+    }
+    return [draftConfig];
+  }, [
+    activeEscalaId,
+    selectedUnitId,
+    selectedUnit?.departmentId,
+    currentUser.departmentId,
+    nomeEscala,
+    tipoEscala,
+    equipeUnicaId,
+    isSixUserSubstituteTeam,
+    substituteCompetitor?.id,
+    dataInicio,
+    horaInicioDiurno,
+    horaInicioNoturno,
+    effectiveStartCompetitorId,
+    competitors,
+    activeSavedEscala?.updatedAt,
+    savedTrackVersions
+  ]);
+
+  const timelineResult = useMemo(() => {
+    return generatePlantaoTimelineCalendarMonth({
+      versions: effectiveVersionsForCalendar,
       year: viewYear,
       month: viewMonth,
-      startDate: dataInicio,
-      startCompetitorId: effectiveStartCompetitorId,
-      competitors,
-      substituteCompetitor,
+      equipes: unitEquipes,
+      allUsersById,
       feriasList,
       afastamentosList
     });
   }, [
+    effectiveVersionsForCalendar,
     viewYear,
     viewMonth,
-    dataInicio,
-    effectiveStartCompetitorId,
-    competitors,
-    substituteCompetitor,
+    unitEquipes,
+    allUsersById,
     feriasList,
     afastamentosList
   ]);
+
+  const schedule = timelineResult.schedule;
+  const activeDisplayVersion = timelineResult.primaryVersion;
+  const displayCompetitors =
+    timelineResult.competitors.length > 0 ? timelineResult.competitors : competitors;
+  const displaySubstitute = timelineResult.substituteCompetitor ?? substituteCompetitor;
 
   const handleMoveCompetitor = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -354,7 +431,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     setDataInicio(val);
   };
 
-  const handleSaveEscala = async () => {
+  const handleSaveEscala = async (forceNewVersion = false) => {
     setErrorMsg('');
     setSuccessMsg('');
     if (!selectedUnitId) {
@@ -367,6 +444,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     }
     if (competitors.length === 0 || !effectiveStartCompetitorId) {
       setErrorMsg('É necessário possuir ao menos uma equipe ou plantonista concorrendo à escala.');
+      return;
+    }
+    if (forceNewVersion && activeSavedEscala && dataInicio === activeSavedEscala.dataInicio) {
+      setErrorMsg(
+        `Para registrar uma alteração preservando o histórico anterior, informe uma Data de Início diferente de ${formatDateBr(activeSavedEscala.dataInicio)}.`
+      );
       return;
     }
 
@@ -385,7 +468,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         ordemCompetidores: competitors.map((c) => c.id)
       };
 
-      const res = activeEscalaId
+      const shouldUpdateExisting = Boolean(activeEscalaId) && !forceNewVersion;
+      const res = shouldUpdateExisting && activeEscalaId
         ? await storage.updatePlantaoEscala(activeEscalaId, payload)
         : await storage.savePlantaoEscala(payload);
 
@@ -400,13 +484,34 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         setActiveEscalaId(res.data.id);
       }
       setSuccessMsg(
-        activeEscalaId ? 'Escala de plantão atualizada com sucesso.' : 'Escala de plantão salva com sucesso.'
+        forceNewVersion
+          ? `Alteração registrada com vigência a partir de ${formatDateBr(dataInicio)}. Os meses anteriores mantêm a escala original e os próximos seguirão esta nova sequência automaticamente.`
+          : shouldUpdateExisting
+          ? 'Escala de plantão atualizada. A sequência continuará automaticamente para os meses futuros.'
+          : 'Escala de plantão salva e mantida automaticamente para os meses futuros.'
       );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao salvar escala.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handlePrepareAlterationFromViewedMonth = () => {
+    const firstOfViewed = formatDateStr(viewYear, viewMonth, 1);
+    const firstDay = schedule.daysInMonth[0];
+    const naturalStartId =
+      firstDay?.diurnoInfo?.replacedCompetitor?.id ||
+      firstDay?.diurnoInfo?.competitor?.id ||
+      effectiveStartCompetitorId;
+    setActiveEscalaId(null);
+    setDataInicio(firstOfViewed);
+    if (naturalStartId && competitors.some((c) => c.id === naturalStartId)) {
+      setCompetidorInicioId(naturalStartId);
+    }
+    setSuccessMsg(
+      `Modo de alteração preparado a partir de ${formatDateBr(firstOfViewed)}. Ajuste o que desejar e clique em "Salvar Escala" — os meses anteriores serão preservados.`
+    );
   };
 
   const handleDeleteEscala = async (id: string) => {
@@ -433,7 +538,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const handlePrint = () => {
     if (!selectedUnit) return;
-    const startComp = competitors.find((c) => c.id === effectiveStartCompetitorId);
+    const printCfg = activeDisplayVersion;
+    const printDiurno = printCfg?.horaInicioDiurno || horaInicioDiurno;
+    const printNoturno = printCfg?.horaInicioNoturno || horaInicioNoturno;
+    const printStartDate = printCfg?.dataInicio || dataInicio;
+    const printStartCompId = printCfg?.competidorInicioId || effectiveStartCompetitorId;
+    const startComp = displayCompetitors.find((c) => c.id === printStartCompId);
     const activeIndTeam =
       tipoEscala === 'ESCALA_INDIVIDUAL'
         ? equipesModoIndividual.find((eq) => eq.id === equipeUnicaId)
@@ -444,16 +554,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
 
     printPlantaoEscala({
-      titulo: nomeEscala.trim() || 'Escala de Plantões',
+      titulo: (printCfg?.nome || nomeEscala).trim() || 'Escala de Plantões',
       unidadeNome: getUnitDisplayName(selectedUnit),
       departamentoNome: selectedDepartment?.name,
       tipoEscalaLabel: tipoLabel,
-      dataInicio,
-      horaDiurno: horaInicioDiurno,
-      horaNoturno: horaInicioNoturno,
+      dataInicio: printStartDate,
+      horaDiurno: printDiurno,
+      horaNoturno: printNoturno,
       competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
       schedule,
-      competitors,
+      competitors: displayCompetitors,
       feriasList,
       afastamentosList,
       geradoPorNome: currentUser.name
@@ -529,8 +639,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   };
 
   const allTableCompetitors = useMemo(
-    () => (substituteCompetitor ? [...competitors, substituteCompetitor] : competitors),
-    [competitors, substituteCompetitor]
+    () => (displaySubstitute ? [...displayCompetitors, displaySubstitute] : displayCompetitors),
+    [displayCompetitors, displaySubstitute]
   );
 
   return (
@@ -598,15 +708,29 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </button>
 
           {canManage && (
-            <button
-              type="button"
-              onClick={handleSaveEscala}
-              disabled={saving || competitors.length === 0}
-              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-xl shadow transition flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <Save className="w-4 h-4" />
-              <span>{saving ? 'Salvando...' : activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}</span>
-            </button>
+            <>
+              {activeEscalaId && activeSavedEscala && dataInicio !== activeSavedEscala.dataInicio && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveEscala(true)}
+                  disabled={saving || competitors.length === 0}
+                  className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl shadow transition flex items-center gap-1.5 disabled:opacity-40"
+                  title="Salva como uma nova vigência preservando os meses anteriores sem alteração"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Salvar Alteração (Nova Vigência)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSaveEscala(false)}
+                disabled={saving || competitors.length === 0}
+                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-xl shadow transition flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <Save className="w-4 h-4" />
+                <span>{saving ? 'Salvando...' : activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -662,16 +786,59 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           )}
         </div>
         {canManage && (
-          <button
-            type="button"
-            onClick={() => resetNewEscalaForUnit(selectedUnitId)}
-            className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold flex items-center gap-1 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nova Escala</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {savedTrackVersions.length > 0 && (
+              <button
+                type="button"
+                onClick={handlePrepareAlterationFromViewedMonth}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-1 transition"
+                title="Cria uma alteração a partir do 1º dia do mês exibido no calendário, mantendo intactos os meses anteriores"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Alterar a partir de {schedule.monthLabel}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => resetNewEscalaForUnit(selectedUnitId)}
+              className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold flex items-center gap-1 transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Nova Escala</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {/* Automatic Continuity Banner */}
+      {savedTrackVersions.length > 0 && (
+        <div className="bg-sky-500/10 border border-sky-500/35 rounded-2xl px-4 py-3 text-xs text-sky-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <RefreshCw className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-sky-200">Sequência Automática Contínua Ativa:</strong>{' '}
+              esta escala é mantida automaticamente para todos os meses futuros seguindo a mesma lógica 12x24 / 12x72, sendo modificada apenas quando uma alteração for registrada.
+              {savedTrackVersions.length > 1 && (
+                <div className="text-[11px] text-sky-200/85 mt-1">
+                  Linha do tempo de vigências desta escala:{' '}
+                  {savedTrackVersions.map((v, i) => (
+                    <span key={v.id}>
+                      {i > 0 ? ' → ' : ''}
+                      <strong className="font-mono">{formatDateBr(v.dataInicio)}</strong>
+                      {v.id === activeDisplayVersion?.id ? ' (aplicada neste mês)' : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          {activeDisplayVersion && (
+            <span className="px-2.5 py-1 rounded-lg bg-slate-950/70 border border-sky-500/40 text-[10px] font-mono text-sky-200">
+              Vigente desde {formatDateBr(activeDisplayVersion.dataInicio)}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Configuration Panel */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">

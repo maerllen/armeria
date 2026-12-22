@@ -1,4 +1,4 @@
-import { EquipeSubequipe, EquipeUnidade, User, UsuarioAfastamento, UsuarioFerias } from '../types';
+import { EquipeSubequipe, EquipeUnidade, PlantaoEscalaConfig, User, UsuarioAfastamento, UsuarioFerias } from '../types';
 
 export interface PlantaoCompetitorMember {
   userId: string;
@@ -1158,6 +1158,299 @@ export function generatePlantaoCalendarMonth(params: {
     statsByCompetitorId,
     substituteCompetitor,
     fridayToSaturdayNotes: Array.from(fridayNotesMap.values())
+  };
+}
+
+/**
+ * Chave lógica de continuidade de uma escala:
+ * - Escala de Equipes: uma linha contínua por unidade.
+ * - Escala Individual: uma linha contínua por unidade + equipe.
+ */
+export function getPlantaoTrackKey(
+  cfg: Pick<PlantaoEscalaConfig, 'unitId' | 'tipoEscala' | 'equipeUnicaId'>
+): string {
+  if (cfg.tipoEscala === 'ESCALA_INDIVIDUAL') {
+    return `${cfg.unitId}::ESCALA_INDIVIDUAL::${cfg.equipeUnicaId || ''}`;
+  }
+  return `${cfg.unitId}::ESCALA_EQUIPES`;
+}
+
+/**
+ * Ordena versões cronológicas de uma mesma escala (por dataInicio crescente; em empate, mais recente vence).
+ */
+export function sortPlantaoTrackVersions(configs: PlantaoEscalaConfig[]): PlantaoEscalaConfig[] {
+  return [...configs].sort((a, b) => {
+    const da = String(a.dataInicio || '');
+    const db = String(b.dataInicio || '');
+    if (da !== db) return da.localeCompare(db);
+    const ta = String(a.updatedAt || a.createdAt || '');
+    const tb = String(b.updatedAt || b.createdAt || '');
+    return ta.localeCompare(tb);
+  });
+}
+
+/**
+ * Retorna a versão da escala vigente em uma data específica (a mais recente com dataInicio <= dateStr).
+ * Enquanto não houver alteração posterior, mantém a última versão continuamente para todos os meses futuros.
+ */
+export function resolvePlantaoConfigForDate(
+  versions: PlantaoEscalaConfig[],
+  dateStr: string
+): PlantaoEscalaConfig | null {
+  if (!versions || versions.length === 0) return null;
+  const sorted = sortPlantaoTrackVersions(versions);
+  let active: PlantaoEscalaConfig | null = null;
+  for (const v of sorted) {
+    if (v.dataInicio && v.dataInicio <= dateStr) {
+      active = v;
+    }
+  }
+  return active;
+}
+
+export interface PlantaoTimelineMonthResult {
+  schedule: PlantaoMonthScheduleResult;
+  competitors: PlantaoCompetitor[];
+  substituteCompetitor: PlantaoCompetitor | null;
+  primaryVersion: PlantaoEscalaConfig | null;
+  appliedVersions: PlantaoEscalaConfig[];
+}
+
+/**
+ * Gera o calendário de qualquer mês respeitando a continuidade automática da escala:
+ * - Uma escala salva se projeta indefinidamente para os meses futuros seguindo a mesma lógica 12x24 / 12x72.
+ * - Caso haja uma alteração registrada a partir de uma data posterior, os dias/meses anteriores mantêm
+ *   a escala original e os dias/meses a partir da nova data passam a seguir a escala alterada.
+ */
+export function generatePlantaoTimelineCalendarMonth(params: {
+  versions: PlantaoEscalaConfig[];
+  year: number;
+  month: number; // 1..12
+  equipes: EquipeUnidade[];
+  allUsersById: Map<string, User>;
+  feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  referenceNow?: Date;
+}): PlantaoTimelineMonthResult {
+  const {
+    versions,
+    year,
+    month,
+    equipes,
+    allUsersById,
+    feriasList = [],
+    afastamentosList = [],
+    referenceNow = new Date()
+  } = params;
+
+  const sortedVersions = sortPlantaoTrackVersions(versions);
+  const daysTotal = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthStartStr = formatDateStr(year, month, 1);
+  const monthEndStr = formatDateStr(year, month, daysTotal);
+
+  const buildForVersion = (cfg: PlantaoEscalaConfig) => {
+    const built = buildPlantaoCompetitorsWithSubstitute({
+      tipoEscala: cfg.tipoEscala,
+      equipes,
+      equipeUnicaId: cfg.equipeUnicaId,
+      substitutoUserId: cfg.substitutoUserId,
+      allUsersById,
+      ordemCompetidores: cfg.ordemCompetidores
+    });
+    const effectiveStartId =
+      cfg.competidorInicioId && built.competitors.some((c) => c.id === cfg.competidorInicioId)
+        ? cfg.competidorInicioId
+        : built.competitors[0]?.id || '';
+    const sched = generatePlantaoCalendarMonth({
+      year,
+      month,
+      startDate: cfg.dataInicio,
+      startCompetitorId: effectiveStartId,
+      competitors: built.competitors,
+      substituteCompetitor: built.substituteCompetitor,
+      feriasList,
+      afastamentosList,
+      referenceNow
+    });
+    return { built, sched };
+  };
+
+  if (sortedVersions.length === 0) {
+    return {
+      schedule: generatePlantaoCalendarMonth({
+        year,
+        month,
+        startDate: monthStartStr,
+        startCompetitorId: '',
+        competitors: [],
+        feriasList,
+        afastamentosList,
+        referenceNow
+      }),
+      competitors: [],
+      substituteCompetitor: null,
+      primaryVersion: null,
+      appliedVersions: []
+    };
+  }
+
+  // Determine which versions apply across days in this month
+  const versionAtEnd = resolvePlantaoConfigForDate(sortedVersions, monthEndStr);
+  const versionAtStart = resolvePlantaoConfigForDate(sortedVersions, monthStartStr);
+
+  // If the entire month is before the very first version, render with first version (shows "Antes do início")
+  if (!versionAtEnd) {
+    const first = sortedVersions[0];
+    const { built, sched } = buildForVersion(first);
+    return {
+      schedule: sched,
+      competitors: built.competitors,
+      substituteCompetitor: built.substituteCompetitor,
+      primaryVersion: first,
+      appliedVersions: []
+    };
+  }
+
+  // Fast path: single version applies across the whole month (or only 1 version exists)
+  const midMonthChanges = sortedVersions.filter(
+    (v) => v.dataInicio > monthStartStr && v.dataInicio <= monthEndStr
+  );
+  if (
+    sortedVersions.length === 1 ||
+    (versionAtStart && versionAtStart.id === versionAtEnd.id && midMonthChanges.length === 0)
+  ) {
+    const { built, sched } = buildForVersion(versionAtEnd);
+    return {
+      schedule: sched,
+      competitors: built.competitors,
+      substituteCompetitor: built.substituteCompetitor,
+      primaryVersion: versionAtEnd,
+      appliedVersions: [versionAtEnd]
+    };
+  }
+
+  // Mid-month transition path: merge day-by-day across versions active within [monthStartStr, monthEndStr]
+  const cacheByVersionId = new Map<string, ReturnType<typeof buildForVersion>>();
+  const getCached = (cfg: PlantaoEscalaConfig) => {
+    const existing = cacheByVersionId.get(cfg.id);
+    if (existing) return existing;
+    const computed = buildForVersion(cfg);
+    cacheByVersionId.set(cfg.id, computed);
+    return computed;
+  };
+
+  const primaryComputed = getCached(versionAtEnd);
+  const appliedMap = new Map<string, PlantaoEscalaConfig>();
+  const mergedDaysInMonth: PlantaoCalendarDay[] = [];
+  const mergedStats = new Map<string, PlantaoCompetitorMonthlyStats>();
+
+  const ensureStat = (compId: string): PlantaoCompetitorMonthlyStats => {
+    let st = mergedStats.get(compId);
+    if (!st) {
+      st = {
+        competitorId: compId,
+        diurnos: 0,
+        noturnos: 0,
+        totalPlantoes: 0,
+        totalHoras: 0,
+        datasDiurno: [],
+        datasNoturno: [],
+        substituicoesAssumidas: 0
+      };
+      mergedStats.set(compId, st);
+    }
+    return st;
+  };
+
+  for (const c of primaryComputed.built.competitors) ensureStat(c.id);
+  if (primaryComputed.built.substituteCompetitor) {
+    ensureStat(primaryComputed.built.substituteCompetitor.id);
+  }
+
+  let hasVacantSlots = false;
+  const fridayNotesMap = new Map<
+    string,
+    { userId: string; userName: string; originalReturnDate: string; effectiveSaturdayDate: string }
+  >();
+
+  for (let d = 1; d <= daysTotal; d++) {
+    const dateStr = formatDateStr(year, month, d);
+    const activeCfg = resolvePlantaoConfigForDate(sortedVersions, dateStr);
+    if (!activeCfg) {
+      const fallbackDay = primaryComputed.sched.daysInMonth[d - 1];
+      mergedDaysInMonth.push({
+        ...fallbackDay,
+        isBeforeStart: true,
+        diurno: null,
+        noturno: null,
+        diurnoInfo: {
+          competitor: null,
+          vacationMemberNames: [],
+          afastadoVisibleMemberNames: [],
+          fridayShiftReturnNames: []
+        },
+        noturnoInfo: {
+          competitor: null,
+          vacationMemberNames: [],
+          afastadoVisibleMemberNames: [],
+          fridayShiftReturnNames: []
+        }
+      });
+      continue;
+    }
+
+    appliedMap.set(activeCfg.id, activeCfg);
+    const comp = getCached(activeCfg);
+    const dayObj = comp.sched.daysInMonth[d - 1];
+    mergedDaysInMonth.push(dayObj);
+
+    for (const note of comp.sched.fridayToSaturdayNotes) {
+      fridayNotesMap.set(`${note.userId}-${note.originalReturnDate}`, note);
+    }
+
+    if (!dayObj.isBeforeStart) {
+      if (dayObj.diurnoInfo.competitor) {
+        const st = ensureStat(dayObj.diurnoInfo.competitor.id);
+        st.diurnos += 1;
+        st.totalPlantoes += 1;
+        st.totalHoras += 12;
+        st.datasDiurno.push(d);
+        if (dayObj.diurnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
+      } else {
+        hasVacantSlots = true;
+      }
+      if (dayObj.noturnoInfo.competitor) {
+        const st = ensureStat(dayObj.noturnoInfo.competitor.id);
+        st.noturnos += 1;
+        st.totalPlantoes += 1;
+        st.totalHoras += 12;
+        st.datasNoturno.push(d);
+        if (dayObj.noturnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
+      } else {
+        hasVacantSlots = true;
+      }
+    }
+  }
+
+  // Rebuild weeks preserving leading/trailing muted cells from primaryComputed
+  const dayByDateStr = new Map(mergedDaysInMonth.map((day) => [day.dateStr, day]));
+  const mergedWeeks: PlantaoCalendarDay[][] = primaryComputed.sched.weeks.map((week) =>
+    week.map((cell) => (cell.isCurrentMonth && dayByDateStr.has(cell.dateStr) ? dayByDateStr.get(cell.dateStr)! : cell))
+  );
+
+  return {
+    schedule: {
+      ...primaryComputed.sched,
+      hasVacantSlots,
+      weeks: mergedWeeks,
+      daysInMonth: mergedDaysInMonth,
+      statsByCompetitorId: mergedStats,
+      fridayToSaturdayNotes: Array.from(fridayNotesMap.values())
+    },
+    competitors: primaryComputed.built.competitors,
+    substituteCompetitor: primaryComputed.built.substituteCompetitor,
+    primaryVersion: versionAtEnd,
+    appliedVersions: sortPlantaoTrackVersions(Array.from(appliedMap.values()))
   };
 }
 

@@ -27,11 +27,12 @@ import { formatMasp } from '../utils/masks';
 import {
   PLANTAO_COLOR_PALETTE,
   PlantaoShiftSlotInfo,
-  buildPlantaoCompetitorsWithSubstitute,
   formatDateBr,
-  generatePlantaoCalendarMonth,
+  generatePlantaoTimelineCalendarMonth,
+  getPlantaoTrackKey,
   getUserMonthlyStatuses,
-  printPlantaoEscala
+  printPlantaoEscala,
+  sortPlantaoTrackVersions
 } from '../utils/plantaoSchedule';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 
@@ -47,6 +48,7 @@ const WEEKDAY_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 interface ResolvedUserScaleItem {
   id: string;
   config: PlantaoEscalaConfig;
+  versions: PlantaoEscalaConfig[];
   unit: Unit | null;
   department: Department | null;
   isVirtualFallback?: boolean;
@@ -107,11 +109,10 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     loadEscalas();
   }, [currentUser.id]);
 
-  // Identify every scale where currentUser participates
+  // Identify every continuous scale track where currentUser participates
   const userScales = useMemo<ResolvedUserScaleItem[]>(() => {
     const uid = currentUser.id;
-    const items: ResolvedUserScaleItem[] = [];
-    const coveredUnitModeKeys = new Set<string>();
+    const groupedByTrack = new Map<string, PlantaoEscalaConfig[]>();
 
     const isUserInEquipe = (eq: EquipeUnidade): boolean => {
       if (eq.substitutoUserId && eq.substitutoUserId === uid) return true;
@@ -133,22 +134,28 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       }
 
       if (participates) {
-        const unitObj = allUnits.find((u) => u.id === esc.unitId) || null;
-        const deptObj = unitObj
-          ? allDepartments.find((d) => d.id === unitObj.departmentId) || null
-          : null;
-        items.push({
-          id: esc.id,
-          config: esc,
-          unit: unitObj,
-          department: deptObj
-        });
-        coveredUnitModeKeys.add(
-          esc.tipoEscala === 'ESCALA_INDIVIDUAL'
-            ? `${esc.unitId}::IND::${esc.equipeUnicaId || ''}`
-            : `${esc.unitId}::EQ`
-        );
+        const trackKey = getPlantaoTrackKey(esc);
+        const list = groupedByTrack.get(trackKey) || [];
+        list.push(esc);
+        groupedByTrack.set(trackKey, list);
       }
+    }
+
+    const items: ResolvedUserScaleItem[] = [];
+    for (const [trackKey, list] of groupedByTrack.entries()) {
+      const sorted = sortPlantaoTrackVersions(list);
+      const latest = sorted[sorted.length - 1];
+      const unitObj = allUnits.find((u) => u.id === latest.unitId) || null;
+      const deptObj = unitObj
+        ? allDepartments.find((d) => d.id === unitObj.departmentId) || null
+        : null;
+      items.push({
+        id: trackKey,
+        config: latest,
+        versions: sorted,
+        unit: unitObj,
+        department: deptObj
+      });
     }
 
     // Fallback for teams marked concorreEscala === true that haven't saved a PLANTAO_ESCALAS yet
@@ -157,37 +164,43 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     for (const eq of userCompetingEquipes) {
       const mode = eq.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES';
-      const key = mode === 'ESCALA_INDIVIDUAL' ? `${eq.unitId}::IND::${eq.id}` : `${eq.unitId}::EQ`;
-      if (coveredUnitModeKeys.has(key)) continue;
-      coveredUnitModeKeys.add(key);
+      const trackKey = getPlantaoTrackKey({
+        unitId: eq.unitId,
+        tipoEscala: mode,
+        equipeUnicaId: mode === 'ESCALA_INDIVIDUAL' ? eq.id : null
+      });
+      if (groupedByTrack.has(trackKey)) continue;
+      groupedByTrack.set(trackKey, []);
 
       const unitObj = allUnits.find((u) => u.id === eq.unitId) || null;
       const deptObj = unitObj
         ? allDepartments.find((d) => d.id === unitObj.departmentId) || null
         : null;
+      const virtualCfg: PlantaoEscalaConfig = {
+        id: `virtual-${trackKey}`,
+        unitId: eq.unitId,
+        departmentId: eq.departmentId,
+        nome:
+          mode === 'ESCALA_INDIVIDUAL'
+            ? `Escala ${eq.nome}`
+            : `Escala de Plantão — ${unitObj?.name || 'Unidade'}`,
+        tipoEscala: mode,
+        equipeUnicaId: mode === 'ESCALA_INDIVIDUAL' ? eq.id : null,
+        substitutoUserId: eq.substitutoUserId || null,
+        dataInicio: firstOfMonthIso,
+        horaInicioDiurno: '07:00',
+        horaInicioNoturno: '19:00',
+        competidorInicioId: mode === 'ESCALA_INDIVIDUAL' ? '' : eq.id,
+        ordemCompetidores: []
+      };
 
       items.push({
-        id: `virtual-${key}`,
+        id: `virtual-${trackKey}`,
         isVirtualFallback: true,
         unit: unitObj,
         department: deptObj,
-        config: {
-          id: `virtual-${key}`,
-          unitId: eq.unitId,
-          departmentId: eq.departmentId,
-          nome:
-            mode === 'ESCALA_INDIVIDUAL'
-              ? `Escala ${eq.nome}`
-              : `Escala de Plantão — ${unitObj?.name || 'Unidade'}`,
-          tipoEscala: mode,
-          equipeUnicaId: mode === 'ESCALA_INDIVIDUAL' ? eq.id : null,
-          substitutoUserId: eq.substitutoUserId || null,
-          dataInicio: firstOfMonthIso,
-          horaInicioDiurno: '07:00',
-          horaInicioNoturno: '19:00',
-          competidorInicioId: mode === 'ESCALA_INDIVIDUAL' ? '' : eq.id,
-          ordemCompetidores: []
-        }
+        config: virtualCfg,
+        versions: [virtualCfg]
       });
     }
 
@@ -241,52 +254,30 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       });
   }, [allEquipes, activeScale]);
 
-  const built = useMemo(() => {
-    if (!activeScale) {
-      return { competitors: [], substituteCompetitor: null, allIndividualCandidates: [] };
-    }
-    const cfg = activeScale.config;
-    return buildPlantaoCompetitorsWithSubstitute({
-      tipoEscala: cfg.tipoEscala,
-      equipes: unitEquipes,
-      equipeUnicaId: cfg.equipeUnicaId,
-      substitutoUserId: cfg.substitutoUserId,
-      allUsersById,
-      ordemCompetidores: cfg.ordemCompetidores
-    });
-  }, [activeScale, unitEquipes, allUsersById]);
-
-  const { competitors, substituteCompetitor } = built;
-
-  const effectiveStartCompId = useMemo(() => {
-    if (!activeScale || competitors.length === 0) return '';
-    const saved = activeScale.config.competidorInicioId;
-    if (saved && competitors.some((c) => c.id === saved)) return saved;
-    return competitors[0].id;
-  }, [activeScale, competitors]);
-
-  const schedule = useMemo(() => {
-    if (!activeScale || competitors.length === 0) return null;
-    return generatePlantaoCalendarMonth({
+  const timelineResult = useMemo(() => {
+    if (!activeScale) return null;
+    return generatePlantaoTimelineCalendarMonth({
+      versions: activeScale.versions,
       year: viewYear,
       month: viewMonth,
-      startDate: activeScale.config.dataInicio,
-      startCompetitorId: effectiveStartCompId,
-      competitors,
-      substituteCompetitor,
+      equipes: unitEquipes,
+      allUsersById,
       feriasList,
       afastamentosList
     });
-  }, [
-    activeScale,
-    viewYear,
-    viewMonth,
-    effectiveStartCompId,
-    competitors,
-    substituteCompetitor,
-    feriasList,
-    afastamentosList
-  ]);
+  }, [activeScale, viewYear, viewMonth, unitEquipes, allUsersById, feriasList, afastamentosList]);
+
+  const competitors = timelineResult?.competitors || [];
+  const substituteCompetitor = timelineResult?.substituteCompetitor || null;
+  const activeVersionForMonth = timelineResult?.primaryVersion || activeScale?.config || null;
+  const schedule = timelineResult && competitors.length > 0 ? timelineResult.schedule : null;
+
+  const effectiveStartCompId = useMemo(() => {
+    if (!activeVersionForMonth || competitors.length === 0) return '';
+    const saved = activeVersionForMonth.competidorInicioId;
+    if (saved && competitors.some((c) => c.id === saved)) return saved;
+    return competitors[0].id;
+  }, [activeVersionForMonth, competitors]);
 
   const handlePrevMonth = () => {
     if (viewMonth === 1) {
@@ -319,7 +310,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
   const handlePrint = () => {
     if (!activeScale || !schedule) return;
-    const cfg = activeScale.config;
+    const cfg = activeVersionForMonth || activeScale.config;
     const startComp = competitors.find((c) => c.id === effectiveStartCompId);
     const activeIndTeam =
       cfg.tipoEscala === 'ESCALA_INDIVIDUAL'
@@ -530,10 +521,17 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
               </div>
             </div>
             <div className="text-[11px] text-right">
-              <div className="font-bold text-slate-100">{activeScale.config.nome}</div>
+              <div className="font-bold text-slate-100">
+                {activeVersionForMonth?.nome || activeScale.config.nome}
+              </div>
               <div className="opacity-80">
                 {activeScale.unit ? getUnitDisplayName(activeScale.unit) : ''}
               </div>
+              {activeVersionForMonth?.dataInicio && !activeScale.isVirtualFallback && (
+                <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                  Sequência mantida desde {formatDateBr(activeVersionForMonth.dataInicio)}
+                </div>
+              )}
             </div>
           </div>
 
@@ -585,11 +583,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
-                  <strong>D</strong> ({activeScale.config.horaInicioDiurno || '07:00'}–{activeScale.config.horaInicioNoturno || '19:00'})
+                  <strong>D</strong> ({activeVersionForMonth?.horaInicioDiurno || '07:00'}–{activeVersionForMonth?.horaInicioNoturno || '19:00'})
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="inline-block w-2 h-2 rounded-full bg-sky-400" />
-                  <strong>N</strong> ({activeScale.config.horaInicioNoturno || '19:00'}–{activeScale.config.horaInicioDiurno || '07:00'})
+                  <strong>N</strong> ({activeVersionForMonth?.horaInicioNoturno || '19:00'}–{activeVersionForMonth?.horaInicioDiurno || '07:00'})
                 </span>
               </div>
             </div>
