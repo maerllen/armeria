@@ -22138,6 +22138,26 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
         await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SEGUNDO_CHEFE_EQUIPE_NOME` VARCHAR(255) DEFAULT NULL');
       } catch (_) {}
     }
+    if (!eqColSet.has('ABREVIACAO_EQUIPE')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ABREVIACAO_EQUIPE` VARCHAR(20) DEFAULT NULL');
+      } catch (_) {}
+    }
+    if (!eqColSet.has('CONCORRE_ESCALA')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `CONCORRE_ESCALA` TINYINT(1) NOT NULL DEFAULT 0');
+      } catch (_) {}
+    }
+    if (!eqColSet.has('TIPO_ESCALA')) {
+      try {
+        await pool.query("ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `TIPO_ESCALA` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES'");
+      } catch (_) {}
+    }
+    if (!eqColSet.has('SUBEQUIPES_JSON')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBEQUIPES_JSON` LONGTEXT DEFAULT NULL');
+      } catch (_) {}
+    }
 
     const [memCols]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -22157,13 +22177,165 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
   return { idCol: equipesUnidadeIdCol, memberDateCol: equipesMembroDateCol };
 }
 
+function parseEquipeSubequipesJsonServer(raw: any): Array<{ id: string; nome: string; abreviacao: string; membroUserIds: string[] }> {
+  if (!raw) return [];
+  let arr: any = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((item: any, idx: number) => ({
+      id: String(item?.id || `sub-${idx + 1}`).trim().slice(0, 64),
+      nome: String(item?.nome || '').trim().slice(0, 80),
+      abreviacao: String(item?.abreviacao || '').trim().toUpperCase().slice(0, 16),
+      membroUserIds: Array.isArray(item?.membroUserIds)
+        ? Array.from(new Set<string>(item.membroUserIds.map((u: any) => String(u || '').trim()).filter(Boolean)))
+        : []
+    }))
+    .filter((s) => Boolean(s.id) && Boolean(s.nome));
+}
+
+function validateAndNormalizeEquipeEscalaServer(params: {
+  abreviacaoRaw: any;
+  concorreEscalaRaw: any;
+  escalaTipoRaw: any;
+  subequipesRaw: any;
+  membroUserIds: string[];
+}): {
+  ok: boolean;
+  error?: string;
+  abreviacao: string | null;
+  concorreEscala: number;
+  escalaTipo: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
+  subequipes: Array<{ id: string; nome: string; abreviacao: string; membroUserIds: string[] }>;
+} {
+  const abreviacaoClean = String(params.abreviacaoRaw ?? '').trim().toUpperCase().slice(0, 20);
+  const concorreEscala = Boolean(params.concorreEscalaRaw) ? 1 : 0;
+  const rawTipo = String(params.escalaTipoRaw || 'ESCALA_EQUIPES').trim().toUpperCase();
+  const escalaTipo: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL' =
+    rawTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES';
+
+  const memberSet = new Set(params.membroUserIds);
+  const parsedSubs = parseEquipeSubequipesJsonServer(params.subequipesRaw).map((sub) => ({
+    ...sub,
+    membroUserIds: sub.membroUserIds.filter((uid) => memberSet.has(uid))
+  }));
+
+  if (concorreEscala === 1 && escalaTipo === 'ESCALA_EQUIPES' && !abreviacaoClean) {
+    return {
+      ok: false,
+      error: 'Informe a abreviação da equipe (1 ou mais letras) para exibição na escala de plantão.',
+      abreviacao: null,
+      concorreEscala,
+      escalaTipo,
+      subequipes: []
+    };
+  }
+
+  if (concorreEscala === 1 && escalaTipo === 'ESCALA_INDIVIDUAL') {
+    if (params.membroUserIds.length > 5) {
+      if (parsedSubs.length < 2) {
+        return {
+          ok: false,
+          error: 'Equipes com mais de 5 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).',
+          abreviacao: abreviacaoClean || null,
+          concorreEscala,
+          escalaTipo,
+          subequipes: []
+        };
+      }
+      const usedUsers = new Set<string>();
+      for (const sub of parsedSubs) {
+        if (!sub.nome || !sub.abreviacao) {
+          return {
+            ok: false,
+            error: 'Cada subequipe deve possuir nome e abreviação preenchidos.',
+            abreviacao: abreviacaoClean || null,
+            concorreEscala,
+            escalaTipo,
+            subequipes: []
+          };
+        }
+        if (sub.membroUserIds.length === 0) {
+          return {
+            ok: false,
+            error: `A subequipe "${sub.nome}" deve possuir ao menos 1 integrante da equipe.`,
+            abreviacao: abreviacaoClean || null,
+            concorreEscala,
+            escalaTipo,
+            subequipes: []
+          };
+        }
+        for (const uid of sub.membroUserIds) {
+          if (usedUsers.has(uid)) {
+            return {
+              ok: false,
+              error: 'Um mesmo policial não pode ser alocado em duas subequipes diferentes da mesma equipe.',
+              abreviacao: abreviacaoClean || null,
+              concorreEscala,
+              escalaTipo,
+              subequipes: []
+            };
+          }
+          usedUsers.add(uid);
+        }
+      }
+    } else if (parsedSubs.length > 0) {
+      // Optional subequipes when <= 5 members: ensure no duplicate member assignments
+      const usedUsers = new Set<string>();
+      for (const sub of parsedSubs) {
+        if (!sub.abreviacao || sub.membroUserIds.length === 0) {
+          return {
+            ok: false,
+            error: `A subequipe "${sub.nome}" precisa de abreviação e ao menos 1 integrante.`,
+            abreviacao: abreviacaoClean || null,
+            concorreEscala,
+            escalaTipo,
+            subequipes: []
+          };
+        }
+        for (const uid of sub.membroUserIds) {
+          if (usedUsers.has(uid)) {
+            return {
+              ok: false,
+              error: 'Um mesmo policial não pode ser alocado em duas subequipes diferentes.',
+              abreviacao: abreviacaoClean || null,
+              concorreEscala,
+              escalaTipo,
+              subequipes: []
+            };
+          }
+          usedUsers.add(uid);
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    abreviacao: abreviacaoClean || null,
+    concorreEscala,
+    escalaTipo,
+    subequipes: escalaTipo === 'ESCALA_INDIVIDUAL' ? parsedSubs : []
+  };
+}
+
 async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   await ensureUsuariosCatColumns(pool);
   const { idCol, memberDateCol } = await ensureEquipesUnidadeTables(pool);
   const whereClause = equipeId ? `WHERE e.${idCol} = ?` : '';
   const params = equipeId ? [equipeId] : [];
   const [teamRows]: any = await pool.query(
-    `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE, e.DEPARTAMENTO_ID, e.UNIDADE_ID,
+    `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE,
+            e.ABREVIACAO_EQUIPE, COALESCE(e.CONCORRE_ESCALA, 0) AS CONCORRE_ESCALA,
+            COALESCE(e.TIPO_ESCALA, 'ESCALA_EQUIPES') AS TIPO_ESCALA,
+            e.SUBEQUIPES_JSON,
+            e.DEPARTAMENTO_ID, e.UNIDADE_ID,
             COALESCE(e.ORDEM_EXIBICAO, 0) AS ORDEM_EXIBICAO,
             e.CHEFE_EQUIPE_ID, e.CHEFE_EQUIPE_NOME,
             e.SEGUNDO_CHEFE_EQUIPE_ID, e.SEGUNDO_CHEFE_EQUIPE_NOME,
@@ -22219,6 +22391,10 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   return (teamRows || []).map((t: any) => ({
     id: String(t.EQUIPE_PK),
     nome: String(t.NOME_EQUIPE || ''),
+    abreviacao: t.ABREVIACAO_EQUIPE ? String(t.ABREVIACAO_EQUIPE) : '',
+    concorreEscala: Number(t.CONCORRE_ESCALA || 0) === 1,
+    escalaTipo: String(t.TIPO_ESCALA || 'ESCALA_EQUIPES') === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES',
+    subequipes: parseEquipeSubequipesJsonServer(t.SUBEQUIPES_JSON),
     departmentId: String(t.DEPARTAMENTO_ID || ''),
     unitId: String(t.UNIDADE_ID || ''),
     unitName: String(t.UNIDADE_NOME || ''),
@@ -22310,13 +22486,39 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.' });
     }
 
+    const rawMemberList = Array.isArray(b.membroUserIds) ? [...b.membroUserIds] : [];
+    if (chefeResolved.id) rawMemberList.push(chefeResolved.id);
+    if (segundoChefeResolved.id) rawMemberList.push(segundoChefeResolved.id);
+    const membroUserIds = Array.from(
+      new Set(
+        rawMemberList
+          .map((uid: any) => String(uid || '').trim())
+          .filter(Boolean)
+      )
+    );
+
+    const escalaCheck = validateAndNormalizeEquipeEscalaServer({
+      abreviacaoRaw: b.abreviacao,
+      concorreEscalaRaw: b.concorreEscala,
+      escalaTipoRaw: b.escalaTipo,
+      subequipesRaw: b.subequipes,
+      membroUserIds
+    });
+    if (!escalaCheck.ok) {
+      return res.status(400).json({ error: escalaCheck.error });
+    }
+
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, ABREVIACAO_EQUIPE, CONCORRE_ESCALA, TIPO_ESCALA, SUBEQUIPES_JSON, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         equipeId,
         nome,
+        escalaCheck.abreviacao,
+        escalaCheck.concorreEscala,
+        escalaCheck.escalaTipo,
+        escalaCheck.subequipes.length > 0 ? JSON.stringify(escalaCheck.subequipes) : null,
         targetDeptId,
         unitId,
         nextOrdem,
@@ -22327,17 +22529,6 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
         dbActor.id,
         dbActor.name
       ]
-    );
-
-    const rawMemberList = Array.isArray(b.membroUserIds) ? [...b.membroUserIds] : [];
-    if (chefeResolved.id) rawMemberList.push(chefeResolved.id);
-    if (segundoChefeResolved.id) rawMemberList.push(segundoChefeResolved.id);
-    const membroUserIds = Array.from(
-      new Set(
-        rawMemberList
-          .map((uid: any) => String(uid || '').trim())
-          .filter(Boolean)
-      )
     );
 
     if (membroUserIds.length > 0) {
@@ -22511,30 +22702,66 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.' });
     }
 
+    let effectiveMemberIds: string[] = [];
+    if (Array.isArray(b.membroUserIds)) {
+      const rawMembers = [...b.membroUserIds];
+      if (nextChefe.id) rawMembers.push(nextChefe.id);
+      if (nextSegundoChefe.id) rawMembers.push(nextSegundoChefe.id);
+      effectiveMemberIds = Array.from(
+        new Set(rawMembers.map((uid: any) => String(uid || '').trim()).filter(Boolean))
+      );
+    } else {
+      const [curMemRows]: any = await pool.query(
+        'SELECT USUARIO_ID FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?',
+        [id]
+      );
+      effectiveMemberIds = (curMemRows || []).map((r: any) => String(r.USUARIO_ID || '')).filter(Boolean);
+    }
+
+    const escalaCheck = validateAndNormalizeEquipeEscalaServer({
+      abreviacaoRaw: b.abreviacao !== undefined ? b.abreviacao : existing.ABREVIACAO_EQUIPE,
+      concorreEscalaRaw: b.concorreEscala !== undefined ? b.concorreEscala : Number(existing.CONCORRE_ESCALA || 0) === 1,
+      escalaTipoRaw: b.escalaTipo !== undefined ? b.escalaTipo : existing.TIPO_ESCALA,
+      subequipesRaw: b.subequipes !== undefined ? b.subequipes : existing.SUBEQUIPES_JSON,
+      membroUserIds: effectiveMemberIds
+    });
+    if (!escalaCheck.ok) {
+      return res.status(400).json({ error: escalaCheck.error });
+    }
+
     await pool.query(
       `UPDATE EQUIPES_UNIDADE
        SET NOME_EQUIPE = ?,
+           ABREVIACAO_EQUIPE = ?,
+           CONCORRE_ESCALA = ?,
+           TIPO_ESCALA = ?,
+           SUBEQUIPES_JSON = ?,
            CHEFE_EQUIPE_ID = ?,
            CHEFE_EQUIPE_NOME = ?,
            SEGUNDO_CHEFE_EQUIPE_ID = ?,
            SEGUNDO_CHEFE_EQUIPE_NOME = ?
        WHERE ${idCol} = ?`,
-      [nome, nextChefe.id, nextChefe.name, nextSegundoChefe.id, nextSegundoChefe.name, id]
+      [
+        nome,
+        escalaCheck.abreviacao,
+        escalaCheck.concorreEscala,
+        escalaCheck.escalaTipo,
+        escalaCheck.subequipes.length > 0 ? JSON.stringify(escalaCheck.subequipes) : null,
+        nextChefe.id,
+        nextChefe.name,
+        nextSegundoChefe.id,
+        nextSegundoChefe.name,
+        id
+      ]
     );
 
     if (Array.isArray(b.membroUserIds)) {
-      const rawMembers = [...b.membroUserIds];
-      if (nextChefe.id) rawMembers.push(nextChefe.id);
-      if (nextSegundoChefe.id) rawMembers.push(nextSegundoChefe.id);
-      const membroUserIds = Array.from(
-        new Set(rawMembers.map((uid: any) => String(uid || '').trim()).filter(Boolean))
-      );
       await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
-      if (membroUserIds.length > 0) {
-        const placeholders = membroUserIds.map(() => '?').join(',');
+      if (effectiveMemberIds.length > 0) {
+        const placeholders = effectiveMemberIds.map(() => '?').join(',');
         const [validUsers]: any = await pool.query(
           `SELECT ID_USUARIOS, UNIDADE_ID_USUARIOS FROM USUARIOS WHERE ID_USUARIOS IN (${placeholders})`,
-          membroUserIds
+          effectiveMemberIds
         );
         for (const vu of validUsers || []) {
           const uid = String(vu.ID_USUARIOS);
@@ -22616,6 +22843,399 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
       'Usuários',
       'Excluir Equipe da Unidade',
       `Equipe "${existing.NOME_EQUIPE}" (${id}) excluída por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// GERÊNCIA DE PLANTÕES (Escalas 12x24 / 12x72 por Unidade ou Equipe Individual)
+// ============================================================================
+let plantaoEscalasTableEnsured = false;
+
+async function ensurePlantaoEscalasTable(pool: any): Promise<void> {
+  if (plantaoEscalasTableEnsured) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`PLANTAO_ESCALAS\` (
+        \`ID_ESCALA\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`NOME_ESCALA\` VARCHAR(160) NOT NULL,
+        \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
+        \`EQUIPE_UNICA_ID\` VARCHAR(64) DEFAULT NULL,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`HORA_INICIO_DIURNO\` VARCHAR(5) NOT NULL DEFAULT '07:00',
+        \`HORA_INICIO_NOTURNO\` VARCHAR(5) NOT NULL DEFAULT '19:00',
+        \`COMPETIDOR_INICIO_ID\` VARCHAR(64) NOT NULL,
+        \`ORDEM_COMPETIDORES_JSON\` LONGTEXT DEFAULT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_ESCALA\`),
+        KEY \`idx_plantao_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_plantao_departamento\` (\`DEPARTAMENTO_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    plantaoEscalasTableEnsured = true;
+  } catch (err) {
+    console.warn('Aviso ao verificar tabela PLANTAO_ESCALAS:', err);
+  }
+}
+
+function mapPlantaoEscalaRow(r: any) {
+  let ordem: string[] = [];
+  if (r.ORDEM_COMPETIDORES_JSON) {
+    try {
+      const parsed = JSON.parse(String(r.ORDEM_COMPETIDORES_JSON));
+      if (Array.isArray(parsed)) {
+        ordem = parsed.map((x: any) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {}
+  }
+  return {
+    id: String(r.ID_ESCALA),
+    unitId: String(r.UNIDADE_ID || ''),
+    unitName: String(r.UNIDADE_NOME || ''),
+    departmentId: String(r.DEPARTAMENTO_ID || ''),
+    nome: String(r.NOME_ESCALA || ''),
+    tipoEscala: String(r.TIPO_ESCALA || 'ESCALA_EQUIPES') === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES',
+    equipeUnicaId: r.EQUIPE_UNICA_ID ? String(r.EQUIPE_UNICA_ID) : null,
+    dataInicio: String(r.DATA_INICIO || ''),
+    horaInicioDiurno: String(r.HORA_INICIO_DIURNO || '07:00'),
+    horaInicioNoturno: String(r.HORA_INICIO_NOTURNO || '19:00'),
+    competidorInicioId: String(r.COMPETIDOR_INICIO_ID || ''),
+    ordemCompetidores: ordem,
+    criadoPorId: String(r.CRIADO_POR_ID || ''),
+    criadoPorNome: String(r.CRIADO_POR_NOME || ''),
+    createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : undefined,
+    updatedAt: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
+  };
+}
+
+apiRouter.get('/plantao-escalas', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensurePlantaoEscalasTable(pool);
+    const unitId = String(req.query.unitId || '').trim();
+    const whereSql = unitId ? 'WHERE p.UNIDADE_ID = ?' : '';
+    const params = unitId ? [unitId] : [];
+    const [rows]: any = await pool.query(
+      `SELECT p.*, u.NOME_UNIDADES AS UNIDADE_NOME
+       FROM PLANTAO_ESCALAS p
+       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = p.UNIDADE_ID
+       ${whereSql}
+       ORDER BY p.DATA_ATUALIZACAO DESC, p.NOME_ESCALA ASC`,
+      params
+    );
+    return res.json((rows || []).map(mapPlantaoEscalaRow));
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensurePlantaoEscalasTable(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem gerenciar escalas de plantão.' });
+    }
+
+    const unitId = String(b.unitId || dbActor.unitId || '').trim().slice(0, 64);
+    if (!unitId) return res.status(400).json({ error: 'Selecione a unidade da escala de plantão.' });
+
+    const [uRows]: any = await pool.query(
+      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [unitId]
+    );
+    if (!uRows || uRows.length === 0) {
+      return res.status(404).json({ error: 'Unidade selecionada não encontrada.' });
+    }
+    const targetDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES || dbActor.departmentId || '').trim() || null;
+
+    if (!isGeral) {
+      const sameUnit = unitId === String(dbActor.unitId || '');
+      const sameDept = Boolean(dbActor.departmentId) && Boolean(targetDeptId) && targetDeptId === String(dbActor.departmentId);
+      if (!sameUnit && !sameDept) {
+        return res.status(403).json({ error: 'Você só pode gerenciar escalas de unidades vinculadas ao seu departamento.' });
+      }
+    }
+
+    const nome = String(b.nome || '').trim().slice(0, 160);
+    if (!nome) return res.status(400).json({ error: 'Informe um título para a escala de plantão.' });
+
+    const tipoEscala = String(b.tipoEscala || 'ESCALA_EQUIPES').toUpperCase() === 'ESCALA_INDIVIDUAL'
+      ? 'ESCALA_INDIVIDUAL'
+      : 'ESCALA_EQUIPES';
+    const equipeUnicaId = tipoEscala === 'ESCALA_INDIVIDUAL' ? String(b.equipeUnicaId || '').trim().slice(0, 64) || null : null;
+    if (tipoEscala === 'ESCALA_INDIVIDUAL' && !equipeUnicaId) {
+      return res.status(400).json({ error: 'Selecione a equipe para gerar a escala interna da equipe atual.' });
+    }
+
+    const dataInicio = String(b.dataInicio || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
+      return res.status(400).json({ error: 'Informe uma data de início válida (AAAA-MM-DD).' });
+    }
+
+    const horaInicioDiurno = /^\d{2}:\d{2}$/.test(String(b.horaInicioDiurno || '').trim())
+      ? String(b.horaInicioDiurno).trim()
+      : '07:00';
+    const horaInicioNoturno = /^\d{2}:\d{2}$/.test(String(b.horaInicioNoturno || '').trim())
+      ? String(b.horaInicioNoturno).trim()
+      : '19:00';
+
+    const competidorInicioId = String(b.competidorInicioId || '').trim().slice(0, 64);
+    if (!competidorInicioId) {
+      return res.status(400).json({ error: 'Selecione a equipe ou plantonista de início da escala.' });
+    }
+
+    const ordemCompetidores = Array.isArray(b.ordemCompetidores)
+      ? Array.from(new Set(b.ordemCompetidores.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+
+    const escalaId = `plt-esc-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    await pool.query(
+      `INSERT INTO PLANTAO_ESCALAS (
+        ID_ESCALA, UNIDADE_ID, DEPARTAMENTO_ID, NOME_ESCALA, TIPO_ESCALA, EQUIPE_UNICA_ID,
+        DATA_INICIO, HORA_INICIO_DIURNO, HORA_INICIO_NOTURNO, COMPETIDOR_INICIO_ID,
+        ORDEM_COMPETIDORES_JSON, CRIADO_POR_ID, CRIADO_POR_NOME
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        escalaId,
+        unitId,
+        targetDeptId,
+        nome,
+        tipoEscala,
+        equipeUnicaId,
+        dataInicio,
+        horaInicioDiurno,
+        horaInicioNoturno,
+        competidorInicioId,
+        JSON.stringify(ordemCompetidores),
+        dbActor.id,
+        dbActor.name
+      ]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Criar Escala de Plantão',
+      `Escala "${nome}" (${tipoEscala}) criada na unidade ${uRows[0].NOME_UNIDADES || unitId} com início em ${dataInicio}`,
+      actor,
+      req.ip
+    );
+
+    const [createdRows]: any = await pool.query(
+      `SELECT p.*, u.NOME_UNIDADES AS UNIDADE_NOME
+       FROM PLANTAO_ESCALAS p
+       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = p.UNIDADE_ID
+       WHERE p.ID_ESCALA = ? LIMIT 1`,
+      [escalaId]
+    );
+    return res.status(201).json(createdRows?.[0] ? mapPlantaoEscalaRow(createdRows[0]) : { id: escalaId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensurePlantaoEscalasTable(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem editar escalas de plantão.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM PLANTAO_ESCALAS WHERE ID_ESCALA = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Escala de plantão não encontrada.' });
+    }
+    const existing = existingRows[0];
+    const unitId = String(existing.UNIDADE_ID || '');
+
+    if (!isGeral) {
+      let allowed =
+        unitId === String(dbActor.unitId || '') ||
+        (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+      if (!allowed && dbActor.departmentId) {
+        const [uRows]: any = await pool.query(
+          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          [unitId]
+        );
+        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      }
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não tem permissão para editar escalas desta unidade.' });
+      }
+    }
+
+    const nome = String(b.nome || existing.NOME_ESCALA || '').trim().slice(0, 160);
+    if (!nome) return res.status(400).json({ error: 'Informe um título para a escala de plantão.' });
+
+    const tipoEscala = String(b.tipoEscala || existing.TIPO_ESCALA || 'ESCALA_EQUIPES').toUpperCase() === 'ESCALA_INDIVIDUAL'
+      ? 'ESCALA_INDIVIDUAL'
+      : 'ESCALA_EQUIPES';
+    const equipeUnicaId =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? String(b.equipeUnicaId ?? existing.EQUIPE_UNICA_ID ?? '').trim().slice(0, 64) || null
+        : null;
+
+    const dataInicio = String(b.dataInicio || existing.DATA_INICIO || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
+      return res.status(400).json({ error: 'Informe uma data de início válida (AAAA-MM-DD).' });
+    }
+
+    const horaInicioDiurno = /^\d{2}:\d{2}$/.test(String(b.horaInicioDiurno || '').trim())
+      ? String(b.horaInicioDiurno).trim()
+      : String(existing.HORA_INICIO_DIURNO || '07:00');
+    const horaInicioNoturno = /^\d{2}:\d{2}$/.test(String(b.horaInicioNoturno || '').trim())
+      ? String(b.horaInicioNoturno).trim()
+      : String(existing.HORA_INICIO_NOTURNO || '19:00');
+
+    const competidorInicioId = String(b.competidorInicioId || existing.COMPETIDOR_INICIO_ID || '').trim().slice(0, 64);
+    if (!competidorInicioId) {
+      return res.status(400).json({ error: 'Selecione a equipe ou plantonista de início da escala.' });
+    }
+
+    const ordemCompetidores = Array.isArray(b.ordemCompetidores)
+      ? Array.from(new Set(b.ordemCompetidores.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : mapPlantaoEscalaRow(existing).ordemCompetidores;
+
+    await pool.query(
+      `UPDATE PLANTAO_ESCALAS
+       SET NOME_ESCALA = ?,
+           TIPO_ESCALA = ?,
+           EQUIPE_UNICA_ID = ?,
+           DATA_INICIO = ?,
+           HORA_INICIO_DIURNO = ?,
+           HORA_INICIO_NOTURNO = ?,
+           COMPETIDOR_INICIO_ID = ?,
+           ORDEM_COMPETIDORES_JSON = ?
+       WHERE ID_ESCALA = ?`,
+      [
+        nome,
+        tipoEscala,
+        equipeUnicaId,
+        dataInicio,
+        horaInicioDiurno,
+        horaInicioNoturno,
+        competidorInicioId,
+        JSON.stringify(ordemCompetidores),
+        id
+      ]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Editar Escala de Plantão',
+      `Escala "${nome}" (${id}) atualizada por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    const [updatedRows]: any = await pool.query(
+      `SELECT p.*, u.NOME_UNIDADES AS UNIDADE_NOME
+       FROM PLANTAO_ESCALAS p
+       LEFT JOIN UNIDADES u ON u.ID_UNIDADES = p.UNIDADE_ID
+       WHERE p.ID_ESCALA = ? LIMIT 1`,
+      [id]
+    );
+    return res.json(updatedRows?.[0] ? mapPlantaoEscalaRow(updatedRows[0]) : { id });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.delete('/plantao-escalas/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actor = req.body?.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensurePlantaoEscalasTable(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+    const isAdmin = roles.has('Administrador');
+    const isArmeiro = roles.has('Armeiro');
+    if (!isGeral && !isAdmin && !isArmeiro) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem excluir escalas de plantão.' });
+    }
+
+    const [existingRows]: any = await pool.query(
+      'SELECT * FROM PLANTAO_ESCALAS WHERE ID_ESCALA = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ error: 'Escala de plantão não encontrada.' });
+    }
+    const existing = existingRows[0];
+    const unitId = String(existing.UNIDADE_ID || '');
+
+    if (!isGeral) {
+      let allowed =
+        unitId === String(dbActor.unitId || '') ||
+        (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+      if (!allowed && dbActor.departmentId) {
+        const [uRows]: any = await pool.query(
+          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+          [unitId]
+        );
+        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      }
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não tem permissão para excluir escalas desta unidade.' });
+      }
+    }
+
+    await pool.query('DELETE FROM PLANTAO_ESCALAS WHERE ID_ESCALA = ?', [id]);
+
+    await insertAuditLog(
+      'Usuários',
+      'Excluir Escala de Plantão',
+      `Escala "${existing.NOME_ESCALA}" (${id}) excluída por ${dbActor.name}`,
       actor,
       req.ip
     );

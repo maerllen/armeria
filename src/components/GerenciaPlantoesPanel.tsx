@@ -1,0 +1,1046 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Calendar as CalendarIcon,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Info,
+  Layers,
+  Plus,
+  Printer,
+  Save,
+  Shield,
+  Trash2,
+  Users
+} from 'lucide-react';
+import {
+  Department,
+  EquipeEscalaTipo,
+  EquipeUnidade,
+  PlantaoEscalaConfig,
+  Unit,
+  User,
+  getUnitDisplayName
+} from '../types';
+import { storage } from '../services/storage';
+import { formatMasp } from '../utils/masks';
+import {
+  PLANTAO_COLOR_PALETTE,
+  buildPlantaoCompetitors,
+  formatDateBr,
+  generatePlantaoCalendarMonth,
+  printPlantaoEscala
+} from '../utils/plantaoSchedule';
+import { TopLayerAlert } from './TopLayerAlert';
+
+interface GerenciaPlantoesPanelProps {
+  currentUser: User;
+  units: Unit[];
+  departments: Department[];
+  allEquipesUnidade: EquipeUnidade[];
+  allUsersById: Map<string, User>;
+  initialUnitId?: string | null;
+  canManage: boolean;
+  onBack: () => void;
+  onOpenEquipeModal?: (unitId: string, equipe?: EquipeUnidade) => void;
+}
+
+const WEEKDAY_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
+  currentUser,
+  units,
+  departments,
+  allEquipesUnidade,
+  allUsersById,
+  initialUnitId,
+  canManage,
+  onBack
+}) => {
+  const defaultUnitId = useMemo(() => {
+    if (initialUnitId && units.some((u) => u.id === initialUnitId)) return initialUnitId;
+    if (currentUser.unitId && units.some((u) => u.id === currentUser.unitId)) return currentUser.unitId;
+    return units[0]?.id || '';
+  }, [initialUnitId, units, currentUser.unitId]);
+
+  const [selectedUnitId, setSelectedUnitId] = useState<string>(defaultUnitId);
+  const [savedEscalas, setSavedEscalas] = useState<PlantaoEscalaConfig[]>([]);
+  const [loadingEscalas, setLoadingEscalas] = useState(false);
+  const [activeEscalaId, setActiveEscalaId] = useState<string | null>(null);
+
+  // Form / active schedule config state
+  const [nomeEscala, setNomeEscala] = useState('Escala de Plantão 12x24 / 12x72');
+  const [tipoEscala, setTipoEscala] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
+  const [equipeUnicaId, setEquipeUnicaId] = useState<string>('');
+  const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
+  const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
+  const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
+  const [competidorInicioId, setCompetidorInicioId] = useState<string>('');
+  const [ordemCompetidores, setOrdemCompetidores] = useState<string[]>([]);
+
+  // Calendar month view
+  const todayDate = new Date();
+  const [viewYear, setViewYear] = useState<number>(todayDate.getFullYear());
+  const [viewMonth, setViewMonth] = useState<number>(todayDate.getMonth() + 1);
+
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (initialUnitId && units.some((u) => u.id === initialUnitId)) {
+      setSelectedUnitId(initialUnitId);
+    }
+  }, [initialUnitId, units]);
+
+  const selectedUnit = useMemo(
+    () => units.find((u) => u.id === selectedUnitId) || null,
+    [units, selectedUnitId]
+  );
+
+  const selectedDepartment = useMemo(
+    () => (selectedUnit ? departments.find((d) => d.id === selectedUnit.departmentId) || null : null),
+    [departments, selectedUnit]
+  );
+
+  const unitEquipes = useMemo(() => {
+    if (!selectedUnitId) return [];
+    return allEquipesUnidade
+      .filter((eq) => eq.unitId === selectedUnitId)
+      .sort((a, b) => {
+        const oa = Number(a.ordemExibicao ?? 0);
+        const ob = Number(b.ordemExibicao ?? 0);
+        if (oa !== ob) return oa - ob;
+        return a.nome.localeCompare(b.nome, 'pt-BR');
+      });
+  }, [allEquipesUnidade, selectedUnitId]);
+
+  const equipesModoEquipes = useMemo(
+    () =>
+      unitEquipes.filter(
+        (eq) => Boolean(eq.concorreEscala) && (eq.escalaTipo || 'ESCALA_EQUIPES') === 'ESCALA_EQUIPES'
+      ),
+    [unitEquipes]
+  );
+
+  const equipesModoIndividual = useMemo(
+    () => unitEquipes.filter((eq) => Boolean(eq.concorreEscala) && eq.escalaTipo === 'ESCALA_INDIVIDUAL'),
+    [unitEquipes]
+  );
+
+  const loadEscalasForUnit = async (uid: string) => {
+    if (!uid) {
+      setSavedEscalas([]);
+      return;
+    }
+    setLoadingEscalas(true);
+    try {
+      const list = await storage.getPlantaoEscalas(uid);
+      setSavedEscalas(list);
+      if (list.length > 0) {
+        applyEscalaToForm(list[0]);
+      } else {
+        resetNewEscalaForUnit(uid);
+      }
+    } finally {
+      setLoadingEscalas(false);
+    }
+  };
+
+  useEffect(() => {
+    loadEscalasForUnit(selectedUnitId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedUnitId]);
+
+  const applyEscalaToForm = (esc: PlantaoEscalaConfig) => {
+    setActiveEscalaId(esc.id);
+    setNomeEscala(esc.nome || 'Escala de Plantão');
+    setTipoEscala(esc.tipoEscala || 'ESCALA_EQUIPES');
+    setEquipeUnicaId(esc.equipeUnicaId || '');
+    setDataInicio(esc.dataInicio || getTodayIso());
+    setHoraInicioDiurno(esc.horaInicioDiurno || '07:00');
+    setHoraInicioNoturno(esc.horaInicioNoturno || '19:00');
+    setCompetidorInicioId(esc.competidorInicioId || '');
+    setOrdemCompetidores(Array.isArray(esc.ordemCompetidores) ? esc.ordemCompetidores : []);
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(esc.dataInicio || '');
+    if (m) {
+      setViewYear(Number(m[1]));
+      setViewMonth(Number(m[2]));
+    }
+  };
+
+  const resetNewEscalaForUnit = (uid: string) => {
+    setActiveEscalaId(null);
+    const uObj = units.find((u) => u.id === uid);
+    setNomeEscala(uObj ? `Escala de Plantão — ${uObj.name}` : 'Escala de Plantão 12x24 / 12x72');
+    const unitEqs = allEquipesUnidade.filter((eq) => eq.unitId === uid && eq.concorreEscala);
+    const hasMulti = unitEqs.some((eq) => (eq.escalaTipo || 'ESCALA_EQUIPES') === 'ESCALA_EQUIPES');
+    const firstInd = unitEqs.find((eq) => eq.escalaTipo === 'ESCALA_INDIVIDUAL');
+    if (!hasMulti && firstInd) {
+      setTipoEscala('ESCALA_INDIVIDUAL');
+      setEquipeUnicaId(firstInd.id);
+    } else {
+      setTipoEscala('ESCALA_EQUIPES');
+      setEquipeUnicaId(firstInd?.id || '');
+    }
+    setDataInicio(getTodayIso());
+    setHoraInicioDiurno('07:00');
+    setHoraInicioNoturno('19:00');
+    setCompetidorInicioId('');
+    setOrdemCompetidores([]);
+  };
+
+  // Ensure valid equipeUnicaId when switching to ESCALA_INDIVIDUAL
+  useEffect(() => {
+    if (tipoEscala === 'ESCALA_INDIVIDUAL') {
+      if (!equipeUnicaId || !equipesModoIndividual.some((eq) => eq.id === equipeUnicaId)) {
+        setEquipeUnicaId(equipesModoIndividual[0]?.id || '');
+      }
+    }
+  }, [tipoEscala, equipeUnicaId, equipesModoIndividual]);
+
+  const competitors = useMemo(() => {
+    return buildPlantaoCompetitors({
+      tipoEscala,
+      equipes: unitEquipes,
+      equipeUnicaId,
+      allUsersById,
+      ordemCompetidores
+    });
+  }, [tipoEscala, unitEquipes, equipeUnicaId, allUsersById, ordemCompetidores]);
+
+  // Keep competidorInicioId synchronized if empty or removed
+  useEffect(() => {
+    if (competitors.length === 0) {
+      if (competidorInicioId) setCompetidorInicioId('');
+      return;
+    }
+    if (!competitors.some((c) => c.id === competidorInicioId)) {
+      setCompetidorInicioId(competitors[0].id);
+    }
+  }, [competitors, competidorInicioId]);
+
+  const effectiveStartCompetitorId = competidorInicioId || competitors[0]?.id || '';
+
+  const schedule = useMemo(() => {
+    return generatePlantaoCalendarMonth({
+      year: viewYear,
+      month: viewMonth,
+      startDate: dataInicio,
+      startCompetitorId: effectiveStartCompetitorId,
+      competitors
+    });
+  }, [viewYear, viewMonth, dataInicio, effectiveStartCompetitorId, competitors]);
+
+  const handleMoveCompetitor = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= competitors.length) return;
+    const ids = competitors.map((c) => c.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(target, 0, moved);
+    setOrdemCompetidores(ids);
+  };
+
+  const handlePrevMonth = () => {
+    if (viewMonth === 1) {
+      setViewMonth(12);
+      setViewYear((y) => y - 1);
+    } else {
+      setViewMonth((m) => m - 1);
+    }
+  };
+
+  const handleNextMonth = () => {
+    if (viewMonth === 12) {
+      setViewMonth(1);
+      setViewYear((y) => y + 1);
+    } else {
+      setViewMonth((m) => m + 1);
+    }
+  };
+
+  const handleJumpToStartMonth = () => {
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(dataInicio);
+    if (m) {
+      setViewYear(Number(m[1]));
+      setViewMonth(Number(m[2]));
+    }
+  };
+
+  const handleDataInicioChange = (val: string) => {
+    setDataInicio(val);
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(val);
+    if (m) {
+      setViewYear(Number(m[1]));
+      setViewMonth(Number(m[2]));
+    }
+  };
+
+  const handleSaveEscala = async () => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!selectedUnitId) {
+      setErrorMsg('Selecione uma unidade.');
+      return;
+    }
+    if (!nomeEscala.trim()) {
+      setErrorMsg('Informe um nome para a escala.');
+      return;
+    }
+    if (competitors.length === 0 || !effectiveStartCompetitorId) {
+      setErrorMsg('É necessário possuir ao menos uma equipe ou plantonista concorrendo à escala.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        unitId: selectedUnitId,
+        nome: nomeEscala.trim(),
+        tipoEscala,
+        equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
+        dataInicio,
+        horaInicioDiurno,
+        horaInicioNoturno,
+        competidorInicioId: effectiveStartCompetitorId,
+        ordemCompetidores: competitors.map((c) => c.id)
+      };
+
+      const res = activeEscalaId
+        ? await storage.updatePlantaoEscala(activeEscalaId, payload)
+        : await storage.savePlantaoEscala(payload);
+
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao salvar escala de plantão.');
+        return;
+      }
+
+      const updatedList = await storage.getPlantaoEscalas(selectedUnitId);
+      setSavedEscalas(updatedList);
+      if (res.data?.id) {
+        setActiveEscalaId(res.data.id);
+      }
+      setSuccessMsg(activeEscalaId ? 'Escala de plantão atualizada com sucesso.' : 'Escala de plantão salva com sucesso.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao salvar escala.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteEscala = async (id: string) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setDeletingId(id);
+    try {
+      const res = await storage.deletePlantaoEscala(id);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao excluir escala.');
+        return;
+      }
+      const nextList = await storage.getPlantaoEscalas(selectedUnitId);
+      setSavedEscalas(nextList);
+      if (activeEscalaId === id) {
+        if (nextList.length > 0) applyEscalaToForm(nextList[0]);
+        else resetNewEscalaForUnit(selectedUnitId);
+      }
+      setSuccessMsg('Escala de plantão excluída com sucesso.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handlePrint = () => {
+    if (!selectedUnit) return;
+    const startComp = competitors.find((c) => c.id === effectiveStartCompetitorId);
+    const activeIndTeam =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? equipesModoIndividual.find((eq) => eq.id === equipeUnicaId)
+        : null;
+    const tipoLabel =
+      tipoEscala === 'ESCALA_EQUIPES'
+        ? 'Escala de Equipes'
+        : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
+
+    printPlantaoEscala({
+      titulo: nomeEscala.trim() || 'Escala de Plantões',
+      unidadeNome: getUnitDisplayName(selectedUnit),
+      departamentoNome: selectedDepartment?.name,
+      tipoEscalaLabel: tipoLabel,
+      dataInicio,
+      horaDiurno: horaInicioDiurno,
+      horaNoturno: horaInicioNoturno,
+      competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
+      schedule,
+      competitors,
+      geradoPorNome: currentUser.name
+    });
+  };
+
+  const selectedIndividualTeam = useMemo(
+    () => equipesModoIndividual.find((eq) => eq.id === equipeUnicaId) || null,
+    [equipesModoIndividual, equipeUnicaId]
+  );
+
+  return (
+    <div className="space-y-5">
+      <TopLayerAlert type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
+      <TopLayerAlert type="error" message={errorMsg} onClose={() => setErrorMsg('')} />
+
+      {/* Top Navigation & Unit Picker */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="mt-0.5 p-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition"
+            title="Voltar para Usuários e Equipes"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                <CalendarIcon className="w-5 h-5 text-amber-400" />
+                <span>Gerência de Plantões</span>
+              </h2>
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold uppercase">
+                Regime 12x24 / 12x72
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              12h de trabalho • 24h de descanso • 12h de trabalho • {schedule.longRestHours}h de descanso. Defina a equipe/plantonista de início e imprima o calendário completo com integrantes.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={selectedUnitId}
+            onChange={(e) => setSelectedUnitId(e.target.value)}
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 min-w-[220px]"
+          >
+            {units.map((u) => (
+              <option key={u.id} value={u.id}>
+                {getUnitDisplayName(u)}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            disabled={competitors.length === 0}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Printer className="w-4 h-4 text-amber-400" />
+            <span>Imprimir Escala</span>
+          </button>
+
+          {canManage && (
+            <button
+              type="button"
+              onClick={handleSaveEscala}
+              disabled={saving || competitors.length === 0}
+              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-xl shadow transition flex items-center gap-1.5 disabled:opacity-40"
+            >
+              <Save className="w-4 h-4" />
+              <span>{saving ? 'Salvando...' : activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Saved Schedules Strip */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+            Escalas Salvas ({savedEscalas.length}):
+          </span>
+          {loadingEscalas ? (
+            <span className="text-xs text-slate-500 italic">Carregando escalas...</span>
+          ) : savedEscalas.length === 0 ? (
+            <span className="text-xs text-slate-500 italic">
+              Nenhuma escala salva para esta unidade ainda. Configure os parâmetros abaixo e salve.
+            </span>
+          ) : (
+            savedEscalas.map((esc) => {
+              const isSelected = activeEscalaId === esc.id;
+              return (
+                <div
+                  key={esc.id}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition ${
+                    isSelected
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => applyEscalaToForm(esc)}
+                    className="font-bold flex items-center gap-1.5"
+                  >
+                    <span>{esc.nome}</span>
+                    <span className="text-[10px] font-mono opacity-80">
+                      ({formatDateBr(esc.dataInicio)})
+                    </span>
+                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      disabled={deletingId === esc.id}
+                      onClick={() => handleDeleteEscala(esc.id)}
+                      className="p-0.5 text-slate-400 hover:text-red-400 transition ml-1"
+                      title="Excluir escala salva"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => resetNewEscalaForUnit(selectedUnitId)}
+            className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-bold flex items-center gap-1 transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Nova Escala</span>
+          </button>
+        )}
+      </div>
+
+      {/* Configuration Panel */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              Título da Escala
+            </label>
+            <input
+              type="text"
+              value={nomeEscala}
+              onChange={(e) => setNomeEscala(e.target.value.slice(0, 160))}
+              disabled={!canManage}
+              placeholder="Ex.: Escala Ordinária — Plantão 12x24 / 12x72"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              Modalidade da Escala
+            </label>
+            <select
+              value={tipoEscala}
+              disabled={!canManage}
+              onChange={(e) => {
+                setTipoEscala(e.target.value as EquipeEscalaTipo);
+                setOrdemCompetidores([]);
+                setCompetidorInicioId('');
+              }}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            >
+              <option value="ESCALA_EQUIPES">
+                Escala de Equipes ({equipesModoEquipes.length} eq.)
+              </option>
+              <option value="ESCALA_INDIVIDUAL">
+                Escala da Equipe Atual ({equipesModoIndividual.length} eq.)
+              </option>
+            </select>
+          </div>
+
+          {tipoEscala === 'ESCALA_INDIVIDUAL' ? (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                Equipe Atual (Escala Interna)
+              </label>
+              <select
+                value={equipeUnicaId}
+                disabled={!canManage}
+                onChange={(e) => {
+                  setEquipeUnicaId(e.target.value);
+                  setOrdemCompetidores([]);
+                  setCompetidorInicioId('');
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+              >
+                {equipesModoIndividual.length === 0 ? (
+                  <option value="">Nenhuma equipe marcada como escala própria</option>
+                ) : (
+                  equipesModoIndividual.map((eq) => (
+                    <option key={eq.id} value={eq.id}>
+                      {eq.nome} ({(eq.membros || []).length} integrantes)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                Data de Início da Escala
+              </label>
+              <input
+                type="date"
+                value={dataInicio}
+                disabled={!canManage}
+                onChange={(e) => handleDataInicioChange(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {tipoEscala === 'ESCALA_INDIVIDUAL' && (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                Data de Início da Escala
+              </label>
+              <input
+                type="date"
+                value={dataInicio}
+                disabled={!canManage}
+                onChange={(e) => handleDataInicioChange(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+              />
+            </div>
+          )}
+
+          <div className={tipoEscala === 'ESCALA_INDIVIDUAL' ? '' : 'lg:col-span-2'}>
+            <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1">
+              {tipoEscala === 'ESCALA_EQUIPES'
+                ? 'Equipe de Início (1º Plantão Diurno na Data de Início)'
+                : 'Plantonista / Subequipe de Início (1º Plantão Diurno)'}
+            </label>
+            <select
+              value={effectiveStartCompetitorId}
+              disabled={!canManage || competitors.length === 0}
+              onChange={(e) => setCompetidorInicioId(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            >
+              {competitors.length === 0 ? (
+                <option value="">Nenhum concorrente disponível</option>
+              ) : (
+                competitors.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    [{c.abreviacao}] {c.nome}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1 flex items-center gap-1">
+              <Clock className="w-3 h-3 text-amber-400" />
+              <span>Início Turno Diurno (12h)</span>
+            </label>
+            <input
+              type="time"
+              value={horaInicioDiurno}
+              disabled={!canManage}
+              onChange={(e) => setHoraInicioDiurno(e.target.value || '07:00')}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1 flex items-center gap-1">
+              <Clock className="w-3 h-3 text-indigo-400" />
+              <span>Início Turno Noturno (12h)</span>
+            </label>
+            <input
+              type="time"
+              value={horaInicioNoturno}
+              disabled={!canManage}
+              onChange={(e) => setHoraInicioNoturno(e.target.value || '19:00')}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:border-amber-500 disabled:opacity-60"
+            />
+          </div>
+        </div>
+
+        {/* Rotation Order Bar */}
+        {competitors.length > 0 && (
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Ordem de Rodízio ({competitors.length} concorrente{competitors.length === 1 ? '' : 's'})</span>
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Diurno {horaInicioDiurno}–{horaInicioNoturno} • Noturno {horaInicioNoturno}–{horaInicioDiurno}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {competitors.map((c, idx) => {
+                const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
+                const isStart = c.id === effectiveStartCompetitorId;
+                return (
+                  <div
+                    key={c.id}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+                  >
+                    <span className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${pal.badgeClass}`}>
+                      {c.abreviacao}
+                    </span>
+                    <span className="font-semibold">{c.nome}</span>
+                    {isStart && (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-950/80 text-amber-300 border border-amber-500/40">
+                        Início
+                      </span>
+                    )}
+                    {canManage && competitors.length > 1 && (
+                      <div className="flex items-center gap-0.5 ml-1 pl-1 border-l border-white/15">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveCompetitor(idx, -1)}
+                          className="p-0.5 hover:text-white disabled:opacity-30"
+                          title="Mover antes no rodízio"
+                        >
+                          <ArrowUp className="w-3 h-3 -rotate-90" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === competitors.length - 1}
+                          onClick={() => handleMoveCompetitor(idx, 1)}
+                          className="p-0.5 hover:text-white disabled:opacity-30"
+                          title="Mover depois no rodízio"
+                        >
+                          <ArrowDown className="w-3 h-3 -rotate-90" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Helpful alerts when teams/competitors are empty or != 5 */}
+        {competitors.length === 0 ? (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 flex items-start gap-3 text-xs text-amber-200">
+            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">
+                {tipoEscala === 'ESCALA_EQUIPES'
+                  ? 'Nenhuma equipe desta unidade está marcada como "Concorre à escala — Escala de Equipes".'
+                  : 'Nenhuma equipe desta unidade está configurada para "Escala somente com a Equipe Atual" (ou sem integrantes/subequipes).'}
+              </p>
+              <p className="text-amber-200/80">
+                Volte para o painel da unidade, crie ou edite as equipes desejadas, informe a abreviação da equipe e marque <strong>Concorre à escala? Sim</strong>.
+              </p>
+            </div>
+          </div>
+        ) : competitors.length < 5 ? (
+          <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-cyan-200">
+            <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+            <span>
+              Atualmente há <strong>{competitors.length}</strong> concorrente(s). Para cobertura integral 24h no regime <strong>12h trabalho / 24h descanso / 12h trabalho / 72h descanso</strong> são necessários <strong>5</strong> concorrentes — os turnos excedentes aparecem sinalizados como <strong>Vago</strong> para preservar o descanso regulamentar.
+            </span>
+          </div>
+        ) : competitors.length > 5 ? (
+          <div className="bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-indigo-200">
+            <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+            <span>
+              Com <strong>{competitors.length}</strong> concorrentes no rodízio, cada concorrente cumpre <strong>12h trabalho → 24h descanso → 12h trabalho → {schedule.longRestHours}h descanso</strong> (ciclo de {schedule.cycleLengthDays} dias).
+            </span>
+          </div>
+        ) : null}
+
+        {tipoEscala === 'ESCALA_INDIVIDUAL' && selectedIndividualTeam && (selectedIndividualTeam.membros || []).length > 5 && (selectedIndividualTeam.subequipes || []).length === 0 && (
+          <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-200 font-semibold">
+            A equipe &ldquo;{selectedIndividualTeam.nome}&rdquo; possui {(selectedIndividualTeam.membros || []).length} integrantes (acima do limite individual de 5). Edite a equipe e defina as Subequipes (duplas, trios, quartetos ou grupos).
+          </div>
+        )}
+      </div>
+
+      {/* Calendar Display */}
+      {competitors.length > 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+          <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrevMonth}
+                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                title="Mês anterior"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <h3 className="text-base font-bold text-slate-100 min-w-[175px] text-center">
+                {schedule.monthLabel}
+              </h3>
+              <button
+                type="button"
+                onClick={handleNextMonth}
+                className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                title="Próximo mês"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleJumpToStartMonth}
+                className="ml-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300 transition"
+              >
+                Ir para Início ({formatDateBr(dataInicio)})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
+                <strong>D</strong> = Diurno ({horaInicioDiurno}–{horaInicioNoturno})
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-2 h-2 rounded-full bg-indigo-400" />
+                <strong>N</strong> = Noturno ({horaInicioNoturno}–{horaInicioDiurno})
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <div className="min-w-[720px]">
+              {/* Weekday Headers */}
+              <div className="grid grid-cols-7 bg-slate-950 border-b border-slate-800">
+                {WEEKDAY_SHORT.map((wd, i) => (
+                  <div
+                    key={wd}
+                    className={`py-2 px-2 text-center text-[11px] font-bold uppercase tracking-wider ${
+                      i === 0 || i === 6 ? 'text-amber-400/80' : 'text-slate-400'
+                    }`}
+                  >
+                    {wd}
+                  </div>
+                ))}
+              </div>
+
+              {/* Calendar Weeks */}
+              <div className="divide-y divide-slate-800">
+                {schedule.weeks.map((week, wIdx) => (
+                  <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
+                    {week.map((day) => {
+                      const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
+                      const isStartDay = day.dateStr === dataInicio;
+                      if (!day.isCurrentMonth) {
+                        return (
+                          <div
+                            key={day.dateStr}
+                            className="min-h-[96px] p-2 bg-slate-950/40 text-slate-700"
+                          >
+                            <div className="text-xs font-mono font-bold">{day.dayOfMonth}</div>
+                          </div>
+                        );
+                      }
+
+                      const dPal = day.diurno
+                        ? PLANTAO_COLOR_PALETTE[day.diurno.colorIndex % PLANTAO_COLOR_PALETTE.length]
+                        : null;
+                      const nPal = day.noturno
+                        ? PLANTAO_COLOR_PALETTE[day.noturno.colorIndex % PLANTAO_COLOR_PALETTE.length]
+                        : null;
+
+                      return (
+                        <div
+                          key={day.dateStr}
+                          className={`min-h-[98px] p-2 flex flex-col justify-between gap-1.5 transition ${
+                            isStartDay
+                              ? 'bg-amber-500/10 ring-1 ring-inset ring-amber-400/60'
+                              : isWeekend
+                              ? 'bg-slate-950/60'
+                              : 'bg-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span
+                              className={`text-xs font-mono font-black ${
+                                isStartDay
+                                  ? 'text-amber-300'
+                                  : isWeekend
+                                  ? 'text-slate-300'
+                                  : 'text-slate-200'
+                              }`}
+                            >
+                              {String(day.dayOfMonth).padStart(2, '0')}
+                            </span>
+                            {isStartDay && (
+                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">
+                                Início
+                              </span>
+                            )}
+                          </div>
+
+                          {day.isBeforeStart ? (
+                            <div className="text-[10px] text-slate-600 italic my-auto text-center">
+                              Antes do início
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              {/* Diurno */}
+                              {day.diurno && dPal ? (
+                                <div
+                                  title={`Diurno (${horaInicioDiurno}–${horaInicioNoturno}): ${day.diurno.nome}\nIntegrantes: ${day.diurno.membros.map((m) => m.name).join(', ') || 'Sem integrantes'}`}
+                                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${dPal.bgClass} ${dPal.borderClass} ${dPal.textClass}`}
+                                >
+                                  <span className="text-[9px] font-mono opacity-80">D</span>
+                                  <span className="font-black truncate">{day.diurno.abreviacao}</span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+                                  <span className="font-mono">D</span>
+                                  <span>Vago</span>
+                                </div>
+                              )}
+
+                              {/* Noturno */}
+                              {day.noturno && nPal ? (
+                                <div
+                                  title={`Noturno (${horaInicioNoturno}–${horaInicioDiurno}): ${day.noturno.nome}\nIntegrantes: ${day.noturno.membros.map((m) => m.name).join(', ') || 'Sem integrantes'}`}
+                                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${nPal.bgClass} ${nPal.borderClass} ${nPal.textClass}`}
+                                >
+                                  <span className="text-[9px] font-mono opacity-80">N</span>
+                                  <span className="font-black truncate">{day.noturno.abreviacao}</span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+                                  <span className="font-mono">N</span>
+                                  <span>Vago</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Detailed Table Below Calendar: Teams / Subequipes / Individual Members */}
+      {competitors.length > 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+          <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+              <Shield className="w-4 h-4" />
+              <span>
+                Relação de {tipoEscala === 'ESCALA_EQUIPES' ? 'Equipes' : 'Plantonistas / Subequipes'} e Integrantes ({schedule.monthLabel})
+              </span>
+            </h3>
+            <span className="text-[11px] text-slate-400">
+              Incluída automaticamente abaixo do calendário ao clicar em Imprimir Escala
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-slate-950/60 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="py-3 px-4 w-28 text-center">Sigla / Nome</th>
+                  <th className="py-3 px-4 w-64">Equipe / Plantonista</th>
+                  <th className="py-3 px-4">Integrantes</th>
+                  <th className="py-3 px-4 w-44 text-center">Plantões no Mês</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {competitors.map((c) => {
+                  const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
+                  const st = schedule.statsByCompetitorId.get(c.id);
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-800/30 transition">
+                      <td className="py-3 px-4 text-center align-top">
+                        <span
+                          className={`inline-block px-2.5 py-1 rounded-lg font-mono font-black text-xs ${pal.badgeClass}`}
+                        >
+                          {c.abreviacao}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 align-top">
+                        <div className="font-bold text-slate-100">{c.nome}</div>
+                        {c.chefeNome && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            Chefe: <span className="text-slate-200 font-semibold">{c.chefeNome}</span>
+                          </div>
+                        )}
+                        {c.segundoChefeNome && (
+                          <div className="text-[11px] text-slate-400">
+                            2º Chefe: <span className="text-slate-200 font-semibold">{c.segundoChefeNome}</span>
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
+                          <Users className="w-3 h-3" />
+                          <span>{c.membros.length} integrante(s)</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 align-top">
+                        {c.membros.length === 0 ? (
+                          <span className="text-slate-500 italic">Nenhum integrante vinculado.</span>
+                        ) : (
+                          <div className="space-y-1">
+                            {c.membros.map((m) => (
+                              <div key={m.userId} className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-100">{m.name}</span>
+                                {m.isChefe && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
+                                    Chefe
+                                  </span>
+                                )}
+                                {m.isSegundoChefe && (
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold uppercase">
+                                    2º Chefe
+                                  </span>
+                                )}
+                                {m.cargo && (
+                                  <span className="text-[10px] text-slate-400">• {m.cargo}</span>
+                                )}
+                                {m.masp && (
+                                  <span className="text-[10px] font-mono text-slate-500">
+                                    • MASP {formatMasp(m.masp)}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-center align-top font-mono">
+                        <div className="text-sm font-black text-slate-100">
+                          {st?.totalPlantoes || 0} <span className="text-[10px] font-normal text-slate-400">({st?.totalHoras || 0}h)</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {st?.diurnos || 0} Diurno • {st?.noturnos || 0} Noturno
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

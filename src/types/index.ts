@@ -929,9 +929,22 @@ export interface EquipeUnidadeMembro {
   createdAt?: string;
 }
 
+export type EquipeEscalaTipo = 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
+
+export interface EquipeSubequipe {
+  id: string;
+  nome: string;
+  abreviacao: string;
+  membroUserIds: string[];
+}
+
 export interface EquipeUnidade {
   id: string;
   nome: string;
+  abreviacao?: string;
+  concorreEscala?: boolean;
+  escalaTipo?: EquipeEscalaTipo;
+  subequipes?: EquipeSubequipe[];
   unitId: string;
   departmentId?: string;
   ativa?: boolean;
@@ -943,6 +956,25 @@ export interface EquipeUnidade {
   segundoChefeEquipeId?: string | null;
   segundoChefeEquipeNome?: string;
   membros: EquipeUnidadeMembro[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PlantaoEscalaConfig {
+  id: string;
+  unitId: string;
+  unitName?: string;
+  departmentId?: string;
+  nome: string;
+  tipoEscala: EquipeEscalaTipo;
+  equipeUnicaId?: string | null;
+  dataInicio: string; // YYYY-MM-DD
+  horaInicioDiurno: string; // HH:mm (default 07:00)
+  horaInicioNoturno: string; // HH:mm (default 19:00)
+  competidorInicioId: string;
+  ordemCompetidores: string[];
+  criadoPorId?: string;
+  criadoPorNome?: string;
   createdAt?: string;
   updatedAt?: string;
 }

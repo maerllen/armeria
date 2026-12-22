@@ -2,6 +2,9 @@ import {
   User,
   Department,
   Unit,
+  EquipeEscalaTipo,
+  EquipeSubequipe,
+  PlantaoEscalaConfig,
   VaultSpace,
   Caliber,
   AmmunitionStock,
@@ -6027,6 +6030,10 @@ class StorageService {
 
   public async saveEquipeUnidade(payload: {
     nome: string;
+    abreviacao?: string;
+    concorreEscala?: boolean;
+    escalaTipo?: EquipeEscalaTipo;
+    subequipes?: EquipeSubequipe[];
     unitId: string;
     departmentId?: string;
     chefeEquipeId?: string | null;
@@ -6052,6 +6059,10 @@ class StorageService {
     id: string,
     payload: {
       nome: string;
+      abreviacao?: string;
+      concorreEscala?: boolean;
+      escalaTipo?: EquipeEscalaTipo;
+      subequipes?: EquipeSubequipe[];
       chefeEquipeId?: string | null;
       segundoChefeEquipeId?: string | null;
       membroUserIds: string[];
@@ -6067,6 +6078,85 @@ class StorageService {
       if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar equipe da unidade.' };
       await this.refreshFromServer();
       return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async getPlantaoEscalas(unitId?: string): Promise<PlantaoEscalaConfig[]> {
+    try {
+      const qs = unitId ? `?unitId=${encodeURIComponent(unitId)}` : '';
+      const res = await fetch(`/api/plantao-escalas${qs}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async savePlantaoEscala(payload: {
+    unitId: string;
+    nome: string;
+    tipoEscala: EquipeEscalaTipo;
+    equipeUnicaId?: string | null;
+    dataInicio: string;
+    horaInicioDiurno: string;
+    horaInicioNoturno: string;
+    competidorInicioId: string;
+    ordemCompetidores: string[];
+  }): Promise<{ success: boolean; error?: string; data?: PlantaoEscalaConfig }> {
+    try {
+      const res = await fetch('/api/plantao-escalas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar escala de plantão.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async updatePlantaoEscala(
+    id: string,
+    payload: {
+      nome: string;
+      tipoEscala: EquipeEscalaTipo;
+      equipeUnicaId?: string | null;
+      dataInicio: string;
+      horaInicioDiurno: string;
+      horaInicioNoturno: string;
+      competidorInicioId: string;
+      ordemCompetidores: string[];
+    }
+  ): Promise<{ success: boolean; error?: string; data?: PlantaoEscalaConfig }> {
+    try {
+      const res = await fetch(`/api/plantao-escalas/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar escala de plantão.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deletePlantaoEscala(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/plantao-escalas/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir escala de plantão.' };
+      return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }

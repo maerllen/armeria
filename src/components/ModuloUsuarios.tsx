@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -8,6 +8,8 @@ import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
 import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save, Unlink, MapPin } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
+import { GerenciaPlantoesPanel } from './GerenciaPlantoesPanel';
+import { formatDisambiguatedFirstNames, suggestEquipeAbreviacao } from '../utils/plantaoSchedule';
 
 const ACTIVE_TEACHER_LEVELS: Array<'01' | '02' | '03'> = ['01', '02', '03'];
 
@@ -95,10 +97,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [showCourseManagementModal, setShowCourseManagementModal] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
 
+  // Gerência de Plantões view state
+  const [showGerenciaPlantoes, setShowGerenciaPlantoes] = useState(false);
+
   // Equipes da Unidade modal states
   const [showEquipeModal, setShowEquipeModal] = useState(false);
   const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
   const [equipeNomeInput, setEquipeNomeInput] = useState('');
+  const [equipeAbreviacaoInput, setEquipeAbreviacaoInput] = useState('');
+  const [equipeConcorreEscala, setEquipeConcorreEscala] = useState(false);
+  const [equipeEscalaTipo, setEquipeEscalaTipo] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
+  const [equipeSubequipes, setEquipeSubequipes] = useState<EquipeSubequipe[]>([]);
   const [equipeMembroIds, setEquipeMembroIds] = useState<string[]>([]);
   const [equipeChefeId, setEquipeChefeId] = useState('');
   const [equipeSegundoChefeId, setEquipeSegundoChefeId] = useState('');
@@ -1840,12 +1849,29 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (equipe) {
       setEditingEquipe(equipe);
       setEquipeNomeInput(equipe.nome);
+      setEquipeAbreviacaoInput(equipe.abreviacao || '');
+      setEquipeConcorreEscala(Boolean(equipe.concorreEscala));
+      setEquipeEscalaTipo(equipe.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES');
+      setEquipeSubequipes(
+        Array.isArray(equipe.subequipes)
+          ? equipe.subequipes.map((s) => ({
+              id: s.id,
+              nome: s.nome,
+              abreviacao: s.abreviacao,
+              membroUserIds: Array.isArray(s.membroUserIds) ? [...s.membroUserIds] : []
+            }))
+          : []
+      );
       setEquipeMembroIds((equipe.membros || []).map(m => m.userId));
       setEquipeChefeId(equipe.chefeEquipeId || '');
       setEquipeSegundoChefeId(equipe.segundoChefeEquipeId || '');
     } else {
       setEditingEquipe(null);
       setEquipeNomeInput('');
+      setEquipeAbreviacaoInput('');
+      setEquipeConcorreEscala(false);
+      setEquipeEscalaTipo('ESCALA_EQUIPES');
+      setEquipeSubequipes([]);
       setEquipeMembroIds([]);
       setEquipeChefeId('');
       setEquipeSegundoChefeId('');
@@ -1854,7 +1880,83 @@ export const UserModule: React.FC<UserModuleProps> = ({
   };
 
   const handleToggleEquipeMembro = (uid: string) => {
-    setEquipeMembroIds(prev => (prev.includes(uid) ? prev.filter(id => id !== uid) : [...prev, uid]));
+    setEquipeMembroIds(prev => {
+      const next = prev.includes(uid) ? prev.filter(id => id !== uid) : [...prev, uid];
+      if (!next.includes(uid)) {
+        setEquipeSubequipes(subs =>
+          subs.map(s => ({
+            ...s,
+            membroUserIds: s.membroUserIds.filter(mId => mId !== uid)
+          }))
+        );
+      }
+      return next;
+    });
+  };
+
+  const getMergedEquipeModalMembers = () =>
+    Array.from(
+      new Set([
+        ...equipeMembroIds,
+        ...(equipeChefeId ? [equipeChefeId] : []),
+        ...(equipeSegundoChefeId ? [equipeSegundoChefeId] : [])
+      ])
+    );
+
+  const handleAutoGenerateSubequipes = (groupSize: number) => {
+    const merged = getMergedEquipeModalMembers();
+    const sorted = [...merged].sort((a, b) => {
+      const ua = allUsersByIdMap.get(a)?.name || '';
+      const ub = allUsersByIdMap.get(b)?.name || '';
+      return ua.localeCompare(ub, 'pt-BR');
+    });
+    const basePrefix = (equipeAbreviacaoInput.trim() || suggestEquipeAbreviacao(equipeNomeInput) || 'S').slice(0, 4);
+    const nextSubs: EquipeSubequipe[] = [];
+    for (let i = 0; i < sorted.length; i += groupSize) {
+      const idx = nextSubs.length + 1;
+      nextSubs.push({
+        id: `sub-${Date.now()}-${idx}`,
+        nome: `Subequipe ${idx}`,
+        abreviacao: `${basePrefix}${idx}`,
+        membroUserIds: sorted.slice(i, i + groupSize)
+      });
+    }
+    setEquipeSubequipes(nextSubs);
+  };
+
+  const handleAddSubequipe = () => {
+    const idx = equipeSubequipes.length + 1;
+    const basePrefix = (equipeAbreviacaoInput.trim() || suggestEquipeAbreviacao(equipeNomeInput) || 'S').slice(0, 4);
+    setEquipeSubequipes(prev => [
+      ...prev,
+      {
+        id: `sub-${Date.now()}-${idx}`,
+        nome: `Subequipe ${idx}`,
+        abreviacao: `${basePrefix}${idx}`,
+        membroUserIds: []
+      }
+    ]);
+  };
+
+  const handleToggleSubequipeMember = (subId: string, uid: string) => {
+    setEquipeSubequipes(prev =>
+      prev.map(sub => {
+        if (sub.id === subId) {
+          const exists = sub.membroUserIds.includes(uid);
+          return {
+            ...sub,
+            membroUserIds: exists
+              ? sub.membroUserIds.filter(m => m !== uid)
+              : [...sub.membroUserIds, uid]
+          };
+        }
+        // Remove from other subequipes to guarantee each member belongs to at most 1 subequipe
+        return {
+          ...sub,
+          membroUserIds: sub.membroUserIds.filter(m => m !== uid)
+        };
+      })
+    );
   };
 
   const handleSaveEquipeModal = async (e: React.FormEvent) => {
@@ -1870,24 +1972,76 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeModalError('O Chefe de Equipe e o 2º Chefe de Equipe devem ser policiais diferentes.');
       return;
     }
+
+    const cleanAbreviacao = (equipeAbreviacaoInput.trim() || (equipeConcorreEscala ? suggestEquipeAbreviacao(cleanNome) : '')).toUpperCase().slice(0, 20);
+    if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' && !cleanAbreviacao) {
+      setEquipeModalError('Informe a abreviação da equipe (1 ou mais letras) para exibição na escala de plantão.');
+      return;
+    }
+
+    const mergedMembros = getMergedEquipeModalMembers();
+    const validMemberSet = new Set(mergedMembros);
+    const cleanedSubequipes =
+      equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL'
+        ? equipeSubequipes
+            .map((sub) => ({
+              id: sub.id,
+              nome: sub.nome.trim(),
+              abreviacao: sub.abreviacao.trim().toUpperCase().slice(0, 16),
+              membroUserIds: sub.membroUserIds.filter((uid) => validMemberSet.has(uid))
+            }))
+            .filter((sub) => Boolean(sub.nome) || sub.membroUserIds.length > 0)
+        : [];
+
+    if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL') {
+      if (mergedMembros.length === 0) {
+        setEquipeModalError('Selecione ao menos 1 integrante na equipe para gerar a escala interna.');
+        return;
+      }
+      if (mergedMembros.length > 5) {
+        if (cleanedSubequipes.length < 2) {
+          setEquipeModalError('Equipes com mais de 5 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).');
+          return;
+        }
+        for (const sub of cleanedSubequipes) {
+          if (!sub.nome || !sub.abreviacao) {
+            setEquipeModalError('Todas as subequipes devem ter Nome e Abreviação preenchidos.');
+            return;
+          }
+          if (sub.membroUserIds.length === 0) {
+            setEquipeModalError(`A subequipe "${sub.nome}" deve possuir ao menos 1 integrante.`);
+            return;
+          }
+        }
+      } else if (cleanedSubequipes.length > 0) {
+        for (const sub of cleanedSubequipes) {
+          if (!sub.nome || !sub.abreviacao || sub.membroUserIds.length === 0) {
+            setEquipeModalError('Cada subequipe criada precisa de Nome, Abreviação e ao menos 1 integrante.');
+            return;
+          }
+        }
+      }
+    }
+
     setSavingEquipe(true);
     try {
-      const mergedMembros = Array.from(
-        new Set([
-          ...equipeMembroIds,
-          ...(equipeChefeId ? [equipeChefeId] : []),
-          ...(equipeSegundoChefeId ? [equipeSegundoChefeId] : [])
-        ])
-      );
       const res = editingEquipe
         ? await storage.updateEquipeUnidade(editingEquipe.id, {
             nome: cleanNome,
+            abreviacao: cleanAbreviacao,
+            concorreEscala: equipeConcorreEscala,
+            escalaTipo: equipeEscalaTipo,
+            subequipes: cleanedSubequipes,
             membroUserIds: mergedMembros,
             chefeEquipeId: equipeChefeId || null,
             segundoChefeEquipeId: equipeSegundoChefeId || null
           })
         : await storage.saveEquipeUnidade({
             nome: cleanNome,
+            abreviacao: cleanAbreviacao,
+            concorreEscala: equipeConcorreEscala,
+            escalaTipo: equipeEscalaTipo,
+            subequipes: cleanedSubequipes,
             unitId: selectedUnitId,
             departmentId: selectedUnitObj?.departmentId || currentUser.departmentId,
             membroUserIds: mergedMembros,
@@ -1968,8 +2122,22 @@ export const UserModule: React.FC<UserModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowGerenciaPlantoes((prev) => !prev)}
+            className={`font-bold text-xs px-4 py-2.5 rounded-xl shadow transition flex items-center space-x-1.5 border ${
+              showGerenciaPlantoes
+                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-cyan-500/40'
+            }`}
+            title="Gerenciar escalas de plantão 12x24 / 12x72 das equipes"
+          >
+            <Calendar className="w-4 h-4" />
+            <span>{showGerenciaPlantoes ? 'Voltar para Usuários' : 'Gerência de Plantões'}</span>
+          </button>
+
           {/* Attach Excel Users Button & New User Button */}
-          {!isPolicial && (
+          {!isPolicial && !showGerenciaPlantoes && (
             <>
               <button
                 type="button"
@@ -1995,8 +2163,26 @@ export const UserModule: React.FC<UserModuleProps> = ({
       <TopLayerAlert type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
       <TopLayerAlert type="error" message={errorMsg} onClose={() => setErrorMsg('')} />
 
-      {/* ETAPA 1: APENAS AS UNIDADES (ANTES DE ESCOLHER A UNIDADE) */}
-      {!selectedUnitId ? (
+      {/* VISÃO: GERÊNCIA DE PLANTÕES */}
+      {showGerenciaPlantoes ? (
+        <GerenciaPlantoesPanel
+          currentUser={currentUser}
+          units={visibleUnits}
+          departments={departments}
+          allEquipesUnidade={allEquipesUnidade}
+          allUsersById={allUsersByIdMap}
+          initialUnitId={
+            selectedUnitId &&
+            selectedUnitId !== '__SEM_UNIDADE__' &&
+            selectedUnitId !== '__PROFESSORES_MATERIA__' &&
+            !selectedUnitId.startsWith('__DEPT__:')
+              ? selectedUnitId
+              : null
+          }
+          canManage={canManageUnitTeams}
+          onBack={() => setShowGerenciaPlantoes(false)}
+        />
+      ) : !selectedUnitId ? (
         <div className="space-y-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-1 flex-wrap items-center gap-2.5">
@@ -2802,16 +2988,27 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     Crie equipes na unidade e associe policiais desta unidade ou policiais externos de outras unidades. Os usuários abaixo são organizados por equipe.
                   </p>
                 </div>
-                {canManageUnitTeams && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleOpenEquipeModal()}
-                    className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl shadow transition flex items-center space-x-1.5"
+                    onClick={() => setShowGerenciaPlantoes(true)}
+                    className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center space-x-1.5"
+                    title="Abrir Gerência de Plantões (12x24 / 12x72) desta unidade"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Nova Equipe</span>
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Gerência de Plantões</span>
                   </button>
-                )}
+                  {canManageUnitTeams && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEquipeModal()}
+                      className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs px-3.5 py-2 rounded-xl shadow transition flex items-center space-x-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Nova Equipe</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {unitEquipes.length === 0 ? (
@@ -2855,10 +3052,20 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           className="flex items-center gap-1.5 font-bold hover:text-cyan-300 transition"
                           title="Clique para filtrar por esta equipe"
                         >
+                          {eq.abreviacao && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-black">
+                              {eq.abreviacao}
+                            </span>
+                          )}
                           <span>{eq.nome}</span>
                           <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-300 font-mono">
                             {(eq.membros || []).length}
                           </span>
+                          {eq.concorreEscala && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold">
+                              {eq.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'Escala Interna' : 'Escala 12x24/72'}
+                            </span>
+                          )}
                           {extCount > 0 && (
                             <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-semibold">
                               +{extCount} ext.
@@ -3374,6 +3581,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             </span>
                           )}
                           <h4 className="text-sm font-bold text-slate-100">{eq.nome}</h4>
+                          {eq.abreviacao && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-black bg-amber-500/20 border border-amber-500/40 text-amber-300">
+                              Sigla: {eq.abreviacao}
+                            </span>
+                          )}
+                          {eq.concorreEscala && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
+                              {eq.escalaTipo === 'ESCALA_INDIVIDUAL'
+                                ? `Escala Própria${(eq.subequipes || []).length > 0 ? ` (${eq.subequipes?.length} subequipes)` : ' (Individual)'}`
+                                : 'Concorre à Escala de Equipes'}
+                            </span>
+                          )}
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
                             {memberUsers.length} exibido(s) / {(eq.membros || []).length} integrante(s)
                           </span>
@@ -5495,18 +5714,317 @@ export const UserModule: React.FC<UserModuleProps> = ({
             )}
 
             <form onSubmit={handleSaveEquipeModal} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                  Nome da Equipe *
-                </label>
-                <input
-                  type="text"
-                  value={equipeNomeInput}
-                  onChange={(e) => setEquipeNomeInput(e.target.value.slice(0, 120))}
-                  placeholder="Ex.: Equipe Alfa, Equipe Bravo, Esquadrão Antibombas..."
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-                  required
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    Nome da Equipe *
+                  </label>
+                  <input
+                    type="text"
+                    value={equipeNomeInput}
+                    onChange={(e) => {
+                      const nextName = e.target.value.slice(0, 120);
+                      setEquipeNomeInput(nextName);
+                    }}
+                    placeholder="Ex.: Equipe Alfa, Equipe B, Esquadrão Antibombas..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                    Abreviação {equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' ? '*' : ''}
+                  </label>
+                  <input
+                    type="text"
+                    value={equipeAbreviacaoInput}
+                    onChange={(e) => setEquipeAbreviacaoInput(e.target.value.toUpperCase().slice(0, 16))}
+                    placeholder={suggestEquipeAbreviacao(equipeNomeInput) || 'Ex.: A, B, ALFA'}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-bold uppercase text-amber-300 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    1 ou mais letras exibidas no calendário.
+                  </p>
+                </div>
+              </div>
+
+              {/* Configuração de Escala de Plantão (12x24 / 12x72) */}
+              <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Concorre à escala de plantão?</span>
+                    </span>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Define se esta equipe participa da Gerência de Plantões (12h trabalho / 24h descanso / 12h trabalho / 72h descanso).
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEquipeConcorreEscala(true);
+                        if (!equipeAbreviacaoInput.trim() && equipeNomeInput.trim()) {
+                          setEquipeAbreviacaoInput(suggestEquipeAbreviacao(equipeNomeInput));
+                        }
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                        equipeConcorreEscala
+                          ? 'bg-emerald-500 text-slate-950 shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEquipeConcorreEscala(false)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                        !equipeConcorreEscala
+                          ? 'bg-slate-700 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Não
+                    </button>
+                  </div>
+                </div>
+
+                {equipeConcorreEscala && (
+                  <div className="space-y-3 pt-2 border-t border-slate-800">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                        Modalidade de Participação na Escala *
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setEquipeEscalaTipo('ESCALA_EQUIPES')}
+                          className={`text-left p-3 rounded-xl border transition ${
+                            equipeEscalaTipo === 'ESCALA_EQUIPES'
+                              ? 'bg-cyan-500/15 border-cyan-400 text-cyan-100'
+                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">Escala de Equipes</div>
+                          <div className="text-[10px] opacity-80 mt-0.5">
+                            Esta equipe concorre junto às demais equipes da unidade (ex.: Equipes A, B, C, D, E).
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEquipeEscalaTipo('ESCALA_INDIVIDUAL')}
+                          className={`text-left p-3 rounded-xl border transition ${
+                            equipeEscalaTipo === 'ESCALA_INDIVIDUAL'
+                              ? 'bg-amber-500/15 border-amber-400 text-amber-100'
+                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">Escala somente com a Equipe Atual</div>
+                          <div className="text-[10px] opacity-80 mt-0.5">
+                            Concorrem os integrantes individualmente (até 5 policiais) ou por subequipes (acima de 5).
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {equipeEscalaTipo === 'ESCALA_INDIVIDUAL' && (() => {
+                      const mergedIds = getMergedEquipeModalMembers();
+                      const mergedUsers = mergedIds
+                        .map((uid) => allUsersByIdMap.get(uid))
+                        .filter((u): u is User => Boolean(u))
+                        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+                      const mustUseSubequipes = mergedIds.length > 5;
+                      const showSubequipesBuilder = mustUseSubequipes || equipeSubequipes.length > 0;
+                      const shortNamesPreview = !showSubequipesBuilder
+                        ? formatDisambiguatedFirstNames(mergedUsers.map((u) => ({ id: u.id, name: u.name })))
+                        : null;
+
+                      return (
+                        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-[11px] font-bold text-slate-200">
+                              Integrantes na equipe: <span className="text-amber-300 font-mono">{mergedIds.length}</span>
+                              {mustUseSubequipes ? (
+                                <span className="ml-2 text-amber-300 font-semibold">
+                                  (Acima de 5 — defina Subequipes abaixo)
+                                </span>
+                              ) : (
+                                <span className="ml-2 text-emerald-300 font-semibold">
+                                  (Até 5 — plantonistas individuais com primeiro nome)
+                                </span>
+                              )}
+                            </div>
+                            {!mustUseSubequipes && equipeSubequipes.length === 0 && mergedIds.length >= 2 && (
+                              <button
+                                type="button"
+                                onClick={handleAddSubequipe}
+                                className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700"
+                              >
+                                + Usar Subequipes (Opcional)
+                              </button>
+                            )}
+                            {!mustUseSubequipes && equipeSubequipes.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setEquipeSubequipes([])}
+                                className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                              >
+                                Voltar para Modo Individual
+                              </button>
+                            )}
+                          </div>
+
+                          {!showSubequipesBuilder && mergedUsers.length > 0 && shortNamesPreview && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] text-slate-400">
+                                Prévia dos nomes no calendário (desambiguação automática para homônimos):
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {mergedUsers.map((u) => (
+                                  <span
+                                    key={u.id}
+                                    className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-bold"
+                                    title={u.name}
+                                  >
+                                    {shortNamesPreview.get(u.id)}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {showSubequipesBuilder && (
+                            <div className="space-y-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">
+                                  Gerar rápido:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAutoGenerateSubequipes(2)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold"
+                                >
+                                  Duplas (2)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAutoGenerateSubequipes(3)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold"
+                                >
+                                  Trios (3)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAutoGenerateSubequipes(4)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold"
+                                >
+                                  Quartetos (4)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleAddSubequipe}
+                                  className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px] font-bold ml-auto"
+                                >
+                                  + Nova Subequipe
+                                </button>
+                              </div>
+
+                              {equipeSubequipes.length === 0 ? (
+                                <p className="text-[11px] text-amber-300/90 italic">
+                                  Clique em &ldquo;Duplas&rdquo;, &ldquo;Trios&rdquo;, &ldquo;Quartetos&rdquo; ou &ldquo;+ Nova Subequipe&rdquo; para agrupar os {mergedIds.length} integrantes.
+                                </p>
+                              ) : (
+                                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                                  {equipeSubequipes.map((sub, sIdx) => (
+                                    <div
+                                      key={sub.id}
+                                      className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-2"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <input
+                                          type="text"
+                                          value={sub.nome}
+                                          onChange={(e) =>
+                                            setEquipeSubequipes((prev) =>
+                                              prev.map((item) =>
+                                                item.id === sub.id ? { ...item, nome: e.target.value.slice(0, 60) } : item
+                                              )
+                                            )
+                                          }
+                                          placeholder={`Subequipe ${sIdx + 1}`}
+                                          className="flex-1 min-w-[130px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={sub.abreviacao}
+                                          onChange={(e) =>
+                                            setEquipeSubequipes((prev) =>
+                                              prev.map((item) =>
+                                                item.id === sub.id
+                                                  ? { ...item, abreviacao: e.target.value.toUpperCase().slice(0, 12) }
+                                                  : item
+                                              )
+                                            )
+                                          }
+                                          placeholder={`S${sIdx + 1}`}
+                                          className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-bold uppercase text-amber-300 focus:outline-none focus:border-amber-500"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEquipeSubequipes((prev) => prev.filter((item) => item.id !== sub.id))
+                                          }
+                                          className="p-1 text-slate-400 hover:text-red-400"
+                                          title="Remover subequipe"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {mergedUsers.map((u) => {
+                                          const inThis = sub.membroUserIds.includes(u.id);
+                                          const inOther =
+                                            !inThis &&
+                                            equipeSubequipes.some(
+                                              (other) => other.id !== sub.id && other.membroUserIds.includes(u.id)
+                                            );
+                                          return (
+                                            <button
+                                              key={u.id}
+                                              type="button"
+                                              onClick={() => handleToggleSubequipeMember(sub.id, u.id)}
+                                              className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border transition ${
+                                                inThis
+                                                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                                  : inOther
+                                                  ? 'bg-slate-900/50 border-slate-800 text-slate-500 hover:text-slate-300'
+                                                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/50'
+                                              }`}
+                                              title={
+                                                inOther
+                                                  ? 'Clique para mover este policial para esta subequipe'
+                                                  : 'Clique para incluir/remover desta subequipe'
+                                              }
+                                            >
+                                              {u.name}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
               {/* Chefia da Equipe (Chefe de Equipe e 2º Chefe de Equipe) */}

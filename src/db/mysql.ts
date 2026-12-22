@@ -1919,6 +1919,10 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
         \`ID_EQUIPE_UNIDADE\` VARCHAR(64) NOT NULL,
         \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
+        \`ABREVIACAO_EQUIPE\` VARCHAR(20) DEFAULT NULL,
+        \`CONCORRE_ESCALA\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
+        \`SUBEQUIPES_JSON\` LONGTEXT DEFAULT NULL,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
         \`ATIVA\` TINYINT(1) NOT NULL DEFAULT 1,
@@ -1934,14 +1938,25 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
     try {
-      const [ordCheck]: any = await connection.query(
-        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPES_UNIDADE' AND COLUMN_NAME = 'ORDEM_EXIBICAO'`
+      const [eqCols]: any = await connection.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'EQUIPES_UNIDADE'`
       );
-      if (Number(ordCheck?.[0]?.cnt || 0) === 0) {
-        await connection.query(
-          'ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ORDEM_EXIBICAO` INT NOT NULL DEFAULT 0'
-        );
+      const eqColSet = new Set((eqCols || []).map((r: any) => String(r.COLUMN_NAME || '').toUpperCase()));
+      if (!eqColSet.has('ORDEM_EXIBICAO')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ORDEM_EXIBICAO` INT NOT NULL DEFAULT 0');
+      }
+      if (!eqColSet.has('ABREVIACAO_EQUIPE')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `ABREVIACAO_EQUIPE` VARCHAR(20) DEFAULT NULL');
+      }
+      if (!eqColSet.has('CONCORRE_ESCALA')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `CONCORRE_ESCALA` TINYINT(1) NOT NULL DEFAULT 0');
+      }
+      if (!eqColSet.has('TIPO_ESCALA')) {
+        await connection.query("ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `TIPO_ESCALA` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES'");
+      }
+      if (!eqColSet.has('SUBEQUIPES_JSON')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBEQUIPES_JSON` LONGTEXT DEFAULT NULL');
       }
     } catch (_) {}
 
@@ -1958,6 +1973,30 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_equipe_membro_usuario\` (\`USUARIO_ID\`),
         KEY \`idx_equipe_membro_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_equipe_membro_equipe\` (\`EQUIPE_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 34D-1C. PLANTAO_ESCALAS (Gerência de Plantões 12x24 / 12x72 por unidade/equipe)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`PLANTAO_ESCALAS\` (
+        \`ID_ESCALA\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`NOME_ESCALA\` VARCHAR(160) NOT NULL,
+        \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
+        \`EQUIPE_UNICA_ID\` VARCHAR(64) DEFAULT NULL,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`HORA_INICIO_DIURNO\` VARCHAR(5) NOT NULL DEFAULT '07:00',
+        \`HORA_INICIO_NOTURNO\` VARCHAR(5) NOT NULL DEFAULT '19:00',
+        \`COMPETIDOR_INICIO_ID\` VARCHAR(64) NOT NULL,
+        \`ORDEM_COMPETIDORES_JSON\` LONGTEXT DEFAULT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_ESCALA\`),
+        KEY \`idx_plantao_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_plantao_departamento\` (\`DEPARTAMENTO_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
