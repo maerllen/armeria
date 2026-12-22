@@ -35,6 +35,7 @@ import { ModuloGestaoCursos } from './components/ModuloGestaoCursos';
 import { ModuloQrCodeAulas } from './components/ModuloQrCodeAulas';
 import { PortalAulaMobileQr } from './components/PortalAulaMobileQr';
 import { ModuloPermutasAulas, canUserManagePermutas } from './components/ModuloPermutasAulas';
+import { ModuloEscala } from './components/ModuloEscala';
 import { Shield, Users, Crosshair, Disc, Vault, ArrowRightLeft, FileText, AlertTriangle, Key, Activity, Clock, Bomb, Dog } from 'lucide-react';
 import { formatTimestamp } from './utils/masks';
 import { usePreloader } from './context/PreloaderContext';
@@ -50,6 +51,7 @@ const moduleLabels: Record<ModuleType, string> = {
   'municoes': 'Módulo de Munições',
   'unidade': 'Unidades e Departamentos',
   'usuarios': 'Usuários',
+  'escala': 'Escala',
   'cofre': 'Locais do Cofre',
   'movimentacoes': 'Movimentações Bélicas',
   'materiais': 'Módulo de Materiais',
@@ -645,6 +647,57 @@ export default function App() {
     : null;
   const currentLogo = getSystemLogo(userUnit, userDepartment);
 
+  // Determina se o usuário logado participa de alguma escala de plantão (módulo "Escala" visível somente para quem está na escala)
+  const [hasSavedScaleParticipation, setHasSavedScaleParticipation] = useState(false);
+
+  const isInCompetingEquipe = useMemo(() => {
+    if (!effectiveUser?.id) return false;
+    const uid = effectiveUser.id;
+    const equipes = storage.getEquipesUnidade();
+    return equipes.some(
+      (eq) =>
+        Boolean(eq.concorreEscala) &&
+        (eq.substitutoUserId === uid ||
+          eq.chefeEquipeId === uid ||
+          eq.segundoChefeEquipeId === uid ||
+          (eq.membros || []).some((m) => m.userId === uid))
+    );
+  }, [effectiveUser?.id, dataSyncTick]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveUser?.id) {
+      setHasSavedScaleParticipation(false);
+      return;
+    }
+    if (isInCompetingEquipe) {
+      setHasSavedScaleParticipation(true);
+      return;
+    }
+    storage.getPlantaoEscalas().then((escalas) => {
+      if (cancelled) return;
+      const uid = effectiveUser.id;
+      const found = escalas.some(
+        (esc) =>
+          esc.substitutoUserId === uid ||
+          esc.competidorInicioId === uid ||
+          (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid))
+      );
+      setHasSavedScaleParticipation(found);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveUser?.id, isInCompetingEquipe, dataSyncTick]);
+
+  const isUserInAnyScale = isInCompetingEquipe || hasSavedScaleParticipation;
+
+  useEffect(() => {
+    if (activeModule === 'escala' && !isUserInAnyScale && effectiveUser) {
+      setActiveModule('meu-perfil');
+    }
+  }, [activeModule, isUserInAnyScale, effectiveUser]);
+
   // Sincroniza logo ativa com o preloader
   useEffect(() => {
     setLogoUrl(currentLogo);
@@ -789,6 +842,7 @@ export default function App() {
             ).length;
           })()}
           readyReceiptsCount={readyReceiptsCount}
+          showEscalaModule={isUserInAnyScale}
           isOpenMobile={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}
         />
@@ -797,7 +851,7 @@ export default function App() {
         <main className="flex-1 p-3 sm:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6 overflow-y-auto max-w-[1700px] mx-auto w-full min-w-0 min-h-0 space-y-4 sm:space-y-6">
           
           {/* Dashboard Summary Cards (Oculto nos módulos especificados a pedido) */}
-          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'gerencia-cursos', 'ensino-continuado', 'calendario', 'permutas-aulas', 'veterinario', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
+          {!['explosivos', 'meu-perfil', 'cautela-armas', 'cautela-municoes', 'cautela-materiais', 'armas', 'municoes', 'movimentacoes', 'unidade', 'usuarios', 'escala', 'cofre', 'materiais', 'manual', 'cursos', 'gestao-cursos', 'gerencia-cursos', 'ensino-continuado', 'calendario', 'permutas-aulas', 'veterinario', 'relatorio', 'whatsapp', 'qr-code'].includes(activeModule) && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 print:hidden">
               <div className="glass-card hover:border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex items-center space-x-3.5 transition-all">
                 <div className="p-2 sm:p-2.5 bg-amber-500/10 text-amber-400 rounded-xl border border-amber-500/20 shrink-0">
@@ -930,6 +984,15 @@ export default function App() {
               units={units}
               courses={courses}
               onRefresh={refreshData}
+            />
+          )}
+
+          {activeModule === 'escala' && effectiveUser && isUserInAnyScale && (
+            <ModuloEscala
+              currentUser={effectiveUser}
+              users={allUsers}
+              units={units}
+              departments={departments}
             />
           )}
 
@@ -1191,6 +1254,7 @@ export default function App() {
           pendingWeaponCautelasCount={pendingWeaponCautelasCount}
           pendingAmmoCautelasCount={pendingAmmoCautelasCount}
           pendingMaterialCautelasCount={pendingMaterialCautelasCount}
+          showEscalaModule={isUserInAnyScale}
         />
       )}
 

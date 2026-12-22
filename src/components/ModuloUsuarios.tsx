@@ -1,14 +1,15 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
 import { getSafeProfilePhotoUrl } from '../utils/profilePhoto';
-import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save, Unlink, MapPin } from 'lucide-react';
+import { Users, User as UserIcon, Plus, Edit2, Trash2, GraduationCap, AlertCircle, Check, Shield, Search, Calendar, AlertTriangle, KeyRound, Building, Building2, ChevronRight, ArrowLeft, ArrowUp, ArrowDown, Filter, Lock, FileSpreadsheet, Upload, Download, X, Plane, Printer, UserPlus, Save, Unlink, MapPin, Sun } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
 import { GerenciaPlantoesPanel } from './GerenciaPlantoesPanel';
+import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 import { formatDisambiguatedFirstNames, suggestEquipeAbreviacao } from '../utils/plantaoSchedule';
 
 const ACTIVE_TEACHER_LEVELS: Array<'01' | '02' | '03'> = ['01', '02', '03'];
@@ -100,6 +101,37 @@ export const UserModule: React.FC<UserModuleProps> = ({
   // Gerência de Plantões view state
   const [showGerenciaPlantoes, setShowGerenciaPlantoes] = useState(false);
 
+  // Férias & Afastamentos modal & badges state
+  const [feriasAfastModalUser, setFeriasAfastModalUser] = useState<User | null>(null);
+  const [unitFeriasList, setUnitFeriasList] = useState<UsuarioFerias[]>([]);
+  const [unitAfastamentosList, setUnitAfastamentosList] = useState<UsuarioAfastamento[]>([]);
+  const [feriasAfastRefreshTick, setFeriasAfastRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const isRealUnit =
+      Boolean(selectedUnitId) &&
+      selectedUnitId !== '__SEM_UNIDADE__' &&
+      selectedUnitId !== '__PROFESSORES_MATERIA__' &&
+      !String(selectedUnitId).startsWith('__DEPT__:');
+    if (!isRealUnit || !selectedUnitId) {
+      setUnitFeriasList([]);
+      setUnitAfastamentosList([]);
+      return;
+    }
+    Promise.all([
+      storage.getUsuariosFerias({ unitId: selectedUnitId }),
+      storage.getUsuariosAfastamentos({ unitId: selectedUnitId })
+    ]).then(([fList, aList]) => {
+      if (cancelled) return;
+      setUnitFeriasList(fList);
+      setUnitAfastamentosList(aList);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedUnitId, feriasAfastRefreshTick]);
+
   // Equipes da Unidade modal states
   const [showEquipeModal, setShowEquipeModal] = useState(false);
   const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
@@ -108,6 +140,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [equipeConcorreEscala, setEquipeConcorreEscala] = useState(false);
   const [equipeEscalaTipo, setEquipeEscalaTipo] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
   const [equipeSubequipes, setEquipeSubequipes] = useState<EquipeSubequipe[]>([]);
+  const [equipeSubstitutoUserId, setEquipeSubstitutoUserId] = useState('');
   const [equipeMembroIds, setEquipeMembroIds] = useState<string[]>([]);
   const [equipeChefeId, setEquipeChefeId] = useState('');
   const [equipeSegundoChefeId, setEquipeSegundoChefeId] = useState('');
@@ -1862,6 +1895,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             }))
           : []
       );
+      setEquipeSubstitutoUserId(equipe.substitutoUserId || '');
       setEquipeMembroIds((equipe.membros || []).map(m => m.userId));
       setEquipeChefeId(equipe.chefeEquipeId || '');
       setEquipeSegundoChefeId(equipe.segundoChefeEquipeId || '');
@@ -1872,6 +1906,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeConcorreEscala(false);
       setEquipeEscalaTipo('ESCALA_EQUIPES');
       setEquipeSubequipes([]);
+      setEquipeSubstitutoUserId('');
       setEquipeMembroIds([]);
       setEquipeChefeId('');
       setEquipeSegundoChefeId('');
@@ -1998,9 +2033,9 @@ export const UserModule: React.FC<UserModuleProps> = ({
         setEquipeModalError('Selecione ao menos 1 integrante na equipe para gerar a escala interna.');
         return;
       }
-      if (mergedMembros.length > 5) {
+      if (mergedMembros.length > 6) {
         if (cleanedSubequipes.length < 2) {
-          setEquipeModalError('Equipes com mais de 5 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).');
+          setEquipeModalError('Equipes com mais de 6 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).');
           return;
         }
         for (const sub of cleanedSubequipes) {
@@ -2023,6 +2058,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
       }
     }
 
+    const effectiveSubstitutoId =
+      equipeConcorreEscala &&
+      equipeEscalaTipo === 'ESCALA_INDIVIDUAL' &&
+      mergedMembros.length === 6 &&
+      cleanedSubequipes.length === 0 &&
+      equipeSubstitutoUserId &&
+      validMemberSet.has(equipeSubstitutoUserId)
+        ? equipeSubstitutoUserId
+        : null;
+
     setSavingEquipe(true);
     try {
       const res = editingEquipe
@@ -2032,6 +2077,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             concorreEscala: equipeConcorreEscala,
             escalaTipo: equipeEscalaTipo,
             subequipes: cleanedSubequipes,
+            substitutoUserId: effectiveSubstitutoId,
             membroUserIds: mergedMembros,
             chefeEquipeId: equipeChefeId || null,
             segundoChefeEquipeId: equipeSegundoChefeId || null
@@ -2042,6 +2088,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             concorreEscala: equipeConcorreEscala,
             escalaTipo: equipeEscalaTipo,
             subequipes: cleanedSubequipes,
+            substitutoUserId: effectiveSubstitutoId,
             unitId: selectedUnitId,
             departmentId: selectedUnitObj?.departmentId || currentUser.departmentId,
             membroUserIds: mergedMembros,
@@ -3226,9 +3273,20 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
           {/* Renderização separada por Equipes (e seção Sem Equipe Definida) */}
           {(() => {
+            const todayIsoRow = new Date().toISOString().slice(0, 10);
             const renderUserTableRow = (usr: User, isExternalMember = false, keyPrefix = '') => {
               const u = allSystemUnitsUnfiltered.find(un => un.id === usr.unitId) || units.find(un => un.id === usr.unitId);
               const canEditThisUser = !isPolicial && (!isExternalMember || isGeral);
+              const activeFeriasToday = unitFeriasList.find(
+                (f) => f.userId === usr.id && f.dataInicio <= todayIsoRow && todayIsoRow < f.dataRetorno
+              );
+              const activeAfastToday = unitAfastamentosList.find(
+                (a) =>
+                  a.userId === usr.id &&
+                  a.ativo &&
+                  a.dataInicio <= todayIsoRow &&
+                  (!a.dataFim || todayIsoRow <= a.dataFim)
+              );
               return (
                 <tr key={`${keyPrefix}${usr.id}`} className="hover:bg-slate-800/40 transition">
                   {/* Name & MASP */}
@@ -3243,6 +3301,22 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       {isExternalMember && (
                         <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px] font-bold">
                           Externo
+                        </span>
+                      )}
+                      {activeFeriasToday && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold"
+                          title={`Em férias (${activeFeriasToday.tipo === 'PREMIO' ? 'Prêmio' : 'Regulamentares'}) até retorno em ${activeFeriasToday.dataRetorno}`}
+                        >
+                          Férias
+                        </span>
+                      )}
+                      {activeAfastToday && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-bold"
+                          title={`Afastado: ${activeAfastToday.motivo}`}
+                        >
+                          Afastado
                         </span>
                       )}
                     </div>
@@ -3451,9 +3525,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   {/* Actions */}
                   {!isPolicial && (
                     <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end space-x-2">
+                      <div className="flex items-center justify-end space-x-1.5">
                         {canEditThisUser ? (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => setFeriasAfastModalUser(usr)}
+                              className="px-2 py-1 text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-lg transition text-[10px] font-bold flex items-center gap-1"
+                              title="Registrar Férias (Regulamentares / Prêmio) ou Afastamento das Atividades"
+                            >
+                              <Sun className="w-3.5 h-3.5" />
+                              <span>Férias / Afast.</span>
+                            </button>
                             <button
                               onClick={() => handleOpenUserModal(usr)}
                               className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
@@ -5823,7 +5906,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         >
                           <div className="text-xs font-bold">Escala somente com a Equipe Atual</div>
                           <div className="text-[10px] opacity-80 mt-0.5">
-                            Concorrem os integrantes individualmente (até 5 policiais) ou por subequipes (acima de 5).
+                            Concorrem os integrantes individualmente (até 5 titulares + 6º substituto opcional) ou por subequipes (acima de 6).
                           </div>
                         </button>
                       </div>
@@ -5835,7 +5918,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         .map((uid) => allUsersByIdMap.get(uid))
                         .filter((u): u is User => Boolean(u))
                         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-                      const mustUseSubequipes = mergedIds.length > 5;
+                      const mustUseSubequipes = mergedIds.length > 6;
+                      const isSixUserSubstituteMode = mergedIds.length === 6 && equipeSubequipes.length === 0;
                       const showSubequipesBuilder = mustUseSubequipes || equipeSubequipes.length > 0;
                       const shortNamesPreview = !showSubequipesBuilder
                         ? formatDisambiguatedFirstNames(mergedUsers.map((u) => ({ id: u.id, name: u.name })))
@@ -5848,7 +5932,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               Integrantes na equipe: <span className="text-amber-300 font-mono">{mergedIds.length}</span>
                               {mustUseSubequipes ? (
                                 <span className="ml-2 text-amber-300 font-semibold">
-                                  (Acima de 5 — defina Subequipes abaixo)
+                                  (Acima de 6 — defina Subequipes abaixo)
+                                </span>
+                              ) : isSixUserSubstituteMode ? (
+                                <span className="ml-2 text-sky-300 font-semibold">
+                                  (6 integrantes — 5 titulares na escala + 6º substituto de férias/afastamentos)
                                 </span>
                               ) : (
                                 <span className="ml-2 text-emerald-300 font-semibold">
@@ -5876,21 +5964,54 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             )}
                           </div>
 
+                          {isSixUserSubstituteMode && mergedUsers.length === 6 && (
+                            <div className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3 space-y-2">
+                              <label className="block text-[11px] font-bold text-sky-200 uppercase tracking-wider">
+                                6º Usuário — Substituto de Férias / Afastamentos *
+                              </label>
+                              <select
+                                value={equipeSubstitutoUserId || mergedUsers[mergedUsers.length - 1]?.id || ''}
+                                onChange={(e) => setEquipeSubstitutoUserId(e.target.value)}
+                                className="w-full bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                              >
+                                {mergedUsers.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name} ({u.cargo})
+                                  </option>
+                                ))}
+                              </select>
+                              <p className="text-[10px] text-sky-200/85">
+                                Os outros 5 integrantes permanecem fixos na escala 12x24 / 12x72. Sempre que algum titular entrar em férias ou afastamento, este 6º usuário assumirá automaticamente os plantões dele no período.
+                              </p>
+                            </div>
+                          )}
+
                           {!showSubequipesBuilder && mergedUsers.length > 0 && shortNamesPreview && (
                             <div className="space-y-1">
                               <div className="text-[10px] text-slate-400">
                                 Prévia dos nomes no calendário (desambiguação automática para homônimos):
                               </div>
                               <div className="flex flex-wrap gap-1.5">
-                                {mergedUsers.map((u) => (
-                                  <span
-                                    key={u.id}
-                                    className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-bold"
-                                    title={u.name}
-                                  >
-                                    {shortNamesPreview.get(u.id)}
-                                  </span>
-                                ))}
+                                {mergedUsers.map((u) => {
+                                  const isSub =
+                                    isSixUserSubstituteMode &&
+                                    (equipeSubstitutoUserId
+                                      ? equipeSubstitutoUserId === u.id
+                                      : mergedUsers[mergedUsers.length - 1]?.id === u.id);
+                                  return (
+                                    <span
+                                      key={u.id}
+                                      className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold ${
+                                        isSub
+                                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                          : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                      }`}
+                                      title={u.name}
+                                    >
+                                      {shortNamesPreview.get(u.id)}{isSub ? ' (6º Subst.)' : ''}
+                                    </span>
+                                  );
+                                })}
                               </div>
                             </div>
                           )}
@@ -6272,6 +6393,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Modal Férias e Afastamentos do Usuário */}
+      {feriasAfastModalUser && (
+        <ModalFeriasAfastamentoUsuario
+          targetUser={feriasAfastModalUser}
+          currentUser={currentUser}
+          canManageAfastamento={!isPolicial}
+          onClose={() => setFeriasAfastModalUser(null)}
+          onChanged={() => setFeriasAfastRefreshTick((t) => t + 1)}
+        />
       )}
 
       {/* Confirm Delete Modal */}

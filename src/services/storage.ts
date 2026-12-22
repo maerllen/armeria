@@ -4,6 +4,9 @@ import {
   Unit,
   EquipeEscalaTipo,
   EquipeSubequipe,
+  FeriasTipo,
+  UsuarioFerias,
+  UsuarioAfastamento,
   PlantaoEscalaConfig,
   VaultSpace,
   Caliber,
@@ -6034,6 +6037,7 @@ class StorageService {
     concorreEscala?: boolean;
     escalaTipo?: EquipeEscalaTipo;
     subequipes?: EquipeSubequipe[];
+    substitutoUserId?: string | null;
     unitId: string;
     departmentId?: string;
     chefeEquipeId?: string | null;
@@ -6063,6 +6067,7 @@ class StorageService {
       concorreEscala?: boolean;
       escalaTipo?: EquipeEscalaTipo;
       subequipes?: EquipeSubequipe[];
+      substitutoUserId?: string | null;
       chefeEquipeId?: string | null;
       segundoChefeEquipeId?: string | null;
       membroUserIds: string[];
@@ -6100,6 +6105,7 @@ class StorageService {
     nome: string;
     tipoEscala: EquipeEscalaTipo;
     equipeUnicaId?: string | null;
+    substitutoUserId?: string | null;
     dataInicio: string;
     horaInicioDiurno: string;
     horaInicioNoturno: string;
@@ -6126,6 +6132,7 @@ class StorageService {
       nome: string;
       tipoEscala: EquipeEscalaTipo;
       equipeUnicaId?: string | null;
+      substitutoUserId?: string | null;
       dataInicio: string;
       horaInicioDiurno: string;
       horaInicioNoturno: string;
@@ -6156,6 +6163,135 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir escala de plantão.' };
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async getUsuariosFerias(filters?: { userId?: string; unitId?: string; ano?: number }): Promise<UsuarioFerias[]> {
+    try {
+      const params = new URLSearchParams();
+      if (filters?.userId) params.set('userId', filters.userId);
+      if (filters?.unitId) params.set('unitId', filters.unitId);
+      if (filters?.ano) params.set('ano', String(filters.ano));
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/usuarios-ferias${qs}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async saveUsuarioFerias(payload: {
+    userId: string;
+    tipo: FeriasTipo;
+    anoReferencia: number;
+    dataInicio: string;
+    dataRetorno?: string;
+    diasCorridos?: number;
+    observacao?: string;
+  }): Promise<{ success: boolean; error?: string; data?: UsuarioFerias }> {
+    try {
+      const res = await fetch('/api/usuarios-ferias', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar férias.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteUsuarioFerias(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/usuarios-ferias/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir período de férias.' };
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async getUsuariosAfastamentos(filters?: { userId?: string; unitId?: string }): Promise<UsuarioAfastamento[]> {
+    try {
+      const params = new URLSearchParams();
+      if (filters?.userId) params.set('userId', filters.userId);
+      if (filters?.unitId) params.set('unitId', filters.unitId);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/usuarios-afastamentos${qs}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async saveUsuarioAfastamento(payload: {
+    userId: string;
+    dataInicio: string;
+    dataFim?: string | null;
+    motivo: string;
+    exibirNaEscala: boolean;
+  }): Promise<{ success: boolean; error?: string; data?: UsuarioAfastamento }> {
+    try {
+      const res = await fetch('/api/usuarios-afastamentos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao registrar afastamento.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async updateUsuarioAfastamento(
+    id: string,
+    payload: {
+      dataInicio?: string;
+      dataFim?: string | null;
+      motivo?: string;
+      exibirNaEscala?: boolean;
+      ativo?: boolean;
+    }
+  ): Promise<{ success: boolean; error?: string; data?: UsuarioAfastamento }> {
+    try {
+      const res = await fetch(`/api/usuarios-afastamentos/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar afastamento.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteUsuarioAfastamento(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/usuarios-afastamentos/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir afastamento.' };
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };

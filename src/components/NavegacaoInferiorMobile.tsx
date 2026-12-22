@@ -1,6 +1,6 @@
 import React from 'react';
 import { Department, ModuleType, Unit, User as UserType, getAllowedModulesForUser } from '../types';
-import { User, Crosshair, ArrowRightLeft, Smartphone, Menu, Bomb, Disc, Package, BookOpen, Shield } from 'lucide-react';
+import { User, Crosshair, ArrowRightLeft, Smartphone, Menu, Bomb, Disc, Package, BookOpen, Shield, Calendar } from 'lucide-react';
 
 interface MobileBottomNavProps {
   currentUser?: UserType | null;
@@ -13,6 +13,7 @@ interface MobileBottomNavProps {
   pendingWeaponCautelasCount?: number;
   pendingAmmoCautelasCount?: number;
   pendingMaterialCautelasCount?: number;
+  showEscalaModule?: boolean;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -25,7 +26,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   pendingMovementsCount = 0,
   pendingWeaponCautelasCount = 0,
   pendingAmmoCautelasCount = 0,
-  pendingMaterialCautelasCount = 0
+  pendingMaterialCautelasCount = 0,
+  showEscalaModule = false
 }) => {
   const allowedModules = getAllowedModulesForUser(currentUser, units, departments);
 
@@ -85,6 +87,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       icon: Shield
     },
     {
+      id: 'escala',
+      label: 'Escala',
+      icon: Calendar
+    },
+    {
       id: 'manual',
       label: 'Manual',
       icon: BookOpen
@@ -92,7 +99,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   ];
 
   const visibleTabs = allQuickTabs.filter(
-    tab => tab.id !== 'iniciar-aula-mobile' && allowedModules.includes(tab.id)
+    tab =>
+      tab.id !== 'iniciar-aula-mobile' &&
+      (tab.id === 'escala' ? Boolean(showEscalaModule) : allowedModules.includes(tab.id))
   );
 
   return (

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   Calendar as CalendarIcon,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -11,9 +13,11 @@ import {
   Layers,
   Plus,
   Printer,
+  RefreshCw,
   Save,
   Shield,
   Trash2,
+  UserCheck,
   Users
 } from 'lucide-react';
 import {
@@ -23,15 +27,19 @@ import {
   PlantaoEscalaConfig,
   Unit,
   User,
+  UsuarioAfastamento,
+  UsuarioFerias,
   getUnitDisplayName
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
 import {
   PLANTAO_COLOR_PALETTE,
-  buildPlantaoCompetitors,
+  PlantaoShiftSlotInfo,
+  buildPlantaoCompetitorsWithSubstitute,
   formatDateBr,
   generatePlantaoCalendarMonth,
+  getUserMonthlyStatuses,
   printPlantaoEscala
 } from '../utils/plantaoSchedule';
 import { TopLayerAlert } from './TopLayerAlert';
@@ -76,6 +84,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>(defaultUnitId);
   const [savedEscalas, setSavedEscalas] = useState<PlantaoEscalaConfig[]>([]);
+  const [feriasList, setFeriasList] = useState<UsuarioFerias[]>([]);
+  const [afastamentosList, setAfastamentosList] = useState<UsuarioAfastamento[]>([]);
   const [loadingEscalas, setLoadingEscalas] = useState(false);
   const [activeEscalaId, setActiveEscalaId] = useState<string | null>(null);
 
@@ -83,13 +93,14 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [nomeEscala, setNomeEscala] = useState('Escala de Plantão 12x24 / 12x72');
   const [tipoEscala, setTipoEscala] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
   const [equipeUnicaId, setEquipeUnicaId] = useState<string>('');
+  const [substitutoUserId, setSubstitutoUserId] = useState<string>('');
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
   const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
   const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
   const [competidorInicioId, setCompetidorInicioId] = useState<string>('');
   const [ordemCompetidores, setOrdemCompetidores] = useState<string[]>([]);
 
-  // Calendar month view
+  // Calendar month view — always opens on current month (mês vigente)
   const todayDate = new Date();
   const [viewYear, setViewYear] = useState<number>(todayDate.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(todayDate.getMonth() + 1);
@@ -140,17 +151,25 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     [unitEquipes]
   );
 
-  const loadEscalasForUnit = async (uid: string) => {
+  const loadEscalasAndAbsencesForUnit = async (uid: string) => {
     if (!uid) {
       setSavedEscalas([]);
+      setFeriasList([]);
+      setAfastamentosList([]);
       return;
     }
     setLoadingEscalas(true);
     try {
-      const list = await storage.getPlantaoEscalas(uid);
+      const [list, fList, aList] = await Promise.all([
+        storage.getPlantaoEscalas(uid),
+        storage.getUsuariosFerias({ unitId: uid }),
+        storage.getUsuariosAfastamentos({ unitId: uid })
+      ]);
       setSavedEscalas(list);
+      setFeriasList(fList);
+      setAfastamentosList(aList);
       if (list.length > 0) {
-        applyEscalaToForm(list[0]);
+        applyEscalaToForm(list[0], false);
       } else {
         resetNewEscalaForUnit(uid);
       }
@@ -160,24 +179,27 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   };
 
   useEffect(() => {
-    loadEscalasForUnit(selectedUnitId);
+    loadEscalasAndAbsencesForUnit(selectedUnitId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedUnitId]);
 
-  const applyEscalaToForm = (esc: PlantaoEscalaConfig) => {
+  const applyEscalaToForm = (esc: PlantaoEscalaConfig, jumpToStart = false) => {
     setActiveEscalaId(esc.id);
     setNomeEscala(esc.nome || 'Escala de Plantão');
     setTipoEscala(esc.tipoEscala || 'ESCALA_EQUIPES');
     setEquipeUnicaId(esc.equipeUnicaId || '');
+    setSubstitutoUserId(esc.substitutoUserId || '');
     setDataInicio(esc.dataInicio || getTodayIso());
     setHoraInicioDiurno(esc.horaInicioDiurno || '07:00');
     setHoraInicioNoturno(esc.horaInicioNoturno || '19:00');
     setCompetidorInicioId(esc.competidorInicioId || '');
     setOrdemCompetidores(Array.isArray(esc.ordemCompetidores) ? esc.ordemCompetidores : []);
-    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(esc.dataInicio || '');
-    if (m) {
-      setViewYear(Number(m[1]));
-      setViewMonth(Number(m[2]));
+    if (jumpToStart) {
+      const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(esc.dataInicio || '');
+      if (m) {
+        setViewYear(Number(m[1]));
+        setViewMonth(Number(m[2]));
+      }
     }
   };
 
@@ -191,35 +213,66 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     if (!hasMulti && firstInd) {
       setTipoEscala('ESCALA_INDIVIDUAL');
       setEquipeUnicaId(firstInd.id);
+      setSubstitutoUserId(firstInd.substitutoUserId || '');
     } else {
       setTipoEscala('ESCALA_EQUIPES');
       setEquipeUnicaId(firstInd?.id || '');
+      setSubstitutoUserId('');
     }
     setDataInicio(getTodayIso());
     setHoraInicioDiurno('07:00');
     setHoraInicioNoturno('19:00');
     setCompetidorInicioId('');
     setOrdemCompetidores([]);
+    const now = new Date();
+    setViewYear(now.getFullYear());
+    setViewMonth(now.getMonth() + 1);
   };
 
   // Ensure valid equipeUnicaId when switching to ESCALA_INDIVIDUAL
   useEffect(() => {
     if (tipoEscala === 'ESCALA_INDIVIDUAL') {
       if (!equipeUnicaId || !equipesModoIndividual.some((eq) => eq.id === equipeUnicaId)) {
-        setEquipeUnicaId(equipesModoIndividual[0]?.id || '');
+        const first = equipesModoIndividual[0];
+        setEquipeUnicaId(first?.id || '');
+        if (first?.substitutoUserId) {
+          setSubstitutoUserId(first.substitutoUserId);
+        }
       }
     }
   }, [tipoEscala, equipeUnicaId, equipesModoIndividual]);
 
-  const competitors = useMemo(() => {
-    return buildPlantaoCompetitors({
+  const selectedIndividualTeam = useMemo(
+    () => equipesModoIndividual.find((eq) => eq.id === equipeUnicaId) || null,
+    [equipesModoIndividual, equipeUnicaId]
+  );
+
+  const builtCompetitors = useMemo(() => {
+    return buildPlantaoCompetitorsWithSubstitute({
       tipoEscala,
       equipes: unitEquipes,
       equipeUnicaId,
+      substitutoUserId: substitutoUserId || selectedIndividualTeam?.substitutoUserId || null,
       allUsersById,
       ordemCompetidores
     });
-  }, [tipoEscala, unitEquipes, equipeUnicaId, allUsersById, ordemCompetidores]);
+  }, [
+    tipoEscala,
+    unitEquipes,
+    equipeUnicaId,
+    substitutoUserId,
+    selectedIndividualTeam,
+    allUsersById,
+    ordemCompetidores
+  ]);
+
+  const { competitors, substituteCompetitor, allIndividualCandidates } = builtCompetitors;
+
+  const isSixUserSubstituteTeam =
+    tipoEscala === 'ESCALA_INDIVIDUAL' &&
+    Boolean(selectedIndividualTeam) &&
+    (selectedIndividualTeam?.membros || []).length === 6 &&
+    (selectedIndividualTeam?.subequipes || []).length === 0;
 
   // Keep competidorInicioId synchronized if empty or removed
   useEffect(() => {
@@ -240,9 +293,21 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       month: viewMonth,
       startDate: dataInicio,
       startCompetitorId: effectiveStartCompetitorId,
-      competitors
+      competitors,
+      substituteCompetitor,
+      feriasList,
+      afastamentosList
     });
-  }, [viewYear, viewMonth, dataInicio, effectiveStartCompetitorId, competitors]);
+  }, [
+    viewYear,
+    viewMonth,
+    dataInicio,
+    effectiveStartCompetitorId,
+    competitors,
+    substituteCompetitor,
+    feriasList,
+    afastamentosList
+  ]);
 
   const handleMoveCompetitor = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -271,6 +336,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     }
   };
 
+  const handleJumpToCurrentMonth = () => {
+    const now = new Date();
+    setViewYear(now.getFullYear());
+    setViewMonth(now.getMonth() + 1);
+  };
+
   const handleJumpToStartMonth = () => {
     const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(dataInicio);
     if (m) {
@@ -281,11 +352,6 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const handleDataInicioChange = (val: string) => {
     setDataInicio(val);
-    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(val);
-    if (m) {
-      setViewYear(Number(m[1]));
-      setViewMonth(Number(m[2]));
-    }
   };
 
   const handleSaveEscala = async () => {
@@ -311,6 +377,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         nome: nomeEscala.trim(),
         tipoEscala,
         equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
+        substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -332,7 +399,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       if (res.data?.id) {
         setActiveEscalaId(res.data.id);
       }
-      setSuccessMsg(activeEscalaId ? 'Escala de plantão atualizada com sucesso.' : 'Escala de plantão salva com sucesso.');
+      setSuccessMsg(
+        activeEscalaId ? 'Escala de plantão atualizada com sucesso.' : 'Escala de plantão salva com sucesso.'
+      );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao salvar escala.');
     } finally {
@@ -353,7 +422,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       const nextList = await storage.getPlantaoEscalas(selectedUnitId);
       setSavedEscalas(nextList);
       if (activeEscalaId === id) {
-        if (nextList.length > 0) applyEscalaToForm(nextList[0]);
+        if (nextList.length > 0) applyEscalaToForm(nextList[0], false);
         else resetNewEscalaForUnit(selectedUnitId);
       }
       setSuccessMsg('Escala de plantão excluída com sucesso.');
@@ -385,13 +454,83 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
       schedule,
       competitors,
+      feriasList,
+      afastamentosList,
       geradoPorNome: currentUser.name
     });
   };
 
-  const selectedIndividualTeam = useMemo(
-    () => equipesModoIndividual.find((eq) => eq.id === equipeUnicaId) || null,
-    [equipesModoIndividual, equipeUnicaId]
+  const renderShiftCell = (slot: PlantaoShiftSlotInfo, prefix: 'D' | 'N', horaStr: string) => {
+    if (slot.competitor) {
+      const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
+      const tooltipParts = [
+        `${prefix === 'D' ? 'Diurno' : 'Noturno'} (${horaStr}): ${slot.competitor.nome}`
+      ];
+      if (slot.isSubstitution && slot.replacedCompetitor) {
+        tooltipParts.push(`6º Substituto cobrindo: ${slot.replacedCompetitor.nome} (${slot.statusNote || 'Férias/Afastamento'})`);
+      }
+      if (slot.vacationMemberNames.length > 0) {
+        tooltipParts.push(`Em férias: ${slot.vacationMemberNames.join(', ')}`);
+      }
+      if (slot.afastadoVisibleMemberNames.length > 0) {
+        tooltipParts.push(`Afastado(s): ${slot.afastadoVisibleMemberNames.join(', ')}`);
+      }
+      return (
+        <div
+          title={tooltipParts.join('\n')}
+          className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+        >
+          <span className="text-[9px] font-mono opacity-80 shrink-0">{prefix}</span>
+          <span className="font-black truncate flex items-center gap-1">
+            <span className="truncate">{slot.competitor.abreviacao}</span>
+            {slot.isSubstitution && (
+              <span className="px-1 py-0 rounded bg-sky-500/30 border border-sky-400/60 text-sky-100 text-[8px] font-black uppercase shrink-0">
+                Subst.
+              </span>
+            )}
+            {!slot.isSubstitution && slot.vacationMemberNames.length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-300 shrink-0" title="Integrante(s) em férias" />
+            )}
+          </span>
+        </div>
+      );
+    }
+
+    if (slot.isVacationVacant && slot.replacedCompetitor) {
+      return (
+        <div
+          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} em Férias`}
+          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200"
+        >
+          <span className="font-mono shrink-0">{prefix}</span>
+          <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Férias)</span>
+        </div>
+      );
+    }
+
+    if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
+      return (
+        <div
+          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`}
+          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
+        >
+          <span className="font-mono shrink-0">{prefix}</span>
+          <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+        <span className="font-mono">{prefix}</span>
+        <span>Vago</span>
+      </div>
+    );
+  };
+
+  const allTableCompetitors = useMemo(
+    () => (substituteCompetitor ? [...competitors, substituteCompetitor] : competitors),
+    [competitors, substituteCompetitor]
   );
 
   return (
@@ -421,7 +560,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              12h de trabalho • 24h de descanso • 12h de trabalho • {schedule.longRestHours}h de descanso. Defina a equipe/plantonista de início e imprima o calendário completo com integrantes.
+              12h de trabalho • 24h de descanso • 12h de trabalho • {schedule.longRestHours}h de descanso. Integrado com férias regulamentares, férias-prêmio, afastamentos e 6º substituto.
             </p>
           </div>
         </div>
@@ -441,12 +580,21 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => loadEscalasAndAbsencesForUnit(selectedUnitId)}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
+            title="Atualizar escalas, férias e afastamentos da unidade"
+          >
+            <RefreshCw className={`w-4 h-4 ${loadingEscalas ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
             onClick={handlePrint}
             disabled={competitors.length === 0}
             className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 disabled:opacity-40"
           >
             <Printer className="w-4 h-4 text-amber-400" />
-            <span>Imprimir Escala</span>
+            <span>Imprimir ({schedule.officialStatus.isOfficial ? 'Oficial' : 'Previsão'})</span>
           </button>
 
           {canManage && (
@@ -489,7 +637,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 >
                   <button
                     type="button"
-                    onClick={() => applyEscalaToForm(esc)}
+                    onClick={() => applyEscalaToForm(esc, false)}
                     className="font-bold flex items-center gap-1.5"
                   >
                     <span>{esc.nome}</span>
@@ -574,7 +722,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 value={equipeUnicaId}
                 disabled={!canManage}
                 onChange={(e) => {
-                  setEquipeUnicaId(e.target.value);
+                  const nextId = e.target.value;
+                  setEquipeUnicaId(nextId);
+                  const eqObj = equipesModoIndividual.find((eq) => eq.id === nextId);
+                  setSubstitutoUserId(eqObj?.substitutoUserId || '');
                   setOrdemCompetidores([]);
                   setCompetidorInicioId('');
                 }}
@@ -676,13 +827,46 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </div>
         </div>
 
+        {/* 6th Substitute Selector for 6-member Individual Teams */}
+        {isSixUserSubstituteTeam && allIndividualCandidates.length === 6 && (
+          <div className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-sky-400" />
+                <span>Equipe de 6 Integrantes — 6º Usuário Substituto (Férias / Afastamentos)</span>
+              </div>
+              <p className="text-[11px] text-sky-200/80">
+                Os 5 plantonistas titulares mantêm sua escala fixa 12x24 / 12x72. Sempre que qualquer um dos 5 estiver de férias ou afastado, o 6º usuário assume exatamente os plantões dele naquele período.
+              </p>
+            </div>
+            <select
+              value={substituteCompetitor?.id || ''}
+              disabled={!canManage}
+              onChange={(e) => {
+                setSubstitutoUserId(e.target.value);
+                setOrdemCompetidores([]);
+              }}
+              className="bg-slate-950 border border-sky-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400 min-w-[230px] disabled:opacity-60"
+            >
+              {allIndividualCandidates.map((m) => (
+                <option key={m.userId} value={m.userId}>
+                  {m.name} ({m.cargo || 'Policial'})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {/* Rotation Order Bar */}
         {competitors.length > 0 && (
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Ordem de Rodízio ({competitors.length} concorrente{competitors.length === 1 ? '' : 's'})</span>
+                <span>
+                  Ordem de Rodízio ({competitors.length} titular{competitors.length === 1 ? '' : 'es'}
+                  {substituteCompetitor ? ` + 1 substituto: ${substituteCompetitor.abreviacao}` : ''})
+                </span>
               </span>
               <span className="text-[11px] text-slate-400">
                 Diurno {horaInicioDiurno}–{horaInicioNoturno} • Noturno {horaInicioNoturno}–{horaInicioDiurno}
@@ -731,6 +915,17 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                   </div>
                 );
               })}
+              {substituteCompetitor && (
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border bg-sky-500/15 border-sky-400/50 text-sky-200 text-xs">
+                  <span className="px-1.5 py-0.5 rounded font-mono font-black text-[10px] bg-sky-500 text-slate-950">
+                    {substituteCompetitor.abreviacao}
+                  </span>
+                  <span className="font-semibold">{substituteCompetitor.nome}</span>
+                  <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-950/80 text-sky-300 border border-sky-500/40">
+                    6º Substituto
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -766,23 +961,63 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </div>
         ) : null}
 
-        {tipoEscala === 'ESCALA_INDIVIDUAL' && selectedIndividualTeam && (selectedIndividualTeam.membros || []).length > 5 && (selectedIndividualTeam.subequipes || []).length === 0 && (
-          <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-200 font-semibold">
-            A equipe &ldquo;{selectedIndividualTeam.nome}&rdquo; possui {(selectedIndividualTeam.membros || []).length} integrantes (acima do limite individual de 5). Edite a equipe e defina as Subequipes (duplas, trios, quartetos ou grupos).
-          </div>
-        )}
+        {tipoEscala === 'ESCALA_INDIVIDUAL' &&
+          selectedIndividualTeam &&
+          (selectedIndividualTeam.membros || []).length > 6 &&
+          (selectedIndividualTeam.subequipes || []).length === 0 && (
+            <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-200 font-semibold">
+              A equipe &ldquo;{selectedIndividualTeam.nome}&rdquo; possui {(selectedIndividualTeam.membros || []).length} integrantes (acima do limite individual de 5 titulares + 1 substituto). Edite a equipe e defina as Subequipes.
+            </div>
+          )}
       </div>
+
+      {/* Official vs. Previsão Status Banner */}
+      {competitors.length > 0 && (
+        <div
+          className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+            schedule.officialStatus.isOfficial
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-100'
+              : 'bg-amber-500/15 border-amber-500/50 text-amber-100'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {schedule.officialStatus.isOfficial ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                    schedule.officialStatus.isOfficial
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {schedule.officialStatus.badgeLabel}
+                </span>
+                <span className="text-xs font-bold">{schedule.officialStatus.titleLabel}</span>
+              </div>
+              <p className="text-[11px] opacity-90 mt-0.5">{schedule.officialStatus.notice}</p>
+            </div>
+          </div>
+          <span className="text-[11px] font-mono opacity-80">
+            Mês exibido: <strong>{schedule.monthLabel}</strong>
+          </span>
+        </div>
+      )}
 
       {/* Calendar Display */}
       {competitors.length > 0 && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
           <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handlePrevMonth}
                 className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
-                title="Mês anterior"
+                title="Mês anterior (escalas anteriores)"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -793,16 +1028,23 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 type="button"
                 onClick={handleNextMonth}
                 className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
-                title="Próximo mês"
+                title="Próximo mês (previsão / mês seguinte)"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={handleJumpToStartMonth}
-                className="ml-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300 transition"
+                onClick={handleJumpToCurrentMonth}
+                className="ml-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition"
               >
-                Ir para Início ({formatDateBr(dataInicio)})
+                Mês Vigente
+              </button>
+              <button
+                type="button"
+                onClick={handleJumpToStartMonth}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300 transition"
+              >
+                Início ({formatDateBr(dataInicio)})
               </button>
             </div>
 
@@ -852,17 +1094,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         );
                       }
 
-                      const dPal = day.diurno
-                        ? PLANTAO_COLOR_PALETTE[day.diurno.colorIndex % PLANTAO_COLOR_PALETTE.length]
-                        : null;
-                      const nPal = day.noturno
-                        ? PLANTAO_COLOR_PALETTE[day.noturno.colorIndex % PLANTAO_COLOR_PALETTE.length]
-                        : null;
-
                       return (
                         <div
                           key={day.dateStr}
-                          className={`min-h-[98px] p-2 flex flex-col justify-between gap-1.5 transition ${
+                          className={`min-h-[100px] p-2 flex flex-col justify-between gap-1.5 transition ${
                             isStartDay
                               ? 'bg-amber-500/10 ring-1 ring-inset ring-amber-400/60'
                               : isWeekend
@@ -895,36 +1130,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                             </div>
                           ) : (
                             <div className="space-y-1">
-                              {/* Diurno */}
-                              {day.diurno && dPal ? (
-                                <div
-                                  title={`Diurno (${horaInicioDiurno}–${horaInicioNoturno}): ${day.diurno.nome}\nIntegrantes: ${day.diurno.membros.map((m) => m.name).join(', ') || 'Sem integrantes'}`}
-                                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${dPal.bgClass} ${dPal.borderClass} ${dPal.textClass}`}
-                                >
-                                  <span className="text-[9px] font-mono opacity-80">D</span>
-                                  <span className="font-black truncate">{day.diurno.abreviacao}</span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-                                  <span className="font-mono">D</span>
-                                  <span>Vago</span>
-                                </div>
+                              {renderShiftCell(
+                                day.diurnoInfo,
+                                'D',
+                                `${horaInicioDiurno}–${horaInicioNoturno}`
                               )}
-
-                              {/* Noturno */}
-                              {day.noturno && nPal ? (
-                                <div
-                                  title={`Noturno (${horaInicioNoturno}–${horaInicioDiurno}): ${day.noturno.nome}\nIntegrantes: ${day.noturno.membros.map((m) => m.name).join(', ') || 'Sem integrantes'}`}
-                                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${nPal.bgClass} ${nPal.borderClass} ${nPal.textClass}`}
-                                >
-                                  <span className="text-[9px] font-mono opacity-80">N</span>
-                                  <span className="font-black truncate">{day.noturno.abreviacao}</span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-                                  <span className="font-mono">N</span>
-                                  <span>Vago</span>
-                                </div>
+                              {renderShiftCell(
+                                day.noturnoInfo,
+                                'N',
+                                `${horaInicioNoturno}–${horaInicioDiurno}`
                               )}
                             </div>
                           )}
@@ -939,6 +1153,21 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         </div>
       )}
 
+      {/* Friday -> Saturday Shift Return Notes */}
+      {schedule.fridayToSaturdayNotes.length > 0 && (
+        <div className="bg-sky-500/10 border border-sky-500/35 rounded-2xl p-4 text-xs text-sky-100 space-y-1">
+          <div className="font-bold text-sky-300 flex items-center gap-1.5">
+            <Info className="w-4 h-4" />
+            <span>Regra de Retorno de Férias em Plantão (Sexta-feira → Sábado):</span>
+          </div>
+          {schedule.fridayToSaturdayNotes.map((n) => (
+            <div key={`${n.userId}-${n.originalReturnDate}`} className="text-[11px] text-sky-200/90">
+              • <strong>{n.userName}</strong>: retorno previsto na sexta-feira ({formatDateBr(n.originalReturnDate)}) transferido para o plantão de sábado ({formatDateBr(n.effectiveSaturdayDate)}) com sua equipe natural.
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Detailed Table Below Calendar: Teams / Subequipes / Individual Members */}
       {competitors.length > 0 && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
@@ -950,7 +1179,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
               </span>
             </h3>
             <span className="text-[11px] text-slate-400">
-              Incluída automaticamente abaixo do calendário ao clicar em Imprimir Escala
+              Marcações de (Férias), (Afastado) e 6º Substituto são aplicadas automaticamente na impressão
             </span>
           </div>
 
@@ -965,9 +1194,31 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {competitors.map((c) => {
+                {allTableCompetitors.map((c) => {
+                  if (c.tipo === 'USUARIO') {
+                    const compSt = getUserMonthlyStatuses({
+                      userId: c.id,
+                      year: schedule.year,
+                      month: schedule.month,
+                      feriasList,
+                      afastamentosList
+                    });
+                    if (compSt.shouldHideFromScale) return null;
+                  }
+
                   const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
                   const st = schedule.statsByCompetitorId.get(c.id);
+                  const visibleMembers = c.membros.filter((m) => {
+                    const mSt = getUserMonthlyStatuses({
+                      userId: m.userId,
+                      year: schedule.year,
+                      month: schedule.month,
+                      feriasList,
+                      afastamentosList
+                    });
+                    return !mSt.shouldHideFromScale;
+                  });
+
                   return (
                     <tr key={c.id} className="hover:bg-slate-800/30 transition">
                       <td className="py-3 px-4 text-center align-top">
@@ -976,9 +1227,19 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         >
                           {c.abreviacao}
                         </span>
+                        {c.isSubstitute && (
+                          <div className="text-[9px] font-bold uppercase text-sky-300 mt-1">
+                            6º Substituto
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 align-top">
                         <div className="font-bold text-slate-100">{c.nome}</div>
+                        {c.isSubstitute && (
+                          <div className="text-[10px] text-sky-300 font-semibold mt-0.5">
+                            Substituto de férias / afastamentos
+                          </div>
+                        )}
                         {c.chefeNome && (
                           <div className="text-[11px] text-slate-400 mt-0.5">
                             Chefe: <span className="text-slate-200 font-semibold">{c.chefeNome}</span>
@@ -991,47 +1252,86 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         )}
                         <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
                           <Users className="w-3 h-3" />
-                          <span>{c.membros.length} integrante(s)</span>
+                          <span>{visibleMembers.length} integrante(s) exibido(s)</span>
                         </div>
                       </td>
                       <td className="py-3 px-4 align-top">
-                        {c.membros.length === 0 ? (
-                          <span className="text-slate-500 italic">Nenhum integrante vinculado.</span>
+                        {visibleMembers.length === 0 ? (
+                          <span className="text-slate-500 italic">Nenhum integrante ativo exibido.</span>
                         ) : (
-                          <div className="space-y-1">
-                            {c.membros.map((m) => (
-                              <div key={m.userId} className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-semibold text-slate-100">{m.name}</span>
-                                {m.isChefe && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
-                                    Chefe
-                                  </span>
-                                )}
-                                {m.isSegundoChefe && (
-                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold uppercase">
-                                    2º Chefe
-                                  </span>
-                                )}
-                                {m.cargo && (
-                                  <span className="text-[10px] text-slate-400">• {m.cargo}</span>
-                                )}
-                                {m.masp && (
-                                  <span className="text-[10px] font-mono text-slate-500">
-                                    • MASP {formatMasp(m.masp)}
-                                  </span>
-                                )}
-                              </div>
-                            ))}
+                          <div className="space-y-1.5">
+                            {visibleMembers.map((m) => {
+                              const mStatus = getUserMonthlyStatuses({
+                                userId: m.userId,
+                                year: schedule.year,
+                                month: schedule.month,
+                                feriasList,
+                                afastamentosList
+                              });
+                              return (
+                                <div key={m.userId} className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold text-slate-100">{m.name}</span>
+                                  {m.isChefe && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
+                                      Chefe
+                                    </span>
+                                  )}
+                                  {m.isSegundoChefe && (
+                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold uppercase">
+                                      2º Chefe
+                                    </span>
+                                  )}
+                                  {mStatus.feriasInMonth.length > 0 && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold"
+                                      title={mStatus.feriasInMonth
+                                        .map((f) => `${f.tipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'}: ${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)}`)
+                                        .join(' | ')}
+                                    >
+                                      (Férias:{' '}
+                                      {mStatus.feriasInMonth
+                                        .map((f) => `${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)}`)
+                                        .join('; ')}
+                                      )
+                                    </span>
+                                  )}
+                                  {mStatus.afastamentosInMonth.length > 0 && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/50 text-rose-200 text-[10px] font-bold"
+                                      title={mStatus.afastamentosInMonth.map((a) => a.motivo).join(' | ')}
+                                    >
+                                      (Afastado)
+                                    </span>
+                                  )}
+                                  {m.cargo && (
+                                    <span className="text-[10px] text-slate-400">• {m.cargo}</span>
+                                  )}
+                                  {m.masp && (
+                                    <span className="text-[10px] font-mono text-slate-500">
+                                      • MASP {formatMasp(m.masp)}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </td>
                       <td className="py-3 px-4 text-center align-top font-mono">
                         <div className="text-sm font-black text-slate-100">
-                          {st?.totalPlantoes || 0} <span className="text-[10px] font-normal text-slate-400">({st?.totalHoras || 0}h)</span>
+                          {st?.totalPlantoes || 0}{' '}
+                          <span className="text-[10px] font-normal text-slate-400">
+                            ({st?.totalHoras || 0}h)
+                          </span>
                         </div>
                         <div className="text-[10px] text-slate-400 mt-0.5">
                           {st?.diurnos || 0} Diurno • {st?.noturnos || 0} Noturno
                         </div>
+                        {st && st.substituicoesAssumidas > 0 && (
+                          <div className="text-[10px] text-sky-300 font-bold mt-0.5">
+                            {st.substituicoesAssumidas} substituição(ões)
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );

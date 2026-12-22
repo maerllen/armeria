@@ -40,6 +40,7 @@ interface SidebarProps {
   pendingMaterialCautelasCount?: number;
   pendingPermutasCount?: number;
   readyReceiptsCount?: number;
+  showEscalaModule?: boolean;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
 }
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingMaterialCautelasCount = 0,
   pendingPermutasCount = 0,
   readyReceiptsCount = 0,
+  showEscalaModule = false,
   isOpenMobile = false,
   onCloseMobile
 }) => {
@@ -131,6 +133,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Usuários',
       icon: Users,
       visible: allowedModules.includes('usuarios')
+    },
+    {
+      id: 'escala',
+      label: 'Escala',
+      icon: Calendar,
+      visible: Boolean(showEscalaModule)
     },
     {
       id: 'cofre',

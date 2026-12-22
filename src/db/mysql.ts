@@ -1958,6 +1958,9 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       if (!eqColSet.has('SUBEQUIPES_JSON')) {
         await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBEQUIPES_JSON` LONGTEXT DEFAULT NULL');
       }
+      if (!eqColSet.has('SUBSTITUTO_USER_ID')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL');
+      }
     } catch (_) {}
 
     await connection.query(`
@@ -1985,6 +1988,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`NOME_ESCALA\` VARCHAR(160) NOT NULL,
         \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
         \`EQUIPE_UNICA_ID\` VARCHAR(64) DEFAULT NULL,
+        \`SUBSTITUTO_USER_ID\` VARCHAR(64) DEFAULT NULL,
         \`DATA_INICIO\` VARCHAR(10) NOT NULL,
         \`HORA_INICIO_DIURNO\` VARCHAR(5) NOT NULL DEFAULT '07:00',
         \`HORA_INICIO_NOTURNO\` VARCHAR(5) NOT NULL DEFAULT '19:00',
@@ -1997,6 +2001,64 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         PRIMARY KEY (\`ID_ESCALA\`),
         KEY \`idx_plantao_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_plantao_departamento\` (\`DEPARTAMENTO_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+    try {
+      const [plCols]: any = await connection.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'SUBSTITUTO_USER_ID'`
+      );
+      if (!plCols || plCols.length === 0) {
+        await connection.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `EQUIPE_UNICA_ID`');
+      }
+    } catch (_) {}
+
+    // 34D-1D. USUARIOS_FERIAS (Férias Regulamentares até 25 dias úteis/ano e Férias-Prêmio 15/30 dias corridos)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`USUARIOS_FERIAS\` (
+        \`ID_FERIAS\` VARCHAR(64) NOT NULL,
+        \`USUARIO_ID\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) DEFAULT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`TIPO_FERIAS\` VARCHAR(24) NOT NULL DEFAULT 'REGULAMENTAR',
+        \`ANO_REFERENCIA\` INT NOT NULL,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`DATA_RETORNO\` VARCHAR(10) NOT NULL,
+        \`DIAS_UTEIS\` INT NOT NULL DEFAULT 0,
+        \`DIAS_CORRIDOS\` INT NOT NULL DEFAULT 0,
+        \`OBSERVACAO\` VARCHAR(255) DEFAULT NULL,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_FERIAS\`),
+        KEY \`idx_ferias_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_ferias_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_ferias_ano\` (\`ANO_REFERENCIA\`),
+        KEY \`idx_ferias_periodo\` (\`DATA_INICIO\`, \`DATA_RETORNO\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 34D-1E. USUARIOS_AFASTAMENTOS (Afastamentos com motivo até 200 caracteres e visibilidade na escala)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`USUARIOS_AFASTAMENTOS\` (
+        \`ID_AFASTAMENTO\` VARCHAR(64) NOT NULL,
+        \`USUARIO_ID\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) DEFAULT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`DATA_FIM\` VARCHAR(10) DEFAULT NULL,
+        \`MOTIVO\` VARCHAR(200) NOT NULL,
+        \`EXIBIR_NA_ESCALA\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`ATIVO\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_AFASTAMENTO\`),
+        KEY \`idx_afastamento_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_afastamento_unidade\` (\`UNIDADE_ID\`),
+        KEY \`idx_afastamento_ativo\` (\`ATIVO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 

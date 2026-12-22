@@ -1,4 +1,4 @@
-import { EquipeSubequipe, EquipeUnidade, User } from '../types';
+import { EquipeSubequipe, EquipeUnidade, User, UsuarioAfastamento, UsuarioFerias } from '../types';
 
 export interface PlantaoCompetitorMember {
   userId: string;
@@ -19,7 +19,21 @@ export interface PlantaoCompetitor {
   colorIndex: number;
   chefeNome?: string;
   segundoChefeNome?: string;
+  isSubstitute?: boolean;
   membros: PlantaoCompetitorMember[];
+}
+
+export interface PlantaoShiftSlotInfo {
+  competitor: PlantaoCompetitor | null;
+  replacedCompetitor?: PlantaoCompetitor | null;
+  statusNote?: string;
+  isSubstitution?: boolean;
+  isVacationVacant?: boolean;
+  isAfastadoVacant?: boolean;
+  hiddenAfastado?: boolean;
+  vacationMemberNames: string[];
+  afastadoVisibleMemberNames: string[];
+  fridayShiftReturnNames: string[];
 }
 
 export interface PlantaoCalendarDay {
@@ -31,6 +45,8 @@ export interface PlantaoCalendarDay {
   dayOffset: number;
   diurno: PlantaoCompetitor | null;
   noturno: PlantaoCompetitor | null;
+  diurnoInfo: PlantaoShiftSlotInfo;
+  noturnoInfo: PlantaoShiftSlotInfo;
 }
 
 export interface PlantaoCompetitorMonthlyStats {
@@ -41,6 +57,15 @@ export interface PlantaoCompetitorMonthlyStats {
   totalHoras: number;
   datasDiurno: number[];
   datasNoturno: number[];
+  substituicoesAssumidas: number;
+}
+
+export interface PlantaoMonthOfficialStatus {
+  status: 'ANTERIOR' | 'OFICIAL' | 'OFICIAL_PROXIMO_MES' | 'PREVISAO';
+  isOfficial: boolean;
+  badgeLabel: string;
+  titleLabel: string;
+  notice: string;
 }
 
 export interface PlantaoMonthScheduleResult {
@@ -50,9 +75,17 @@ export interface PlantaoMonthScheduleResult {
   cycleLengthDays: number;
   longRestHours: number;
   hasVacantSlots: boolean;
+  officialStatus: PlantaoMonthOfficialStatus;
   weeks: PlantaoCalendarDay[][];
   daysInMonth: PlantaoCalendarDay[];
   statsByCompetitorId: Map<string, PlantaoCompetitorMonthlyStats>;
+  substituteCompetitor: PlantaoCompetitor | null;
+  fridayToSaturdayNotes: Array<{
+    userId: string;
+    userName: string;
+    originalReturnDate: string;
+    effectiveSaturdayDate: string;
+  }>;
 }
 
 export const PLANTAO_COLOR_PALETTE = [
@@ -168,9 +201,223 @@ const capitalizeWord = (word: string): string => {
   return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
 };
 
+export function formatDateStr(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function formatDateBr(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return dateStr || '';
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function parseDateUtcMs(dateStr: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, mo - 1, d);
+}
+
+export function addDaysDateStr(dateStr: string, deltaDays: number): string {
+  const ms = parseDateUtcMs(dateStr);
+  if (ms === null) return dateStr;
+  const dt = new Date(ms + deltaDays * 86400000);
+  return formatDateStr(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+
+export function getDayOfWeekUtc(dateStr: string): number {
+  const ms = parseDateUtcMs(dateStr);
+  if (ms === null) return -1;
+  return new Date(ms).getUTCDay();
+}
+
+export function diffDaysDateStr(dateStrA: string, dateStrB: string): number {
+  const msA = parseDateUtcMs(dateStrA);
+  const msB = parseDateUtcMs(dateStrB);
+  if (msA === null || msB === null) return 0;
+  return Math.round((msA - msB) / 86400000);
+}
+
+// ============================================================================
+// FERIADOS NACIONAIS / MG E DIAS ÚTEIS (FÉRIAS REGULAMENTARES E FÉRIAS-PRÊMIO)
+// ============================================================================
+const holidaysCache = new Map<number, Map<string, string>>();
+
+function computeEasterUtc(year: number): { month: number; day: number } {
+  // Anonymous Gregorian algorithm
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return { month, day };
+}
+
+export function getBrazilianHolidaysForYear(year: number): Map<string, string> {
+  if (holidaysCache.has(year)) return holidaysCache.get(year)!;
+  const map = new Map<string, string>();
+  const add = (mo: number, dy: number, name: string) => map.set(formatDateStr(year, mo, dy), name);
+
+  // Feriados nacionais fixos (inclui Tiradentes e Consciência Negra)
+  add(1, 1, 'Confraternização Universal');
+  add(4, 21, 'Tiradentes');
+  add(5, 1, 'Dia do Trabalho');
+  add(9, 7, 'Independência do Brasil');
+  add(10, 12, 'Nossa Senhora Aparecida');
+  add(11, 2, 'Finados');
+  add(11, 15, 'Proclamação da República');
+  add(11, 20, 'Dia da Consciência Negra');
+  add(12, 25, 'Natal');
+
+  // Feriados móveis baseados na Páscoa
+  const easter = computeEasterUtc(year);
+  const easterStr = formatDateStr(year, easter.month, easter.day);
+  map.set(addDaysDateStr(easterStr, -48), 'Carnaval (Segunda-feira)');
+  map.set(addDaysDateStr(easterStr, -47), 'Carnaval (Terça-feira)');
+  map.set(addDaysDateStr(easterStr, -2), 'Sexta-Feira Santa');
+  map.set(addDaysDateStr(easterStr, 60), 'Corpus Christi');
+
+  holidaysCache.set(year, map);
+  return map;
+}
+
+export function getHolidayName(dateStr: string): string | null {
+  const m = /^(\d{4})-\d{2}-\d{2}$/.exec(String(dateStr || '').trim());
+  if (!m) return null;
+  const map = getBrazilianHolidaysForYear(Number(m[1]));
+  return map.get(dateStr) || null;
+}
+
+export function isBusinessDay(dateStr: string): boolean {
+  const dow = getDayOfWeekUtc(dateStr);
+  if (dow < 0 || dow === 0 || dow === 6) return false;
+  return !getHolidayName(dateStr);
+}
+
+export function getNextBusinessDay(dateStr: string): string {
+  let cursor = dateStr;
+  for (let i = 0; i < 15; i++) {
+    if (isBusinessDay(cursor)) return cursor;
+    cursor = addDaysDateStr(cursor, 1);
+  }
+  return cursor;
+}
+
+/**
+ * Conta dias úteis estritamente no período [dataInicio, dataRetorno) (saída inclusiva, retorno exclusivo),
+ * desconsiderando sábados, domingos e feriados.
+ */
+export function countBusinessDaysBetween(dataInicio: string, dataRetorno: string): number {
+  const diff = diffDaysDateStr(dataRetorno, dataInicio);
+  if (diff <= 0) return 0;
+  let count = 0;
+  for (let i = 0; i < diff; i++) {
+    const cur = addDaysDateStr(dataInicio, i);
+    if (isBusinessDay(cur)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Calcula a data de retorno obrigatória (próximo dia útil) a partir da saída e da quantidade de dias úteis (Férias Regulamentares).
+ */
+export function calculateReturnDateFromBusinessDays(dataInicio: string, diasUteis: number): string {
+  if (!parseDateUtcMs(dataInicio) || diasUteis <= 0) return dataInicio;
+  let counted = 0;
+  let cursor = dataInicio;
+  let guard = 0;
+  while (counted < diasUteis && guard < 120) {
+    if (isBusinessDay(cursor)) counted += 1;
+    cursor = addDaysDateStr(cursor, 1);
+    guard += 1;
+  }
+  return getNextBusinessDay(cursor);
+}
+
+/**
+ * Calcula a data de retorno obrigatória para Férias-Prêmio (15 ou 30 dias corridos -> próximo dia útil após o último dia corrido).
+ */
+export function calculateFeriasPremioReturnDate(dataInicio: string, diasCorridos: number): {
+  ultimoDiaFerias: string;
+  dataRetorno: string;
+} {
+  const dur = Math.max(15, diasCorridos);
+  const ultimoDiaFerias = addDaysDateStr(dataInicio, dur - 1);
+  const dayAfter = addDaysDateStr(dataInicio, dur);
+  const dataRetorno = getNextBusinessDay(dayAfter);
+  return { ultimoDiaFerias, dataRetorno };
+}
+
+/**
+ * Determina o status oficial vs. previsão de um mês/ano da escala:
+ * - Mês anterior: Histórico / Oficial
+ * - Mês vigente: Escala Oficial
+ * - Mês imediatamente seguinte após o dia 5 do mês atual: Escala Oficial
+ * - Demais meses futuros (ou mês seguinte até dia 5): Mera Previsão
+ */
+export function getPlantaoMonthOfficialStatus(
+  viewYear: number,
+  viewMonth: number,
+  referenceNow: Date = new Date()
+): PlantaoMonthOfficialStatus {
+  const nowYear = referenceNow.getFullYear();
+  const nowMonth = referenceNow.getMonth() + 1;
+  const nowDay = referenceNow.getDate();
+  const monthDiff = (viewYear - nowYear) * 12 + (viewMonth - nowMonth);
+
+  if (monthDiff < 0) {
+    return {
+      status: 'ANTERIOR',
+      isOfficial: true,
+      badgeLabel: 'ESCALA ANTERIOR',
+      titleLabel: 'Escala Anterior (Histórico Oficial)',
+      notice: 'Escala de mês anterior exibida para consulta histórica.'
+    };
+  }
+  if (monthDiff === 0) {
+    return {
+      status: 'OFICIAL',
+      isOfficial: true,
+      badgeLabel: 'ESCALA OFICIAL',
+      titleLabel: 'Escala Oficial — Mês Vigente',
+      notice: 'Esta é a escala oficial do mês vigente.'
+    };
+  }
+  if (monthDiff === 1 && nowDay > 5) {
+    return {
+      status: 'OFICIAL_PROXIMO_MES',
+      isOfficial: true,
+      badgeLabel: 'ESCALA OFICIAL',
+      titleLabel: 'Escala Oficial — Mês Seguinte (liberada após o dia 5)',
+      notice: 'Escala do mês seguinte emitida após o dia 5 do mês anterior, considerada escala oficial.'
+    };
+  }
+  return {
+    status: 'PREVISAO',
+    isOfficial: false,
+    badgeLabel: 'PREVISÃO DE ESCALA',
+    titleLabel: 'Previsão de Escala (Sujeita a Alterações)',
+    notice:
+      monthDiff === 1
+        ? 'AVISO: Escala do mês seguinte gerada antes do dia 6 do mês atual. Trata-se de MERA PREVISÃO com base nas equipes e férias atuais (passa a ser oficial após o dia 5).'
+        : 'AVISO: Período futuro — esta escala trata-se de MERA PREVISÃO calculada com os usuários, equipes, férias e afastamentos atuais, sujeita a alterações.'
+  };
+}
+
 /**
  * Sugere uma abreviação curta para uma equipe quando o usuário ainda não digitou uma.
- * Ex.: "Equipe A" -> "A", "Equipe Bravo" -> "B", "Plantão Alfa" -> "ALFA" / "A".
  */
 export function suggestEquipeAbreviacao(nome: string): string {
   const clean = String(nome || '').trim();
@@ -197,11 +444,10 @@ export function suggestEquipeAbreviacao(nome: string): string {
 }
 
 /**
- * Formata nomes para escala individual (até 5 usuários):
- * - Exibe apenas o primeiro nome (ex.: "Carlos").
- * - Se houver nomes repetidos (ex.: "Bruno Rocha" e "Bruno Teixeira"): abrevia o segundo nome ("Bruno R.", "Bruno T.").
- * - Se ainda houver colisão na 1ª letra do segundo nome (ex.: "Bruno Teixeira" e "Bruno Tavares"):
- *   adiciona a segunda letra ("Bruno Te", "Bruno Ta"), escalando o número de letras até ficarem únicos.
+ * Formata nomes para escala individual:
+ * - Exibe apenas o primeiro nome.
+ * - Se houver nomes repetidos: abrevia o segundo nome ("Bruno R.", "Bruno T.").
+ * - Se ainda houver colisão na 1ª letra: adiciona a segunda letra ("Bruno Te", "Bruno Ta"), escalando até ficarem únicos.
  */
 export function formatDisambiguatedFirstNames(
   users: Array<{ id: string; name: string }>
@@ -232,7 +478,6 @@ export function formatDisambiguatedFirstNames(
     };
   });
 
-  // Group by first name (accent & case-insensitive)
   const groups = new Map<string, ParsedUser[]>();
   for (const p of parsed) {
     const list = groups.get(p.firstKey) || [];
@@ -246,9 +491,6 @@ export function formatDisambiguatedFirstNames(
       continue;
     }
 
-    // Multiple users share the same first name:
-    // Start with prefixLen = 1 on the first meaningful surname token.
-    // Whenever a subgroup still collides, escalate prefixLen = 2, 3, ... for the colliding members!
     const prefixLengths = new Map<string, number>();
     for (const p of group) prefixLengths.set(p.id, 1);
 
@@ -264,10 +506,7 @@ export function formatDisambiguatedFirstNames(
       return `${p.firstDisplay} ${formattedSlice}`;
     };
 
-    const maxSurnameLen = Math.max(
-      1,
-      ...group.map((p) => (p.secondaryTokens[0] || '').length)
-    );
+    const maxSurnameLen = Math.max(1, ...group.map((p) => (p.secondaryTokens[0] || '').length));
 
     for (let iteration = 0; iteration <= maxSurnameLen + 2; iteration++) {
       const byLabelKey = new Map<string, ParsedUser[]>();
@@ -294,7 +533,6 @@ export function formatDisambiguatedFirstNames(
       if (!anyEscalated) break;
     }
 
-    // Final fallback if two people have identical first + second name: append initial of 3rd surname or index
     const finalBuckets = new Map<string, ParsedUser[]>();
     for (const p of group) {
       const lbl = buildLabel(p, prefixLengths.get(p.id) || 1);
@@ -325,54 +563,27 @@ export function formatDisambiguatedFirstNames(
   return result;
 }
 
-/**
- * Converte uma data YYYY-MM-DD em timestamp UTC (meia-noite) para aritmética exata de dias sem efeito de fuso/horário de verão.
- */
-function parseDateUtcMs(dateStr: string): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
-  if (!m) return null;
-  const y = Number(m[1]);
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-  return Date.UTC(y, mo - 1, d);
-}
-
-export function diffDaysDateStr(dateStrA: string, dateStrB: string): number {
-  const msA = parseDateUtcMs(dateStrA);
-  const msB = parseDateUtcMs(dateStrB);
-  if (msA === null || msB === null) return 0;
-  return Math.round((msA - msB) / 86400000);
-}
-
-export function formatDateStr(year: number, month: number, day: number): string {
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-export function formatDateBr(dateStr: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
-  if (!m) return dateStr || '';
-  return `${m[3]}/${m[2]}/${m[1]}`;
-}
-
 const posMod = (n: number, m: number): number => ((n % m) + m) % m;
 
 /**
- * Constrói a lista de competidores para uma escala:
- * - Modo ESCALA_EQUIPES: cada equipe marcada com concorreEscala && escalaTipo !== 'ESCALA_INDIVIDUAL'
- * - Modo ESCALA_INDIVIDUAL:
- *   - Se a equipe possuir subequipes válidas (obrigatório quando > 5 integrantes, opcional se <= 5): cada subequipe compete
- *   - Caso contrário (<= 5 integrantes): cada usuário compete individualmente com primeiro nome desambiguado
+ * Constrói a lista de competidores titulares e (quando aplicável em equipe de 6 usuários) o 6º usuário substituto.
  */
-export function buildPlantaoCompetitors(params: {
+export function buildPlantaoCompetitorsWithSubstitute(params: {
   tipoEscala: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
   equipes: EquipeUnidade[];
   equipeUnicaId?: string | null;
+  substitutoUserId?: string | null;
   allUsersById: Map<string, User>;
   ordemCompetidores?: string[];
-}): PlantaoCompetitor[] {
-  const { tipoEscala, equipes, equipeUnicaId, allUsersById, ordemCompetidores } = params;
+}): {
+  competitors: PlantaoCompetitor[];
+  substituteCompetitor: PlantaoCompetitor | null;
+  allIndividualCandidates: PlantaoCompetitorMember[];
+} {
+  const { tipoEscala, equipes, equipeUnicaId, substitutoUserId, allUsersById, ordemCompetidores } = params;
   let raw: PlantaoCompetitor[] = [];
+  let substituteCompetitor: PlantaoCompetitor | null = null;
+  let allIndividualCandidates: PlantaoCompetitorMember[] = [];
 
   if (tipoEscala === 'ESCALA_EQUIPES') {
     const eligible = equipes.filter(
@@ -406,7 +617,7 @@ export function buildPlantaoCompetitors(params: {
     });
   } else {
     const targetEq = equipes.find((eq) => eq.id === equipeUnicaId);
-    if (!targetEq) return [];
+    if (!targetEq) return { competitors: [], substituteCompetitor: null, allIndividualCandidates: [] };
 
     const membersMap = new Map<string, PlantaoCompetitorMember>();
     for (const m of targetEq.membros || []) {
@@ -427,15 +638,12 @@ export function buildPlantaoCompetitors(params: {
       (sub) => sub && sub.id && (sub.membroUserIds || []).length > 0
     );
 
-    if (validSubequipes.length > 0 || membersMap.size > 5) {
+    if (validSubequipes.length > 0 || membersMap.size > 6) {
       raw = validSubequipes.map((sub, idx) => {
         const subMembers = (sub.membroUserIds || [])
           .map((uid) => membersMap.get(uid))
           .filter((m): m is PlantaoCompetitorMember => Boolean(m));
-        const abrev =
-          (sub.abreviacao || '').trim() ||
-          suggestEquipeAbreviacao(sub.nome) ||
-          `S${idx + 1}`;
+        const abrev = (sub.abreviacao || '').trim() || suggestEquipeAbreviacao(sub.nome) || `S${idx + 1}`;
         return {
           id: sub.id,
           tipo: 'SUBEQUIPE',
@@ -449,10 +657,29 @@ export function buildPlantaoCompetitors(params: {
       const memberList = Array.from(membersMap.values()).sort((a, b) =>
         a.name.localeCompare(b.name, 'pt-BR')
       );
+      allIndividualCandidates = memberList;
+
+      // Compute disambiguated first names across ALL members (including 6th substitute!)
       const shortNames = formatDisambiguatedFirstNames(
         memberList.map((m) => ({ id: m.userId, name: m.name }))
       );
-      raw = memberList.map((m, idx) => ({
+
+      // 6-user team without subequipes: 5 titulares + 1 substituto (6º usuário)
+      let effectiveSubId: string | null = null;
+      if (memberList.length === 6) {
+        const candidateSub = substitutoUserId || targetEq.substitutoUserId || '';
+        if (candidateSub && memberList.some((m) => m.userId === candidateSub)) {
+          effectiveSubId = candidateSub;
+        } else {
+          effectiveSubId = memberList[memberList.length - 1].userId;
+        }
+      }
+
+      const titulares = effectiveSubId
+        ? memberList.filter((m) => m.userId !== effectiveSubId)
+        : memberList;
+
+      raw = titulares.map((m, idx) => ({
         id: m.userId,
         tipo: 'USUARIO',
         nome: m.name,
@@ -460,10 +687,24 @@ export function buildPlantaoCompetitors(params: {
         colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
         membros: [m]
       }));
+
+      if (effectiveSubId) {
+        const subMember = memberList.find((m) => m.userId === effectiveSubId);
+        if (subMember) {
+          substituteCompetitor = {
+            id: subMember.userId,
+            tipo: 'USUARIO',
+            nome: subMember.name,
+            abreviacao: shortNames.get(subMember.userId) || subMember.name.split(/\s+/)[0] || subMember.name,
+            colorIndex: 5, // sky highlight for 6th substitute
+            isSubstitute: true,
+            membros: [subMember]
+          };
+        }
+      }
     }
   }
 
-  // Apply custom rotation order if provided
   if (ordemCompetidores && ordemCompetidores.length > 0) {
     const orderIndex = new Map<string, number>();
     ordemCompetidores.forEach((id, i) => orderIndex.set(id, i));
@@ -475,24 +716,128 @@ export function buildPlantaoCompetitors(params: {
     });
   }
 
-  return raw.map((c, idx) => ({
+  const colored = raw.map((c, idx) => ({
     ...c,
     colorIndex: idx % PLANTAO_COLOR_PALETTE.length
   }));
+
+  return { competitors: colored, substituteCompetitor, allIndividualCandidates };
+}
+
+export function buildPlantaoCompetitors(params: {
+  tipoEscala: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
+  equipes: EquipeUnidade[];
+  equipeUnicaId?: string | null;
+  substitutoUserId?: string | null;
+  allUsersById: Map<string, User>;
+  ordemCompetidores?: string[];
+}): PlantaoCompetitor[] {
+  return buildPlantaoCompetitorsWithSubstitute(params).competitors;
 }
 
 /**
- * Gera o calendário mensal de plantões na regra:
- * 12h de trabalho -> 24h de descanso -> 12h de trabalho -> 72h de descanso (ciclo padrão de 5 dias = 120h).
- *
- * Exemplo validado:
- * - Equipes [A, B, C, D, E], início em 01/12/2026 com Equipe B (07h–19h):
- *   - 01/12/2026 Diurno (07h–19h): B | Noturno (19h–07h): A
- *   - 02/12/2026 Diurno (07h–19h): C | Noturno (19h–07h): B (até 07h de 03/12)
- *   - 03/12/2026 Diurno (07h–19h): D | Noturno (19h–07h): C
- *   - 04/12/2026 Diurno (07h–19h): E | Noturno (19h–07h): D
- *   - 05/12/2026 Diurno (07h–19h): A | Noturno (19h–07h): E
- *   - 06/12/2026 Diurno (07h–19h): B | Noturno (19h–07h): A
+ * Verifica se um usuário tem férias ativas em uma data específica,
+ * aplicando a regra de plantão:
+ * "Em caso de plantões, o retorno dando na sexta-feira, e a equipe natural do usuário estar de plantão no sábado, o usuário deve retornar sábado."
+ */
+export function getUserVacationOnDate(params: {
+  userId: string;
+  dateStr: string;
+  feriasList: UsuarioFerias[];
+  isNaturalTeamOnDutyOnDate: (dateStr: string) => boolean;
+}): {
+  onVacation: boolean;
+  ferias?: UsuarioFerias;
+  effectiveReturnDate?: string;
+  shiftedFridayToSaturday?: boolean;
+  isReturningOnSaturdayShift?: boolean;
+} {
+  const { userId, dateStr, feriasList, isNaturalTeamOnDutyOnDate } = params;
+  for (const f of feriasList) {
+    if (f.userId !== userId || !f.dataInicio || !f.dataRetorno) continue;
+    let effectiveReturn = f.dataRetorno;
+    let shifted = false;
+
+    // Regra sexta -> sábado
+    if (getDayOfWeekUtc(f.dataRetorno) === 5) {
+      const saturdayStr = addDaysDateStr(f.dataRetorno, 1);
+      if (isNaturalTeamOnDutyOnDate(saturdayStr)) {
+        effectiveReturn = saturdayStr;
+        shifted = true;
+      }
+    }
+
+    if (dateStr >= f.dataInicio && dateStr < effectiveReturn) {
+      return {
+        onVacation: true,
+        ferias: f,
+        effectiveReturnDate: effectiveReturn,
+        shiftedFridayToSaturday: shifted
+      };
+    }
+
+    if (shifted && dateStr === effectiveReturn) {
+      return {
+        onVacation: false,
+        ferias: f,
+        effectiveReturnDate: effectiveReturn,
+        shiftedFridayToSaturday: true,
+        isReturningOnSaturdayShift: true
+      };
+    }
+  }
+  return { onVacation: false };
+}
+
+export function getUserAfastamentoOnDate(
+  userId: string,
+  dateStr: string,
+  afastamentosList: UsuarioAfastamento[]
+): UsuarioAfastamento | null {
+  for (const a of afastamentosList) {
+    if (!a.ativo || a.userId !== userId || !a.dataInicio) continue;
+    if (dateStr >= a.dataInicio && (!a.dataFim || dateStr <= a.dataFim)) {
+      return a;
+    }
+  }
+  return null;
+}
+
+export function getUserMonthlyStatuses(params: {
+  userId: string;
+  year: number;
+  month: number;
+  feriasList: UsuarioFerias[];
+  afastamentosList: UsuarioAfastamento[];
+}): {
+  feriasInMonth: UsuarioFerias[];
+  afastamentosInMonth: UsuarioAfastamento[];
+  shouldHideFromScale: boolean;
+} {
+  const { userId, year, month, feriasList, afastamentosList } = params;
+  const daysTotal = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthStart = formatDateStr(year, month, 1);
+  const monthEnd = formatDateStr(year, month, daysTotal);
+
+  const feriasInMonth = feriasList.filter(
+    (f) => f.userId === userId && f.dataInicio <= monthEnd && f.dataRetorno > monthStart
+  );
+  const afastamentosInMonth = afastamentosList.filter(
+    (a) => a.ativo && a.userId === userId && a.dataInicio <= monthEnd && (!a.dataFim || a.dataFim >= monthStart)
+  );
+  // Hide from scale if there is an active afastamento in the month with exibirNaEscala === false
+  const shouldHideFromScale = afastamentosInMonth.some((a) => !a.exibirNaEscala);
+
+  return { feriasInMonth, afastamentosInMonth, shouldHideFromScale };
+}
+
+/**
+ * Gera o calendário mensal de plantões na regra 12x24 / 12x72, integrando:
+ * - Férias Regulamentares e Férias-Prêmio (não escalando usuário em férias e exibindo "(Férias)" por equipe)
+ * - Regra de retorno na sexta-feira com plantão no sábado
+ * - Afastamentos (exibindo "(Afastado)" ou ocultando conforme escolha)
+ * - 6º usuário substituto em equipe individual de 6 integrantes
+ * - Status Oficial vs. Previsão (incluindo regra do dia 5 para o mês seguinte)
  */
 export function generatePlantaoCalendarMonth(params: {
   year: number;
@@ -500,14 +845,27 @@ export function generatePlantaoCalendarMonth(params: {
   startDate: string; // YYYY-MM-DD
   startCompetitorId: string;
   competitors: PlantaoCompetitor[];
+  substituteCompetitor?: PlantaoCompetitor | null;
+  feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  referenceNow?: Date;
 }): PlantaoMonthScheduleResult {
-  const { year, month, startDate, startCompetitorId, competitors } = params;
+  const {
+    year,
+    month,
+    startDate,
+    startCompetitorId,
+    competitors,
+    substituteCompetitor = null,
+    feriasList = [],
+    afastamentosList = [],
+    referenceNow = new Date()
+  } = params;
+
   const count = competitors.length;
-  // Standard 12x24 / 12x72 cycle is 5 days. If >5 competitors exist, cycle expands to N days (rest = (N-2)*24h).
   const cycleLengthDays = count > 5 ? count : 5;
   const longRestHours = (cycleLengthDays - 2) * 24;
 
-  // Rotate competitors so startCompetitorId is at index 0
   let rotated: PlantaoCompetitor[] = [...competitors];
   if (count > 0) {
     const startIdx = competitors.findIndex((c) => c.id === startCompetitorId);
@@ -515,6 +873,17 @@ export function generatePlantaoCalendarMonth(params: {
       rotated = [...competitors.slice(startIdx), ...competitors.slice(0, startIdx)];
     }
   }
+
+  const rotatedIndexByCompId = new Map<string, number>();
+  rotated.forEach((c, idx) => rotatedIndexByCompId.set(c.id, idx));
+
+  const isCompetitorNaturallyOnDutyOnDate = (compId: string, checkDateStr: string): boolean => {
+    const idx = rotatedIndexByCompId.get(compId);
+    if (idx === undefined) return false;
+    const offset = diffDaysDateStr(checkDateStr, startDate);
+    if (offset < 0) return false;
+    return posMod(offset, cycleLengthDays) === idx || posMod(offset - 1, cycleLengthDays) === idx;
+  };
 
   const statsByCompetitorId = new Map<string, PlantaoCompetitorMonthlyStats>();
   for (const c of competitors) {
@@ -525,14 +894,167 @@ export function generatePlantaoCalendarMonth(params: {
       totalPlantoes: 0,
       totalHoras: 0,
       datasDiurno: [],
-      datasNoturno: []
+      datasNoturno: [],
+      substituicoesAssumidas: 0
+    });
+  }
+  if (substituteCompetitor) {
+    statsByCompetitorId.set(substituteCompetitor.id, {
+      competitorId: substituteCompetitor.id,
+      diurnos: 0,
+      noturnos: 0,
+      totalPlantoes: 0,
+      totalHoras: 0,
+      datasDiurno: [],
+      datasNoturno: [],
+      substituicoesAssumidas: 0
     });
   }
 
+  const fridayNotesMap = new Map<
+    string,
+    { userId: string; userName: string; originalReturnDate: string; effectiveSaturdayDate: string }
+  >();
+
   const daysTotal = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay(); // 0=Dom .. 6=Sab
+  const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
   const daysInMonth: PlantaoCalendarDay[] = [];
   let hasVacantSlots = false;
+
+  const emptySlotInfo = (): PlantaoShiftSlotInfo => ({
+    competitor: null,
+    vacationMemberNames: [],
+    afastadoVisibleMemberNames: [],
+    fridayShiftReturnNames: []
+  });
+
+  const resolveSlot = (
+    naturalComp: PlantaoCompetitor | null,
+    dateStr: string,
+    isCurrentMonth: boolean
+  ): PlantaoShiftSlotInfo => {
+    if (!naturalComp) return emptySlotInfo();
+
+    const checkNatural = (dStr: string) => isCompetitorNaturallyOnDutyOnDate(naturalComp.id, dStr);
+
+    if (naturalComp.tipo === 'USUARIO') {
+      const uid = naturalComp.id;
+      const vac = getUserVacationOnDate({
+        userId: uid,
+        dateStr,
+        feriasList,
+        isNaturalTeamOnDutyOnDate: checkNatural
+      });
+      if (vac.shiftedFridayToSaturday && vac.ferias && vac.effectiveReturnDate && isCurrentMonth) {
+        fridayNotesMap.set(`${uid}:${vac.ferias.id}`, {
+          userId: uid,
+          userName: naturalComp.nome,
+          originalReturnDate: vac.ferias.dataRetorno,
+          effectiveSaturdayDate: vac.effectiveReturnDate
+        });
+      }
+      const afast = getUserAfastamentoOnDate(uid, dateStr, afastamentosList);
+
+      if (vac.onVacation || afast) {
+        // Check if 6th substitute user can assume this shift!
+        if (substituteCompetitor) {
+          const subVac = getUserVacationOnDate({
+            userId: substituteCompetitor.id,
+            dateStr,
+            feriasList,
+            isNaturalTeamOnDutyOnDate: checkNatural
+          });
+          const subAfast = getUserAfastamentoOnDate(substituteCompetitor.id, dateStr, afastamentosList);
+          if (!subVac.onVacation && !subAfast) {
+            return {
+              competitor: substituteCompetitor,
+              replacedCompetitor: naturalComp,
+              isSubstitution: true,
+              statusNote: vac.onVacation
+                ? `Substituindo ${naturalComp.abreviacao} (Férias)`
+                : `Substituindo ${naturalComp.abreviacao} (Afastado)`,
+              vacationMemberNames: vac.onVacation ? [naturalComp.nome] : [],
+              afastadoVisibleMemberNames: afast && afast.exibirNaEscala ? [naturalComp.nome] : [],
+              fridayShiftReturnNames: []
+            };
+          }
+        }
+
+        // No substitute available
+        if (afast && !afast.exibirNaEscala) {
+          return {
+            competitor: null,
+            replacedCompetitor: naturalComp,
+            isAfastadoVacant: true,
+            hiddenAfastado: true,
+            statusNote: 'Turno vago (policial afastado oculto da escala)',
+            vacationMemberNames: [],
+            afastadoVisibleMemberNames: [],
+            fridayShiftReturnNames: []
+          };
+        }
+
+        return {
+          competitor: null,
+          replacedCompetitor: naturalComp,
+          isVacationVacant: vac.onVacation,
+          isAfastadoVacant: Boolean(afast),
+          statusNote: vac.onVacation
+            ? `${naturalComp.abreviacao} (Férias)`
+            : `${naturalComp.abreviacao} (Afastado)`,
+          vacationMemberNames: vac.onVacation ? [naturalComp.nome] : [],
+          afastadoVisibleMemberNames: afast && afast.exibirNaEscala ? [naturalComp.nome] : [],
+          fridayShiftReturnNames: []
+        };
+      }
+
+      return {
+        competitor: naturalComp,
+        vacationMemberNames: [],
+        afastadoVisibleMemberNames: [],
+        fridayShiftReturnNames: vac.isReturningOnSaturdayShift ? [naturalComp.nome] : []
+      };
+    }
+
+    // EQUIPE or SUBEQUIPE mode: team remains scheduled; mark vacationing / afastado members
+    const vacationMemberNames: string[] = [];
+    const afastadoVisibleMemberNames: string[] = [];
+    const fridayShiftReturnNames: string[] = [];
+
+    for (const m of naturalComp.membros) {
+      const vac = getUserVacationOnDate({
+        userId: m.userId,
+        dateStr,
+        feriasList,
+        isNaturalTeamOnDutyOnDate: checkNatural
+      });
+      if (vac.shiftedFridayToSaturday && vac.ferias && vac.effectiveReturnDate && isCurrentMonth) {
+        fridayNotesMap.set(`${m.userId}:${vac.ferias.id}`, {
+          userId: m.userId,
+          userName: m.name,
+          originalReturnDate: vac.ferias.dataRetorno,
+          effectiveSaturdayDate: vac.effectiveReturnDate
+        });
+      }
+      if (vac.onVacation) {
+        vacationMemberNames.push(m.name);
+      } else if (vac.isReturningOnSaturdayShift) {
+        fridayShiftReturnNames.push(m.name);
+      }
+
+      const afast = getUserAfastamentoOnDate(m.userId, dateStr, afastamentosList);
+      if (afast && afast.exibirNaEscala) {
+        afastadoVisibleMemberNames.push(m.name);
+      }
+    }
+
+    return {
+      competitor: naturalComp,
+      vacationMemberNames,
+      afastadoVisibleMemberNames,
+      fridayShiftReturnNames
+    };
+  };
 
   const computeDay = (y: number, m: number, d: number, isCurrentMonth: boolean): PlantaoCalendarDay => {
     const dateStr = formatDateStr(y, m, d);
@@ -540,33 +1062,38 @@ export function generatePlantaoCalendarMonth(params: {
     const dayOffset = diffDaysDateStr(dateStr, startDate);
     const isBeforeStart = dayOffset < 0;
 
-    let diurno: PlantaoCompetitor | null = null;
-    let noturno: PlantaoCompetitor | null = null;
+    let diurnoInfo = emptySlotInfo();
+    let noturnoInfo = emptySlotInfo();
 
     if (!isBeforeStart && count > 0) {
       const diurnoIdx = posMod(dayOffset, cycleLengthDays);
       const noturnoIdx = posMod(dayOffset - 1, cycleLengthDays);
-      diurno = diurnoIdx < rotated.length ? rotated[diurnoIdx] : null;
-      noturno = noturnoIdx < rotated.length ? rotated[noturnoIdx] : null;
+      const natDiurno = diurnoIdx < rotated.length ? rotated[diurnoIdx] : null;
+      const natNoturno = noturnoIdx < rotated.length ? rotated[noturnoIdx] : null;
+
+      diurnoInfo = resolveSlot(natDiurno, dateStr, isCurrentMonth);
+      noturnoInfo = resolveSlot(natNoturno, dateStr, isCurrentMonth);
 
       if (isCurrentMonth) {
-        if (!diurno || !noturno) hasVacantSlots = true;
-        if (diurno) {
-          const st = statsByCompetitorId.get(diurno.id);
+        if (!diurnoInfo.competitor || !noturnoInfo.competitor) hasVacantSlots = true;
+        if (diurnoInfo.competitor) {
+          const st = statsByCompetitorId.get(diurnoInfo.competitor.id);
           if (st) {
             st.diurnos += 1;
             st.totalPlantoes += 1;
             st.totalHoras += 12;
             st.datasDiurno.push(d);
+            if (diurnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
           }
         }
-        if (noturno) {
-          const st = statsByCompetitorId.get(noturno.id);
+        if (noturnoInfo.competitor) {
+          const st = statsByCompetitorId.get(noturnoInfo.competitor.id);
           if (st) {
             st.noturnos += 1;
             st.totalPlantoes += 1;
             st.totalHoras += 12;
             st.datasNoturno.push(d);
+            if (noturnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
           }
         }
       }
@@ -579,14 +1106,14 @@ export function generatePlantaoCalendarMonth(params: {
       isCurrentMonth,
       isBeforeStart,
       dayOffset,
-      diurno,
-      noturno
+      diurno: diurnoInfo.competitor,
+      noturno: noturnoInfo.competitor,
+      diurnoInfo,
+      noturnoInfo
     };
   };
 
-  // Build calendar cells including leading/trailing padding days for complete Sunday..Saturday weeks
   const allCells: PlantaoCalendarDay[] = [];
-
   if (firstDow > 0) {
     const prevMonthDate = new Date(Date.UTC(year, month - 1, 0));
     const prevYear = prevMonthDate.getUTCFullYear();
@@ -625,9 +1152,12 @@ export function generatePlantaoCalendarMonth(params: {
     cycleLengthDays,
     longRestHours,
     hasVacantSlots,
+    officialStatus: getPlantaoMonthOfficialStatus(year, month, referenceNow),
     weeks,
     daysInMonth,
-    statsByCompetitorId
+    statsByCompetitorId,
+    substituteCompetitor,
+    fridayToSaturdayNotes: Array.from(fridayNotesMap.values())
   };
 }
 
@@ -640,8 +1170,8 @@ const escapeHtml = (value: unknown): string =>
     .replace(/'/g, '&#39;');
 
 /**
- * Imprime a escala mensal (calendário + tabela detalhada de equipes e integrantes abaixo)
- * utilizando iframe oculto (compatível com iFrame, sem window.open).
+ * Imprime a escala mensal (calendário + aviso Oficial/Previsão + tabela detalhada com marcações de Férias/Afastado/Substituto)
+ * utilizando iframe oculto (sem window.open).
  */
 export function printPlantaoEscala(params: {
   titulo: string;
@@ -654,6 +1184,8 @@ export function printPlantaoEscala(params: {
   competidorInicioLabel: string;
   schedule: PlantaoMonthScheduleResult;
   competitors: PlantaoCompetitor[];
+  feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
   geradoPorNome?: string;
 }): void {
   const {
@@ -667,10 +1199,41 @@ export function printPlantaoEscala(params: {
     competidorInicioLabel,
     schedule,
     competitors,
+    feriasList = [],
+    afastamentosList = [],
     geradoPorNome
   } = params;
 
   const weekdayHeaders = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+
+  const renderShiftCellHtml = (
+    slot: PlantaoShiftSlotInfo,
+    prefix: 'D' | 'N',
+    hora: string
+  ): string => {
+    if (slot.competitor) {
+      const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
+      const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
+      const vacDot = slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
+      return `<div class="shift-row" style="background:${pal.printBg};border-color:${pal.printBorder};color:${pal.printText};">
+        <span class="shift-tag">${prefix} (${escapeHtml(hora)})</span>
+        <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}</strong>
+      </div>`;
+    }
+    if (slot.isVacationVacant && slot.replacedCompetitor) {
+      return `<div class="shift-row shift-ferias">
+        <span class="shift-tag">${prefix}</span>
+        <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Férias)</strong>
+      </div>`;
+    }
+    if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
+      return `<div class="shift-row shift-afast">
+        <span class="shift-tag">${prefix}</span>
+        <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Afastado)</strong>
+      </div>`;
+    }
+    return `<div class="shift-row shift-vago"><span class="shift-tag">${prefix}</span><span>Vago</span></div>`;
+  };
 
   const calendarRowsHtml = schedule.weeks
     .map((week) => {
@@ -687,28 +1250,11 @@ export function printPlantaoEscala(params: {
               </td>
             `;
           }
-          const dColor = day.diurno ? PLANTAO_COLOR_PALETTE[day.diurno.colorIndex % PLANTAO_COLOR_PALETTE.length] : null;
-          const nColor = day.noturno ? PLANTAO_COLOR_PALETTE[day.noturno.colorIndex % PLANTAO_COLOR_PALETTE.length] : null;
-
-          const diurnoHtml = day.diurno && dColor
-            ? `<div class="shift-row" style="background:${dColor.printBg};border-color:${dColor.printBorder};color:${dColor.printText};">
-                 <span class="shift-tag">D (${escapeHtml(horaDiurno)})</span>
-                 <strong class="shift-abrev">${escapeHtml(day.diurno.abreviacao)}</strong>
-               </div>`
-            : `<div class="shift-row shift-vago"><span class="shift-tag">D</span><span>Vago</span></div>`;
-
-          const noturnoHtml = day.noturno && nColor
-            ? `<div class="shift-row" style="background:${nColor.printBg};border-color:${nColor.printBorder};color:${nColor.printText};">
-                 <span class="shift-tag">N (${escapeHtml(horaNoturno)})</span>
-                 <strong class="shift-abrev">${escapeHtml(day.noturno.abreviacao)}</strong>
-               </div>`
-            : `<div class="shift-row shift-vago"><span class="shift-tag">N</span><span>Vago</span></div>`;
-
           return `
             <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
               <div class="day-num">${day.dayOfMonth}</div>
-              ${diurnoHtml}
-              ${noturnoHtml}
+              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno)}
+              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno)}
             </td>
           `;
         })
@@ -717,25 +1263,70 @@ export function printPlantaoEscala(params: {
     })
     .join('');
 
-  const teamsRowsHtml = competitors
+  const allTableCompetitors = schedule.substituteCompetitor
+    ? [...competitors, schedule.substituteCompetitor]
+    : competitors;
+
+  const teamsRowsHtml = allTableCompetitors
     .map((c) => {
+      // If individual competitor is hidden due to afastamento (exibirNaEscala === false), skip from table!
+      if (c.tipo === 'USUARIO') {
+        const stMonth = getUserMonthlyStatuses({
+          userId: c.id,
+          year: schedule.year,
+          month: schedule.month,
+          feriasList,
+          afastamentosList
+        });
+        if (stMonth.shouldHideFromScale) return '';
+      }
+
       const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const st = schedule.statsByCompetitorId.get(c.id);
+
+      const visibleMembers = c.membros.filter((m) => {
+        const mStatus = getUserMonthlyStatuses({
+          userId: m.userId,
+          year: schedule.year,
+          month: schedule.month,
+          feriasList,
+          afastamentosList
+        });
+        return !mStatus.shouldHideFromScale;
+      });
+
       const membrosHtml =
-        c.membros.length > 0
-          ? c.membros
+        visibleMembers.length > 0
+          ? visibleMembers
               .map((m) => {
+                const mStatus = getUserMonthlyStatuses({
+                  userId: m.userId,
+                  year: schedule.year,
+                  month: schedule.month,
+                  feriasList,
+                  afastamentosList
+                });
                 const roleSuffix = m.isChefe
                   ? ' <strong>[Chefe]</strong>'
                   : m.isSegundoChefe
                   ? ' <strong>[2º Chefe]</strong>'
                   : '';
+                const feriasTag =
+                  mStatus.feriasInMonth.length > 0
+                    ? ` <span class="tag-ferias">(Férias: ${mStatus.feriasInMonth
+                        .map((f) => `${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)}`)
+                        .join('; ')})</span>`
+                    : '';
+                const afastTag =
+                  mStatus.afastamentosInMonth.length > 0
+                    ? ` <span class="tag-afast">(Afastado)</span>`
+                    : '';
                 const maspPart = m.masp ? ` — MASP ${escapeHtml(m.masp)}` : '';
                 const cargoPart = m.cargo ? ` (${escapeHtml(m.cargo)})` : '';
-                return `<div class="member-line">• ${escapeHtml(m.name)}${roleSuffix}${cargoPart}${maspPart}</div>`;
+                return `<div class="member-line">• ${escapeHtml(m.name)}${roleSuffix}${cargoPart}${maspPart}${feriasTag}${afastTag}</div>`;
               })
               .join('')
-          : '<span class="muted">Sem integrantes cadastrados</span>';
+          : '<span class="muted">Sem integrantes ativos exibidos</span>';
 
       return `
         <tr>
@@ -743,9 +1334,11 @@ export function printPlantaoEscala(params: {
             <span class="abrev-pill" style="background:${pal.printBg};border:1px solid ${pal.printBorder};color:${pal.printText};">
               ${escapeHtml(c.abreviacao)}
             </span>
+            ${c.isSubstitute ? '<div class="sub-meta"><strong>6º Substituto</strong></div>' : ''}
           </td>
           <td>
             <strong>${escapeHtml(c.nome)}</strong>
+            ${c.isSubstitute ? '<div class="sub-meta">Substituto de férias/afastamentos</div>' : ''}
             ${c.chefeNome ? `<div class="sub-meta">Chefe: ${escapeHtml(c.chefeNome)}</div>` : ''}
             ${c.segundoChefeNome ? `<div class="sub-meta">2º Chefe: ${escapeHtml(c.segundoChefeNome)}</div>` : ''}
           </td>
@@ -753,11 +1346,28 @@ export function printPlantaoEscala(params: {
           <td style="text-align:center;font-family:monospace;">
             <div><strong>${st?.totalPlantoes || 0}</strong> plantões (${st?.totalHoras || 0}h)</div>
             <div class="sub-meta">${st?.diurnos || 0}D / ${st?.noturnos || 0}N</div>
+            ${st?.substituicoesAssumidas ? `<div class="sub-meta">${st.substituicoesAssumidas} subst.</div>` : ''}
           </td>
         </tr>
       `;
     })
+    .filter(Boolean)
     .join('');
+
+  const fridayNotesHtml =
+    schedule.fridayToSaturdayNotes.length > 0
+      ? `<div class="note-box">
+           <strong>Regra de Retorno de Férias (Sexta → Sábado):</strong>
+           ${schedule.fridayToSaturdayNotes
+             .map(
+               (n) =>
+                 `${escapeHtml(n.userName)} (retorno original em sexta ${escapeHtml(formatDateBr(n.originalReturnDate))} transferido para o plantão da equipe em sábado ${escapeHtml(formatDateBr(n.effectiveSaturdayDate))})`
+             )
+             .join('; ')}.
+         </div>`
+      : '';
+
+  const officialBannerClass = schedule.officialStatus.isOfficial ? 'status-oficial' : 'status-previsao';
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -779,37 +1389,58 @@ export function printPlantaoEscala(params: {
     .header {
       border-bottom: 2px solid #0f172a;
       padding-bottom: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
       gap: 12px;
     }
-    .title { font-size: 16px; font-weight: 800; margin: 0; text-transform: uppercase; }
-    .subtitle { font-size: 11px; color: #334155; margin-top: 2px; }
-    .meta-box { text-align: right; font-size: 10px; color: #334155; line-height: 1.45; }
+    .title { font-size: 15px; font-weight: 800; margin: 0; text-transform: uppercase; }
+    .subtitle { font-size: 10.5px; color: #334155; margin-top: 2px; }
+    .meta-box { text-align: right; font-size: 9.5px; color: #334155; line-height: 1.45; }
+    .status-banner {
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      font-size: 10px;
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .status-oficial {
+      background: #ecfdf5;
+      border: 1.5px solid #059669;
+      color: #065f46;
+    }
+    .status-previsao {
+      background: #fffbeb;
+      border: 1.5px solid #d97706;
+      color: #92400e;
+    }
     .regime-bar {
       background: #f1f5f9;
       border: 1px solid #cbd5e1;
       border-radius: 6px;
-      padding: 6px 10px;
-      margin-bottom: 10px;
+      padding: 5px 10px;
+      margin-bottom: 8px;
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 8px;
-      font-size: 10px;
+      font-size: 9.5px;
     }
     table.cal {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     table.cal th {
       background: #0f172a;
       color: #ffffff;
-      font-size: 10px;
+      font-size: 9.5px;
       text-transform: uppercase;
       padding: 5px 4px;
       border: 1px solid #0f172a;
@@ -818,33 +1449,35 @@ export function printPlantaoEscala(params: {
       border: 1px solid #cbd5e1;
       vertical-align: top;
       padding: 4px;
-      height: 62px;
+      height: 58px;
     }
     .cell-muted { background: #f8fafc; }
     .cell-weekend { background: #f8fafc; }
     .cell-before { background: #f8fafc; color: #94a3b8; }
-    .day-num { font-size: 11px; font-weight: 800; margin-bottom: 3px; color: #0f172a; }
+    .day-num { font-size: 10.5px; font-weight: 800; margin-bottom: 3px; color: #0f172a; }
     .day-num.muted { color: #cbd5e1; }
-    .before-lbl { font-size: 9px; font-style: italic; color: #94a3b8; }
+    .before-lbl { font-size: 8.5px; font-style: italic; color: #94a3b8; }
     .shift-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 4px;
+      gap: 3px;
       border: 1px solid #cbd5e1;
       border-radius: 4px;
-      padding: 2px 5px;
-      margin-bottom: 3px;
-      font-size: 10px;
+      padding: 2px 4px;
+      margin-bottom: 2.5px;
+      font-size: 9.5px;
     }
-    .shift-tag { font-size: 8.5px; opacity: 0.85; font-family: monospace; }
-    .shift-abrev { font-size: 10.5px; font-weight: 800; }
+    .shift-tag { font-size: 8px; opacity: 0.85; font-family: monospace; }
+    .shift-abrev { font-size: 9.5px; font-weight: 800; }
     .shift-vago { background: #f1f5f9; color: #64748b; border-style: dashed; }
+    .shift-ferias { background: #fef3c7; color: #92400e; border-color: #f59e0b; border-style: dashed; }
+    .shift-afast { background: #ffe4e6; color: #9f1239; border-color: #e11d48; border-style: dashed; }
     .section-title {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 800;
       text-transform: uppercase;
-      margin: 12px 0 6px 0;
+      margin: 10px 0 6px 0;
       padding-bottom: 3px;
       border-bottom: 1.5px solid #334155;
       page-break-after: avoid;
@@ -852,7 +1485,7 @@ export function printPlantaoEscala(params: {
     table.teams {
       width: 100%;
       border-collapse: collapse;
-      font-size: 10px;
+      font-size: 9.5px;
     }
     table.teams th {
       background: #1e293b;
@@ -860,7 +1493,7 @@ export function printPlantaoEscala(params: {
       text-align: left;
       padding: 5px 7px;
       border: 1px solid #1e293b;
-      font-size: 9.5px;
+      font-size: 9px;
       text-transform: uppercase;
     }
     table.teams td {
@@ -871,22 +1504,33 @@ export function printPlantaoEscala(params: {
     table.teams tr { page-break-inside: avoid; }
     .abrev-pill {
       display: inline-block;
-      padding: 2px 8px;
+      padding: 2px 7px;
       border-radius: 4px;
       font-weight: 800;
-      font-size: 11px;
+      font-size: 10.5px;
     }
     .member-line { line-height: 1.4; }
-    .sub-meta { font-size: 9px; color: #475569; margin-top: 2px; }
+    .tag-ferias { color: #b45309; font-weight: 700; }
+    .tag-afast { color: #be123c; font-weight: 700; }
+    .sub-meta { font-size: 8.5px; color: #475569; margin-top: 2px; }
     .muted { color: #64748b; font-style: italic; }
+    .note-box {
+      margin-top: 8px;
+      padding: 6px 8px;
+      background: #eff6ff;
+      border: 1px solid #93c5fd;
+      border-radius: 4px;
+      font-size: 9.5px;
+      color: #1e3a8a;
+    }
     .footer {
-      margin-top: 12px;
-      font-size: 9px;
+      margin-top: 10px;
+      font-size: 8.5px;
       color: #64748b;
       display: flex;
       justify-content: space-between;
       border-top: 1px solid #cbd5e1;
-      padding-top: 6px;
+      padding-top: 5px;
     }
   </style>
 </head>
@@ -903,6 +1547,11 @@ export function printPlantaoEscala(params: {
       <div><strong>Modalidade:</strong> ${escapeHtml(tipoEscalaLabel)}</div>
       <div><strong>Início da Escala:</strong> ${escapeHtml(formatDateBr(dataInicio))} (${escapeHtml(competidorInicioLabel)})</div>
     </div>
+  </div>
+
+  <div class="status-banner ${officialBannerClass}">
+    <span>${escapeHtml(schedule.officialStatus.badgeLabel)} — ${escapeHtml(schedule.officialStatus.titleLabel)}</span>
+    <span style="font-weight:500;">${escapeHtml(schedule.officialStatus.notice)}</span>
   </div>
 
   <div class="regime-bar">
@@ -926,8 +1575,8 @@ export function printPlantaoEscala(params: {
     <thead>
       <tr>
         <th style="width: 11%; text-align:center;">Sigla / Nome</th>
-        <th style="width: 24%;">Equipe / Plantonista</th>
-        <th style="width: 50%;">Integrantes</th>
+        <th style="width: 22%;">Equipe / Plantonista</th>
+        <th style="width: 52%;">Integrantes</th>
         <th style="width: 15%; text-align:center;">Plantões no Mês</th>
       </tr>
     </thead>
@@ -936,9 +1585,11 @@ export function printPlantaoEscala(params: {
     </tbody>
   </table>
 
+  ${fridayNotesHtml}
+
   <div class="footer">
     <span>Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}${geradoPorNome ? ` por ${escapeHtml(geradoPorNome)}` : ''}</span>
-    <span>Escala de Plantões — Polícia Civil de Minas Gerais</span>
+    <span>${escapeHtml(schedule.officialStatus.badgeLabel)} — Polícia Civil de Minas Gerais</span>
   </div>
 </body>
 </html>`;
@@ -962,7 +1613,7 @@ export function printPlantaoEscala(params: {
   frameDoc.write(html);
   frameDoc.close();
 
-  const triggerPrint = () => {
+  window.setTimeout(() => {
     try {
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
@@ -971,7 +1622,5 @@ export function printPlantaoEscala(params: {
         iframe.remove();
       }, 1500);
     }
-  };
-
-  window.setTimeout(triggerPrint, 250);
+  }, 250);
 }

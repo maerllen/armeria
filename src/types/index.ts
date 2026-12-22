@@ -26,7 +26,8 @@ export type ModuleType =
   | 'veterinario'
   | 'whatsapp'
   | 'qr-code'
-  | 'permutas-aulas';
+  | 'permutas-aulas'
+  | 'escala';
 
 export type UserCargo = 
   | 'DELEGADO' 
@@ -945,6 +946,7 @@ export interface EquipeUnidade {
   concorreEscala?: boolean;
   escalaTipo?: EquipeEscalaTipo;
   subequipes?: EquipeSubequipe[];
+  substitutoUserId?: string | null;
   unitId: string;
   departmentId?: string;
   ativa?: boolean;
@@ -960,6 +962,44 @@ export interface EquipeUnidade {
   updatedAt?: string;
 }
 
+export type FeriasTipo = 'REGULAMENTAR' | 'PREMIO';
+
+export interface UsuarioFerias {
+  id: string;
+  userId: string;
+  userName?: string;
+  unitId?: string;
+  departmentId?: string;
+  tipo: FeriasTipo;
+  anoReferencia: number;
+  dataInicio: string; // YYYY-MM-DD (dia de saída)
+  dataRetorno: string; // YYYY-MM-DD (dia de retorno)
+  diasUteis: number; // usado para REGULAMENTAR (até 25/ano)
+  diasCorridos: number; // usado para PREMIO (15 ou 30 corridos)
+  observacao?: string;
+  criadoPorId?: string;
+  criadoPorNome?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface UsuarioAfastamento {
+  id: string;
+  userId: string;
+  userName?: string;
+  unitId?: string;
+  departmentId?: string;
+  dataInicio: string; // YYYY-MM-DD
+  dataFim?: string | null; // YYYY-MM-DD ou null (indeterminado)
+  motivo: string; // até 200 caracteres
+  exibirNaEscala: boolean;
+  ativo: boolean;
+  criadoPorId?: string;
+  criadoPorNome?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface PlantaoEscalaConfig {
   id: string;
   unitId: string;
@@ -968,6 +1008,7 @@ export interface PlantaoEscalaConfig {
   nome: string;
   tipoEscala: EquipeEscalaTipo;
   equipeUnicaId?: string | null;
+  substitutoUserId?: string | null;
   dataInicio: string; // YYYY-MM-DD
   horaInicioDiurno: string; // HH:mm (default 07:00)
   horaInicioNoturno: string; // HH:mm (default 19:00)
