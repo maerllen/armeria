@@ -5,11 +5,13 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Filter,
   Info,
   Printer,
   RefreshCw,
   Shield,
   Sun,
+  UserCheck,
   Users
 } from 'lucide-react';
 import {
@@ -65,6 +67,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const [afastamentosList, setAfastamentosList] = useState<UsuarioAfastamento[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedScaleId, setSelectedScaleId] = useState<string>('');
+  const [filterMode, setFilterMode] = useState<'TODOS' | 'MINHA_EQUIPE'>('TODOS');
   const [showMinhasFeriasModal, setShowMinhasFeriasModal] = useState(false);
 
   // Opens on current month (mês vigente)
@@ -320,10 +323,75 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     setViewMonth(now.getMonth() + 1);
   };
 
+  const allTableCompetitors = useMemo(
+    () => (substituteCompetitor ? [...competitors, substituteCompetitor] : competitors),
+    [competitors, substituteCompetitor]
+  );
+
+  const myCompetitors = useMemo(
+    () =>
+      allTableCompetitors.filter((c) =>
+        c.membros.some((m) => m.userId === currentUser.id)
+      ),
+    [allTableCompetitors, currentUser.id]
+  );
+
+  const myCompetitorIds = useMemo(
+    () => new Set(myCompetitors.map((c) => c.id)),
+    [myCompetitors]
+  );
+
+  const myTeamDisplayLabel = useMemo(() => {
+    if (myCompetitors.length === 0) return 'Minha Equipe';
+    return myCompetitors.map((c) => c.nome).join(' / ');
+  }, [myCompetitors]);
+
+  const myTeamShortBadge = useMemo(() => {
+    if (myCompetitors.length === 0) return '';
+    return myCompetitors.map((c) => c.abreviacao).join('/');
+  }, [myCompetitors]);
+
+  const myMonthlyStats = useMemo(() => {
+    let diurnos = 0;
+    let noturnos = 0;
+    let totalPlantoes = 0;
+    let totalHoras = 0;
+    if (!schedule) return { diurnos, noturnos, totalPlantoes, totalHoras };
+    for (const c of myCompetitors) {
+      const st = schedule.statsByCompetitorId.get(c.id);
+      if (st) {
+        diurnos += st.diurnos;
+        noturnos += st.noturnos;
+        totalPlantoes += st.totalPlantoes;
+        totalHoras += st.totalHoras;
+      }
+    }
+    return { diurnos, noturnos, totalPlantoes, totalHoras };
+  }, [schedule, myCompetitors]);
+
   const isSlotMine = (slot: PlantaoShiftSlotInfo): boolean => {
-    if (!slot.competitor) return false;
-    return slot.competitor.membros.some((m) => m.userId === currentUser.id);
+    if (slot.competitor) {
+      if (myCompetitorIds.has(slot.competitor.id)) return true;
+      if (slot.competitor.membros.some((m) => m.userId === currentUser.id)) return true;
+    }
+    return false;
   };
+
+  const isSlotForMyTeamFilter = (slot: PlantaoShiftSlotInfo): boolean => {
+    if (isSlotMine(slot)) return true;
+    if (slot.replacedCompetitor) {
+      if (myCompetitorIds.has(slot.replacedCompetitor.id)) return true;
+      if (slot.replacedCompetitor.membros.some((m) => m.userId === currentUser.id)) return true;
+    }
+    return false;
+  };
+
+  const displayedTableCompetitors = useMemo(() => {
+    if (filterMode === 'MINHA_EQUIPE' && myCompetitors.length > 0) {
+      return myCompetitors;
+    }
+    return allTableCompetitors;
+  }, [filterMode, myCompetitors, allTableCompetitors]);
 
   const handlePrint = () => {
     if (!activeScale || !schedule) return;
@@ -338,6 +406,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
         ? 'Escala de Equipes'
         : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
 
+    const isFiltered = filterMode === 'MINHA_EQUIPE' && myCompetitorIds.size > 0;
+
     printPlantaoEscala({
       titulo: cfg.nome || 'Escala de Plantões',
       unidadeNome: activeScale.unit ? getUnitDisplayName(activeScale.unit) : 'Unidade',
@@ -351,7 +421,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       competitors,
       feriasList,
       afastamentosList,
-      geradoPorNome: currentUser.name
+      geradoPorNome: currentUser.name,
+      filterByCompetitorIds: isFiltered ? Array.from(myCompetitorIds) : undefined,
+      filterLabel: isFiltered ? `Apenas Minha Equipe (${myTeamDisplayLabel})` : undefined
     });
   };
 
@@ -416,11 +488,6 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       </div>
     );
   };
-
-  const allTableCompetitors = useMemo(
-    () => (substituteCompetitor ? [...competitors, substituteCompetitor] : competitors),
-    [competitors, substituteCompetitor]
-  );
 
   return (
     <div className="space-y-5">
@@ -561,6 +628,60 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
             </div>
           )}
 
+          {/* Filter Bar: Escala Completa vs. Apenas Minha Equipe */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mr-1">
+                <Filter className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Visualização:</span>
+              </span>
+              <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('TODOS')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    filterMode === 'TODOS'
+                      ? 'bg-cyan-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Todos os Plantões</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('MINHA_EQUIPE')}
+                  disabled={myCompetitors.length === 0}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 ${
+                    filterMode === 'MINHA_EQUIPE'
+                      ? 'bg-emerald-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>
+                    Apenas Minha Equipe
+                    {myTeamShortBadge ? ` (${myTeamShortBadge})` : ''}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {myCompetitors.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="text-slate-400">
+                  {filterMode === 'MINHA_EQUIPE' ? 'Exibindo somente:' : 'Sua equipe:'}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-bold">
+                  {myTeamDisplayLabel}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 font-mono font-bold">
+                  {myMonthlyStats.totalPlantoes} plantões ({myMonthlyStats.totalHoras}h) • {myMonthlyStats.diurnos}D / {myMonthlyStats.noturnos}N
+                </span>
+              </div>
+            )}
+          </div>
+
           {/* Calendar Card */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
             <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -629,7 +750,13 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                     <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
                       {week.map((day) => {
                         const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
-                        const hasMyShift = !day.isBeforeStart && (isSlotMine(day.diurnoInfo) || isSlotMine(day.noturnoInfo));
+                        const isFilteredOnlyMine =
+                          filterMode === 'MINHA_EQUIPE' && myCompetitors.length > 0;
+                        const showDiurno = !isFilteredOnlyMine || isSlotForMyTeamFilter(day.diurnoInfo);
+                        const showNoturno = !isFilteredOnlyMine || isSlotForMyTeamFilter(day.noturnoInfo);
+                        const hasMyShift =
+                          !day.isBeforeStart &&
+                          (isSlotMine(day.diurnoInfo) || isSlotMine(day.noturnoInfo));
                         if (!day.isCurrentMonth) {
                           return (
                             <div
@@ -670,18 +797,24 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                               <div className="text-[10px] text-slate-600 italic my-auto text-center">
                                 Antes do início
                               </div>
+                            ) : isFilteredOnlyMine && !showDiurno && !showNoturno ? (
+                              <div className="text-[10px] text-slate-500 my-auto text-center font-medium">
+                                Folga
+                              </div>
                             ) : (
                               <div className="space-y-1">
-                                {renderShiftCell(
-                                  day.diurnoInfo,
-                                  'D',
-                                  `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`
-                                )}
-                                {renderShiftCell(
-                                  day.noturnoInfo,
-                                  'N',
-                                  `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`
-                                )}
+                                {showDiurno &&
+                                  renderShiftCell(
+                                    day.diurnoInfo,
+                                    'D',
+                                    `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`
+                                  )}
+                                {showNoturno &&
+                                  renderShiftCell(
+                                    day.noturnoInfo,
+                                    'N',
+                                    `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`
+                                  )}
                               </div>
                             )}
                           </div>
@@ -714,7 +847,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
             <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
                 <Shield className="w-4 h-4" />
-                <span>Equipes / Plantonistas e Integrantes ({schedule.monthLabel})</span>
+                <span>
+                  {filterMode === 'MINHA_EQUIPE'
+                    ? `Minha Equipe e Integrantes (${schedule.monthLabel})`
+                    : `Equipes / Plantonistas e Integrantes (${schedule.monthLabel})`}
+                </span>
               </h3>
             </div>
             <div className="overflow-x-auto">
@@ -728,7 +865,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
-                  {allTableCompetitors.map((c) => {
+                  {displayedTableCompetitors.map((c) => {
                     if (c.tipo === 'USUARIO') {
                       const compSt = getUserMonthlyStatuses({
                         userId: c.id,

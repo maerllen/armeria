@@ -1480,6 +1480,8 @@ export function printPlantaoEscala(params: {
   feriasList?: UsuarioFerias[];
   afastamentosList?: UsuarioAfastamento[];
   geradoPorNome?: string;
+  filterByCompetitorIds?: string[];
+  filterLabel?: string;
 }): void {
   const {
     titulo,
@@ -1494,8 +1496,22 @@ export function printPlantaoEscala(params: {
     competitors,
     feriasList = [],
     afastamentosList = [],
-    geradoPorNome
+    geradoPorNome,
+    filterByCompetitorIds,
+    filterLabel
   } = params;
+
+  const filterSet =
+    filterByCompetitorIds && filterByCompetitorIds.length > 0
+      ? new Set(filterByCompetitorIds)
+      : null;
+
+  const slotMatchesFilter = (slot: PlantaoShiftSlotInfo): boolean => {
+    if (!filterSet) return true;
+    if (slot.competitor && filterSet.has(slot.competitor.id)) return true;
+    if (slot.replacedCompetitor && filterSet.has(slot.replacedCompetitor.id)) return true;
+    return false;
+  };
 
   const weekdayHeaders = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
@@ -1543,6 +1559,18 @@ export function printPlantaoEscala(params: {
               </td>
             `;
           }
+          if (filterSet) {
+            const showD = slotMatchesFilter(day.diurnoInfo);
+            const showN = slotMatchesFilter(day.noturnoInfo);
+            return `
+              <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
+                <div class="day-num">${day.dayOfMonth}</div>
+                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : ''}
+                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : ''}
+                ${!showD && !showN ? '<div class="before-lbl">Folga</div>' : ''}
+              </td>
+            `;
+          }
           return `
             <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
               <div class="day-num">${day.dayOfMonth}</div>
@@ -1556,9 +1584,12 @@ export function printPlantaoEscala(params: {
     })
     .join('');
 
-  const allTableCompetitors = schedule.substituteCompetitor
+  const baseTableCompetitors = schedule.substituteCompetitor
     ? [...competitors, schedule.substituteCompetitor]
     : competitors;
+  const allTableCompetitors = filterSet
+    ? baseTableCompetitors.filter((c) => filterSet.has(c.id))
+    : baseTableCompetitors;
 
   const teamsRowsHtml = allTableCompetitors
     .map((c) => {
@@ -1839,6 +1870,7 @@ export function printPlantaoEscala(params: {
     <div class="meta-box">
       <div><strong>Modalidade:</strong> ${escapeHtml(tipoEscalaLabel)}</div>
       <div><strong>Início da Escala:</strong> ${escapeHtml(formatDateBr(dataInicio))} (${escapeHtml(competidorInicioLabel)})</div>
+      ${filterLabel ? `<div><strong>Visualização:</strong> ${escapeHtml(filterLabel)}</div>` : ''}
     </div>
   </div>
 
