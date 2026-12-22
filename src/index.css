@@ -112,6 +112,8 @@ body.theme-light,
   --color-blue-500: #2563eb;
   --color-blue-400: #1e40af;
   --color-blue-300: #1e3a8a;
+  --color-blue-200: #1e3a8a;
+  --color-blue-100: #1e3a8a;
 
   /* Indigo / Purple */
   --color-indigo-950: #e0e7ff;
@@ -163,6 +165,7 @@ body.theme-light,
   --color-teal-500: #0d9488;
   --color-teal-400: #115e59;
   --color-teal-300: #134e4a;
+  --color-teal-200: #134e4a;
 
   /* Red / Rose / Orange */
   --color-red-950: #fee2e2;

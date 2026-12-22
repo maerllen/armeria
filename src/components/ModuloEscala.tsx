@@ -588,7 +588,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                   <strong>D</strong> ({activeScale.config.horaInicioDiurno || '07:00'}–{activeScale.config.horaInicioNoturno || '19:00'})
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block w-2 h-2 rounded-full bg-indigo-400" />
+                  <span className="inline-block w-2 h-2 rounded-full bg-sky-400" />
                   <strong>N</strong> ({activeScale.config.horaInicioNoturno || '19:00'}–{activeScale.config.horaInicioDiurno || '07:00'})
                 </span>
               </div>

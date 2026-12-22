@@ -120,14 +120,14 @@ export const PLANTAO_COLOR_PALETTE = [
     printText: '#065f46'
   },
   {
-    name: 'violet',
-    bgClass: 'bg-violet-500/20',
-    borderClass: 'border-violet-500/50',
-    textClass: 'text-violet-200',
-    badgeClass: 'bg-violet-500 text-white',
-    printBg: '#ede9fe',
-    printBorder: '#7c3aed',
-    printText: '#5b21b6'
+    name: 'blue',
+    bgClass: 'bg-blue-500/20',
+    borderClass: 'border-blue-500/60',
+    textClass: 'text-blue-200',
+    badgeClass: 'bg-blue-600 text-white',
+    printBg: '#dbeafe',
+    printBorder: '#2563eb',
+    printText: '#1e3a8a'
   },
   {
     name: 'rose',
