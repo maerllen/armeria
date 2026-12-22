@@ -14,6 +14,7 @@ import {
   RegimeConsumoVet,
   TipoMovimentacaoVet,
   canOrgNodeHaveCanil,
+  canUserSeeCanilUnit,
   isCocUnitName,
   getEquivalentUnitIds,
   getUnitDisplayName,
@@ -168,34 +169,35 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
   }, [allDepartmentsList]);
 
   const canilEnabledUnits = useMemo(() => {
-    const allWithCanil = allUnitsList
-      .filter(u => canOrgNodeHaveCanil(u, deptById.get(u.departmentId) || null))
+    const externalTeamUnitIds = new Set<string>();
+    if (currentUser?.id) {
+      for (const eq of storage.getEquipesUnidade()) {
+        if (!eq.unitId) continue;
+        if (
+          eq.chefeEquipeId === currentUser.id ||
+          eq.segundoChefeEquipeId === currentUser.id ||
+          eq.substitutoUserId === currentUser.id ||
+          (eq.membros || []).some(m => m.userId === currentUser.id)
+        ) {
+          externalTeamUnitIds.add(eq.unitId);
+        }
+      }
+    }
+    return allUnitsList
+      .filter(
+        u =>
+          canOrgNodeHaveCanil(u, deptById.get(u.departmentId) || null) &&
+          canUserSeeCanilUnit(currentUser, u, allDepartmentsList, externalTeamUnitIds)
+      )
       .sort((a, b) => compareUnitsByDisplayOrder(a, b, allDepartmentsList));
-    if (isGeral) return allWithCanil;
-    const deptCanilUnits = allWithCanil.filter(u => u.departmentId === currentUser?.departmentId);
-    if (isAdminOrArmeiro) {
-      if (deptCanilUnits.length > 0) return deptCanilUnits;
-    }
-    const ownUnit = allUnitsList.find(u => u.id === currentUser?.unitId);
-    if (ownUnit && canOrgNodeHaveCanil(ownUnit, deptById.get(ownUnit.departmentId) || null)) {
-      return [ownUnit];
-    }
-    if (currentUser?.managementScope === 'department' && deptCanilUnits.length > 0) {
-      return deptCanilUnits;
-    }
-    return ownUnit ? [ownUnit] : allWithCanil.slice(0, 1);
   }, [
     allUnitsList,
     allDepartmentsList,
     deptById,
-    isGeral,
-    isAdminOrArmeiro,
-    currentUser?.departmentId,
-    currentUser?.unitId,
-    currentUser?.managementScope
+    currentUser
   ]);
 
-  const canSelectMultipleCanilUnits = (isGeral || isAdminOrArmeiro) && canilEnabledUnits.length > 1;
+  const canSelectMultipleCanilUnits = canilEnabledUnits.length > 1;
   const [selectedCanilUnitId, setSelectedCanilUnitId] = useState<string>('');
 
   const activeCanilUnitId = useMemo(() => {
@@ -205,7 +207,7 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
     if (currentUser?.unitId && canilEnabledUnits.some(u => u.id === currentUser.unitId)) {
       return currentUser.unitId;
     }
-    return canilEnabledUnits[0]?.id || currentUser?.unitId || '';
+    return canilEnabledUnits[0]?.id || '';
   }, [selectedCanilUnitId, canilEnabledUnits, currentUser?.unitId]);
 
   const activeCanilUnit = useMemo(
@@ -227,7 +229,7 @@ export const ModuloVeterinario: React.FC<ModuloVeterinarioProps> = ({
   );
 
   const matchesActiveCanilUnit = (itemUnitId?: string | null) => {
-    if (!activeCanilUnitId) return true;
+    if (!activeCanilUnitId) return false;
     const clean = String(itemUnitId || '').trim();
     if (!clean) return isActiveUnitLegacyCoc;
     return activeCanilEquivUnitIds.has(clean);

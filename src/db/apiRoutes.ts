@@ -35188,6 +35188,22 @@ async function ensureRelatorioPlantaoTables(pool: any) {
     `);
 
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`RELATORIO_PLANTAO_TOPICOS\` (
+        \`ID_TOPICO\` VARCHAR(64) NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`TITULO\` VARCHAR(160) NOT NULL,
+        \`ORDEM\` INT NOT NULL DEFAULT 0,
+        \`ATIVO\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CRIADO_POR_NOME\` VARCHAR(160) DEFAULT NULL,
+        \`DATA_CRIACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+        \`DATA_ATUALIZACAO\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_TOPICO\`),
+        KEY \`IDX_REL_PLT_TOP_UNIT\` (\`UNIDADE_ID\`, \`ORDEM\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS \`RELATORIOS_PLANTAO\` (
         \`ID_RELATORIO\` VARCHAR(64) NOT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
@@ -35217,6 +35233,16 @@ async function ensureRelatorioPlantaoTables(pool: any) {
         \`STATUS\` VARCHAR(20) NOT NULL DEFAULT 'RASCUNHO',
         \`ENCERRADO_EM\` DATETIME DEFAULT NULL,
         \`EDITAVEL_ATE\` DATETIME DEFAULT NULL,
+        \`ORIGEM_REGISTRO\` VARCHAR(24) NOT NULL DEFAULT 'MANUAL',
+        \`LOTE_IMPORTACAO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`IMPORTADO_EM\` DATETIME DEFAULT NULL,
+        \`AUTO_ENCERRAR_EM\` DATETIME DEFAULT NULL,
+        \`AVISOS_IMPORTACAO_JSON\` LONGTEXT DEFAULT NULL,
+        \`CIENTE_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`CIENTE_POR_NOME\` VARCHAR(160) DEFAULT NULL,
+        \`CIENTE_POR_MASP\` VARCHAR(32) DEFAULT NULL,
+        \`CIENTE_EQUIPE_NOME\` VARCHAR(140) DEFAULT NULL,
+        \`CIENTE_EM\` DATETIME DEFAULT NULL,
         \`CRIADO_POR_ID\` VARCHAR(64) NOT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(160) NOT NULL,
         \`ATUALIZADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
@@ -35231,9 +35257,134 @@ async function ensureRelatorioPlantaoTables(pool: any) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
+    const requiredCols: Array<{ name: string; ddl: string }> = [
+      { name: 'ORIGEM_REGISTRO', ddl: "VARCHAR(24) NOT NULL DEFAULT 'MANUAL'" },
+      { name: 'LOTE_IMPORTACAO_ID', ddl: 'VARCHAR(64) DEFAULT NULL' },
+      { name: 'IMPORTADO_EM', ddl: 'DATETIME DEFAULT NULL' },
+      { name: 'AUTO_ENCERRAR_EM', ddl: 'DATETIME DEFAULT NULL' },
+      { name: 'AVISOS_IMPORTACAO_JSON', ddl: 'LONGTEXT DEFAULT NULL' },
+      { name: 'CIENTE_POR_ID', ddl: 'VARCHAR(64) DEFAULT NULL' },
+      { name: 'CIENTE_POR_NOME', ddl: 'VARCHAR(160) DEFAULT NULL' },
+      { name: 'CIENTE_POR_MASP', ddl: 'VARCHAR(32) DEFAULT NULL' },
+      { name: 'CIENTE_EQUIPE_NOME', ddl: 'VARCHAR(140) DEFAULT NULL' },
+      { name: 'CIENTE_EM', ddl: 'DATETIME DEFAULT NULL' }
+    ];
+    const [existingColRows]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'RELATORIOS_PLANTAO'`
+    );
+    const existingCols = new Set(
+      (existingColRows || []).map((c: any) => String(c.COLUMN_NAME || '').toUpperCase())
+    );
+    for (const col of requiredCols) {
+      if (!existingCols.has(col.name)) {
+        await pool.query(`ALTER TABLE \`RELATORIOS_PLANTAO\` ADD COLUMN \`${col.name}\` ${col.ddl}`);
+      }
+    }
+
     relatorioPlantaoTablesEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabelas de RELATORIOS_PLANTAO:', err);
+  }
+}
+
+const DEFAULT_RELATORIO_PLANTAO_TOPICOS: string[] = [
+  'Cumprimentos de MP',
+  'Condução de policial civil',
+  'Apoio à policial civil',
+  'Apoio em operações policial / MBA',
+  'Escolta ou apoio em escolta de autoridade',
+  'Averiguação de informações',
+  'Representação em velórios',
+  'Visita gratidão',
+  'Prisão em flagrante',
+  'Apreensão ou recuperação de produtos de crime',
+  'Transporte de presos',
+  'Apoio a unidade policial',
+  'Representação em eventos'
+];
+
+async function ensureUnitTopicosRelatorioPlantao(pool: any, unitId: string): Promise<void> {
+  if (!unitId) return;
+  const [cntRows]: any = await pool.query(
+    'SELECT COUNT(*) AS TOTAL FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ?',
+    [unitId]
+  );
+  if (Number(cntRows?.[0]?.TOTAL || 0) > 0) return;
+
+  for (let i = 0; i < DEFAULT_RELATORIO_PLANTAO_TOPICOS.length; i++) {
+    const titulo = DEFAULT_RELATORIO_PLANTAO_TOPICOS[i];
+    const id = `top-${unitId}-${i + 1}`.slice(0, 64);
+    await pool.query(
+      `INSERT IGNORE INTO RELATORIO_PLANTAO_TOPICOS (ID_TOPICO, UNIDADE_ID, TITULO, ORDEM, ATIVO)
+       VALUES (?, ?, ?, ?, 1)`,
+      [id, unitId, titulo, i + 1]
+    );
+  }
+}
+
+async function autoCloseExpiredRelatoriosPlantao(pool: any, unitId?: string): Promise<void> {
+  try {
+    const params: any[] = [];
+    const whereUnit = unitId ? 'AND UNIDADE_ID = ?' : '';
+    if (unitId) params.push(unitId);
+
+    // 1. Auto-close drafts whose AUTO_ENCERRAR_EM has passed
+    await pool.query(
+      `UPDATE RELATORIOS_PLANTAO
+       SET STATUS = 'ENCERRADO',
+           ENCERRADO_EM = COALESCE(ENCERRADO_EM, NOW()),
+           EDITAVEL_ATE = COALESCE(EDITAVEL_ATE, NOW())
+       WHERE STATUS = 'RASCUNHO'
+         AND AUTO_ENCERRAR_EM IS NOT NULL
+         AND AUTO_ENCERRAR_EM <= NOW()
+         ${whereUnit}`,
+      params
+    );
+
+    // 2. Fallback for legacy drafts without AUTO_ENCERRAR_EM (close 24h after shift end if inactive)
+    const [legacyDrafts]: any = await pool.query(
+      `SELECT ID_RELATORIO, DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM, DATA_ATUALIZACAO, ORIGEM_REGISTRO, IMPORTADO_EM
+       FROM RELATORIOS_PLANTAO
+       WHERE STATUS = 'RASCUNHO'
+         AND AUTO_ENCERRAR_EM IS NULL
+         ${whereUnit}`,
+      params
+    );
+    const nowMs = Date.now();
+    for (const row of legacyDrafts || []) {
+      const origem = String(row.ORIGEM_REGISTRO || 'MANUAL').toUpperCase();
+      let autoCloseMs = 0;
+      if (origem === 'IMPORTACAO_LOTE' || origem === 'TRANSCRICAO_LOTE') {
+        const baseMs = row.IMPORTADO_EM ? new Date(row.IMPORTADO_EM).getTime() : nowMs;
+        autoCloseMs = baseMs + 30 * 24 * 60 * 60 * 1000;
+      } else {
+        const dateIso = relPlantaoDateToIso(row.DATA_PLANTAO);
+        const turno: 'DIURNO' | 'NOTURNO' =
+          String(row.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+        const win = relPlantaoShiftWindowMs(dateIso, turno, row.HORA_INICIO, row.HORA_FIM);
+        const updatedMs = row.DATA_ATUALIZACAO ? new Date(row.DATA_ATUALIZACAO).getTime() : win.endMs;
+        autoCloseMs = Math.max(win.deadlineMs, updatedMs + 24 * 60 * 60 * 1000);
+      }
+      if (nowMs >= autoCloseMs) {
+        await pool.query(
+          `UPDATE RELATORIOS_PLANTAO
+           SET STATUS = 'ENCERRADO',
+               ENCERRADO_EM = NOW(),
+               EDITAVEL_ATE = NOW(),
+               AUTO_ENCERRAR_EM = ?
+           WHERE ID_RELATORIO = ? AND STATUS = 'RASCUNHO'`,
+          [new Date(autoCloseMs), row.ID_RELATORIO]
+        );
+      } else {
+        await pool.query(
+          'UPDATE RELATORIOS_PLANTAO SET AUTO_ENCERRAR_EM = ? WHERE ID_RELATORIO = ? AND AUTO_ENCERRAR_EM IS NULL',
+          [new Date(autoCloseMs), row.ID_RELATORIO]
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Aviso no auto-encerramento de relatórios de plantão:', err);
   }
 }
 
@@ -35370,6 +35521,9 @@ function safeParseJsonField<T>(raw: any, fallback: T): T {
 function mapRelatorioPlantaoRow(r: any) {
   const encerradoEm = r.ENCERRADO_EM ? new Date(r.ENCERRADO_EM).toISOString() : null;
   const editavelAte = r.EDITAVEL_ATE ? new Date(r.EDITAVEL_ATE).toISOString() : null;
+  const importadoEm = r.IMPORTADO_EM ? new Date(r.IMPORTADO_EM).toISOString() : null;
+  const autoEncerrarEm = r.AUTO_ENCERRAR_EM ? new Date(r.AUTO_ENCERRAR_EM).toISOString() : null;
+  const cienteEm = r.CIENTE_EM ? new Date(r.CIENTE_EM).toISOString() : null;
   const status = String(r.STATUS || 'RASCUNHO').toUpperCase() === 'ENCERRADO' ? 'ENCERRADO' : 'RASCUNHO';
   const nowMs = Date.now();
   const isLocked = status === 'ENCERRADO' && Boolean(editavelAte) && nowMs > new Date(editavelAte!).getTime();
@@ -35404,6 +35558,16 @@ function mapRelatorioPlantaoRow(r: any) {
     isLocked,
     encerradoEm,
     editavelAte,
+    origemRegistro: String(r.ORIGEM_REGISTRO || 'MANUAL'),
+    loteImportacaoId: r.LOTE_IMPORTACAO_ID ? String(r.LOTE_IMPORTACAO_ID) : null,
+    importadoEm,
+    autoEncerrarEm,
+    avisosImportacao: safeParseJsonField<any[]>(r.AVISOS_IMPORTACAO_JSON, []),
+    cientePorId: r.CIENTE_POR_ID ? String(r.CIENTE_POR_ID) : null,
+    cientePorNome: r.CIENTE_POR_NOME ? String(r.CIENTE_POR_NOME) : null,
+    cientePorMasp: r.CIENTE_POR_MASP ? String(r.CIENTE_POR_MASP) : null,
+    cienteEquipeNome: r.CIENTE_EQUIPE_NOME ? String(r.CIENTE_EQUIPE_NOME) : null,
+    cienteEm,
     criadoPorId: String(r.CRIADO_POR_ID || ''),
     criadoPorNome: String(r.CRIADO_POR_NOME || ''),
     atualizadoPorId: r.ATUALIZADO_POR_ID ? String(r.ATUALIZADO_POR_ID) : undefined,
@@ -35658,6 +35822,10 @@ apiRouter.get('/relatorios-plantao', async (req: Request, res: Response) => {
     await ensureRelatorioPlantaoTables(pool);
 
     const unitId = String(req.query.unitId || '').trim();
+    await autoCloseExpiredRelatoriosPlantao(pool, unitId || undefined);
+    if (unitId) {
+      await ensureUnitTopicosRelatorioPlantao(pool, unitId);
+    }
     const anoParam = Number.parseInt(String(req.query.ano || ''), 10);
     const ano = Number.isFinite(anoParam) && anoParam >= 2020 ? anoParam : new Date().getFullYear();
 
@@ -35701,13 +35869,261 @@ apiRouter.get('/relatorios-plantao', async (req: Request, res: Response) => {
       };
     }
 
+    let topicosUnidade: Array<{ id: string; unitId: string; titulo: string; ordem: number }> = [];
+    if (unitId) {
+      const [topRows]: any = await pool.query(
+        'SELECT ID_TOPICO, UNIDADE_ID, TITULO, ORDEM FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ? AND ATIVO = 1 ORDER BY ORDEM ASC, TITULO ASC',
+        [unitId]
+      );
+      topicosUnidade = (topRows || []).map((t: any) => ({
+        id: String(t.ID_TOPICO),
+        unitId: String(t.UNIDADE_ID),
+        titulo: String(t.TITULO || ''),
+        ordem: Number(t.ORDEM || 0)
+      }));
+    }
+
     return res.json({
       relatorios: (repRows || []).map(mapRelatorioPlantaoRow),
       reservas: (resRows || []).map(mapReservaRelatorioPlantaoRow),
-      config
+      config,
+      topicos: topicosUnidade
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Erro ao carregar relatórios de plantão.' });
+  }
+});
+
+// GET /api/relatorios-plantao/topicos?unitId=...
+apiRouter.get('/relatorios-plantao/topicos', async (req: Request, res: Response) => {
+  try {
+    const unitId = String(req.query.unitId || '').trim();
+    if (!unitId) return res.status(400).json({ error: 'Informe unitId.' });
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+    await ensureUnitTopicosRelatorioPlantao(pool, unitId);
+    const [rows]: any = await pool.query(
+      'SELECT ID_TOPICO, UNIDADE_ID, TITULO, ORDEM FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ? AND ATIVO = 1 ORDER BY ORDEM ASC, TITULO ASC',
+      [unitId]
+    );
+    return res.json(
+      (rows || []).map((t: any) => ({
+        id: String(t.ID_TOPICO),
+        unitId: String(t.UNIDADE_ID),
+        titulo: String(t.TITULO || ''),
+        ordem: Number(t.ORDEM || 0)
+      }))
+    );
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao carregar tópicos.' });
+  }
+});
+
+// POST /api/relatorios-plantao/topicos
+apiRouter.post('/relatorios-plantao/topicos', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim().slice(0, 64);
+    const titulo = String(b.titulo || '').trim().slice(0, 160);
+    if (!unitId || !titulo) {
+      return res.status(400).json({ error: 'Informe a unidade e o título do tópico.' });
+    }
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+    await ensureUnitTopicosRelatorioPlantao(pool, unitId);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas.departmentId);
+    if (!allowed) return res.status(403).json({ error: 'Sem permissão para gerenciar tópicos desta unidade.' });
+
+    const [dup]: any = await pool.query(
+      'SELECT ID_TOPICO FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ? AND ATIVO = 1 AND LOWER(TITULO) = LOWER(?) LIMIT 1',
+      [unitId, titulo]
+    );
+    if (dup && dup.length > 0) {
+      return res.status(409).json({ error: 'Já existe um tópico com este nome nesta unidade.' });
+    }
+
+    const [maxRows]: any = await pool.query(
+      'SELECT COALESCE(MAX(ORDEM), 0) AS MAX_ORD FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ?',
+      [unitId]
+    );
+    const ordem = Number(maxRows?.[0]?.MAX_ORD || 0) + 1;
+    const id = `top-${Date.now()}-${Math.floor(Math.random() * 10000)}`.slice(0, 64);
+
+    await pool.query(
+      `INSERT INTO RELATORIO_PLANTAO_TOPICOS (ID_TOPICO, UNIDADE_ID, TITULO, ORDEM, ATIVO, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`,
+      [id, unitId, titulo, ordem, dbActor.id, dbActor.name]
+    );
+
+    return res.status(201).json({ id, unitId, titulo, ordem });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao adicionar tópico.' });
+  }
+});
+
+// PUT /api/relatorios-plantao/topicos/:id
+apiRouter.put('/relatorios-plantao/topicos/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const titulo = String(b.titulo || '').trim().slice(0, 160);
+    if (!titulo) return res.status(400).json({ error: 'Informe o novo nome do tópico.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [rows]: any = await pool.query(
+      'SELECT * FROM RELATORIO_PLANTAO_TOPICOS WHERE ID_TOPICO = ? AND ATIVO = 1 LIMIT 1',
+      [id]
+    );
+    if (!rows || rows.length === 0) return res.status(404).json({ error: 'Tópico não encontrado.' });
+
+    const unitId = String(rows[0].UNIDADE_ID);
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas?.departmentId || null);
+    if (!allowed) return res.status(403).json({ error: 'Sem permissão para alterar tópicos desta unidade.' });
+
+    const [dup]: any = await pool.query(
+      'SELECT ID_TOPICO FROM RELATORIO_PLANTAO_TOPICOS WHERE UNIDADE_ID = ? AND ATIVO = 1 AND LOWER(TITULO) = LOWER(?) AND ID_TOPICO <> ? LIMIT 1',
+      [unitId, titulo, id]
+    );
+    if (dup && dup.length > 0) {
+      return res.status(409).json({ error: 'Já existe outro tópico com este nome.' });
+    }
+
+    await pool.query(
+      'UPDATE RELATORIO_PLANTAO_TOPICOS SET TITULO = ? WHERE ID_TOPICO = ?',
+      [titulo, id]
+    );
+
+    return res.json({ id, unitId, titulo, ordem: Number(rows[0].ORDEM || 0) });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao alterar tópico.' });
+  }
+});
+
+// DELETE /api/relatorios-plantao/topicos/:id
+apiRouter.delete('/relatorios-plantao/topicos/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || req.query.actorId || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [rows]: any = await pool.query(
+      'SELECT * FROM RELATORIO_PLANTAO_TOPICOS WHERE ID_TOPICO = ? AND ATIVO = 1 LIMIT 1',
+      [id]
+    );
+    if (!rows || rows.length === 0) return res.status(404).json({ error: 'Tópico não encontrado.' });
+
+    const unitId = String(rows[0].UNIDADE_ID);
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas?.departmentId || null);
+    if (!allowed) return res.status(403).json({ error: 'Sem permissão para excluir tópicos desta unidade.' });
+
+    await pool.query('UPDATE RELATORIO_PLANTAO_TOPICOS SET ATIVO = 0 WHERE ID_TOPICO = ?', [id]);
+    return res.json({ deleted: true, id });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao excluir tópico.' });
+  }
+});
+
+// POST /api/relatorios-plantao/extrair-documento (Extrai texto de arquivos Word .docx / .doc com segurança)
+apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim().slice(0, 64);
+    const fileName = String(b.fileName || '').trim().slice(0, 200);
+    const base64Data = String(b.base64Data || '').trim();
+    if (!unitId || !fileName || !base64Data) {
+      return res.status(400).json({ error: 'Envie o arquivo e a unidade para extração.' });
+    }
+
+    const lower = fileName.toLowerCase();
+    if (!lower.endsWith('.docx') && !lower.endsWith('.doc') && !lower.endsWith('.txt')) {
+      return res.status(400).json({ error: 'Formato não suportado neste endpoint. Use .docx, .doc ou .txt.' });
+    }
+
+    const cleanBase64 = base64Data.includes(',') ? base64Data.split(',').pop() || '' : base64Data;
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    if (buffer.length === 0 || buffer.length > 12 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Arquivo inválido ou excede o limite de 12 MB.' });
+    }
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas.departmentId);
+    if (!allowed) return res.status(403).json({ error: 'Sem permissão para importar documentos nesta unidade.' });
+
+    const warnings: string[] = [];
+    let text = '';
+
+    if (lower.endsWith('.txt')) {
+      text = buffer.toString('utf8');
+    } else if (lower.endsWith('.docx')) {
+      const mammothMod: any = await import('mammoth');
+      const mammoth = mammothMod.default || mammothMod;
+      const result = await mammoth.extractRawText({ buffer });
+      text = String(result?.value || '');
+      if (Array.isArray(result?.messages) && result.messages.length > 0) {
+        warnings.push('O arquivo Word contém formatações especiais; revise o texto extraído antes de confirmar.');
+      }
+    } else {
+      // Legacy .doc binary: best-effort extraction of printable Portuguese runs
+      const utf16 = buffer.toString('utf16le');
+      const latin = buffer.toString('latin1');
+      const extractRuns = (src: string) =>
+        (src.match(/[A-Za-zÀ-ÿ0-9.,;:!?()/\-\n\r\t ºª°]{6,}/g) || [])
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 6 && /[A-Za-zÀ-ÿ]{3,}/.test(s))
+          .join('\n');
+      const run16 = extractRuns(utf16);
+      const runLat = extractRuns(latin);
+      text = run16.length >= runLat.length ? run16 : runLat;
+      warnings.push(
+        'Arquivo no formato Word antigo (.doc). Para maior fidelidade, prefira .docx; confira cuidadosamente todos os campos extraídos.'
+      );
+    }
+
+    if (!text.trim()) {
+      return res.status(422).json({
+        error: 'Não foi possível extrair texto legível deste documento. Tente salvar como .docx, .pdf ou usar "Transcrever Documento".'
+      });
+    }
+
+    return res.json({ text, fileName, warnings });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao ler documento Word.' });
   }
 });
 
@@ -35911,6 +36327,8 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
     if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
 
     const unitId = String(b.unitId || dbActor.unitId || '').trim().slice(0, 64);
+    await autoCloseExpiredRelatoriosPlantao(pool, unitId || undefined);
+
     const dataPlantao = String(b.dataPlantao || '').trim();
     const turno: 'DIURNO' | 'NOTURNO' = String(b.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
     const horaInicio = /^\d{2}:\d{2}$/.test(String(b.horaInicio || '').trim())
@@ -35937,7 +36355,6 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Você só pode registrar relatórios de plantão da sua unidade ou equipe vinculada.' });
     }
 
-    // Check if report already exists for this exact shift slot
     const [existingRows]: any = await pool.query(
       'SELECT ID_RELATORIO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
       [unitId, dataPlantao, turno]
@@ -35948,13 +36365,18 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
       });
     }
 
-    // Enforce 24h post-shift creation deadline (with Geral administrative override if needed)
+    const rawOrigem = String(b.origemRegistro || 'MANUAL').toUpperCase();
+    const origemRegistro = ['MANUAL', 'IMPORTACAO', 'TRANSCRICAO', 'IMPORTACAO_LOTE', 'TRANSCRICAO_LOTE'].includes(rawOrigem)
+      ? rawOrigem
+      : 'MANUAL';
+    const isImportOrigin = origemRegistro !== 'MANUAL';
+
     const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
     const isGeral = roles.has('Geral');
     const win = relPlantaoShiftWindowMs(dataPlantao, turno, horaInicio, horaFim);
-    if (!isGeral && Date.now() > win.deadlineMs) {
+    if (!isGeral && !isImportOrigin && Date.now() > win.deadlineMs) {
       return res.status(403).json({
-        error: 'O prazo de 24 horas após o término deste plantão já foi encerrado. Não é mais possível iniciar um novo relatório para este turno.'
+        error: 'O prazo de 24 horas após o término deste plantão já foi encerrado. Não é mais possível iniciar um novo relatório manual para este turno.'
       });
     }
 
@@ -35967,7 +36389,6 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
 
     const sanitized = sanitizeRelatorioPlantaoPayload(b);
 
-    // Validate vehicle alteration descriptions when teveAlteracao === true
     const invalidViatura = sanitized.viaturas.find((v: any) => v.teveAlteracao && !v.alteracaoDescricao);
     if (invalidViatura) {
       return res.status(400).json({
@@ -35975,17 +36396,31 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
       });
     }
 
+    const avisosImportacao = Array.isArray(b.avisosImportacao)
+      ? b.avisosImportacao.slice(0, 50).map((a: any) => ({
+          campo: String(a?.campo || 'Geral').slice(0, 60),
+          nivel: String(a?.nivel || 'AVISO').toUpperCase() === 'ERRO' ? 'ERRO' : 'AVISO',
+          mensagem: String(a?.mensagem || '').trim().slice(0, 300)
+        }))
+      : [];
+
     const encerrarAgora = Boolean(b.encerrarAgora);
     const status = encerrarAgora ? 'ENCERRADO' : 'RASCUNHO';
     const encerradoEm = encerrarAgora ? new Date() : null;
     const editavelAte = encerrarAgora ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null;
+    const importadoEm = isImportOrigin ? new Date() : null;
+    const autoEncerrarEm = encerrarAgora
+      ? null
+      : origemRegistro === 'IMPORTACAO_LOTE' || origemRegistro === 'TRANSCRICAO_LOTE'
+      ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      : new Date(Math.max(win.deadlineMs, Date.now() + 24 * 60 * 60 * 1000));
 
     const numbering = await computeNextNumberAndReservations(pool, {
       unitId,
       dataPlantao,
       turno,
       siglas,
-      persistReservations: true
+      persistReservations: !isImportOrigin
     });
 
     const relId = `rel-plt-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
@@ -36000,8 +36435,9 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
         SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON,
         STATUS, ENCERRADO_EM, EDITAVEL_ATE,
+        ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
         CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         relId,
         unitId,
@@ -36031,6 +36467,11 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         status,
         encerradoEm,
         editavelAte,
+        origemRegistro,
+        b.loteImportacaoId ? String(b.loteImportacaoId).trim().slice(0, 64) : null,
+        importadoEm,
+        autoEncerrarEm,
+        avisosImportacao.length > 0 ? JSON.stringify(avisosImportacao) : null,
         dbActor.id,
         dbActor.name,
         dbActor.id,
@@ -36047,7 +36488,7 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
     await insertAuditLog(
       'Relatório de Plantão',
       encerrarAgora ? 'Encerrar Relatório de Plantão' : 'Criar Rascunho de Relatório de Plantão',
-      `${numbering.comunicacaoNumero} (${dataPlantao} ${horaInicio}-${horaFim} • Equipe ${equipeNome}) criado por ${dbActor.name}`,
+      `${numbering.comunicacaoNumero} (${dataPlantao} ${horaInicio}-${horaFim} • Equipe ${equipeNome} • ${origemRegistro}) criado por ${dbActor.name}`,
       b.actor,
       req.ip
     );
@@ -36059,6 +36500,273 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
     return res.status(201).json(mapRelatorioPlantaoRow(created[0]));
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Erro ao salvar relatório de plantão.' });
+  }
+});
+
+// POST /api/relatorios-plantao/lote (Importação / Transcrição em lote com prazo de 30 dias para revisão no histórico)
+apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim().slice(0, 64);
+    const rawItems = Array.isArray(b.itens) ? b.itens : [];
+    if (!unitId || rawItems.length === 0) {
+      return res.status(400).json({ error: 'Informe a unidade e ao menos um plantão para importar.' });
+    }
+    if (rawItems.length > 200) {
+      return res.status(400).json({ error: 'O lote excede o limite de 200 plantões por importação.' });
+    }
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+    await autoCloseExpiredRelatoriosPlantao(pool, unitId);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    if (!siglas) return res.status(404).json({ error: 'Unidade não encontrada.' });
+    const allowed = await canActorAccessUnitForRelatorioPlantao(pool, dbActor, unitId, siglas.departmentId);
+    if (!allowed) return res.status(403).json({ error: 'Sem permissão para importar relatórios nesta unidade.' });
+
+    const rawOrigem = String(b.origemRegistro || 'IMPORTACAO_LOTE').toUpperCase();
+    const origemRegistro = rawOrigem === 'TRANSCRICAO_LOTE' ? 'TRANSCRICAO_LOTE' : 'IMPORTACAO_LOTE';
+    const encerrarAgora = Boolean(b.encerrarAgora);
+    const loteId = `lote-plt-${Date.now()}-${Math.floor(Math.random() * 10000)}`.slice(0, 64);
+
+    // Sort chronologically so sequential numbering aligns with calendar shift sequence
+    const sortedItems = [...rawItems].sort((a: any, c: any) => {
+      const da = String(a?.dataPlantao || '');
+      const dc = String(c?.dataPlantao || '');
+      if (da !== dc) return da.localeCompare(dc);
+      const ta = String(a?.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 1 : 0;
+      const tc = String(c?.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 1 : 0;
+      return ta - tc;
+    });
+
+    const created: any[] = [];
+    const skipped: Array<{ dataPlantao: string; turno: string; motivo: string }> = [];
+    const nowDate = new Date();
+    const thirtyDaysLater = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    for (let idx = 0; idx < sortedItems.length; idx++) {
+      const item = sortedItems[idx] || {};
+      const dataPlantao = String(item.dataPlantao || '').trim();
+      const turno: 'DIURNO' | 'NOTURNO' =
+        String(item.turno || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dataPlantao)) {
+        skipped.push({ dataPlantao: dataPlantao || '—', turno, motivo: 'Data de plantão inválida.' });
+        continue;
+      }
+
+      const [dupRows]: any = await pool.query(
+        'SELECT ID_RELATORIO, COMUNICACAO_NUMERO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
+        [unitId, dataPlantao, turno]
+      );
+      if (dupRows && dupRows.length > 0) {
+        skipped.push({
+          dataPlantao,
+          turno,
+          motivo: `Já existe relatório registrado (${dupRows[0].COMUNICACAO_NUMERO}).`
+        });
+        continue;
+      }
+
+      const horaInicio = /^\d{2}:\d{2}$/.test(String(item.horaInicio || '').trim())
+        ? String(item.horaInicio).trim()
+        : turno === 'DIURNO'
+        ? '07:00'
+        : '19:00';
+      const horaFim = /^\d{2}:\d{2}$/.test(String(item.horaFim || '').trim())
+        ? String(item.horaFim).trim()
+        : turno === 'DIURNO'
+        ? '19:00'
+        : '07:00';
+
+      const equipeNome = String(item.equipeNome || 'Equipe Importada').trim().slice(0, 140) || 'Equipe Importada';
+      const equipeId = item.equipeId ? String(item.equipeId).trim().slice(0, 64) : null;
+      const equipeAbreviacao = item.equipeAbreviacao ? String(item.equipeAbreviacao).trim().slice(0, 32) : null;
+
+      const sanitized = sanitizeRelatorioPlantaoPayload(item);
+      for (const v of sanitized.viaturas) {
+        if (v.teveAlteracao && !v.alteracaoDescricao) {
+          v.alteracaoDescricao = 'Alteração registrada na importação (revisar).';
+        }
+      }
+
+      const avisosImportacao = Array.isArray(item.avisosImportacao)
+        ? item.avisosImportacao.slice(0, 50).map((a: any) => ({
+            campo: String(a?.campo || 'Geral').slice(0, 60),
+            nivel: String(a?.nivel || 'AVISO').toUpperCase() === 'ERRO' ? 'ERRO' : 'AVISO',
+            mensagem: String(a?.mensagem || '').trim().slice(0, 300)
+          }))
+        : [];
+
+      const numbering = await computeNextNumberAndReservations(pool, {
+        unitId,
+        dataPlantao,
+        turno,
+        siglas,
+        persistReservations: false
+      });
+
+      const relId = `rel-plt-${Date.now()}-${idx}-${Math.floor(Math.random() * 10000)}`.slice(0, 64);
+      const status = encerrarAgora ? 'ENCERRADO' : 'RASCUNHO';
+      const encerradoEm = encerrarAgora ? nowDate : null;
+      const editavelAte = encerrarAgora ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null;
+      const autoEncerrarEm = encerrarAgora ? null : thirtyDaysLater;
+
+      await pool.query(
+        `INSERT INTO RELATORIOS_PLANTAO (
+          ID_RELATORIO, UNIDADE_ID, DEPARTAMENTO_ID, REGIONAL_ID,
+          ANO, NUMERO_SEQUENCIAL, COMUNICACAO_NUMERO,
+          DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM,
+          EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
+          CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
+          INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
+          SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON,
+          STATUS, ENCERRADO_EM, EDITAVEL_ATE,
+          ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
+          CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          relId,
+          unitId,
+          siglas.departmentId,
+          siglas.regionalId,
+          numbering.ano,
+          numbering.numeroSequencial,
+          numbering.comunicacaoNumero,
+          dataPlantao,
+          turno,
+          horaInicio,
+          horaFim,
+          equipeId,
+          equipeNome,
+          equipeAbreviacao,
+          item.teveAlteracaoEquipe ? 1 : 0,
+          item.chefeEfetivoId ? String(item.chefeEfetivoId).trim().slice(0, 64) : null,
+          item.chefeEfetivoNome ? String(item.chefeEfetivoNome).trim().slice(0, 160) : null,
+          item.chefeEfetivoMasp ? String(item.chefeEfetivoMasp).trim().slice(0, 32) : null,
+          item.chefeEfetivoMotivo ? String(item.chefeEfetivoMotivo).trim().slice(0, 32) : null,
+          JSON.stringify(sanitized.integrantes),
+          JSON.stringify(sanitized.viaturas),
+          JSON.stringify(sanitized.topicos),
+          sanitized.sinopseModo,
+          sanitized.sinopseGeral,
+          JSON.stringify(sanitized.sinopsesPorTopico),
+          status,
+          encerradoEm,
+          editavelAte,
+          origemRegistro,
+          loteId,
+          nowDate,
+          autoEncerrarEm,
+          avisosImportacao.length > 0 ? JSON.stringify(avisosImportacao) : null,
+          dbActor.id,
+          dbActor.name,
+          dbActor.id,
+          dbActor.name
+        ]
+      );
+
+      if (numbering.fromExistingReservationId) {
+        await pool.query('DELETE FROM RELATORIO_PLANTAO_RESERVAS WHERE ID_RESERVA = ?', [
+          numbering.fromExistingReservationId
+        ]);
+      }
+
+      const [cRow]: any = await pool.query('SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1', [relId]);
+      if (cRow && cRow.length > 0) created.push(mapRelatorioPlantaoRow(cRow[0]));
+    }
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      'Importar Lote de Relatórios de Plantão',
+      `Lote ${loteId} (${origemRegistro}) na unidade ${siglas.unitName}: ${created.length} salvo(s), ${skipped.length} ignorado(s).`,
+      b.actor,
+      req.ip
+    );
+
+    return res.status(201).json({ loteId, created, skipped });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao importar lote de relatórios.' });
+  }
+});
+
+// POST /api/relatorios-plantao/:id/ciente (Registra ciente da equipe atual no relatório anterior — uma única vez)
+apiRouter.post('/relatorios-plantao/:id/ciente', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const b = req.body || {};
+    const actorId = String(b.actor?.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureRelatorioPlantaoTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [rows]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Relatório de plantão não encontrado.' });
+    }
+    const current = rows[0];
+    const unitId = String(current.UNIDADE_ID || '');
+    const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+    const allowed = await canActorAccessUnitForRelatorioPlantao(
+      pool,
+      dbActor,
+      unitId,
+      siglas?.departmentId || (current.DEPARTAMENTO_ID ? String(current.DEPARTAMENTO_ID) : null)
+    );
+    if (!allowed) {
+      return res.status(403).json({ error: 'Você não possui permissão para registrar ciente neste relatório.' });
+    }
+
+    const equipeNome = String(b.equipeNome || '').trim().slice(0, 140) || null;
+    const [upd]: any = await pool.query(
+      `UPDATE RELATORIOS_PLANTAO
+       SET CIENTE_POR_ID = ?,
+           CIENTE_POR_NOME = ?,
+           CIENTE_POR_MASP = ?,
+           CIENTE_EQUIPE_NOME = ?,
+           CIENTE_EM = NOW()
+       WHERE ID_RELATORIO = ? AND CIENTE_EM IS NULL`,
+      [dbActor.id, dbActor.name, dbActor.masp || null, equipeNome, id]
+    );
+
+    const [refreshed]: any = await pool.query(
+      'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    const mapped = mapRelatorioPlantaoRow(refreshed[0]);
+
+    if (!upd || Number(upd.affectedRows || 0) === 0) {
+      return res.status(409).json({
+        error: 'O ciente neste relatório já foi registrado anteriormente (permitido apenas uma única vez).',
+        relatorio: mapped
+      });
+    }
+
+    await insertAuditLog(
+      'Relatório de Plantão',
+      'Registrar Ciente no Relatório Anterior',
+      `Ciente registrado em ${current.COMUNICACAO_NUMERO} por ${dbActor.name}${equipeNome ? ` (${equipeNome})` : ''}`,
+      b.actor,
+      req.ip
+    );
+
+    return res.json(mapped);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao registrar ciente no relatório.' });
   }
 });
 
@@ -36075,6 +36783,15 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
 
     const dbActor = await resolveDbActorForPolTreino(pool, actorId);
     if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [preRows]: any = await pool.query(
+      'SELECT UNIDADE_ID FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      [id]
+    );
+    if (!preRows || preRows.length === 0) {
+      return res.status(404).json({ error: 'Relatório de plantão não encontrado.' });
+    }
+    await autoCloseExpiredRelatoriosPlantao(pool, String(preRows[0].UNIDADE_ID || ''));
 
     const [existingRows]: any = await pool.query(
       'SELECT * FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
@@ -36097,12 +36814,11 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
       return res.status(403).json({ error: 'Você não possui permissão para editar relatórios desta unidade.' });
     }
 
-    // Enforce 24h post-close edit lock strictly on the server!
     const currentStatus = String(current.STATUS || 'RASCUNHO').toUpperCase();
     if (currentStatus === 'ENCERRADO' && current.EDITAVEL_ATE) {
       if (Date.now() > new Date(current.EDITAVEL_ATE).getTime()) {
         return res.status(403).json({
-          error: 'O prazo de 24 horas para edição após o encerramento já expirou. Este relatório está bloqueado definitivamente.'
+          error: 'O prazo para edição após o encerramento já expirou. Este relatório está bloqueado definitivamente.'
         });
       }
     }
@@ -36124,12 +36840,37 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
     let nextStatus = currentStatus;
     let nextEncerradoEm = current.ENCERRADO_EM ? new Date(current.ENCERRADO_EM) : null;
     let nextEditavelAte = current.EDITAVEL_ATE ? new Date(current.EDITAVEL_ATE) : null;
+    let nextAutoEncerrarEm = current.AUTO_ENCERRAR_EM ? new Date(current.AUTO_ENCERRAR_EM) : null;
 
     if (encerrarAgora && currentStatus !== 'ENCERRADO') {
       nextStatus = 'ENCERRADO';
       nextEncerradoEm = new Date();
       nextEditavelAte = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      nextAutoEncerrarEm = null;
+    } else if (nextStatus === 'RASCUNHO') {
+      const origem = String(current.ORIGEM_REGISTRO || 'MANUAL').toUpperCase();
+      if (origem === 'IMPORTACAO_LOTE' || origem === 'TRANSCRICAO_LOTE') {
+        // Keep the 30-day deadline anchored to IMPORTADO_EM
+        if (!nextAutoEncerrarEm) {
+          const baseMs = current.IMPORTADO_EM ? new Date(current.IMPORTADO_EM).getTime() : Date.now();
+          nextAutoEncerrarEm = new Date(baseMs + 30 * 24 * 60 * 60 * 1000);
+        }
+      } else {
+        const dateIso = relPlantaoDateToIso(current.DATA_PLANTAO);
+        const turno: 'DIURNO' | 'NOTURNO' =
+          String(current.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+        const win = relPlantaoShiftWindowMs(dateIso, turno, current.HORA_INICIO, current.HORA_FIM);
+        nextAutoEncerrarEm = new Date(Math.max(win.deadlineMs, Date.now() + 24 * 60 * 60 * 1000));
+      }
     }
+
+    // Clear import warnings when user explicitly reviews & saves the imported report
+    const nextAvisosJson =
+      b.avisosImportacao !== undefined
+        ? Array.isArray(b.avisosImportacao) && b.avisosImportacao.length > 0
+          ? JSON.stringify(b.avisosImportacao.slice(0, 50))
+          : null
+        : null;
 
     await pool.query(
       `UPDATE RELATORIOS_PLANTAO
@@ -36150,6 +36891,8 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
            STATUS = ?,
            ENCERRADO_EM = ?,
            EDITAVEL_ATE = ?,
+           AUTO_ENCERRAR_EM = ?,
+           AVISOS_IMPORTACAO_JSON = ?,
            ATUALIZADO_POR_ID = ?,
            ATUALIZADO_POR_NOME = ?
        WHERE ID_RELATORIO = ?`,
@@ -36175,6 +36918,8 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
         nextStatus,
         nextEncerradoEm,
         nextEditavelAte,
+        nextAutoEncerrarEm,
+        nextAvisosJson,
         dbActor.id,
         dbActor.name,
         id

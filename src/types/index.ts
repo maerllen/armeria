@@ -1283,6 +1283,110 @@ export function canOrgNodeHaveCanil(unit?: Unit | null, department?: Department 
 }
 
 /**
+ * Verifica se o usuário possui privilégio explícito de sistema para acessar o módulo CANIL
+ * (Geral, Operador Canino, privilégios diretos de Canil ou gestão departamental em departamento com canil).
+ */
+export function hasExplicitCanilSystemPrivilege(user?: User | null): boolean {
+  if (!user) return false;
+  const role = user.activeRole || user.role;
+  const allRoles = new Set<string>([role, ...(user.roles || [])].filter(Boolean));
+  if (allRoles.has('Geral') || allRoles.has('operador_canino')) return true;
+  if (user.canManageCanilAndAnimals || user.canRegisterCanilMeds || user.canAdministerCanilMeds) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Determina se o usuário pode visualizar uma unidade com cães/canil específica.
+ * Regras:
+ * - Geral ou Operador Canino ou usuário com privilégio explícito de Canil no sistema;
+ * - Usuário vinculado diretamente à unidade (user.unitId) ou membro de equipe dessa unidade (externalUnitIds);
+ * - Administrador/Armeiro com escopo departamental (managementScope === 'department') no mesmo departamento.
+ */
+export function canUserSeeCanilUnit(
+  user?: User | null,
+  unit?: Unit | null,
+  departments?: Department[],
+  externalUnitIds?: Set<string>
+): boolean {
+  if (!user || !unit) return false;
+  const dept = Array.isArray(departments)
+    ? departments.find(d => d.id === unit.departmentId) || null
+    : null;
+  if (!canOrgNodeHaveCanil(unit, dept)) return true;
+
+  const role = user.activeRole || user.role;
+  if (role === 'Geral') return true;
+  if (user.unitId && user.unitId === unit.id) return true;
+  if (externalUnitIds && externalUnitIds.has(unit.id)) return true;
+
+  if (hasExplicitCanilSystemPrivilege(user)) {
+    if (!user.departmentId || !unit.departmentId || user.departmentId === unit.departmentId) {
+      return true;
+    }
+  }
+
+  const isDeptManager =
+    (role === 'Administrador' || (role as string) === 'Administrativo' || role === 'Armeiro') &&
+    user.managementScope === 'department' &&
+    Boolean(user.departmentId) &&
+    user.departmentId === unit.departmentId;
+  if (isDeptManager) return true;
+
+  return false;
+}
+
+/**
+ * Determina se o módulo CANIL ('veterinario') deve ficar visível para o usuário.
+ */
+export function canUserAccessCanil(
+  user?: User | null,
+  units?: Unit[],
+  departments?: Department[],
+  externalUnitIds?: Set<string>
+): boolean {
+  if (!user) return false;
+  const role = user.activeRole || user.role;
+  if (role === 'Geral') return true;
+  if (hasExplicitCanilSystemPrivilege(user)) return true;
+
+  const unitList = Array.isArray(units) ? units : [];
+  const deptList = Array.isArray(departments) ? departments : [];
+  const deptById = new Map(deptList.map(d => [d.id, d]));
+
+  const ownUnit = unitList.find(u => u.id === user.unitId);
+  if (ownUnit && canOrgNodeHaveCanil(ownUnit, deptById.get(ownUnit.departmentId) || null)) {
+    return true;
+  }
+
+  if (externalUnitIds && externalUnitIds.size > 0) {
+    for (const extId of externalUnitIds) {
+      const extUnit = unitList.find(u => u.id === extId);
+      if (extUnit && canOrgNodeHaveCanil(extUnit, deptById.get(extUnit.departmentId) || null)) {
+        return true;
+      }
+    }
+  }
+
+  const isDeptManager =
+    (role === 'Administrador' || (role as string) === 'Administrativo' || role === 'Armeiro') &&
+    user.managementScope === 'department' &&
+    Boolean(user.departmentId);
+  if (isDeptManager) {
+    const userDept = deptById.get(user.departmentId || '');
+    const deptHasCanilUnit = unitList.some(
+      u => u.departmentId === user.departmentId && canOrgNodeHaveCanil(u, userDept || null)
+    );
+    if (deptHasCanilUnit || Boolean(userDept?.possuiCanil)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Retorna a logo a ser exibida seguindo a hierarquia do sistema:
  * 1. Logo da Unidade (caso cadastrada)
  * 2. Logo da Regional/Divisão pai (caso exista)
@@ -3993,28 +4097,7 @@ export const getAllowedModulesForUser = (
     if (user.isCourseCoordinator && !merged.includes('permutas-aulas')) {
       merged.push('permutas-aulas');
     }
-    const userUnit = Array.isArray(units) ? units.find(u => u.id === user.unitId) : undefined;
-    const resolvedUserDept =
-      userDept ||
-      (userUnit && Array.isArray(departments)
-        ? departments.find(d => d.id === userUnit.departmentId)
-        : undefined);
-    const isArmeiroOrAdminRole =
-      role === 'Administrador' ||
-      (role as string) === 'Administrativo' ||
-      role === 'Armeiro';
-    const deptHasAnyCanilUnit =
-      Boolean(resolvedUserDept?.id) &&
-      Array.isArray(units) &&
-      units.some(
-        u =>
-          u.departmentId === resolvedUserDept?.id &&
-          canOrgNodeHaveCanil(u, resolvedUserDept)
-      );
-    const hasUnitCanilAccess =
-      canOrgNodeHaveCanil(userUnit, resolvedUserDept) ||
-      ((isArmeiroOrAdminRole || user.managementScope === 'department') &&
-        (deptHasAnyCanilUnit || Boolean(resolvedUserDept?.possuiCanil)));
+    const hasUnitCanilAccess = canUserAccessCanil(user, units, departments);
     if (hasUnitCanilAccess && !merged.includes('veterinario')) {
       const relIdx = merged.indexOf('relatorio');
       if (relIdx >= 0) {
@@ -4022,6 +4105,9 @@ export const getAllowedModulesForUser = (
       } else {
         merged.push('veterinario');
       }
+    } else if (!hasUnitCanilAccess) {
+      const vetIdx = merged.indexOf('veterinario');
+      if (vetIdx >= 0) merged.splice(vetIdx, 1);
     }
     if (canAccessQrCodeModule(user, departments) && !merged.includes('qr-code')) {
       const manualIdx = merged.indexOf('manual');
@@ -4123,7 +4209,6 @@ export const getAllowedModulesForUser = (
       'iniciar-aula-mobile',
       'calendario',
       'certificados',
-      'veterinario',
       'operacoes',
       'relatorio-plantao',
       'relatorio',
@@ -5685,6 +5770,26 @@ export interface RelatorioPlantaoViaturaItem {
   alteracaoDescricao: string;
 }
 
+export interface RelatorioPlantaoTopicoItem {
+  id: string;
+  unitId: string;
+  titulo: string;
+  ordem: number;
+}
+
+export interface RelatorioPlantaoImportWarning {
+  campo: string;
+  nivel: 'AVISO' | 'ERRO';
+  mensagem: string;
+}
+
+export type RelatorioPlantaoOrigem =
+  | 'MANUAL'
+  | 'IMPORTACAO'
+  | 'TRANSCRICAO'
+  | 'IMPORTACAO_LOTE'
+  | 'TRANSCRICAO_LOTE';
+
 export interface RelatorioPlantaoRecord {
   id: string;
   unitId: string;
@@ -5715,6 +5820,16 @@ export interface RelatorioPlantaoRecord {
   isLocked: boolean;
   encerradoEm?: string | null;
   editavelAte?: string | null;
+  origemRegistro?: RelatorioPlantaoOrigem | string;
+  loteImportacaoId?: string | null;
+  importadoEm?: string | null;
+  autoEncerrarEm?: string | null;
+  avisosImportacao?: RelatorioPlantaoImportWarning[];
+  cientePorId?: string | null;
+  cientePorNome?: string | null;
+  cientePorMasp?: string | null;
+  cienteEquipeNome?: string | null;
+  cienteEm?: string | null;
   criadoPorId: string;
   criadoPorNome: string;
   atualizadoPorId?: string;

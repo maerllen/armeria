@@ -1,0 +1,1014 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  Car,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Clock,
+  FileSpreadsheet,
+  FileText,
+  FileUp,
+  Layers,
+  Loader2,
+  Lock,
+  Save,
+  Sparkles,
+  Upload,
+  Users,
+  X
+} from 'lucide-react';
+import {
+  EquipeUnidade,
+  RelatorioPlantaoRecord,
+  RelatorioPlantaoTurno,
+  User,
+  ViaturaUnidade
+} from '../types';
+import { storage } from '../services/storage';
+import { formatDateBr } from '../utils/plantaoSchedule';
+import {
+  ParsedRelatorioPlantaoShift,
+  extractDocumentForRelatorioPlantao,
+  parseRelatorioPlantaoContent
+} from '../utils/relatorioPlantaoParser';
+
+interface ModalImportarTranscreverPlantaoProps {
+  open: boolean;
+  mode: 'IMPORTAR' | 'TRANSCREVER';
+  unitId: string;
+  unitLabel: string;
+  unitEquipes: EquipeUnidade[];
+  unitUsers: User[];
+  allUsers: User[];
+  unitViaturas: ViaturaUnidade[];
+  availableTopics: string[];
+  existingReports: RelatorioPlantaoRecord[];
+  onClose: () => void;
+  onLoadSingleIntoForm: (shift: ParsedRelatorioPlantaoShift, origem: 'IMPORTACAO' | 'TRANSCRICAO') => void;
+  onSavedSuccessfully: (info: { count: number; isBatch: boolean; message: string }) => Promise<void> | void;
+}
+
+export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverPlantaoProps> = ({
+  open,
+  mode,
+  unitId,
+  unitLabel,
+  unitEquipes,
+  unitUsers,
+  allUsers,
+  unitViaturas,
+  availableTopics,
+  existingReports,
+  onClose,
+  onLoadSingleIntoForm,
+  onSavedSuccessfully
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pastedText, setPastedText] = useState('');
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [processing, setProcessing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [globalWarnings, setGlobalWarnings] = useState<string[]>([]);
+  const [shifts, setShifts] = useState<ParsedRelatorioPlantaoShift[]>([]);
+  const [expandedShiftIds, setExpandedShiftIds] = useState<Record<string, boolean>>({});
+  const [batchResult, setBatchResult] = useState<{
+    createdCount: number;
+    skipped: Array<{ dataPlantao: string; turno: string; motivo: string }>;
+  } | null>(null);
+
+  const isMultiShift = shifts.length > 1;
+  const selectedShifts = useMemo(() => shifts.filter((s) => s.selected), [shifts]);
+
+  if (!open) return null;
+
+  const resetAnalysis = () => {
+    setShifts([]);
+    setGlobalWarnings([]);
+    setErrorMsg('');
+    setBatchResult(null);
+    setExpandedShiftIds({});
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg('');
+    setBatchResult(null);
+    setProcessing(true);
+    setSelectedFileName(file.name);
+    try {
+      const extracted = await extractDocumentForRelatorioPlantao(file, unitId);
+      const parsed = parseRelatorioPlantaoContent({
+        text: extracted.text,
+        tabularRows: extracted.tabularRows,
+        sourceName: extracted.fileName,
+        unitEquipes,
+        unitUsers,
+        allUsers,
+        unitViaturas,
+        availableTopics,
+        existingReports,
+        extraWarnings: extracted.warnings
+      });
+      if (parsed.shifts.length === 0) {
+        setErrorMsg('Não foi possível extrair informações de plantão deste documento.');
+        setShifts([]);
+      } else {
+        setShifts(parsed.shifts);
+        setGlobalWarnings(parsed.globalWarnings);
+        if (parsed.shifts.length === 1) {
+          setExpandedShiftIds({ [parsed.shifts[0].tempId]: true });
+        }
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao processar o documento selecionado.');
+      setShifts([]);
+    } finally {
+      setProcessing(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleAnalyzePastedText = () => {
+    setErrorMsg('');
+    setBatchResult(null);
+    if (!pastedText.trim()) {
+      setErrorMsg('Cole o texto do relatório de plantão na área acima para extrair as informações.');
+      return;
+    }
+    setProcessing(true);
+    try {
+      const parsed = parseRelatorioPlantaoContent({
+        text: pastedText,
+        sourceName: 'Texto Transcrito',
+        unitEquipes,
+        unitUsers,
+        allUsers,
+        unitViaturas,
+        availableTopics,
+        existingReports
+      });
+      if (parsed.shifts.length === 0) {
+        setErrorMsg('Não foi possível identificar informações estruturadas no texto colado.');
+      } else {
+        setShifts(parsed.shifts);
+        setGlobalWarnings(parsed.globalWarnings);
+        if (parsed.shifts.length === 1) {
+          setExpandedShiftIds({ [parsed.shifts[0].tempId]: true });
+        }
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao analisar o texto colado.');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const updateShiftField = <K extends keyof ParsedRelatorioPlantaoShift>(
+    tempId: string,
+    field: K,
+    value: ParsedRelatorioPlantaoShift[K]
+  ) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        const next = { ...s, [field]: value };
+        if (field === 'turno') {
+          next.horaInicio = value === 'DIURNO' ? '07:00' : '19:00';
+          next.horaFim = value === 'DIURNO' ? '19:00' : '07:00';
+        }
+        return next;
+      })
+    );
+  };
+
+  const toggleShiftTopic = (tempId: string, topic: string) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        const exists = s.topicos.includes(topic);
+        return {
+          ...s,
+          topicos: exists ? s.topicos.filter((t) => t !== topic) : [...s.topicos, topic]
+        };
+      })
+    );
+  };
+
+  const handleSelectTeamForShift = (tempId: string, equipeId: string) => {
+    const eq = unitEquipes.find((item) => item.id === equipeId);
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        if (!eq) return { ...s, equipeId: null };
+        return {
+          ...s,
+          equipeId: eq.id,
+          equipeNome: eq.nome,
+          equipeAbreviacao: eq.abreviacao || ''
+        };
+      })
+    );
+  };
+
+  const handleConfirmSingleSave = async (encerrarAgora: boolean) => {
+    const shift = shifts[0];
+    if (!shift) return;
+    if (!shift.dataPlantao || !/^\d{4}-\d{2}-\d{2}$/.test(shift.dataPlantao)) {
+      setErrorMsg('Informe uma data válida para o plantão antes de salvar.');
+      return;
+    }
+    if (!shift.equipeNome.trim()) {
+      setErrorMsg('Informe o nome da equipe de plantão antes de salvar.');
+      return;
+    }
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const origemRegistro = mode === 'IMPORTAR' ? 'IMPORTACAO' : 'TRANSCRICAO';
+      const res = await storage.createRelatorioPlantao({
+        unitId,
+        dataPlantao: shift.dataPlantao,
+        turno: shift.turno,
+        horaInicio: shift.horaInicio,
+        horaFim: shift.horaFim,
+        equipeId: shift.equipeId,
+        equipeNome: shift.equipeNome.trim(),
+        equipeAbreviacao: shift.equipeAbreviacao || undefined,
+        teveAlteracaoEquipe: shift.teveAlteracaoEquipe,
+        chefeEfetivoId: shift.chefeEfetivoId,
+        chefeEfetivoNome: shift.chefeEfetivoNome,
+        chefeEfetivoMasp: shift.chefeEfetivoMasp,
+        chefeEfetivoMotivo: shift.chefeEfetivoMotivo,
+        integrantes: shift.integrantes,
+        viaturas: shift.viaturas.map((v) => ({
+          ...v,
+          alteracaoDescricao: v.teveAlteracao
+            ? (v.alteracaoDescricao || 'Alteração registrada na importação.').slice(0, 200)
+            : ''
+        })),
+        topicos: shift.topicos,
+        sinopseModo: shift.sinopseModo,
+        sinopseGeral: shift.sinopseGeral,
+        sinopsesPorTopico: shift.sinopsesPorTopico,
+        encerrarAgora,
+        origemRegistro,
+        avisosImportacao: shift.avisosDuvidosos
+      });
+      if (!res.success || !res.data) {
+        setErrorMsg(res.error || 'Erro ao salvar relatório importado.');
+        return;
+      }
+      await onSavedSuccessfully({
+        count: 1,
+        isBatch: false,
+        message: encerrarAgora
+          ? `${res.data.comunicacaoNumero} importado e encerrado com sucesso.`
+          : `${res.data.comunicacaoNumero} salvo no banco como rascunho.`
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmBatchSave = async (encerrarAgora: boolean) => {
+    if (selectedShifts.length === 0) {
+      setErrorMsg('Selecione ao menos um plantão da lista para salvar.');
+      return;
+    }
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const origemRegistro = mode === 'IMPORTAR' ? 'IMPORTACAO_LOTE' : 'TRANSCRICAO_LOTE';
+      const res = await storage.createRelatoriosPlantaoLote({
+        unitId,
+        origemRegistro,
+        encerrarAgora,
+        itens: selectedShifts.map((shift) => ({
+          dataPlantao: shift.dataPlantao,
+          turno: shift.turno,
+          horaInicio: shift.horaInicio,
+          horaFim: shift.horaFim,
+          equipeId: shift.equipeId,
+          equipeNome: shift.equipeNome.trim() || 'Equipe Importada',
+          equipeAbreviacao: shift.equipeAbreviacao || undefined,
+          teveAlteracaoEquipe: shift.teveAlteracaoEquipe,
+          chefeEfetivoId: shift.chefeEfetivoId,
+          chefeEfetivoNome: shift.chefeEfetivoNome,
+          chefeEfetivoMasp: shift.chefeEfetivoMasp,
+          chefeEfetivoMotivo: shift.chefeEfetivoMotivo,
+          integrantes: shift.integrantes,
+          viaturas: shift.viaturas.map((v) => ({
+            ...v,
+            alteracaoDescricao: v.teveAlteracao
+              ? (v.alteracaoDescricao || 'Alteração registrada na importação.').slice(0, 200)
+              : ''
+          })),
+          topicos: shift.topicos,
+          sinopseModo: shift.sinopseModo,
+          sinopseGeral: shift.sinopseGeral,
+          sinopsesPorTopico: shift.sinopsesPorTopico,
+          avisosImportacao: shift.avisosDuvidosos
+        }))
+      });
+
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao importar lote de plantões.');
+        return;
+      }
+
+      const createdCount = res.created?.length || 0;
+      const skipped = res.skipped || [];
+      setBatchResult({ createdCount, skipped });
+      await onSavedSuccessfully({
+        count: createdCount,
+        isBatch: true,
+        message: `${createdCount} relatório(s) salvo(s) no histórico da unidade${
+          !encerrarAgora ? ' (prazo de 30 dias para correção antes do encerramento automático)' : ''
+        }.${skipped.length > 0 ? ` ${skipped.length} turno(s) ignorado(s).` : ''}`
+      });
+      if (skipped.length === 0) {
+        onClose();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const singleShift = !isMultiShift && shifts.length === 1 ? shifts[0] : null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+              {mode === 'IMPORTAR' ? <FileUp className="w-5 h-5" /> : <ClipboardPaste className="w-5 h-5" />}
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-black text-white truncate">
+                {mode === 'IMPORTAR'
+                  ? 'Importar Documento de Relatório de Plantão'
+                  : 'Transcrever Documento de Plantão'}
+              </h3>
+              <p className="text-xs text-slate-400 truncate">
+                Unidade: <strong className="text-slate-200">{unitLabel}</strong> •{' '}
+                {mode === 'IMPORTAR'
+                  ? 'Word (.docx, .doc), Excel (.xlsx, .xls, .csv) ou PDF (.pdf)'
+                  : 'Cole o texto copiado para vincular campos, tópicos, equipes e viaturas automaticamente'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            aria-label="Fechar"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+          {errorMsg && (
+            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {batchResult && (
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/35 space-y-2">
+              <p className="text-sm font-bold text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4" />
+                Importação concluída: {batchResult.createdCount} relatório(s) salvo(s) no histórico.
+              </p>
+              {batchResult.skipped.length > 0 && (
+                <div className="text-xs text-amber-200 space-y-1">
+                  <p className="font-semibold">Turnos ignorados ({batchResult.skipped.length}):</p>
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {batchResult.skipped.map((sk, i) => (
+                      <li key={i}>
+                        {formatDateBr(sk.dataPlantao)} ({sk.turno}): {sk.motivo}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400"
+                >
+                  Ir para o Histórico
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 1: Upload or Paste Input */}
+          {shifts.length === 0 && !batchResult && (
+            <>
+              {mode === 'IMPORTAR' ? (
+                <div className="border-2 border-dashed border-slate-700 hover:border-amber-500/60 rounded-2xl p-8 text-center bg-slate-950/50 transition-colors space-y-4">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400">
+                    {processing ? <Loader2 className="w-7 h-7 animate-spin" /> : <Upload className="w-7 h-7" />}
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-white">
+                      {processing
+                        ? `Processando "${selectedFileName}"...`
+                        : 'Selecione o documento de relatório de plantão'}
+                    </p>
+                    <p className="text-xs text-slate-400 max-w-xl mx-auto">
+                      Aceita arquivos <strong>Word (.docx, .doc)</strong>, <strong>Excel (.xlsx, .xls, .csv)</strong> ou{' '}
+                      <strong>PDF (.pdf)</strong> com um ou vários plantões. O sistema vinculará automaticamente data,
+                      horário, equipe, policiais, viaturas, tópicos e sinopse — exibindo uma prévia completa com alertas
+                      das partes duvidosas antes de salvar.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-sky-400" /> Word (.docx / .doc)
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 flex items-center gap-1.5">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" /> Excel (.xlsx / .xls / .csv)
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-rose-400" /> PDF (.pdf)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={processing}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-sm transition-colors inline-flex items-center gap-2"
+                  >
+                    <FileUp className="w-4 h-4" />
+                    Escolher Arquivo
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Cole aqui o texto copiado do relatório (pode conter um ou vários plantões)
+                  </label>
+                  <textarea
+                    value={pastedText}
+                    onChange={(e) => setPastedText(e.target.value)}
+                    rows={12}
+                    placeholder={`Exemplo:\nDATA: 19/12/2026 HORÁRIO: 07:00 às 19:00\nEQUIPE: Equipe Alpha\nPoliciais: Fulano de Tal (MASP 123456-7), Beltrano...\nViaturas: ABC-1234 sem alterações...\nCumprimentos de MP: Realizado cumprimento de mandado...\nSinopse: Durante o plantão diurno...`}
+                    className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 outline-none p-4 text-sm text-slate-100 placeholder:text-slate-600 font-mono leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-400">
+                      {pastedText.trim().length} caracteres colados
+                    </span>
+                    <button
+                      type="button"
+                      disabled={processing || !pastedText.trim()}
+                      onClick={handleAnalyzePastedText}
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-sm inline-flex items-center gap-2"
+                    >
+                      {processing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                      Analisar e Extrair Informações
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Step 2: Review & Confirmation */}
+          {shifts.length > 0 && !batchResult && (
+            <div className="space-y-4">
+              {/* Top action bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2">
+                  <span className="px-3 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold">
+                    {isMultiShift
+                      ? `${shifts.length} plantões identificados`
+                      : '1 plantão identificado — Prévia e Revisão'}
+                  </span>
+                  {selectedFileName && (
+                    <span className="text-xs text-slate-400 font-mono truncate max-w-[260px]">
+                      {selectedFileName}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={resetAnalysis}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+                >
+                  {mode === 'IMPORTAR' ? 'Importar Outro Arquivo' : 'Voltar e Editar Texto Colado'}
+                </button>
+              </div>
+
+              {globalWarnings.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs space-y-1">
+                  {globalWarnings.map((gw, i) => (
+                    <p key={i} className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>{gw}</span>
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {/* SINGLE SHIFT DETAILED PREVIEW + DOUBTFUL ITEMS + INLINE FIX */}
+              {singleShift && (
+                <div className="space-y-4">
+                  {/* Doubtful / Warning Section */}
+                  {singleShift.avisosDuvidosos.length > 0 ? (
+                    <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-2">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                        Partes Duvidosas / Possíveis Erros de Interpretação ({singleShift.avisosDuvidosos.length})
+                      </h4>
+                      <p className="text-[11px] text-amber-200/80">
+                        Revise e corrija os pontos abaixo diretamente nos campos desta prévia (ou clique em &ldquo;Carregar no Formulário&rdquo; para ajustes completos) antes de salvar.
+                      </p>
+                      <ul className="space-y-1.5">
+                        {singleShift.avisosDuvidosos.map((av, idx) => (
+                          <li
+                            key={idx}
+                            className={`text-xs px-3 py-2 rounded-lg border flex items-start gap-2 ${
+                              av.nivel === 'ERRO'
+                                ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                                : 'bg-slate-950/70 border-amber-500/25 text-amber-100'
+                            }`}
+                          >
+                            <span className="font-bold shrink-0">[{av.campo}]</span>
+                            <span>{av.mensagem}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>
+                        Todos os campos principais foram vinculados sem pendências duvidosas. Confira a prévia abaixo e confirme para salvar.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Visual Preview Card with Inline Correction */}
+                  <div className="rounded-2xl border border-slate-700 bg-slate-950/70 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                      <div>
+                        <p className="text-[10px] font-mono uppercase tracking-wider text-amber-400">
+                          Prévia de como o relatório ficará salvo
+                        </p>
+                        <h4 className="text-sm sm:text-base font-black text-white">
+                          DATA {formatDateBr(singleShift.dataPlantao)} • HORÁRIO: {singleShift.horaInicio} às {singleShift.horaFim} ({singleShift.turno === 'DIURNO' ? 'Diurno' : 'Noturno'})
+                        </h4>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        Sem exigência de assinaturas
+                      </span>
+                    </div>
+
+                    {/* Editable Core Metadata */}
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                          Data do Plantão
+                        </label>
+                        <input
+                          type="date"
+                          value={singleShift.dataPlantao}
+                          onChange={(e) => updateShiftField(singleShift.tempId, 'dataPlantao', e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                          Turno
+                        </label>
+                        <select
+                          value={singleShift.turno}
+                          onChange={(e) =>
+                            updateShiftField(singleShift.tempId, 'turno', e.target.value as RelatorioPlantaoTurno)
+                          }
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                        >
+                          <option value="DIURNO">Diurno (07:00 às 19:00)</option>
+                          <option value="NOTURNO">Noturno (19:00 às 07:00)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                          Equipe Vinculada
+                        </label>
+                        <select
+                          value={singleShift.equipeId || ''}
+                          onChange={(e) => handleSelectTeamForShift(singleShift.tempId, e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                        >
+                          <option value="">Personalizada / Não vinculada</option>
+                          {unitEquipes.map((eq) => (
+                            <option key={eq.id} value={eq.id}>
+                              {eq.nome} {eq.abreviacao ? `(${eq.abreviacao})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                          Nome da Equipe
+                        </label>
+                        <input
+                          type="text"
+                          value={singleShift.equipeNome}
+                          onChange={(e) => updateShiftField(singleShift.tempId, 'equipeNome', e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Integrantes & Viaturas Summary */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                        <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-amber-400" />
+                          Integrantes Identificados ({singleShift.integrantes.length})
+                        </p>
+                        {singleShift.chefeEfetivoNome && (
+                          <p className="text-[11px] text-amber-300">
+                            Chefe no Plantão: <strong>{singleShift.chefeEfetivoNome}</strong>
+                          </p>
+                        )}
+                        {singleShift.integrantes.length === 0 ? (
+                          <p className="text-[11px] text-slate-500">
+                            Nenhum integrante vinculado automaticamente. Use &ldquo;Carregar no Formulário&rdquo; se desejar ajustar.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                            {singleShift.integrantes.map((m) => (
+                              <span
+                                key={m.userId}
+                                className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+                              >
+                                {m.name} {m.status !== 'PRESENTE' ? `(${m.status})` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+                        <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                          <Car className="w-3.5 h-3.5 text-cyan-400" />
+                          Viaturas ({singleShift.viaturas.length})
+                        </p>
+                        {singleShift.viaturas.length === 0 ? (
+                          <p className="text-[11px] text-slate-500">Nenhuma viatura cadastrada na unidade.</p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                            {singleShift.viaturas.map((v) => (
+                              <div key={v.viaturaId} className="text-[11px] flex items-center justify-between gap-2">
+                                <span className="font-mono text-slate-300">{v.placa}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    v.teveAlteracao
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-emerald-500/15 text-emerald-300'
+                                  }`}
+                                >
+                                  {v.teveAlteracao ? 'Com alteração' : 'Sem alterações'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Topics Toggle */}
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold text-slate-200">
+                        Tópicos Identificados ({singleShift.topicos.length}) — clique para ajustar
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableTopics.map((topic) => {
+                          const active = singleShift.topicos.includes(topic);
+                          return (
+                            <button
+                              key={topic}
+                              type="button"
+                              onClick={() => toggleShiftTopic(singleShift.tempId, topic)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                active
+                                  ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                                  : 'bg-slate-900 text-slate-400 border-slate-700 hover:border-slate-500'
+                              }`}
+                            >
+                              {active ? '✓ ' : '+ '}
+                              {topic}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Synopsis Preview & Edit */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold text-slate-200">
+                          Sinopse Extraída ({singleShift.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Sinopse Única'})
+                        </p>
+                      </div>
+                      {singleShift.sinopseModo === 'POR_TOPICO' && singleShift.topicos.length > 0 ? (
+                        <div className="space-y-2">
+                          {singleShift.topicos.map((t) => (
+                            <div key={t} className="space-y-1">
+                              <label className="text-[11px] font-bold text-amber-300">{t}</label>
+                              <textarea
+                                rows={3}
+                                value={singleShift.sinopsesPorTopico[t] || ''}
+                                onChange={(e) =>
+                                  updateShiftField(singleShift.tempId, 'sinopsesPorTopico', {
+                                    ...singleShift.sinopsesPorTopico,
+                                    [t]: e.target.value
+                                  })
+                                }
+                                className="w-full rounded-lg bg-slate-900 border border-slate-700 p-2.5 text-xs text-slate-100"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <textarea
+                          rows={6}
+                          value={singleShift.sinopseGeral}
+                          onChange={(e) => updateShiftField(singleShift.tempId, 'sinopseGeral', e.target.value)}
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 p-3 text-xs text-slate-100 leading-relaxed"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* MULTI-SHIFT BATCH LIST */}
+              {isMultiShift && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span>
+                      <strong>{selectedShifts.length}</strong> de <strong>{shifts.length}</strong> plantões selecionados para salvar no histórico
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShifts((prev) =>
+                            prev.map((s) => ({ ...s, selected: !s.alreadyExistsComunicacao }))
+                          )
+                        }
+                        className="text-amber-400 hover:underline font-semibold"
+                      >
+                        Selecionar Válidos
+                      </button>
+                      <span className="text-slate-600">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setShifts((prev) => prev.map((s) => ({ ...s, selected: false })))}
+                        className="text-slate-400 hover:underline"
+                      >
+                        Desmarcar Todos
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 max-h-[46vh] overflow-y-auto pr-1">
+                    {shifts.map((sh) => {
+                      const isExpanded = Boolean(expandedShiftIds[sh.tempId]);
+                      const errCount = sh.avisosDuvidosos.filter((a) => a.nivel === 'ERRO').length;
+                      const warnCount = sh.avisosDuvidosos.filter((a) => a.nivel === 'AVISO').length;
+                      return (
+                        <div
+                          key={sh.tempId}
+                          className={`rounded-xl border transition-colors ${
+                            sh.alreadyExistsComunicacao
+                              ? 'bg-rose-950/20 border-rose-500/30'
+                              : sh.selected
+                              ? 'bg-slate-950/80 border-amber-500/35'
+                              : 'bg-slate-950/40 border-slate-800 opacity-75'
+                          }`}
+                        >
+                          <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={sh.selected}
+                                disabled={Boolean(sh.alreadyExistsComunicacao)}
+                                onChange={(e) => updateShiftField(sh.tempId, 'selected', e.target.checked)}
+                                className="w-4 h-4 accent-amber-500 rounded"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-black text-white flex items-center gap-1">
+                                    <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                                    {formatDateBr(sh.dataPlantao)}
+                                  </span>
+                                  <span className="text-[11px] font-mono text-slate-300 flex items-center gap-1">
+                                    <Clock className="w-3 h-3 text-slate-400" />
+                                    {sh.horaInicio} às {sh.horaFim} ({sh.turno})
+                                  </span>
+                                  <span className="text-xs font-semibold text-sky-300">
+                                    {sh.equipeNome}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                  {sh.sourceLabel} • {sh.topicos.length} tópico(s) • {sh.integrantes.length} policial(is)
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              {sh.alreadyExistsComunicacao ? (
+                                <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 text-[10px] font-bold">
+                                  Já existe ({sh.alreadyExistsComunicacao})
+                                </span>
+                              ) : (
+                                <>
+                                  {errCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 text-[10px] font-bold">
+                                      {errCount} erro(s)
+                                    </span>
+                                  )}
+                                  {warnCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                      {warnCount} aviso(s)
+                                    </span>
+                                  )}
+                                  {errCount === 0 && warnCount === 0 && (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                      OK
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedShiftIds((prev) => ({ ...prev, [sh.tempId]: !prev[sh.tempId] }))
+                                }
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                                title="Expandir prévia e corrigir"
+                              >
+                                {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                              </button>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 space-y-3">
+                              {sh.avisosDuvidosos.length > 0 && (
+                                <div className="space-y-1">
+                                  {sh.avisosDuvidosos.map((av, i) => (
+                                    <p
+                                      key={i}
+                                      className={`text-[11px] px-2.5 py-1.5 rounded-lg ${
+                                        av.nivel === 'ERRO'
+                                          ? 'bg-rose-500/10 text-rose-200 border border-rose-500/25'
+                                          : 'bg-amber-500/10 text-amber-200 border border-amber-500/25'
+                                      }`}
+                                    >
+                                      <strong>[{av.campo}]</strong> {av.mensagem}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                  type="date"
+                                  value={sh.dataPlantao}
+                                  onChange={(e) => updateShiftField(sh.tempId, 'dataPlantao', e.target.value)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                                />
+                                <select
+                                  value={sh.turno}
+                                  onChange={(e) =>
+                                    updateShiftField(sh.tempId, 'turno', e.target.value as RelatorioPlantaoTurno)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                                >
+                                  <option value="DIURNO">Diurno (07:00 às 19:00)</option>
+                                  <option value="NOTURNO">Noturno (19:00 às 07:00)</option>
+                                </select>
+                                <input
+                                  type="text"
+                                  value={sh.equipeNome}
+                                  onChange={(e) => updateShiftField(sh.tempId, 'equipeNome', e.target.value)}
+                                  placeholder="Equipe"
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                                />
+                              </div>
+                              <textarea
+                                rows={3}
+                                value={sh.sinopseGeral}
+                                onChange={(e) => updateShiftField(sh.tempId, 'sinopseGeral', e.target.value)}
+                                className="w-full rounded-lg bg-slate-900 border border-slate-700 p-2.5 text-xs text-slate-200"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        {shifts.length > 0 && !batchResult && (
+          <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/90 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
+            >
+              Cancelar
+            </button>
+
+            {singleShift ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    onLoadSingleIntoForm(singleShift, mode === 'IMPORTAR' ? 'IMPORTACAO' : 'TRANSCRICAO');
+                    onClose();
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold"
+                >
+                  Carregar no Formulário para Ajustar
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || Boolean(singleShift.alreadyExistsComunicacao)}
+                  onClick={() => handleConfirmSingleSave(false)}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  Confirmar e Salvar Rascunho
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || Boolean(singleShift.alreadyExistsComunicacao)}
+                  onClick={() => handleConfirmSingleSave(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  Confirmar e Encerrar Plantão
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving || selectedShifts.length === 0}
+                  onClick={() => handleConfirmBatchSave(false)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+                  Salvar {selectedShifts.length} Plantão(ões) no Histórico (30 dias p/ revisão)
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || selectedShifts.length === 0}
+                  onClick={() => handleConfirmBatchSave(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  Salvar e Já Encerrar Todos
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

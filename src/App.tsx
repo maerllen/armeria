@@ -1183,7 +1183,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'veterinario' && (
+          {activeModule === 'veterinario' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess, allDepartmentsForAccess).includes('veterinario') && (
             <ModuloVeterinario
               currentUser={effectiveUser}
               departments={departments}

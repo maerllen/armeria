@@ -8,12 +8,14 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  ClipboardPaste,
   Clock,
   Dog,
   Edit2,
   Eye,
   FilePlus2,
   FileText,
+  FileUp,
   History,
   Layers,
   Lock,
@@ -24,6 +26,7 @@ import {
   Search,
   Settings,
   Shield,
+  ThumbsUp,
   Trash2,
   UserCheck,
   Users,
@@ -35,12 +38,15 @@ import {
   PlantaoEscalaConfig,
   RelatorioPlantaoChefeMotivo,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
   RelatorioPlantaoIntegranteStatus,
   RelatorioPlantaoNumeroPreview,
+  RelatorioPlantaoOrigem,
   RelatorioPlantaoRecord,
   RelatorioPlantaoReserva,
   RelatorioPlantaoSinopseModo,
+  RelatorioPlantaoTopicoItem,
   RelatorioPlantaoTurno,
   RelatorioPlantaoViaturaItem,
   TOPICOS_RELATORIO_PLANTAO,
@@ -50,6 +56,7 @@ import {
   UsuarioFerias,
   ViaturaUnidade,
   canOrgNodeHaveCanil,
+  canUserSeeCanilUnit,
   compareTeamUsersByHierarchyAndMasp,
   compareUnitsByDisplayOrder,
   formatCoeLabelForReports,
@@ -65,6 +72,8 @@ import {
   sortPlantaoTrackVersions
 } from '../utils/plantaoSchedule';
 import { printRelatorioPlantao } from '../utils/relatorioPlantaoPrint';
+import { ModalImportarTranscreverPlantao } from './ModalImportarTranscreverPlantao';
+import { ParsedRelatorioPlantaoShift } from '../utils/relatorioPlantaoParser';
 
 interface ModuloRelatorioPlantaoProps {
   currentUser: User;
@@ -264,7 +273,25 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [relatoriosList, setRelatoriosList] = useState<RelatorioPlantaoRecord[]>([]);
   const [reservasList, setReservasList] = useState<RelatorioPlantaoReserva[]>([]);
   const [unitConfig, setUnitConfig] = useState<RelatorioPlantaoConfig | null>(null);
+  const [unitTopicos, setUnitTopicos] = useState<RelatorioPlantaoTopicoItem[]>([]);
   const [loadingUnitData, setLoadingUnitData] = useState(false);
+
+  // Editable topics management
+  const [managingTopics, setManagingTopics] = useState(false);
+  const [newTopicTitle, setNewTopicTitle] = useState('');
+  const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
+  const [editingTopicTitle, setEditingTopicTitle] = useState('');
+  const [topicActionBusy, setTopicActionBusy] = useState(false);
+
+  // Import / Transcribe modal & loaded draft tracking
+  const [importModalMode, setImportModalMode] = useState<'IMPORTAR' | 'TRANSCREVER' | null>(null);
+  const [importOrigem, setImportOrigem] = useState<RelatorioPlantaoOrigem>('MANUAL');
+  const [importAvisos, setImportAvisos] = useState<RelatorioPlantaoImportWarning[]>([]);
+  const [skipAutoResolveOnce, setSkipAutoResolveOnce] = useState(false);
+
+  // Previous report Ciente state
+  const [acknowledgingCienteId, setAcknowledgingCienteId] = useState<string | null>(null);
+  const [showPrevReportPreview, setShowPrevReportPreview] = useState(false);
 
   // History filters & starting counter config
   const currentYearRef = new Date().getFullYear();
@@ -375,21 +402,24 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       }
     }
 
-    const mapped: PlantaoUnitButton[] = Array.from(accessibleMap.values()).map((u) => ({
-      id: u.id,
-      name: u.name,
-      sigla: (u.sigla || '').trim(),
-      departmentId: u.departmentId || '',
-      departmentName: getDeptName(u.departmentId),
-      departmentCode: getDeptCode(u.departmentId),
-      ordemExibicao: Number(u.ordemExibicao ?? 0),
-      isCoc: isCocUnitRecord(u, allDepartments),
-      isExternalTeamUnit: false
-    }));
+    const mapped: PlantaoUnitButton[] = Array.from(accessibleMap.values())
+      .filter((u) => canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds))
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        sigla: (u.sigla || '').trim(),
+        departmentId: u.departmentId || '',
+        departmentName: getDeptName(u.departmentId),
+        departmentCode: getDeptCode(u.departmentId),
+        ordemExibicao: Number(u.ordemExibicao ?? 0),
+        isCoc: isCocUnitRecord(u, allDepartments),
+        isExternalTeamUnit: false
+      }));
 
     for (const extId of externalTeamUnitIds) {
       const u = allUnits.find((item) => item.id === extId);
       if (!u) continue;
+      if (!canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds)) continue;
       mapped.push({
         id: u.id,
         name: u.name,
@@ -478,6 +508,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       setRelatoriosList(relData.relatorios);
       setReservasList(relData.reservas);
       setUnitConfig(relData.config);
+      setUnitTopicos(relData.topicos || []);
       if (relData.config) {
         setStartNumberInput(String(relData.config.numeroInicial || 1));
       }
@@ -707,6 +738,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setSinopseModo(rep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
     setSinopseGeral(rep.sinopseGeral || '');
     setSinopsesPorTopico(rep.sinopsesPorTopico || {});
+    setImportAvisos(Array.isArray(rep.avisosImportacao) ? rep.avisosImportacao : []);
     setFeedbackError('');
     setFeedbackSuccess('');
   };
@@ -727,9 +759,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         setNumeroPreview(preview);
         if (preview?.existingReport) {
           populateFormFromReport(preview.existingReport);
+        } else if (skipAutoResolveOnce) {
+          setSkipAutoResolveOnce(false);
         } else {
           setEditingReportId(null);
           setEditingReportMeta(null);
+          setImportOrigem('MANUAL');
+          setImportAvisos([]);
           const resolved = resolveScheduledShiftForForm(dataPlantao, turno);
           setHoraInicio(resolved.horaInicio);
           setHoraFim(resolved.horaFim);
@@ -822,11 +858,180 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     };
   }, [dataPlantao, turno, horaInicio, horaFim]);
 
+  // Previous shift report (most recent report chronologically prior to current form shift)
+  const previousShiftReport = useMemo<RelatorioPlantaoRecord | null>(() => {
+    if (!relatoriosList.length) return null;
+    const currentKey = `${dataPlantao}-${turno === 'NOTURNO' ? '1' : '0'}`;
+    const earlier = relatoriosList
+      .filter((r) => {
+        if (editingReportId && r.id === editingReportId) return false;
+        const rKey = `${r.dataPlantao}-${r.turno === 'NOTURNO' ? '1' : '0'}`;
+        return rKey < currentKey;
+      })
+      .sort((a, b) => {
+        const ka = `${a.dataPlantao}-${a.turno === 'NOTURNO' ? '1' : '0'}`;
+        const kb = `${b.dataPlantao}-${b.turno === 'NOTURNO' ? '1' : '0'}`;
+        if (ka !== kb) return kb.localeCompare(ka);
+        return b.numeroSequencial - a.numeroSequencial;
+      });
+    return earlier[0] || null;
+  }, [relatoriosList, dataPlantao, turno, editingReportId]);
+
+  const requiresCienteBeforeNew =
+    !editingReportId &&
+    importOrigem === 'MANUAL' &&
+    Boolean(previousShiftReport) &&
+    !previousShiftReport?.cienteEm;
+
+  const availableTopicTitles = useMemo<string[]>(() => {
+    const base =
+      unitTopicos.length > 0
+        ? unitTopicos.map((t) => t.titulo)
+        : [...TOPICOS_RELATORIO_PLANTAO];
+    // Preserve any historical topic already checked on an older report
+    for (const selected of topicos) {
+      if (!base.includes(selected)) base.push(selected);
+    }
+    return base;
+  }, [unitTopicos, topicos]);
+
+  const unitUsersList = useMemo(() => {
+    if (!activeUnitButton?.id) return allUsersList;
+    return allUsersList.filter((u) => u.unitId === activeUnitButton.id);
+  }, [allUsersList, activeUnitButton?.id]);
+
   const isEditingLocked = Boolean(editingReportMeta?.isLocked);
   const canSubmitForm =
     !savingReport &&
     !isEditingLocked &&
-    (Boolean(editingReportId) || isGeral || !shiftTimingInfo?.isExpiredForNew);
+    !requiresCienteBeforeNew &&
+    (Boolean(editingReportId) ||
+      importOrigem !== 'MANUAL' ||
+      isGeral ||
+      !shiftTimingInfo?.isExpiredForNew);
+
+  const handleDarCienteAnterior = async (rep: RelatorioPlantaoRecord) => {
+    setFeedbackError('');
+    setFeedbackSuccess('');
+    setAcknowledgingCienteId(rep.id);
+    try {
+      const res = await storage.darCienteRelatorioPlantao(rep.id, equipeNome || undefined);
+      if (!res.success && !res.data) {
+        setFeedbackError(res.error || 'Erro ao registrar ciente no relatório anterior.');
+        return;
+      }
+      if (res.data) {
+        setRelatoriosList((prev) => prev.map((item) => (item.id === res.data!.id ? res.data! : item)));
+        if (viewingReport?.id === res.data.id) {
+          setViewingReport(res.data);
+        }
+      }
+      setFeedbackSuccess(
+        `Ciente registrado em ${rep.comunicacaoNumero}. Você já pode iniciar o relatório do plantão atual.`
+      );
+    } finally {
+      setAcknowledgingCienteId(null);
+    }
+  };
+
+  const handleAddUnitTopic = async () => {
+    if (!activeUnitButton?.id) return;
+    const clean = newTopicTitle.trim();
+    if (!clean) return;
+    setTopicActionBusy(true);
+    setFeedbackError('');
+    try {
+      const res = await storage.addRelatorioPlantaoTopico({
+        unitId: activeUnitButton.id,
+        titulo: clean
+      });
+      if (!res.success || !res.data) {
+        setFeedbackError(res.error || 'Erro ao inserir tópico.');
+        return;
+      }
+      setUnitTopicos((prev) => [...prev, res.data!]);
+      setNewTopicTitle('');
+    } finally {
+      setTopicActionBusy(false);
+    }
+  };
+
+  const handleUpdateUnitTopic = async (topicItem: RelatorioPlantaoTopicoItem) => {
+    const clean = editingTopicTitle.trim();
+    if (!clean) return;
+    setTopicActionBusy(true);
+    setFeedbackError('');
+    try {
+      const res = await storage.updateRelatorioPlantaoTopico(topicItem.id, clean);
+      if (!res.success || !res.data) {
+        setFeedbackError(res.error || 'Erro ao alterar tópico.');
+        return;
+      }
+      const oldTitle = topicItem.titulo;
+      const newTitle = res.data.titulo;
+      setUnitTopicos((prev) => prev.map((t) => (t.id === topicItem.id ? res.data! : t)));
+      if (oldTitle !== newTitle) {
+        setTopicos((prev) => prev.map((t) => (t === oldTitle ? newTitle : t)));
+        setSinopsesPorTopico((prev) => {
+          if (!(oldTitle in prev)) return prev;
+          const copy = { ...prev };
+          copy[newTitle] = copy[oldTitle];
+          delete copy[oldTitle];
+          return copy;
+        });
+      }
+      setEditingTopicId(null);
+      setEditingTopicTitle('');
+    } finally {
+      setTopicActionBusy(false);
+    }
+  };
+
+  const handleDeleteUnitTopic = async (topicItem: RelatorioPlantaoTopicoItem) => {
+    setTopicActionBusy(true);
+    setFeedbackError('');
+    try {
+      const res = await storage.deleteRelatorioPlantaoTopico(topicItem.id);
+      if (!res.success) {
+        setFeedbackError(res.error || 'Erro ao excluir tópico.');
+        return;
+      }
+      setUnitTopicos((prev) => prev.filter((t) => t.id !== topicItem.id));
+      setTopicos((prev) => prev.filter((t) => t !== topicItem.titulo));
+    } finally {
+      setTopicActionBusy(false);
+    }
+  };
+
+  const handleLoadImportedShiftIntoForm = (
+    shift: ParsedRelatorioPlantaoShift,
+    origem: 'IMPORTACAO' | 'TRANSCRICAO'
+  ) => {
+    setSkipAutoResolveOnce(true);
+    setEditingReportId(null);
+    setEditingReportMeta(null);
+    setImportOrigem(origem);
+    setImportAvisos(shift.avisosDuvidosos || []);
+    setDataPlantao(shift.dataPlantao);
+    setTurno(shift.turno);
+    setHoraInicio(shift.horaInicio);
+    setHoraFim(shift.horaFim);
+    setEquipeId(shift.equipeId || '');
+    setEquipeNome(shift.equipeNome);
+    setEquipeAbreviacao(shift.equipeAbreviacao || '');
+    setTeveAlteracaoEquipe(shift.teveAlteracaoEquipe);
+    setIntegrantes(shift.integrantes);
+    setViaturas(shift.viaturas);
+    setTopicos(shift.topicos);
+    setSinopseModo(shift.sinopseModo);
+    setSinopseGeral(shift.sinopseGeral);
+    setSinopsesPorTopico(shift.sinopsesPorTopico || {});
+    setActiveSubTab('RELATAR');
+    setFeedbackSuccess(
+      'Dados extraídos carregados no formulário! Revise os avisos destacados e confirme para salvar ou encerrar.'
+    );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleUpdateIntegrante = (
     idx: number,
@@ -969,7 +1174,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         sinopseModo,
         sinopseGeral,
         sinopsesPorTopico,
-        encerrarAgora
+        encerrarAgora,
+        avisosImportacao: []
       };
 
       const res = editingReportId
@@ -980,6 +1186,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             turno,
             horaInicio,
             horaFim,
+            origemRegistro: importOrigem,
             ...commonPayload
           });
 
@@ -988,11 +1195,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         return;
       }
 
+      setImportOrigem('MANUAL');
+      setImportAvisos([]);
       populateFormFromReport(res.data);
       setFeedbackSuccess(
         encerrarAgora
           ? `Relatório ${res.data.comunicacaoNumero} encerrado com sucesso! Ele permanecerá editável por 24 horas (${formatDateTimeBr(res.data.editavelAte)}).`
-          : `Rascunho ${res.data.comunicacaoNumero} salvo com sucesso! Você pode continuar preenchendo ao longo do plantão.`
+          : `Rascunho ${res.data.comunicacaoNumero} salvo com sucesso! Sem atividade, será encerrado automaticamente em ${formatDateTimeBr(res.data.autoEncerrarEm)}.`
       );
       await loadUnitWorkspace(activeUnitButton.id, historyYear);
       if (onRefresh) onRefresh();
@@ -1124,6 +1333,39 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 {rep.comunicacaoNumero}
               </span>
               {renderStatusBadge(rep)}
+              {rep.cienteEm && (
+                <span
+                  title={`Ciente registrado por ${rep.cientePorNome || 'equipe seguinte'}${
+                    rep.cienteEquipeNome ? ` (${rep.cienteEquipeNome})` : ''
+                  } em ${formatDateTimeBr(rep.cienteEm)}`}
+                  className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1"
+                >
+                  <ThumbsUp className="w-3 h-3 fill-emerald-400/30" />
+                  <span>Ciente</span>
+                </span>
+              )}
+              {rep.status === 'RASCUNHO' && rep.autoEncerrarEm && (
+                <span
+                  className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 ${
+                    rep.origemRegistro === 'IMPORTACAO_LOTE' || rep.origemRegistro === 'TRANSCRICAO_LOTE'
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  <Clock className="w-3 h-3" />
+                  <span>
+                    {rep.origemRegistro === 'IMPORTACAO_LOTE' || rep.origemRegistro === 'TRANSCRICAO_LOTE'
+                      ? `Importado • Revisar até ${formatDateTimeBr(rep.autoEncerrarEm)}`
+                      : `Auto-encerra em ${formatDateTimeBr(rep.autoEncerrarEm)}`}
+                  </span>
+                </span>
+              )}
+              {(rep.avisosImportacao || []).length > 0 && rep.status === 'RASCUNHO' && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" />
+                  <span>{rep.avisosImportacao!.length} ponto(s) p/ revisar</span>
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
               <span className="font-mono font-bold text-cyan-300">
@@ -1396,14 +1638,32 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => loadUnitWorkspace(activeUnitButton.id, historyYear)}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
-              title="Atualizar dados da unidade"
-            >
-              <RefreshCw className={`w-4 h-4 ${loadingUnitData ? 'animate-spin' : ''}`} />
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportModalMode('IMPORTAR')}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-200 text-xs font-bold transition flex items-center gap-1.5"
+              >
+                <FileUp className="w-4 h-4 text-amber-400" />
+                <span>Importar Documento</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportModalMode('TRANSCREVER')}
+                className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition flex items-center gap-1.5"
+              >
+                <ClipboardPaste className="w-4 h-4 text-indigo-300" />
+                <span>Transcrever Documento</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => loadUnitWorkspace(activeUnitButton.id, historyYear)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
+                title="Atualizar dados da unidade"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingUnitData ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -1475,6 +1735,162 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </button>
               </div>
             </form>
+          )}
+
+          {/* Relatório da Equipe Anterior — sempre visível; ciente único obrigatório antes de iniciar novo relatório */}
+          {previousShiftReport && !editingReportId && (
+            <div
+              className={`rounded-2xl border p-4 sm:p-5 space-y-3 ${
+                !previousShiftReport.cienteEm
+                  ? 'bg-amber-950/35 border-amber-500/50 shadow-lg shadow-amber-950/30'
+                  : 'bg-slate-900 border-emerald-500/35'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2 rounded-xl shrink-0 ${
+                      !previousShiftReport.cienteEm
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-emerald-500/15 text-emerald-400'
+                    }`}
+                  >
+                    <ThumbsUp className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-white">
+                        Relatório da Equipe Anterior: {previousShiftReport.comunicacaoNumero}
+                      </span>
+                      {previousShiftReport.cienteEm ? (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1">
+                          <ThumbsUp className="w-3 h-3" />
+                          Ciente registrado por {previousShiftReport.cientePorNome} em{' '}
+                          {formatDateTimeBr(previousShiftReport.cienteEm)}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                          Ciente Obrigatório Antes de Iniciar
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-300 mt-1">
+                      DATA <strong>{formatDateBr(previousShiftReport.dataPlantao)}</strong> • HORÁRIO:{' '}
+                      <strong>
+                        {previousShiftReport.horaInicio} às {previousShiftReport.horaFim}
+                      </strong>{' '}
+                      • Equipe: <strong>{previousShiftReport.equipeNome}</strong>
+                      {previousShiftReport.chefeEfetivoNome
+                        ? ` • Chefe: ${previousShiftReport.chefeEfetivoNome}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPrevReportPreview((v) => !v)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>{showPrevReportPreview ? 'Ocultar Resumo' : 'Ler Relatório Anterior'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingReport(previousShiftReport)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-cyan-300"
+                  >
+                    Abrir Completo
+                  </button>
+                  {!previousShiftReport.cienteEm && (
+                    <button
+                      type="button"
+                      disabled={acknowledgingCienteId === previousShiftReport.id}
+                      onClick={() => handleDarCienteAnterior(previousShiftReport)}
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow flex items-center gap-1.5"
+                    >
+                      <ThumbsUp className="w-4 h-4" />
+                      <span>
+                        {acknowledgingCienteId === previousShiftReport.id
+                          ? 'Registrando Ciente...'
+                          : 'Dar Ciente no Relatório Anterior'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(showPrevReportPreview || !previousShiftReport.cienteEm) && (
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
+                  {(previousShiftReport.viaturas || []).some((v) => v.teveAlteracao) && (
+                    <div className="text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5 space-y-1">
+                      <p className="font-bold text-[11px] uppercase">Alterações em Viaturas no Plantão Anterior:</p>
+                      {previousShiftReport.viaturas
+                        .filter((v) => v.teveAlteracao)
+                        .map((v, idx) => (
+                          <p key={idx}>
+                            <strong className="font-mono">{v.placa}</strong> ({v.descricao}): {v.alteracaoDescricao}
+                          </p>
+                        ))}
+                    </div>
+                  )}
+                  {(previousShiftReport.topicos || []).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {previousShiftReport.topicos.map((t) => (
+                        <span
+                          key={t}
+                          className="px-2 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-blue-200 text-[10px] font-semibold"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="text-slate-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                    {previousShiftReport.sinopseModo === 'POR_TOPICO' &&
+                    Object.keys(previousShiftReport.sinopsesPorTopico || {}).length > 0
+                      ? Object.entries(previousShiftReport.sinopsesPorTopico)
+                          .map(([k, v]) => `• ${k}: ${v}`)
+                          .join('\n')
+                      : previousShiftReport.sinopseGeral || 'Sem sinopse registrada.'}
+                  </div>
+                </div>
+              )}
+
+              {requiresCienteBeforeNew && (
+                <p className="text-[11px] text-amber-200 font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  Leia o relatório da equipe anterior acima e clique em &ldquo;Dar Ciente no Relatório Anterior&rdquo; (registrado uma única vez) para liberar o registro do novo plantão.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Avisos de pontos duvidosos quando carregado de importação/transcrição */}
+          {importAvisos.length > 0 && (
+            <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Pontos Duvidosos / Revisão da Importação ({importAvisos.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setImportAvisos([])}
+                  className="text-[11px] text-amber-300 hover:underline"
+                >
+                  Dispensar avisos
+                </button>
+              </div>
+              <ul className="space-y-1 text-xs text-amber-100">
+                {importAvisos.map((av, idx) => (
+                  <li key={idx}>
+                    <strong>[{av.campo}]</strong> {av.mensagem}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {/* Bloco 0: Data, Turno e Número Único da Comunicação */}
@@ -2062,7 +2478,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             )}
           </div>
 
-          {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão */}
+          {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão (inserir, alterar e excluir tópicos) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2071,13 +2487,126 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   3. Tipos de Atendimento Realizados ({topicos.length} selecionado(s))
                 </h2>
               </div>
-              <span className="text-[11px] text-slate-400">
-                Marque um ou mais tópicos atendidos durante o plantão
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400 hidden sm:inline">
+                  Marque um ou mais tópicos atendidos durante o plantão
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setManagingTopics((v) => !v)}
+                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold transition flex items-center gap-1.5 ${
+                    managingTopics
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                      : 'bg-slate-950 text-cyan-300 border-slate-700 hover:border-cyan-500/50'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{managingTopics ? 'Concluir Edição de Tópicos' : 'Gerenciar Tópicos'}</span>
+                </button>
+              </div>
             </div>
 
+            {managingTopics && (
+              <div className="p-4 rounded-xl bg-slate-950/90 border border-cyan-500/35 space-y-3">
+                <p className="text-[11px] text-cyan-200 font-semibold">
+                  Inserir, alterar ou excluir tópicos disponíveis para os relatórios de plantão desta unidade:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={newTopicTitle}
+                    onChange={(e) => setNewTopicTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddUnitTopic();
+                      }
+                    }}
+                    maxLength={160}
+                    placeholder="Nome do novo tópico (ex.: Apoio aéreo, Fiscalização...)"
+                    className="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={topicActionBusy || !newTopicTitle.trim()}
+                    onClick={handleAddUnitTopic}
+                    className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Inserir Tópico</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-slate-800/80 max-h-60 overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/60">
+                  {unitTopicos.map((item) => {
+                    const isEditingThis = editingTopicId === item.id;
+                    return (
+                      <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                        {isEditingThis ? (
+                          <div className="flex-1 flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={editingTopicTitle}
+                              onChange={(e) => setEditingTopicTitle(e.target.value)}
+                              maxLength={160}
+                              className="flex-1 bg-slate-950 border border-amber-400 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={topicActionBusy || !editingTopicTitle.trim()}
+                              onClick={() => handleUpdateUnitTopic(item)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold text-[11px]"
+                            >
+                              Salvar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTopicId(null);
+                                setEditingTopicTitle('');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px]"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="text-xs text-slate-200 truncate">{item.titulo}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={topicActionBusy}
+                                onClick={() => {
+                                  setEditingTopicId(item.id);
+                                  setEditingTopicTitle(item.titulo);
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-amber-300 transition"
+                                title="Alterar tópico"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={topicActionBusy}
+                                onClick={() => handleDeleteUnitTopic(item)}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-rose-400 transition"
+                                title="Excluir tópico"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {TOPICOS_RELATORIO_PLANTAO.map((topic) => {
+              {availableTopicTitles.map((topic) => {
                 const checked = topicos.includes(topic);
                 return (
                   <button
@@ -2680,9 +3209,46 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   </div>
                 )}
               </div>
+              {/* Ciente da equipe seguinte (se registrado) */}
+              {viewingReport.cienteEm && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2">
+                  <ThumbsUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Ciente registrado por <strong>{viewingReport.cientePorNome}</strong>
+                    {viewingReport.cienteEquipeNome ? ` (${viewingReport.cienteEquipeNome})` : ''} em{' '}
+                    <strong>{formatDateTimeBr(viewingReport.cienteEm)}</strong>.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de Importar Documento (Word/Excel/PDF) e Transcrever Documento */}
+      {activeUnitButton && importModalMode && (
+        <ModalImportarTranscreverPlantao
+          open={Boolean(importModalMode)}
+          mode={importModalMode}
+          unitId={activeUnitButton.id}
+          unitLabel={activeUnitDisplayName}
+          unitEquipes={unitEquipes}
+          unitUsers={unitUsersList}
+          allUsers={allUsersList}
+          unitViaturas={unitViaturas}
+          availableTopics={availableTopicTitles}
+          existingReports={relatoriosList}
+          onClose={() => setImportModalMode(null)}
+          onLoadSingleIntoForm={handleLoadImportedShiftIntoForm}
+          onSavedSuccessfully={async (info) => {
+            setFeedbackSuccess(info.message);
+            await loadUnitWorkspace(activeUnitButton.id, historyYear);
+            if (info.isBatch) {
+              setActiveSubTab('UNIDADE');
+            }
+            if (onRefresh) onRefresh();
+          }}
+        />
       )}
     </div>
   );

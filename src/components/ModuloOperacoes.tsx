@@ -6,6 +6,8 @@ import {
   getAllowedModulesForUser,
   isCocUnitName,
   canOrgNodeHaveCanil,
+  canUserSeeCanilUnit,
+  hasExplicitCanilSystemPrivilege,
   formatCoeLabelForReports,
   compareUnitsByDisplayOrder
 } from '../types';
@@ -113,16 +115,7 @@ export const ModuloOperacoes: React.FC<ModuloOperacoesProps> = ({
       accessibleMap.set(u.id, u);
     }
 
-    if (!isGeral && (isArmeiroRole || isAdministradorRole) && currentUser.departmentId) {
-      for (const u of allUnits) {
-        if (u.departmentId === currentUser.departmentId && isCocUnitRecord(u, allDepartments)) {
-          accessibleMap.set(u.id, u);
-        }
-      }
-    }
-
-    const accessibleRaw = Array.from(accessibleMap.values());
-    const accessibleIds = new Set(accessibleRaw.map(u => u.id));
+    const accessibleIds = new Set(accessibleMap.keys());
 
     const externalTeamUnitIds = new Set<string>();
     for (const eq of storage.getEquipesUnidade()) {
@@ -131,6 +124,10 @@ export const ModuloOperacoes: React.FC<ModuloOperacoesProps> = ({
         externalTeamUnitIds.add(eq.unitId);
       }
     }
+
+    const accessibleRaw = Array.from(accessibleMap.values()).filter(u =>
+      canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds)
+    );
 
     const getDeptCode = (deptId?: string | null) =>
       (deptId && allDepartments.find(d => d.id === deptId)?.code) || '';
@@ -151,6 +148,7 @@ export const ModuloOperacoes: React.FC<ModuloOperacoesProps> = ({
     for (const extUnitId of externalTeamUnitIds) {
       const u = allUnits.find(unit => unit.id === extUnitId);
       if (!u) continue;
+      if (!canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds)) continue;
       mapped.push({
         id: u.id,
         name: u.name,
@@ -167,7 +165,10 @@ export const ModuloOperacoes: React.FC<ModuloOperacoesProps> = ({
 
     const hasCocInAccessible = mapped.some(b => b.isCoc);
     const canSeeCocButton =
-      hasCocInAccessible || isOperadorCanino || isGeral || isAdministradorRole || hasCanilAccess;
+      hasCocInAccessible ||
+      isGeral ||
+      isOperadorCanino ||
+      hasExplicitCanilSystemPrivilege(currentUser);
 
     if (canSeeCocButton && !hasCocInAccessible) {
       mapped.push({

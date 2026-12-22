@@ -9,11 +9,14 @@ import {
   UsuarioAfastamento,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
   RelatorioPlantaoNumeroPreview,
+  RelatorioPlantaoOrigem,
   RelatorioPlantaoRecord,
   RelatorioPlantaoReserva,
   RelatorioPlantaoSinopseModo,
+  RelatorioPlantaoTopicoItem,
   RelatorioPlantaoTurno,
   RelatorioPlantaoViaturaItem,
   VaultSpace,
@@ -6185,6 +6188,7 @@ class StorageService {
     relatorios: RelatorioPlantaoRecord[];
     reservas: RelatorioPlantaoReserva[];
     config: RelatorioPlantaoConfig | null;
+    topicos: RelatorioPlantaoTopicoItem[];
   }> {
     try {
       const qs = new URLSearchParams();
@@ -6192,15 +6196,90 @@ class StorageService {
       if (params?.ano) qs.set('ano', String(params.ano));
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const res = await fetch(`/api/relatorios-plantao${suffix}`);
-      if (!res.ok) return { relatorios: [], reservas: [], config: null };
+      if (!res.ok) return { relatorios: [], reservas: [], config: null, topicos: [] };
       const data = await res.json();
       return {
         relatorios: Array.isArray(data?.relatorios) ? data.relatorios : [],
         reservas: Array.isArray(data?.reservas) ? data.reservas : [],
-        config: data?.config || null
+        config: data?.config || null,
+        topicos: Array.isArray(data?.topicos) ? data.topicos : []
       };
     } catch {
-      return { relatorios: [], reservas: [], config: null };
+      return { relatorios: [], reservas: [], config: null, topicos: [] };
+    }
+  }
+
+  public async addRelatorioPlantaoTopico(params: {
+    unitId: string;
+    titulo: string;
+  }): Promise<{ success: boolean; error?: string; data?: RelatorioPlantaoTopicoItem }> {
+    try {
+      const res = await fetch('/api/relatorios-plantao/topicos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao inserir tópico.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async updateRelatorioPlantaoTopico(
+    id: string,
+    titulo: string
+  ): Promise<{ success: boolean; error?: string; data?: RelatorioPlantaoTopicoItem }> {
+    try {
+      const res = await fetch(`/api/relatorios-plantao/topicos/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ titulo, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao alterar tópico.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async deleteRelatorioPlantaoTopico(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch(`/api/relatorios-plantao/topicos/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao excluir tópico.' };
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async extractRelatorioPlantaoWordDocument(params: {
+    unitId: string;
+    fileName: string;
+    base64Data: string;
+  }): Promise<{ success: boolean; text?: string; warnings?: string[]; error?: string }> {
+    try {
+      const res = await fetch('/api/relatorios-plantao/extrair-documento', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao ler o documento.' };
+      return {
+        success: true,
+        text: String(data?.text || ''),
+        warnings: Array.isArray(data?.warnings) ? data.warnings : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
     }
   }
 
@@ -6263,6 +6342,8 @@ class StorageService {
     sinopseGeral: string;
     sinopsesPorTopico: Record<string, string>;
     encerrarAgora: boolean;
+    origemRegistro?: RelatorioPlantaoOrigem;
+    avisosImportacao?: RelatorioPlantaoImportWarning[];
   }): Promise<{ success: boolean; error?: string; data?: RelatorioPlantaoRecord }> {
     try {
       const res = await fetch('/api/relatorios-plantao', {
@@ -6272,6 +6353,81 @@ class StorageService {
       });
       const data = await res.json();
       if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar relatório de plantão.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async createRelatoriosPlantaoLote(payload: {
+    unitId: string;
+    origemRegistro: 'IMPORTACAO_LOTE' | 'TRANSCRICAO_LOTE';
+    encerrarAgora?: boolean;
+    itens: Array<{
+      dataPlantao: string;
+      turno: RelatorioPlantaoTurno;
+      horaInicio: string;
+      horaFim: string;
+      equipeId?: string | null;
+      equipeNome: string;
+      equipeAbreviacao?: string;
+      teveAlteracaoEquipe: boolean;
+      chefeEfetivoId?: string | null;
+      chefeEfetivoNome?: string | null;
+      chefeEfetivoMasp?: string | null;
+      chefeEfetivoMotivo?: string | null;
+      integrantes: RelatorioPlantaoIntegrante[];
+      viaturas: RelatorioPlantaoViaturaItem[];
+      topicos: string[];
+      sinopseModo: RelatorioPlantaoSinopseModo;
+      sinopseGeral: string;
+      sinopsesPorTopico: Record<string, string>;
+      avisosImportacao?: RelatorioPlantaoImportWarning[];
+    }>;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    loteId?: string;
+    created?: RelatorioPlantaoRecord[];
+    skipped?: Array<{ dataPlantao: string; turno: string; motivo: string }>;
+  }> {
+    try {
+      const res = await fetch('/api/relatorios-plantao/lote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao importar lote de relatórios.' };
+      return {
+        success: true,
+        loteId: data.loteId,
+        created: Array.isArray(data.created) ? data.created : [],
+        skipped: Array.isArray(data.skipped) ? data.skipped : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async darCienteRelatorioPlantao(
+    id: string,
+    equipeNome?: string
+  ): Promise<{ success: boolean; error?: string; data?: RelatorioPlantaoRecord }> {
+    try {
+      const res = await fetch(`/api/relatorios-plantao/${encodeURIComponent(id)}/ciente`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ equipeNome: equipeNome || '', actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || 'Erro ao registrar ciente no relatório anterior.',
+          data: data.relatorio
+        };
+      }
       return { success: true, data };
     } catch (err: any) {
       return { success: false, error: err.message };
@@ -6296,6 +6452,7 @@ class StorageService {
       sinopseGeral: string;
       sinopsesPorTopico: Record<string, string>;
       encerrarAgora: boolean;
+      avisosImportacao?: RelatorioPlantaoImportWarning[];
     }
   ): Promise<{ success: boolean; error?: string; data?: RelatorioPlantaoRecord }> {
     try {

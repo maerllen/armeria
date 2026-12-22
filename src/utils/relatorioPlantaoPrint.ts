@@ -356,6 +356,17 @@ export function printRelatorioPlantao(params: {
   <div class="section-title">4. Sinopse do Plantão (${relatorio.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})</div>
   ${sinopseHtml}
 
+  ${
+    relatorio.cienteEm
+      ? `<div class="chief-box" style="margin-top:12px;background:#ecfdf5;border-color:#6ee7b7;color:#065f46;">
+          <strong>Ciente da Equipe Seguinte:</strong> ${escapeHtml(relatorio.cientePorNome || 'Registrado')}
+          ${relatorio.cientePorMasp ? ` (MASP ${escapeHtml(formatMasp(relatorio.cientePorMasp))})` : ''}
+          ${relatorio.cienteEquipeNome ? ` • Equipe: ${escapeHtml(relatorio.cienteEquipeNome)}` : ''}
+          • em ${escapeHtml(formatDateTimeBr(relatorio.cienteEm))}
+        </div>`
+      : ''
+  }
+
   <div class="footer">
     <div>
       Registrado por: <strong>${escapeHtml(relatorio.criadoPorNome)}</strong>
