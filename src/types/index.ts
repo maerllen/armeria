@@ -3243,10 +3243,13 @@ export interface OperadorOperacaoCanil {
   cachorros: ParticipanteTreinamentoCachorro[];
 }
 
+export type PerfilViatura = 'Caracterizada' | 'Descaracterizada';
+
 export interface ViaturaUnidade {
   id: string;
   placa: string; // Máscara AAA-XAXX
   descricao: string; // Marca e modelo da viatura
+  perfil?: PerfilViatura; // Caracterizada | Descaracterizada
   ocupacaoMaxima: number; // Padrão 5
   departmentId?: string;
   unitId: string;

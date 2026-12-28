@@ -9,6 +9,7 @@ import {
   MaterialEncontradoOperacaoCanil,
   OperadorOperacaoCanil,
   ViaturaUnidade,
+  PerfilViatura,
   ViaturaOperacaoCanil,
   PopOperacional,
   PopLocalEncerramento,
@@ -222,6 +223,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [viaturaDescricaoInput, setViaturaDescricaoInput] = useState<string>('');
   const [viaturaPlacaInput, setViaturaPlacaInput] = useState<string>('');
   const [viaturaOcupacaoInput, setViaturaOcupacaoInput] = useState<number>(5);
+  const [viaturaPerfilInput, setViaturaPerfilInput] = useState<PerfilViatura>('Caracterizada');
   const [viaturaTargetUnitId, setViaturaTargetUnitId] = useState<string>(() => currentUser.unitId || defaultUnitId || '');
   const [viaturaModalError, setViaturaModalError] = useState<string | null>(null);
   const [viaturaModalSuccess, setViaturaModalSuccess] = useState<string | null>(null);
@@ -688,6 +690,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setViaturaDescricaoInput('');
     setViaturaPlacaInput('');
     setViaturaOcupacaoInput(5);
+    setViaturaPerfilInput('Caracterizada');
     setConfirmDeleteViaturaId(null);
     setViaturaTargetUnitId(effectiveUnitId || units[0]?.id || '');
     setShowViaturaModal(true);
@@ -700,6 +703,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setViaturaDescricaoInput(v.descricao);
     setViaturaPlacaInput(formatPlacaViatura(v.placa));
     setViaturaOcupacaoInput(Math.max(1, Number(v.ocupacaoMaxima) || 5));
+    setViaturaPerfilInput(v.perfil === 'Descaracterizada' ? 'Descaracterizada' : 'Caracterizada');
     setConfirmDeleteViaturaId(null);
   };
 
@@ -708,6 +712,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     setViaturaDescricaoInput('');
     setViaturaPlacaInput('');
     setViaturaOcupacaoInput(5);
+    setViaturaPerfilInput('Caracterizada');
     setViaturaModalError(null);
   };
 
@@ -741,11 +746,13 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       ? await storage.updateViatura(editingViaturaId, {
           descricao: desc,
           placa,
+          perfil: viaturaPerfilInput,
           ocupacaoMaxima
         })
       : await storage.saveViatura({
           descricao: desc,
           placa,
+          perfil: viaturaPerfilInput,
           ocupacaoMaxima,
           unitId: manageableUnitId,
           departmentId: targetUnitObj?.departmentId || currentUser.departmentId || ''
@@ -2258,21 +2265,41 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                    Ocupação Máxima (pessoas) *
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={viaturaOcupacaoInput}
-                    onChange={(e) => {
-                      const val = parseInt(e.target.value, 10);
-                      setViaturaOcupacaoInput(Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1);
-                    }}
-                    className="w-32 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono font-bold focus:outline-none focus:border-amber-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Perfil *
+                    </label>
+                    <select
+                      value={viaturaPerfilInput}
+                      onChange={(e) =>
+                        setViaturaPerfilInput(
+                          e.target.value === 'Descaracterizada' ? 'Descaracterizada' : 'Caracterizada'
+                        )
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="Caracterizada">Caracterizada</option>
+                      <option value="Descaracterizada">Descaracterizada</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Ocupação Máxima (pessoas) *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={viaturaOcupacaoInput}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        setViaturaOcupacaoInput(Number.isFinite(val) ? Math.max(1, Math.min(50, val)) : 1);
+                      }}
+                      className="w-32 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 font-mono font-bold focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
                 </div>
 
                 <p className="text-[10px] text-slate-400">
@@ -2320,6 +2347,15 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
                           <div className="flex items-center space-x-2.5 min-w-0">
                             <span className="font-mono font-black text-amber-300 bg-slate-900 border border-slate-700 px-2 py-0.5 rounded shrink-0">
                               {v.placa}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                                v.perfil === 'Descaracterizada'
+                                  ? 'text-violet-300 bg-violet-500/10 border-violet-500/35'
+                                  : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/35'
+                              }`}
+                            >
+                              {v.perfil === 'Descaracterizada' ? 'Descaracterizada' : 'Caracterizada'}
                             </span>
                             <span className="text-[10px] font-bold text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 rounded shrink-0">
                               Máx. {Math.max(1, Number(v.ocupacaoMaxima) || 5)}

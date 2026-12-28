@@ -21823,6 +21823,7 @@ async function ensureViaturasUnidadeTable(pool: any): Promise<void> {
         \`ID_VIATURA\` VARCHAR(64) NOT NULL,
         \`PLACA_VIATURA\` VARCHAR(8) NOT NULL,
         \`DESCRICAO_VIATURA\` VARCHAR(160) NOT NULL,
+        \`PERFIL_VIATURA\` VARCHAR(24) NOT NULL DEFAULT 'Caracterizada',
         \`OCUPACAO_MAXIMA\` INT NOT NULL DEFAULT 5,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
@@ -21848,6 +21849,18 @@ async function ensureViaturasUnidadeTable(pool: any): Promise<void> {
       }
       await pool.query(
         'UPDATE `VIATURAS_UNIDADE` SET `OCUPACAO_MAXIMA` = 5 WHERE `OCUPACAO_MAXIMA` IS NULL OR `OCUPACAO_MAXIMA` <= 0'
+      );
+      const [perfilColRows]: any = await pool.query(
+        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'VIATURAS_UNIDADE' AND COLUMN_NAME = 'PERFIL_VIATURA'`
+      );
+      if (Number(perfilColRows?.[0]?.cnt || 0) === 0) {
+        await pool.query(
+          "ALTER TABLE `VIATURAS_UNIDADE` ADD COLUMN `PERFIL_VIATURA` VARCHAR(24) NOT NULL DEFAULT 'Caracterizada' AFTER `DESCRICAO_VIATURA`"
+        );
+      }
+      await pool.query(
+        "UPDATE `VIATURAS_UNIDADE` SET `PERFIL_VIATURA` = 'Caracterizada' WHERE `PERFIL_VIATURA` IS NULL OR `PERFIL_VIATURA` NOT IN ('Caracterizada', 'Descaracterizada')"
       );
     } catch (_) {}
     viaturasUnidadeTableEnsured = true;
@@ -21875,11 +21888,22 @@ function sanitizeOcupacaoMaximaServer(v: unknown, fallback = 5): number {
   return Math.min(50, Math.floor(n));
 }
 
+function sanitizePerfilViaturaServer(
+  v: unknown,
+  fallback: 'Caracterizada' | 'Descaracterizada' = 'Caracterizada'
+): 'Caracterizada' | 'Descaracterizada' {
+  const normalized = String(v || '').trim().toLowerCase();
+  if (normalized === 'descaracterizada') return 'Descaracterizada';
+  if (normalized === 'caracterizada') return 'Caracterizada';
+  return fallback;
+}
+
 function mapViaturaRow(r: any) {
   return {
     id: r.ID_VIATURA,
     placa: r.PLACA_VIATURA,
     descricao: r.DESCRICAO_VIATURA,
+    perfil: sanitizePerfilViaturaServer(r.PERFIL_VIATURA, 'Caracterizada'),
     ocupacaoMaxima: sanitizeOcupacaoMaximaServer(r.OCUPACAO_MAXIMA, 5),
     departmentId: r.DEPARTAMENTO_ID || '',
     unitId: r.UNIDADE_ID || '',
@@ -21899,6 +21923,7 @@ apiRouter.get('/viaturas', async (_req: Request, res: Response) => {
         ID_VIATURA,
         PLACA_VIATURA,
         DESCRICAO_VIATURA,
+        PERFIL_VIATURA,
         OCUPACAO_MAXIMA,
         DEPARTAMENTO_ID,
         UNIDADE_ID,
@@ -21999,20 +22024,21 @@ apiRouter.post('/viaturas', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe uma viatura cadastrada com a placa ${placa} nesta unidade.` });
     }
 
+    const perfil = sanitizePerfilViaturaServer(b.perfil, 'Caracterizada');
     const ocupacaoMaxima = sanitizeOcupacaoMaximaServer(b.ocupacaoMaxima, 5);
 
     await pool.query(
       `INSERT INTO VIATURAS_UNIDADE (
-        ID_VIATURA, PLACA_VIATURA, DESCRICAO_VIATURA, OCUPACAO_MAXIMA,
+        ID_VIATURA, PLACA_VIATURA, DESCRICAO_VIATURA, PERFIL_VIATURA, OCUPACAO_MAXIMA,
         DEPARTAMENTO_ID, UNIDADE_ID, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, placa, descricao, ocupacaoMaxima, departmentId, unitId, dbActor.id || null, dbActor.name || null]
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, placa, descricao, perfil, ocupacaoMaxima, departmentId, unitId, dbActor.id || null, dbActor.name || null]
     );
 
     await insertAuditLog(
       'Relatórios',
       'Cadastrar Viatura',
-      `Viatura ${placa} (${descricao}, máx. ${ocupacaoMaxima} ocup.) cadastrada na unidade ${unitId}`,
+      `Viatura ${placa} (${descricao}, ${perfil}, máx. ${ocupacaoMaxima} ocup.) cadastrada na unidade ${unitId}`,
       actor,
       req.ip
     );
@@ -22028,6 +22054,7 @@ apiRouter.post('/viaturas', async (req: Request, res: Response) => {
             id,
             placa,
             descricao,
+            perfil,
             ocupacaoMaxima,
             departmentId: departmentId || '',
             unitId,
@@ -22138,20 +22165,25 @@ apiRouter.put('/viaturas/:id', async (req: Request, res: Response) => {
       return res.status(409).json({ error: `Já existe outra viatura com a placa ${placa} nesta unidade.` });
     }
 
+    const perfil =
+      b.perfil !== undefined
+        ? sanitizePerfilViaturaServer(b.perfil, sanitizePerfilViaturaServer(existing.PERFIL_VIATURA, 'Caracterizada'))
+        : sanitizePerfilViaturaServer(existing.PERFIL_VIATURA, 'Caracterizada');
+
     const ocupacaoMaxima =
       b.ocupacaoMaxima !== undefined
         ? sanitizeOcupacaoMaximaServer(b.ocupacaoMaxima, sanitizeOcupacaoMaximaServer(existing.OCUPACAO_MAXIMA, 5))
         : sanitizeOcupacaoMaximaServer(existing.OCUPACAO_MAXIMA, 5);
 
     await pool.query(
-      'UPDATE VIATURAS_UNIDADE SET PLACA_VIATURA = ?, DESCRICAO_VIATURA = ?, OCUPACAO_MAXIMA = ?, UNIDADE_ID = ?, DEPARTAMENTO_ID = ? WHERE ID_VIATURA = ?',
-      [placa, descricao, ocupacaoMaxima, targetUnitId, targetDeptId, id]
+      'UPDATE VIATURAS_UNIDADE SET PLACA_VIATURA = ?, DESCRICAO_VIATURA = ?, PERFIL_VIATURA = ?, OCUPACAO_MAXIMA = ?, UNIDADE_ID = ?, DEPARTAMENTO_ID = ? WHERE ID_VIATURA = ?',
+      [placa, descricao, perfil, ocupacaoMaxima, targetUnitId, targetDeptId, id]
     );
 
     await insertAuditLog(
       'Relatórios',
       'Editar Viatura',
-      `Viatura ${id} atualizada para ${placa} (${descricao}, máx. ${ocupacaoMaxima} ocup.)`,
+      `Viatura ${id} atualizada para ${placa} (${descricao}, ${perfil}, máx. ${ocupacaoMaxima} ocup.)`,
       actor,
       req.ip
     );

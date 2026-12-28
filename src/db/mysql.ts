@@ -1889,6 +1889,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`ID_VIATURA\` VARCHAR(64) NOT NULL,
         \`PLACA_VIATURA\` VARCHAR(8) NOT NULL,
         \`DESCRICAO_VIATURA\` VARCHAR(160) NOT NULL,
+        \`PERFIL_VIATURA\` VARCHAR(24) NOT NULL DEFAULT 'Caracterizada',
         \`OCUPACAO_MAXIMA\` INT NOT NULL DEFAULT 5,
         \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
         \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
@@ -1915,6 +1916,18 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       }
       await connection.query(
         'UPDATE `VIATURAS_UNIDADE` SET `OCUPACAO_MAXIMA` = 5 WHERE `OCUPACAO_MAXIMA` IS NULL OR `OCUPACAO_MAXIMA` <= 0'
+      );
+      const [perfilCol]: any = await connection.query(
+        `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'VIATURAS_UNIDADE' AND COLUMN_NAME = 'PERFIL_VIATURA'`
+      );
+      if (Number(perfilCol?.[0]?.cnt || 0) === 0) {
+        await connection.query(
+          "ALTER TABLE `VIATURAS_UNIDADE` ADD COLUMN `PERFIL_VIATURA` VARCHAR(24) NOT NULL DEFAULT 'Caracterizada' AFTER `DESCRICAO_VIATURA`"
+        );
+      }
+      await connection.query(
+        "UPDATE `VIATURAS_UNIDADE` SET `PERFIL_VIATURA` = 'Caracterizada' WHERE `PERFIL_VIATURA` IS NULL OR `PERFIL_VIATURA` NOT IN ('Caracterizada', 'Descaracterizada')"
       );
     } catch (_) {}
 
