@@ -1063,6 +1063,8 @@ export interface EquipeUnidade {
 }
 
 export type FeriasTipo = 'REGULAMENTAR' | 'PREMIO';
+export type FeriasStatusAprovacao = 'PREVISAO' | 'APROVADA';
+export type FeriasOrigem = 'INDIVIDUAL' | 'COLETIVA';
 
 export interface UsuarioFerias {
   id: string;
@@ -1075,12 +1077,40 @@ export interface UsuarioFerias {
   dataInicio: string; // YYYY-MM-DD (dia de saída)
   dataRetorno: string; // YYYY-MM-DD (dia de retorno)
   diasUteis: number; // usado para REGULAMENTAR (até 25/ano)
-  diasCorridos: number; // usado para PREMIO (15 ou 30 corridos)
+  diasCorridos: number; // usado para PREMIO (15 ou 30 corridos) ou total corrido
   observacao?: string;
+  statusAprovacao?: FeriasStatusAprovacao;
+  aprovadoPorId?: string;
+  aprovadoPorNome?: string;
+  aprovadoEm?: string;
+  origem?: FeriasOrigem;
+  loteColetivaId?: string;
   criadoPorId?: string;
   criadoPorNome?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface UsuarioFeriasColetivaRegistro {
+  id: string;
+  loteId: string;
+  anoReferencia: number;
+  unitId: string;
+  departmentId?: string;
+  userId?: string;
+  feriasId?: string;
+  masp: string;
+  carreiraSigla: string;
+  nomeUsuario: string;
+  ordemPeriodo: number;
+  dataInicio: string;
+  dataRetorno: string;
+  diasUteis: number;
+  diasCorridos: number;
+  arquivoOrigem?: string;
+  importadoPorId?: string;
+  importadoPorNome?: string;
+  dataImportacao?: string;
 }
 
 export interface UsuarioAfastamento {
@@ -1093,6 +1123,7 @@ export interface UsuarioAfastamento {
   dataFim?: string | null; // YYYY-MM-DD ou null (indeterminado)
   motivo: string; // até 200 caracteres
   exibirNaEscala: boolean;
+  podeParticiparPlantaoPatrimonial?: boolean;
   ativo: boolean;
   criadoPorId?: string;
   criadoPorNome?: string;

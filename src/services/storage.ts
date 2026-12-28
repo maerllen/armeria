@@ -6,6 +6,7 @@ import {
   EquipeSubequipe,
   FeriasTipo,
   UsuarioFerias,
+  UsuarioFeriasColetivaRegistro,
   UsuarioAfastamento,
   PlantaoBinomio,
   PlantaoEscalaConfig,
@@ -6545,6 +6546,169 @@ class StorageService {
     }
   }
 
+  public async updateUsuarioFerias(
+    id: string,
+    payload: {
+      tipo?: FeriasTipo;
+      anoReferencia?: number;
+      dataInicio?: string;
+      dataRetorno?: string;
+      diasCorridos?: number;
+      observacao?: string;
+    }
+  ): Promise<{ success: boolean; error?: string; data?: UsuarioFerias }> {
+    try {
+      const res = await fetch(`/api/usuarios-ferias/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao atualizar férias.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async aprovarUsuarioFerias(
+    id: string
+  ): Promise<{ success: boolean; error?: string; data?: UsuarioFerias }> {
+    try {
+      const res = await fetch(`/api/usuarios-ferias/${encodeURIComponent(id)}/aprovar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao aprovar férias.' };
+      return { success: true, data };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async aprovarFeriasUnidade(payload: {
+    unitId: string;
+    anoReferencia: number;
+    tipo?: FeriasTipo;
+  }): Promise<{ success: boolean; error?: string; approvedCount?: number }> {
+    try {
+      const res = await fetch('/api/usuarios-ferias/aprovar-unidade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao aprovar férias da unidade.' };
+      return { success: true, approvedCount: Number(data.approvedCount || 0) };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async interpretarFeriasColetiva(payload: {
+    unitId: string;
+    anoReferencia: number;
+    fileName: string;
+    mimeType: string;
+    fileBase64: string;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    rows?: Array<{
+      tempId: string;
+      userId: string;
+      masp: string;
+      carreiraSigla: string;
+      nomeUsuario: string;
+      periodo1InicioBr: string;
+      periodo1RetornoBr: string;
+      periodo2InicioBr: string;
+      periodo2RetornoBr: string;
+      confianca: string;
+      observacao: string;
+      matchStatus: 'MATCHED' | 'UNMATCHED';
+    }>;
+    locationLabel?: string;
+    observacaoGeral?: string;
+  }> {
+    try {
+      const res = await fetch('/api/usuarios-ferias/coletiva/interpretar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao interpretar a folha de férias coletiva.' };
+      return {
+        success: true,
+        rows: Array.isArray(data.rows) ? data.rows : [],
+        locationLabel: data.locationLabel,
+        observacaoGeral: data.observacaoGeral
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async salvarFeriasColetiva(payload: {
+    unitId: string;
+    anoReferencia: number;
+    arquivoOrigem?: string;
+    items: Array<{
+      userId: string;
+      masp: string;
+      carreiraSigla: string;
+      nomeUsuario: string;
+      ordemPeriodo: number;
+      dataInicio: string;
+      dataRetorno: string;
+    }>;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    savedCount?: number;
+    loteId?: string;
+    skipped?: Array<{ nomeUsuario: string; reason: string }>;
+  }> {
+    try {
+      const res = await fetch('/api/usuarios-ferias/coletiva/salvar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: this.state.currentUser })
+      });
+      const data = await res.json();
+      if (!res.ok) return { success: false, error: data.error || 'Erro ao salvar ficha de férias coletiva.' };
+      return {
+        success: true,
+        savedCount: Number(data.savedCount || 0),
+        loteId: data.loteId,
+        skipped: Array.isArray(data.skipped) ? data.skipped : []
+      };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  public async getFeriasColetivaRegistros(filters?: {
+    unitId?: string;
+    ano?: number;
+  }): Promise<UsuarioFeriasColetivaRegistro[]> {
+    try {
+      const params = new URLSearchParams();
+      if (filters?.unitId) params.set('unitId', filters.unitId);
+      if (filters?.ano) params.set('ano', String(filters.ano));
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/usuarios-ferias/coletiva-registros${qs}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
   public async deleteUsuarioFerias(id: string): Promise<{ success: boolean; error?: string }> {
     try {
       const res = await fetch(`/api/usuarios-ferias/${encodeURIComponent(id)}`, {
@@ -6581,6 +6745,7 @@ class StorageService {
     dataFim?: string | null;
     motivo: string;
     exibirNaEscala: boolean;
+    podeParticiparPlantaoPatrimonial?: boolean;
   }): Promise<{ success: boolean; error?: string; data?: UsuarioAfastamento }> {
     try {
       const res = await fetch('/api/usuarios-afastamentos', {
@@ -6603,6 +6768,7 @@ class StorageService {
       dataFim?: string | null;
       motivo?: string;
       exibirNaEscala?: boolean;
+      podeParticiparPlantaoPatrimonial?: boolean;
       ativo?: boolean;
     }
   ): Promise<{ success: boolean; error?: string; data?: UsuarioAfastamento }> {

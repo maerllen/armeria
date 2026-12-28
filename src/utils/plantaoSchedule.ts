@@ -8,6 +8,11 @@ import {
   UsuarioFerias,
   compareTeamUsersByHierarchyAndMasp
 } from '../types';
+import {
+  HolidayLocationContext,
+  getBankHolidaysForLocation
+} from './feriadosBancarios';
+export type { HolidayLocationContext };
 
 export interface PlantaoCompetitorMember {
   userId: string;
@@ -252,74 +257,41 @@ export function diffDaysDateStr(dateStrA: string, dateStrB: string): number {
 }
 
 // ============================================================================
-// FERIADOS NACIONAIS / MG E DIAS ÚTEIS (FÉRIAS REGULAMENTARES E FÉRIAS-PRÊMIO)
+// FERIADOS BANCÁRIOS (NACIONAIS / ESTADUAIS / MUNICIPAIS) E DIAS ÚTEIS
 // ============================================================================
-const holidaysCache = new Map<number, Map<string, string>>();
-
-function computeEasterUtc(year: number): { month: number; day: number } {
-  // Anonymous Gregorian algorithm
-  const a = year % 19;
-  const b = Math.floor(year / 100);
-  const c = year % 100;
-  const d = Math.floor(b / 4);
-  const e = b % 4;
-  const f = Math.floor((b + 8) / 25);
-  const g = Math.floor((b - f + 1) / 3);
-  const h = (19 * a + b - d - g + 15) % 30;
-  const i = Math.floor(c / 4);
-  const k = c % 4;
-  const l = (32 + 2 * e + 2 * i - h - k) % 7;
-  const m = Math.floor((a + 11 * h + 22 * l) / 451);
-  const month = Math.floor((h + l - 7 * m + 114) / 31);
-  const day = ((h + l - 7 * m + 114) % 31) + 1;
-  return { month, day };
+export function getBrazilianHolidaysForYear(
+  year: number,
+  location?: HolidayLocationContext
+): Map<string, string> {
+  return getBankHolidaysForLocation(year, location);
 }
 
-export function getBrazilianHolidaysForYear(year: number): Map<string, string> {
-  if (holidaysCache.has(year)) return holidaysCache.get(year)!;
-  const map = new Map<string, string>();
-  const add = (mo: number, dy: number, name: string) => map.set(formatDateStr(year, mo, dy), name);
-
-  // Feriados nacionais fixos (inclui Tiradentes e Consciência Negra)
-  add(1, 1, 'Confraternização Universal');
-  add(4, 21, 'Tiradentes');
-  add(5, 1, 'Dia do Trabalho');
-  add(9, 7, 'Independência do Brasil');
-  add(10, 12, 'Nossa Senhora Aparecida');
-  add(11, 2, 'Finados');
-  add(11, 15, 'Proclamação da República');
-  add(11, 20, 'Dia da Consciência Negra');
-  add(12, 25, 'Natal');
-
-  // Feriados móveis baseados na Páscoa
-  const easter = computeEasterUtc(year);
-  const easterStr = formatDateStr(year, easter.month, easter.day);
-  map.set(addDaysDateStr(easterStr, -48), 'Carnaval (Segunda-feira)');
-  map.set(addDaysDateStr(easterStr, -47), 'Carnaval (Terça-feira)');
-  map.set(addDaysDateStr(easterStr, -2), 'Sexta-Feira Santa');
-  map.set(addDaysDateStr(easterStr, 60), 'Corpus Christi');
-
-  holidaysCache.set(year, map);
-  return map;
-}
-
-export function getHolidayName(dateStr: string): string | null {
+export function getHolidayName(
+  dateStr: string,
+  location?: HolidayLocationContext
+): string | null {
   const m = /^(\d{4})-\d{2}-\d{2}$/.exec(String(dateStr || '').trim());
   if (!m) return null;
-  const map = getBrazilianHolidaysForYear(Number(m[1]));
+  const map = getBankHolidaysForLocation(Number(m[1]), location);
   return map.get(dateStr) || null;
 }
 
-export function isBusinessDay(dateStr: string): boolean {
+export function isBusinessDay(
+  dateStr: string,
+  location?: HolidayLocationContext
+): boolean {
   const dow = getDayOfWeekUtc(dateStr);
   if (dow < 0 || dow === 0 || dow === 6) return false;
-  return !getHolidayName(dateStr);
+  return !getHolidayName(dateStr, location);
 }
 
-export function getNextBusinessDay(dateStr: string): string {
+export function getNextBusinessDay(
+  dateStr: string,
+  location?: HolidayLocationContext
+): string {
   let cursor = dateStr;
   for (let i = 0; i < 15; i++) {
-    if (isBusinessDay(cursor)) return cursor;
+    if (isBusinessDay(cursor, location)) return cursor;
     cursor = addDaysDateStr(cursor, 1);
   }
   return cursor;
@@ -327,15 +299,19 @@ export function getNextBusinessDay(dateStr: string): string {
 
 /**
  * Conta dias úteis estritamente no período [dataInicio, dataRetorno) (saída inclusiva, retorno exclusivo),
- * desconsiderando sábados, domingos e feriados.
+ * desconsiderando sábados, domingos e feriados bancários (nacionais, estaduais e municipais).
  */
-export function countBusinessDaysBetween(dataInicio: string, dataRetorno: string): number {
+export function countBusinessDaysBetween(
+  dataInicio: string,
+  dataRetorno: string,
+  location?: HolidayLocationContext
+): number {
   const diff = diffDaysDateStr(dataRetorno, dataInicio);
   if (diff <= 0) return 0;
   let count = 0;
   for (let i = 0; i < diff; i++) {
     const cur = addDaysDateStr(dataInicio, i);
-    if (isBusinessDay(cur)) count += 1;
+    if (isBusinessDay(cur, location)) count += 1;
   }
   return count;
 }
@@ -343,31 +319,189 @@ export function countBusinessDaysBetween(dataInicio: string, dataRetorno: string
 /**
  * Calcula a data de retorno obrigatória (próximo dia útil) a partir da saída e da quantidade de dias úteis (Férias Regulamentares).
  */
-export function calculateReturnDateFromBusinessDays(dataInicio: string, diasUteis: number): string {
+export function calculateReturnDateFromBusinessDays(
+  dataInicio: string,
+  diasUteis: number,
+  location?: HolidayLocationContext
+): string {
   if (!parseDateUtcMs(dataInicio) || diasUteis <= 0) return dataInicio;
   let counted = 0;
   let cursor = dataInicio;
   let guard = 0;
   while (counted < diasUteis && guard < 120) {
-    if (isBusinessDay(cursor)) counted += 1;
+    if (isBusinessDay(cursor, location)) counted += 1;
     cursor = addDaysDateStr(cursor, 1);
     guard += 1;
   }
-  return getNextBusinessDay(cursor);
+  return getNextBusinessDay(cursor, location);
 }
 
 /**
  * Calcula a data de retorno obrigatória para Férias-Prêmio (15 ou 30 dias corridos -> próximo dia útil após o último dia corrido).
  */
-export function calculateFeriasPremioReturnDate(dataInicio: string, diasCorridos: number): {
+export function calculateFeriasPremioReturnDate(
+  dataInicio: string,
+  diasCorridos: number,
+  location?: HolidayLocationContext
+): {
   ultimoDiaFerias: string;
   dataRetorno: string;
 } {
-  const dur = Math.max(15, diasCorridos);
+  const dur = Math.max(1, Math.min(30, Math.floor(diasCorridos || 30)));
   const ultimoDiaFerias = addDaysDateStr(dataInicio, dur - 1);
   const dayAfter = addDaysDateStr(dataInicio, dur);
-  const dataRetorno = getNextBusinessDay(dayAfter);
+  const dataRetorno = getNextBusinessDay(dayAfter, location);
   return { ultimoDiaFerias, dataRetorno };
+}
+
+export interface FeriasTeamConflictResult {
+  hasConflict: boolean;
+  equipeNames: string[];
+  conflictingEntries: Array<{
+    userId: string;
+    userName: string;
+    masp: string;
+    equipeNome: string;
+    feriasId: string;
+    tipo: 'REGULAMENTAR' | 'PREMIO';
+    dataInicio: string;
+    dataRetorno: string;
+  }>;
+  suggestedChangeUser: {
+    userId: string;
+    userName: string;
+    masp: string;
+  } | null;
+  message: string;
+}
+
+function parseMaspNumber(masp?: string | null): number {
+  const digits = String(masp || '').replace(/\D/g, '');
+  if (!digits) return Number.MAX_SAFE_INTEGER;
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * Detecta se mais de um integrante da mesma equipe tira férias (Regulamentares ou Prêmio)
+ * em período sobreposto e sugere a alteração do usuário com menor MASP.
+ */
+export function detectFeriasTeamConflicts(params: {
+  targetUser: { id: string; name: string; masp?: string };
+  equipes: EquipeUnidade[];
+  feriasList: UsuarioFerias[];
+  allUsersById: Map<string, User>;
+  candidateStart: string;
+  candidateReturn: string;
+  excludeFeriasId?: string;
+}): FeriasTeamConflictResult {
+  const {
+    targetUser,
+    equipes,
+    feriasList,
+    allUsersById,
+    candidateStart,
+    candidateReturn,
+    excludeFeriasId
+  } = params;
+
+  const empty: FeriasTeamConflictResult = {
+    hasConflict: false,
+    equipeNames: [],
+    conflictingEntries: [],
+    suggestedChangeUser: null,
+    message: ''
+  };
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(candidateStart) || !/^\d{4}-\d{2}-\d{2}$/.test(candidateReturn)) {
+    return empty;
+  }
+  if (candidateReturn <= candidateStart) return empty;
+
+  const userTeams = (equipes || []).filter((eq) =>
+    (eq.membros || []).some((m) => String(m.userId) === String(targetUser.id))
+  );
+  if (userTeams.length === 0) return empty;
+
+  const teamByMemberId = new Map<string, string>();
+  const matchedTeamNames = new Set<string>();
+  for (const eq of userTeams) {
+    matchedTeamNames.add(eq.nome);
+    for (const m of eq.membros || []) {
+      if (String(m.userId) !== String(targetUser.id) && !teamByMemberId.has(String(m.userId))) {
+        teamByMemberId.set(String(m.userId), eq.nome);
+      }
+    }
+  }
+
+  if (teamByMemberId.size === 0) return empty;
+
+  const conflictingEntries: FeriasTeamConflictResult['conflictingEntries'] = [];
+  for (const f of feriasList || []) {
+    if (excludeFeriasId && f.id === excludeFeriasId) continue;
+    const eqName = teamByMemberId.get(String(f.userId));
+    if (!eqName) continue;
+    if (f.dataInicio < candidateReturn && f.dataRetorno > candidateStart) {
+      const usr = allUsersById.get(String(f.userId));
+      conflictingEntries.push({
+        userId: String(f.userId),
+        userName: usr?.name || f.userName || 'Policial',
+        masp: usr?.masp || '',
+        equipeNome: eqName,
+        feriasId: f.id,
+        tipo: f.tipo === 'PREMIO' ? 'PREMIO' : 'REGULAMENTAR',
+        dataInicio: f.dataInicio,
+        dataRetorno: f.dataRetorno
+      });
+    }
+  }
+
+  if (conflictingEntries.length === 0) return empty;
+
+  // Considera todos os envolvidos (o usuário alvo + colegas conflitantes) para sugerir quem tem o MENOR MASP
+  const participants = new Map<string, { userId: string; userName: string; masp: string; maspNum: number }>();
+  participants.set(String(targetUser.id), {
+    userId: String(targetUser.id),
+    userName: targetUser.name,
+    masp: targetUser.masp || '',
+    maspNum: parseMaspNumber(targetUser.masp)
+  });
+  for (const c of conflictingEntries) {
+    if (!participants.has(c.userId)) {
+      participants.set(c.userId, {
+        userId: c.userId,
+        userName: c.userName,
+        masp: c.masp,
+        maspNum: parseMaspNumber(c.masp)
+      });
+    }
+  }
+
+  const sortedByLowestMasp = Array.from(participants.values()).sort((a, b) => a.maspNum - b.maspNum);
+  const lowest = sortedByLowestMasp[0] || null;
+  const equipeNames = Array.from(new Set(conflictingEntries.map((c) => c.equipeNome)));
+  const peersSummary = conflictingEntries
+    .map(
+      (c) =>
+        `${c.userName}${c.masp ? ` (MASP ${c.masp})` : ''} [${formatDateBr(c.dataInicio)} a ${formatDateBr(c.dataRetorno)}]`
+    )
+    .join('; ');
+
+  const message =
+    `Atenção: conflito de férias na equipe ${equipeNames.join(', ')} com ${peersSummary}. ` +
+    (lowest
+      ? `Sugestão: alterar o período de ${lowest.userName}${lowest.masp ? ` (menor MASP: ${lowest.masp})` : ' (menor MASP)'}.`
+      : '');
+
+  return {
+    hasConflict: true,
+    equipeNames,
+    conflictingEntries,
+    suggestedChangeUser: lowest
+      ? { userId: lowest.userId, userName: lowest.userName, masp: lowest.masp }
+      : null,
+    message
+  };
 }
 
 /**
@@ -962,6 +1096,7 @@ export function generatePlantaoCalendarMonth(params: {
   feriasList?: UsuarioFerias[];
   afastamentosList?: UsuarioAfastamento[];
   referenceNow?: Date;
+  isPatrimonial?: boolean;
 }): PlantaoMonthScheduleResult {
   const {
     year,
@@ -972,7 +1107,8 @@ export function generatePlantaoCalendarMonth(params: {
     substituteCompetitor = null,
     feriasList = [],
     afastamentosList = [],
-    referenceNow = new Date()
+    referenceNow = new Date(),
+    isPatrimonial = false
   } = params;
 
   const count = competitors.length;
@@ -1067,8 +1203,11 @@ export function generatePlantaoCalendarMonth(params: {
         });
       }
       const afast = getUserAfastamentoOnDate(uid, dateStr, afastamentosList);
+      // Em plantão patrimonial: se afastado E podeParticiparPlantaoPatrimonial === true, mantém escalado com aviso
+      const afastBlocksShift =
+        Boolean(afast) && !(isPatrimonial && afast?.podeParticiparPlantaoPatrimonial === true);
 
-      if (vac.onVacation || afast) {
+      if (vac.onVacation || afastBlocksShift) {
         // Check if 6th substitute user can assume this shift!
         if (substituteCompetitor) {
           const subVac = getUserVacationOnDate({
@@ -1078,14 +1217,18 @@ export function generatePlantaoCalendarMonth(params: {
             isNaturalTeamOnDutyOnDate: checkNatural
           });
           const subAfast = getUserAfastamentoOnDate(substituteCompetitor.id, dateStr, afastamentosList);
-          if (!subVac.onVacation && !subAfast) {
+          const subAfastBlocks =
+            Boolean(subAfast) && !(isPatrimonial && subAfast?.podeParticiparPlantaoPatrimonial === true);
+          if (!subVac.onVacation && !subAfastBlocks) {
             return {
               competitor: substituteCompetitor,
               replacedCompetitor: naturalComp,
               isSubstitution: true,
               statusNote: vac.onVacation
                 ? `Substituindo ${naturalComp.abreviacao} (Férias)`
-                : `Substituindo ${naturalComp.abreviacao} (Afastado)`,
+                : isPatrimonial
+                  ? `Substituindo ${naturalComp.abreviacao} (Afastado — impedido de plantão patrimonial)`
+                  : `Substituindo ${naturalComp.abreviacao} (Afastado)`,
               vacationMemberNames: vac.onVacation ? [naturalComp.nome] : [],
               afastadoVisibleMemberNames: afast && afast.exibirNaEscala ? [naturalComp.nome] : [],
               fridayShiftReturnNames: []
@@ -1100,7 +1243,9 @@ export function generatePlantaoCalendarMonth(params: {
             replacedCompetitor: naturalComp,
             isAfastadoVacant: true,
             hiddenAfastado: true,
-            statusNote: 'Turno vago (policial afastado oculto da escala)',
+            statusNote: isPatrimonial
+              ? 'Turno vago (afastado — não pode participar do plantão patrimonial)'
+              : 'Turno vago (policial afastado oculto da escala)',
             vacationMemberNames: [],
             afastadoVisibleMemberNames: [],
             fridayShiftReturnNames: []
@@ -1111,18 +1256,26 @@ export function generatePlantaoCalendarMonth(params: {
           competitor: null,
           replacedCompetitor: naturalComp,
           isVacationVacant: vac.onVacation,
-          isAfastadoVacant: Boolean(afast),
+          isAfastadoVacant: Boolean(afastBlocksShift),
           statusNote: vac.onVacation
-            ? `${naturalComp.abreviacao} (Férias)`
-            : `${naturalComp.abreviacao} (Afastado)`,
+            ? `${naturalComp.abreviacao} (Férias — retirado da escala)`
+            : isPatrimonial
+              ? `${naturalComp.abreviacao} (Afastado — não pode plantão patrimonial)`
+              : `${naturalComp.abreviacao} (Afastado)`,
           vacationMemberNames: vac.onVacation ? [naturalComp.nome] : [],
           afastadoVisibleMemberNames: afast && afast.exibirNaEscala ? [naturalComp.nome] : [],
           fridayShiftReturnNames: []
         };
       }
 
+      const liberatedAfastNote =
+        isPatrimonial && afast && afast.podeParticiparPlantaoPatrimonial
+          ? `${naturalComp.abreviacao} (Afastado das funções — liberado p/ plantão patrimonial)`
+          : undefined;
+
       return {
         competitor: naturalComp,
+        statusNote: liberatedAfastNote,
         vacationMemberNames: [],
         afastadoVisibleMemberNames: [],
         fridayShiftReturnNames: vac.isReturningOnSaturdayShift ? [naturalComp.nome] : []
@@ -1133,6 +1286,7 @@ export function generatePlantaoCalendarMonth(params: {
     const vacationMemberNames: string[] = [];
     const afastadoVisibleMemberNames: string[] = [];
     const fridayShiftReturnNames: string[] = [];
+    const patrimonialBlockedAfastNames: string[] = [];
 
     for (const m of naturalComp.membros) {
       const vac = getUserVacationOnDate({
@@ -1156,8 +1310,32 @@ export function generatePlantaoCalendarMonth(params: {
       }
 
       const afast = getUserAfastamentoOnDate(m.userId, dateStr, afastamentosList);
-      if (afast && afast.exibirNaEscala) {
-        afastadoVisibleMemberNames.push(m.name);
+      if (afast) {
+        if (isPatrimonial) {
+          // Em plantão patrimonial, apenas quem tem "Não" em podeParticiparPlantaoPatrimonial é retirado
+          if (afast.podeParticiparPlantaoPatrimonial !== true) {
+            patrimonialBlockedAfastNames.push(m.name);
+            afastadoVisibleMemberNames.push(m.name);
+          }
+        } else if (afast.exibirNaEscala) {
+          afastadoVisibleMemberNames.push(m.name);
+        }
+      }
+    }
+
+    if (isPatrimonial && naturalComp.isBinomio && naturalComp.membros.length === 2) {
+      const allBlocked = new Set([...vacationMemberNames, ...patrimonialBlockedAfastNames]);
+      if (allBlocked.size === 2) {
+        return {
+          competitor: null,
+          replacedCompetitor: naturalComp,
+          isVacationVacant: vacationMemberNames.length > 0,
+          isAfastadoVacant: patrimonialBlockedAfastNames.length > 0,
+          statusNote: `Binômio indisponível (${naturalComp.membros.map((m) => m.name).join(' e ')})`,
+          vacationMemberNames,
+          afastadoVisibleMemberNames,
+          fridayShiftReturnNames
+        };
       }
     }
 
@@ -1400,7 +1578,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
       substituteCompetitor: built.substituteCompetitor,
       feriasList,
       afastamentosList,
-      referenceNow
+      referenceNow,
+      isPatrimonial
     });
     return { built, sched };
   };

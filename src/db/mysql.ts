@@ -2052,6 +2052,12 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`DIAS_UTEIS\` INT NOT NULL DEFAULT 0,
         \`DIAS_CORRIDOS\` INT NOT NULL DEFAULT 0,
         \`OBSERVACAO\` VARCHAR(255) DEFAULT NULL,
+        \`STATUS_APROVACAO\` VARCHAR(24) NOT NULL DEFAULT 'PREVISAO',
+        \`APROVADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`APROVADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`APROVADO_EM\` DATETIME DEFAULT NULL,
+        \`ORIGEM\` VARCHAR(24) NOT NULL DEFAULT 'INDIVIDUAL',
+        \`LOTE_COLETIVA_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2060,11 +2066,62 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_ferias_usuario\` (\`USUARIO_ID\`),
         KEY \`idx_ferias_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_ferias_ano\` (\`ANO_REFERENCIA\`),
-        KEY \`idx_ferias_periodo\` (\`DATA_INICIO\`, \`DATA_RETORNO\`)
+        KEY \`idx_ferias_periodo\` (\`DATA_INICIO\`, \`DATA_RETORNO\`),
+        KEY \`idx_ferias_status\` (\`STATUS_APROVACAO\`),
+        KEY \`idx_ferias_lote\` (\`LOTE_COLETIVA_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+    const feriasNewCols: Array<[string, string]> = [
+      ['STATUS_APROVACAO', "ADD COLUMN `STATUS_APROVACAO` VARCHAR(24) NOT NULL DEFAULT 'PREVISAO' AFTER `OBSERVACAO`"],
+      ['APROVADO_POR_ID', 'ADD COLUMN `APROVADO_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `STATUS_APROVACAO`'],
+      ['APROVADO_POR_NOME', 'ADD COLUMN `APROVADO_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `APROVADO_POR_ID`'],
+      ['APROVADO_EM', 'ADD COLUMN `APROVADO_EM` DATETIME DEFAULT NULL AFTER `APROVADO_POR_NOME`'],
+      ['ORIGEM', "ADD COLUMN `ORIGEM` VARCHAR(24) NOT NULL DEFAULT 'INDIVIDUAL' AFTER `APROVADO_EM`"],
+      ['LOTE_COLETIVA_ID', 'ADD COLUMN `LOTE_COLETIVA_ID` VARCHAR(64) DEFAULT NULL AFTER `ORIGEM`']
+    ];
+    for (const [colName, alterSql] of feriasNewCols) {
+      try {
+        const [colCheck]: any = await connection.query(
+          `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS_FERIAS' AND COLUMN_NAME = ? LIMIT 1`,
+          [colName]
+        );
+        if (!colCheck || colCheck.length === 0) {
+          await connection.query(`ALTER TABLE \`USUARIOS_FERIAS\` ${alterSql}`);
+        }
+      } catch (_) {}
+    }
+
+    // 34D-1D2. USUARIOS_FERIAS_COLETIVA_REGISTROS (Fichas anuais de férias coletivas importadas)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS \`USUARIOS_FERIAS_COLETIVA_REGISTROS\` (
+        \`ID_REGISTRO\` VARCHAR(64) NOT NULL,
+        \`LOTE_ID\` VARCHAR(64) NOT NULL,
+        \`ANO_REFERENCIA\` INT NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`USUARIO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`FERIAS_ID\` VARCHAR(64) DEFAULT NULL,
+        \`MASP\` VARCHAR(40) NOT NULL DEFAULT '',
+        \`CARREIRA_SIGLA\` VARCHAR(24) NOT NULL DEFAULT '',
+        \`NOME_USUARIO\` VARCHAR(255) NOT NULL,
+        \`ORDEM_PERIODO\` INT NOT NULL DEFAULT 1,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`DATA_RETORNO\` VARCHAR(10) NOT NULL,
+        \`DIAS_UTEIS\` INT NOT NULL DEFAULT 0,
+        \`DIAS_CORRIDOS\` INT NOT NULL DEFAULT 0,
+        \`ARQUIVO_ORIGEM\` VARCHAR(255) DEFAULT NULL,
+        \`IMPORTADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`IMPORTADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_IMPORTACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_REGISTRO\`),
+        KEY \`idx_ferias_col_lote\` (\`LOTE_ID\`),
+        KEY \`idx_ferias_col_unidade_ano\` (\`UNIDADE_ID\`, \`ANO_REFERENCIA\`),
+        KEY \`idx_ferias_col_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_ferias_col_ferias\` (\`FERIAS_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // 34D-1E. USUARIOS_AFASTAMENTOS (Afastamentos com motivo até 200 caracteres e visibilidade na escala)
+    // 34D-1E. USUARIOS_AFASTAMENTOS (Afastamentos com motivo até 200 caracteres, visibilidade e permissão p/ plantão patrimonial)
     await connection.query(`
       CREATE TABLE IF NOT EXISTS \`USUARIOS_AFASTAMENTOS\` (
         \`ID_AFASTAMENTO\` VARCHAR(64) NOT NULL,
@@ -2075,6 +2132,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`DATA_FIM\` VARCHAR(10) DEFAULT NULL,
         \`MOTIVO\` VARCHAR(200) NOT NULL,
         \`EXIBIR_NA_ESCALA\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PODE_PLANTAO_PATRIMONIAL\` TINYINT(1) NOT NULL DEFAULT 0,
         \`ATIVO\` TINYINT(1) NOT NULL DEFAULT 1,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
@@ -2086,6 +2144,16 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         KEY \`idx_afastamento_ativo\` (\`ATIVO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+    try {
+      const [colCheck]: any = await connection.query(
+        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS_AFASTAMENTOS' AND COLUMN_NAME = 'PODE_PLANTAO_PATRIMONIAL' LIMIT 1`
+      );
+      if (!colCheck || colCheck.length === 0) {
+        await connection.query(
+          'ALTER TABLE `USUARIOS_AFASTAMENTOS` ADD COLUMN `PODE_PLANTAO_PATRIMONIAL` TINYINT(1) NOT NULL DEFAULT 0 AFTER `EXIBIR_NA_ESCALA`'
+        );
+      }
+    } catch (_) {}
 
     // 34D-2. AERONAVES_UNIDADE (Exclusivo Unidade CAT)
     await connection.query(`

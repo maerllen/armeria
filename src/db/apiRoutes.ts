@@ -30,8 +30,11 @@ import {
 import {
   countBusinessDaysBetween,
   calculateFeriasPremioReturnDate,
-  diffDaysDateStr
+  diffDaysDateStr,
+  HolidayLocationContext
 } from '../utils/plantaoSchedule';
+import { getCargoSigla, getLocationHolidayLabel } from '../utils/feriadosBancarios';
+import { createServerGeminiClient, parseGeminiJsonResponse } from '../server/geminiRetry';
 import {
   validateOcupacaoEstrategica,
   sanitizeOcupacaoEstrategica,
@@ -23487,7 +23490,8 @@ apiRouter.delete('/plantao-escalas/:id', async (req: Request, res: Response) => 
 });
 
 // ============================================================================
-// FÉRIAS (REGULAMENTARES & PRÊMIO) E AFASTAMENTOS DE USUÁRIOS
+// ============================================================================
+// FÉRIAS (REGULAMENTARES & PRÊMIO), COLETIVAS, APROVAÇÃO E AFASTAMENTOS
 // ============================================================================
 let feriasAfastamentosTablesEnsured = false;
 
@@ -23507,6 +23511,12 @@ async function ensureUsuariosFeriasAfastamentosTables(pool: any): Promise<void> 
         \`DIAS_UTEIS\` INT NOT NULL DEFAULT 0,
         \`DIAS_CORRIDOS\` INT NOT NULL DEFAULT 0,
         \`OBSERVACAO\` VARCHAR(255) DEFAULT NULL,
+        \`STATUS_APROVACAO\` VARCHAR(24) NOT NULL DEFAULT 'PREVISAO',
+        \`APROVADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`APROVADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`APROVADO_EM\` DATETIME DEFAULT NULL,
+        \`ORIGEM\` VARCHAR(24) NOT NULL DEFAULT 'INDIVIDUAL',
+        \`LOTE_COLETIVA_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
         \`DATA_CRIACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -23515,9 +23525,60 @@ async function ensureUsuariosFeriasAfastamentosTables(pool: any): Promise<void> 
         KEY \`idx_ferias_usuario\` (\`USUARIO_ID\`),
         KEY \`idx_ferias_unidade\` (\`UNIDADE_ID\`),
         KEY \`idx_ferias_ano\` (\`ANO_REFERENCIA\`),
-        KEY \`idx_ferias_periodo\` (\`DATA_INICIO\`, \`DATA_RETORNO\`)
+        KEY \`idx_ferias_periodo\` (\`DATA_INICIO\`, \`DATA_RETORNO\`),
+        KEY \`idx_ferias_status\` (\`STATUS_APROVACAO\`),
+        KEY \`idx_ferias_lote\` (\`LOTE_COLETIVA_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    const feriasCols: Array<[string, string]> = [
+      ['STATUS_APROVACAO', "ADD COLUMN `STATUS_APROVACAO` VARCHAR(24) NOT NULL DEFAULT 'PREVISAO' AFTER `OBSERVACAO`"],
+      ['APROVADO_POR_ID', 'ADD COLUMN `APROVADO_POR_ID` VARCHAR(64) DEFAULT NULL AFTER `STATUS_APROVACAO`'],
+      ['APROVADO_POR_NOME', 'ADD COLUMN `APROVADO_POR_NOME` VARCHAR(255) DEFAULT NULL AFTER `APROVADO_POR_ID`'],
+      ['APROVADO_EM', 'ADD COLUMN `APROVADO_EM` DATETIME DEFAULT NULL AFTER `APROVADO_POR_NOME`'],
+      ['ORIGEM', "ADD COLUMN `ORIGEM` VARCHAR(24) NOT NULL DEFAULT 'INDIVIDUAL' AFTER `APROVADO_EM`"],
+      ['LOTE_COLETIVA_ID', 'ADD COLUMN `LOTE_COLETIVA_ID` VARCHAR(64) DEFAULT NULL AFTER `ORIGEM`']
+    ];
+    for (const [col, sql] of feriasCols) {
+      try {
+        const [chk]: any = await pool.query(
+          `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS_FERIAS' AND COLUMN_NAME = ? LIMIT 1`,
+          [col]
+        );
+        if (!chk || chk.length === 0) {
+          await pool.query(`ALTER TABLE \`USUARIOS_FERIAS\` ${sql}`);
+        }
+      } catch (_) {}
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`USUARIOS_FERIAS_COLETIVA_REGISTROS\` (
+        \`ID_REGISTRO\` VARCHAR(64) NOT NULL,
+        \`LOTE_ID\` VARCHAR(64) NOT NULL,
+        \`ANO_REFERENCIA\` INT NOT NULL,
+        \`UNIDADE_ID\` VARCHAR(64) NOT NULL,
+        \`DEPARTAMENTO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`USUARIO_ID\` VARCHAR(64) DEFAULT NULL,
+        \`FERIAS_ID\` VARCHAR(64) DEFAULT NULL,
+        \`MASP\` VARCHAR(40) NOT NULL DEFAULT '',
+        \`CARREIRA_SIGLA\` VARCHAR(24) NOT NULL DEFAULT '',
+        \`NOME_USUARIO\` VARCHAR(255) NOT NULL,
+        \`ORDEM_PERIODO\` INT NOT NULL DEFAULT 1,
+        \`DATA_INICIO\` VARCHAR(10) NOT NULL,
+        \`DATA_RETORNO\` VARCHAR(10) NOT NULL,
+        \`DIAS_UTEIS\` INT NOT NULL DEFAULT 0,
+        \`DIAS_CORRIDOS\` INT NOT NULL DEFAULT 0,
+        \`ARQUIVO_ORIGEM\` VARCHAR(255) DEFAULT NULL,
+        \`IMPORTADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
+        \`IMPORTADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
+        \`DATA_IMPORTACAO\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`ID_REGISTRO\`),
+        KEY \`idx_ferias_col_lote\` (\`LOTE_ID\`),
+        KEY \`idx_ferias_col_unidade_ano\` (\`UNIDADE_ID\`, \`ANO_REFERENCIA\`),
+        KEY \`idx_ferias_col_usuario\` (\`USUARIO_ID\`),
+        KEY \`idx_ferias_col_ferias\` (\`FERIAS_ID\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
     await pool.query(`
       CREATE TABLE IF NOT EXISTS \`USUARIOS_AFASTAMENTOS\` (
         \`ID_AFASTAMENTO\` VARCHAR(64) NOT NULL,
@@ -23528,6 +23589,7 @@ async function ensureUsuariosFeriasAfastamentosTables(pool: any): Promise<void> 
         \`DATA_FIM\` VARCHAR(10) DEFAULT NULL,
         \`MOTIVO\` VARCHAR(200) NOT NULL,
         \`EXIBIR_NA_ESCALA\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`PODE_PLANTAO_PATRIMONIAL\` TINYINT(1) NOT NULL DEFAULT 0,
         \`ATIVO\` TINYINT(1) NOT NULL DEFAULT 1,
         \`CRIADO_POR_ID\` VARCHAR(64) DEFAULT NULL,
         \`CRIADO_POR_NOME\` VARCHAR(255) DEFAULT NULL,
@@ -23539,10 +23601,58 @@ async function ensureUsuariosFeriasAfastamentosTables(pool: any): Promise<void> 
         KEY \`idx_afastamento_ativo\` (\`ATIVO\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    try {
+      const [chk]: any = await pool.query(
+        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'USUARIOS_AFASTAMENTOS' AND COLUMN_NAME = 'PODE_PLANTAO_PATRIMONIAL' LIMIT 1`
+      );
+      if (!chk || chk.length === 0) {
+        await pool.query(
+          'ALTER TABLE `USUARIOS_AFASTAMENTOS` ADD COLUMN `PODE_PLANTAO_PATRIMONIAL` TINYINT(1) NOT NULL DEFAULT 0 AFTER `EXIBIR_NA_ESCALA`'
+        );
+      }
+    } catch (_) {}
+
     feriasAfastamentosTablesEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabelas USUARIOS_FERIAS / USUARIOS_AFASTAMENTOS:', err);
   }
+}
+
+async function resolveHolidayLocationForUnitOrDept(
+  pool: any,
+  unitId?: string | null,
+  departmentId?: string | null
+): Promise<HolidayLocationContext> {
+  let estado = '';
+  let cidade = '';
+  if (unitId) {
+    try {
+      const [uRows]: any = await pool.query(
+        'SELECT ESTADO_UNIDADES, CIDADE_UNIDADES, DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+        [unitId]
+      );
+      if (uRows?.[0]) {
+        estado = String(uRows[0].ESTADO_UNIDADES || '').trim();
+        cidade = String(uRows[0].CIDADE_UNIDADES || '').trim();
+        if (!departmentId && uRows[0].DEPARTAMENTO_ID_UNIDADES) {
+          departmentId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES);
+        }
+      }
+    } catch (_) {}
+  }
+  if ((!estado || !cidade) && departmentId) {
+    try {
+      const [dRows]: any = await pool.query(
+        'SELECT ESTADO_DEPARTAMENTOS, CIDADE_DEPARTAMENTOS FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
+        [departmentId]
+      );
+      if (dRows?.[0]) {
+        if (!estado) estado = String(dRows[0].ESTADO_DEPARTAMENTOS || '').trim();
+        if (!cidade) cidade = String(dRows[0].CIDADE_DEPARTAMENTOS || '').trim();
+      }
+    } catch (_) {}
+  }
+  return { estado: estado || undefined, cidade: cidade || undefined };
 }
 
 function mapUsuarioFeriasRow(r: any) {
@@ -23559,10 +23669,40 @@ function mapUsuarioFeriasRow(r: any) {
     diasUteis: Number(r.DIAS_UTEIS || 0),
     diasCorridos: Number(r.DIAS_CORRIDOS || 0),
     observacao: r.OBSERVACAO ? String(r.OBSERVACAO) : '',
+    statusAprovacao: String(r.STATUS_APROVACAO || 'PREVISAO').toUpperCase() === 'APROVADA' ? 'APROVADA' : 'PREVISAO',
+    aprovadoPorId: r.APROVADO_POR_ID ? String(r.APROVADO_POR_ID) : undefined,
+    aprovadoPorNome: r.APROVADO_POR_NOME ? String(r.APROVADO_POR_NOME) : undefined,
+    aprovadoEm: r.APROVADO_EM ? new Date(r.APROVADO_EM).toISOString() : undefined,
+    origem: String(r.ORIGEM || 'INDIVIDUAL').toUpperCase() === 'COLETIVA' ? 'COLETIVA' : 'INDIVIDUAL',
+    loteColetivaId: r.LOTE_COLETIVA_ID ? String(r.LOTE_COLETIVA_ID) : undefined,
     criadoPorId: String(r.CRIADO_POR_ID || ''),
     criadoPorNome: String(r.CRIADO_POR_NOME || ''),
     createdAt: r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).toISOString() : undefined,
     updatedAt: r.DATA_ATUALIZACAO ? new Date(r.DATA_ATUALIZACAO).toISOString() : undefined
+  };
+}
+
+function mapUsuarioFeriasColetivaRow(r: any) {
+  return {
+    id: String(r.ID_REGISTRO),
+    loteId: String(r.LOTE_ID || ''),
+    anoReferencia: Number(r.ANO_REFERENCIA || new Date().getFullYear()),
+    unitId: String(r.UNIDADE_ID || ''),
+    departmentId: r.DEPARTAMENTO_ID ? String(r.DEPARTAMENTO_ID) : undefined,
+    userId: r.USUARIO_ID ? String(r.USUARIO_ID) : undefined,
+    feriasId: r.FERIAS_ID ? String(r.FERIAS_ID) : undefined,
+    masp: String(r.MASP || ''),
+    carreiraSigla: String(r.CARREIRA_SIGLA || ''),
+    nomeUsuario: String(r.NOME_USUARIO || ''),
+    ordemPeriodo: Number(r.ORDEM_PERIODO || 1),
+    dataInicio: String(r.DATA_INICIO || ''),
+    dataRetorno: String(r.DATA_RETORNO || ''),
+    diasUteis: Number(r.DIAS_UTEIS || 0),
+    diasCorridos: Number(r.DIAS_CORRIDOS || 0),
+    arquivoOrigem: r.ARQUIVO_ORIGEM ? String(r.ARQUIVO_ORIGEM) : undefined,
+    importadoPorId: r.IMPORTADO_POR_ID ? String(r.IMPORTADO_POR_ID) : undefined,
+    importadoPorNome: r.IMPORTADO_POR_NOME ? String(r.IMPORTADO_POR_NOME) : undefined,
+    dataImportacao: r.DATA_IMPORTACAO ? new Date(r.DATA_IMPORTACAO).toISOString() : undefined
   };
 }
 
@@ -23577,6 +23717,7 @@ function mapUsuarioAfastamentoRow(r: any) {
     dataFim: r.DATA_FIM ? String(r.DATA_FIM) : null,
     motivo: String(r.MOTIVO || ''),
     exibirNaEscala: Number(r.EXIBIR_NA_ESCALA ?? 1) === 1,
+    podeParticiparPlantaoPatrimonial: Number(r.PODE_PLANTAO_PATRIMONIAL ?? 0) === 1,
     ativo: Number(r.ATIVO ?? 1) === 1,
     criadoPorId: String(r.CRIADO_POR_ID || ''),
     criadoPorNome: String(r.CRIADO_POR_NOME || ''),
@@ -23607,6 +23748,26 @@ async function canActorManageTargetUserSchedule(
     if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) return true;
   }
   return false;
+}
+
+function normalizeNameForMatch(val: string): string {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function sanitizeDayMonthBr(raw?: string | null): string {
+  const clean = String(raw || '').trim().replace(/[-.\s]/g, '/');
+  const m = clean.match(/(\d{1,2})\/(\d{1,2})/);
+  if (!m) return '';
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(dd) || !Number.isInteger(mm) || dd < 1 || dd > 31 || mm < 1 || mm > 12) return '';
+  return `${String(dd).padStart(2, '0')}/${String(mm).padStart(2, '0')}`;
 }
 
 apiRouter.get('/usuarios-ferias', async (req: Request, res: Response) => {
@@ -23645,6 +23806,33 @@ apiRouter.get('/usuarios-ferias', async (req: Request, res: Response) => {
   }
 });
 
+apiRouter.get('/usuarios-ferias/coletiva-registros', async (req: Request, res: Response) => {
+  try {
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+    const unitId = String(req.query.unitId || '').trim();
+    const ano = Number(req.query.ano || 0);
+    const clauses: string[] = [];
+    const params: any[] = [];
+    if (unitId) {
+      clauses.push('UNIDADE_ID = ?');
+      params.push(unitId);
+    }
+    if (ano >= 2000 && ano <= 2100) {
+      clauses.push('ANO_REFERENCIA = ?');
+      params.push(ano);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const [rows]: any = await pool.query(
+      `SELECT * FROM USUARIOS_FERIAS_COLETIVA_REGISTROS ${whereSql} ORDER BY DATA_IMPORTACAO DESC, NOME_USUARIO ASC, ORDEM_PERIODO ASC`,
+      params
+    );
+    return res.json((rows || []).map(mapUsuarioFeriasColetivaRow));
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
   try {
     const b = req.body || {};
@@ -23678,6 +23866,8 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Você não tem permissão para registrar férias deste policial.' });
     }
 
+    const location = await resolveHolidayLocationForUnitOrDept(pool, targetUser.unitId, targetUser.departmentId);
+
     const tipo = String(b.tipo || 'REGULAMENTAR').toUpperCase() === 'PREMIO' ? 'PREMIO' : 'REGULAMENTAR';
     const dataInicio = String(b.dataInicio || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23699,7 +23889,7 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
       if (diffDaysDateStr(dataRetorno, dataInicio) <= 0) {
         return res.status(400).json({ error: 'A data de retorno deve ser posterior à data de saída.' });
       }
-      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno);
+      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno, location);
       diasCorridos = diffDaysDateStr(dataRetorno, dataInicio);
       if (diasUteis <= 0) {
         return res.status(400).json({ error: 'O período selecionado deve conter ao menos 1 dia útil.' });
@@ -23716,20 +23906,30 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
         });
       }
     } else {
-      // Férias-Prêmio: 15 ou 30 dias corridos (múltiplo de 15), retorno obrigatório no próximo dia útil
+      // Férias-Prêmio: até 30 dias corridos no ano (divisível), retorno no próximo dia útil
       const reqDiasCorridos = Number(b.diasCorridos || 30);
-      if (!Number.isInteger(reqDiasCorridos) || reqDiasCorridos < 15 || reqDiasCorridos > 30 || reqDiasCorridos % 15 !== 0) {
+      if (!Number.isInteger(reqDiasCorridos) || reqDiasCorridos < 1 || reqDiasCorridos > 30) {
         return res.status(400).json({
-          error: 'Férias-Prêmio devem ser lançadas em períodos de 15 ou 30 dias corridos.'
+          error: 'Férias-Prêmio devem ter entre 1 e 30 dias corridos.'
         });
       }
-      const calc = calculateFeriasPremioReturnDate(dataInicio, reqDiasCorridos);
+      const [sumPremioRows]: any = await pool.query(
+        "SELECT COALESCE(SUM(DIAS_CORRIDOS), 0) AS totalCorridos FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND TIPO_FERIAS = 'PREMIO' AND ANO_REFERENCIA = ?",
+        [targetUserId, anoReferencia]
+      );
+      const jaUsadosPremio = Number(sumPremioRows?.[0]?.totalCorridos || 0);
+      if (jaUsadosPremio + reqDiasCorridos > 30) {
+        const saldoPremio = Math.max(0, 30 - jaUsadosPremio);
+        return res.status(400).json({
+          error: `Limite anual de 30 dias corridos de Férias-Prêmio excedido para ${anoReferencia}. Já utilizados: ${jaUsadosPremio} dia(s); saldo disponível: ${saldoPremio} dia(s).`
+        });
+      }
+      const calc = calculateFeriasPremioReturnDate(dataInicio, reqDiasCorridos, location);
       diasCorridos = reqDiasCorridos;
       dataRetorno = calc.dataRetorno;
-      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno);
+      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno, location);
     }
 
-    // Impedir sobreposição de períodos de férias do mesmo usuário
     const [overlapRows]: any = await pool.query(
       'SELECT ID_FERIAS, DATA_INICIO, DATA_RETORNO FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND DATA_INICIO < ? AND DATA_RETORNO > ? LIMIT 1',
       [targetUserId, dataRetorno, dataInicio]
@@ -23746,8 +23946,9 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
     await pool.query(
       `INSERT INTO USUARIOS_FERIAS (
         ID_FERIAS, USUARIO_ID, UNIDADE_ID, DEPARTAMENTO_ID, TIPO_FERIAS, ANO_REFERENCIA,
-        DATA_INICIO, DATA_RETORNO, DIAS_UTEIS, DIAS_CORRIDOS, OBSERVACAO, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        DATA_INICIO, DATA_RETORNO, DIAS_UTEIS, DIAS_CORRIDOS, OBSERVACAO,
+        STATUS_APROVACAO, ORIGEM, CRIADO_POR_ID, CRIADO_POR_NOME
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREVISAO', 'INDIVIDUAL', ?, ?)`,
       [
         feriasId,
         targetUserId,
@@ -23768,7 +23969,7 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
     await insertAuditLog(
       'Usuários',
       'Registrar Férias',
-      `Férias (${tipo}) de ${targetUser.name} registradas: ${dataInicio} a ${dataRetorno} (${tipo === 'REGULAMENTAR' ? `${diasUteis} dias úteis` : `${diasCorridos} dias corridos`})`,
+      `Previsão de Férias (${tipo}) de ${targetUser.name} registrada: ${dataInicio} a ${dataRetorno} (${diasUteis} dias úteis / ${diasCorridos} dias corridos)`,
       actor,
       req.ip
     );
@@ -23781,6 +23982,628 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
       [feriasId]
     );
     return res.status(201).json(created?.[0] ? mapUsuarioFeriasRow(created[0]) : { id: feriasId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/usuarios-ferias/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [rows]: any = await pool.query(
+      `SELECT f.*, u.UNIDADE_ID_USUARIOS, u.DEPARTAMENTO_ID_USUARIOS, u.NOME_USUARIOS
+       FROM USUARIOS_FERIAS f
+       LEFT JOIN USUARIOS u ON u.ID_USUARIOS = f.USUARIO_ID
+       WHERE f.ID_FERIAS = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows || rows.length === 0) return res.status(404).json({ error: 'Registro de férias não encontrado.' });
+    const rec = rows[0];
+    const targetInfo = {
+      id: String(rec.USUARIO_ID || ''),
+      unitId: String(rec.UNIDADE_ID || rec.UNIDADE_ID_USUARIOS || ''),
+      departmentId: String(rec.DEPARTAMENTO_ID || rec.DEPARTAMENTO_ID_USUARIOS || '')
+    };
+
+    const isApproved = String(rec.STATUS_APROVACAO || 'PREVISAO').toUpperCase() === 'APROVADA';
+    const canManageAsAdmin = await canActorManageTargetUserSchedule(pool, dbActor, targetInfo, false);
+    const canManage = isApproved
+      ? canManageAsAdmin
+      : await canActorManageTargetUserSchedule(pool, dbActor, targetInfo, true);
+
+    if (!canManage) {
+      return res.status(403).json({
+        error: isApproved
+          ? 'Estas férias já foram aprovadas e só podem ser alteradas por um gestor com privilégio no módulo Usuários.'
+          : 'Você não tem permissão para alterar este período de férias.'
+      });
+    }
+
+    const location = await resolveHolidayLocationForUnitOrDept(pool, targetInfo.unitId, targetInfo.departmentId);
+    const tipo =
+      b.tipo !== undefined
+        ? String(b.tipo).toUpperCase() === 'PREMIO' ? 'PREMIO' : 'REGULAMENTAR'
+        : String(rec.TIPO_FERIAS || 'REGULAMENTAR').toUpperCase() === 'PREMIO' ? 'PREMIO' : 'REGULAMENTAR';
+    const dataInicio = b.dataInicio !== undefined ? String(b.dataInicio).trim() : String(rec.DATA_INICIO || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
+      return res.status(400).json({ error: 'Data de saída inválida (AAAA-MM-DD).' });
+    }
+    const anoReferencia = Number(b.anoReferencia ?? rec.ANO_REFERENCIA ?? dataInicio.slice(0, 4));
+    if (!Number.isInteger(anoReferencia) || anoReferencia < 2000 || anoReferencia > 2100) {
+      return res.status(400).json({ error: 'Ano de referência inválido.' });
+    }
+
+    let dataRetorno = b.dataRetorno !== undefined ? String(b.dataRetorno).trim() : String(rec.DATA_RETORNO || '');
+    let diasUteis = 0;
+    let diasCorridos = 0;
+
+    if (tipo === 'REGULAMENTAR') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dataRetorno) || diffDaysDateStr(dataRetorno, dataInicio) <= 0) {
+        return res.status(400).json({ error: 'A data de retorno deve ser posterior à data de saída.' });
+      }
+      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno, location);
+      diasCorridos = diffDaysDateStr(dataRetorno, dataInicio);
+      if (diasUteis <= 0) {
+        return res.status(400).json({ error: 'O período selecionado deve conter ao menos 1 dia útil.' });
+      }
+      const [sumRows]: any = await pool.query(
+        "SELECT COALESCE(SUM(DIAS_UTEIS), 0) AS totalUteis FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND TIPO_FERIAS = 'REGULAMENTAR' AND ANO_REFERENCIA = ? AND ID_FERIAS <> ?",
+        [targetInfo.id, anoReferencia, id]
+      );
+      const jaUsados = Number(sumRows?.[0]?.totalUteis || 0);
+      if (jaUsados + diasUteis > 25) {
+        return res.status(400).json({
+          error: `Limite anual de 25 dias úteis excedido para ${anoReferencia}. Outros períodos já somam ${jaUsados} dia(s) útil(eis); saldo disponível: ${Math.max(0, 25 - jaUsados)} dia(s).`
+        });
+      }
+    } else {
+      const reqDiasCorridos = Number(b.diasCorridos ?? rec.DIAS_CORRIDOS ?? 30);
+      if (!Number.isInteger(reqDiasCorridos) || reqDiasCorridos < 1 || reqDiasCorridos > 30) {
+        return res.status(400).json({ error: 'Férias-Prêmio devem ter entre 1 e 30 dias corridos.' });
+      }
+      const [sumPremioRows]: any = await pool.query(
+        "SELECT COALESCE(SUM(DIAS_CORRIDOS), 0) AS totalCorridos FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND TIPO_FERIAS = 'PREMIO' AND ANO_REFERENCIA = ? AND ID_FERIAS <> ?",
+        [targetInfo.id, anoReferencia, id]
+      );
+      const jaUsadosPremio = Number(sumPremioRows?.[0]?.totalCorridos || 0);
+      if (jaUsadosPremio + reqDiasCorridos > 30) {
+        return res.status(400).json({
+          error: `Limite anual de 30 dias corridos de Férias-Prêmio excedido para ${anoReferencia}. Outros períodos já somam ${jaUsadosPremio} dia(s); saldo disponível: ${Math.max(0, 30 - jaUsadosPremio)} dia(s).`
+        });
+      }
+      const calc = calculateFeriasPremioReturnDate(dataInicio, reqDiasCorridos, location);
+      diasCorridos = reqDiasCorridos;
+      dataRetorno = calc.dataRetorno;
+      diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno, location);
+    }
+
+    const [overlapRows]: any = await pool.query(
+      'SELECT ID_FERIAS, DATA_INICIO, DATA_RETORNO FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND ID_FERIAS <> ? AND DATA_INICIO < ? AND DATA_RETORNO > ? LIMIT 1',
+      [targetInfo.id, id, dataRetorno, dataInicio]
+    );
+    if (overlapRows && overlapRows.length > 0) {
+      return res.status(409).json({
+        error: `Já existe outro período de férias que coincide com estas datas (${overlapRows[0].DATA_INICIO} a ${overlapRows[0].DATA_RETORNO}).`
+      });
+    }
+
+    const observacao = b.observacao !== undefined
+      ? (String(b.observacao || '').trim().slice(0, 255) || null)
+      : (rec.OBSERVACAO || null);
+
+    await pool.query(
+      `UPDATE USUARIOS_FERIAS
+       SET TIPO_FERIAS = ?, ANO_REFERENCIA = ?, DATA_INICIO = ?, DATA_RETORNO = ?,
+           DIAS_UTEIS = ?, DIAS_CORRIDOS = ?, OBSERVACAO = ?
+       WHERE ID_FERIAS = ?`,
+      [tipo, anoReferencia, dataInicio, dataRetorno, diasUteis, diasCorridos, observacao, id]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Alterar Férias',
+      `Férias (${tipo}) de ${rec.NOME_USUARIOS || rec.USUARIO_ID} alteradas para ${dataInicio} a ${dataRetorno} (${diasUteis} úteis / ${diasCorridos} corridos) por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    const [updated]: any = await pool.query(
+      `SELECT f.*, u.NOME_USUARIOS AS USER_NAME
+       FROM USUARIOS_FERIAS f
+       LEFT JOIN USUARIOS u ON u.ID_USUARIOS = f.USUARIO_ID
+       WHERE f.ID_FERIAS = ? LIMIT 1`,
+      [id]
+    );
+    return res.json(updated?.[0] ? mapUsuarioFeriasRow(updated[0]) : { id });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/usuarios-ferias/:id/aprovar', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actor = req.body?.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const [rows]: any = await pool.query(
+      `SELECT f.*, u.UNIDADE_ID_USUARIOS, u.DEPARTAMENTO_ID_USUARIOS, u.NOME_USUARIOS
+       FROM USUARIOS_FERIAS f
+       LEFT JOIN USUARIOS u ON u.ID_USUARIOS = f.USUARIO_ID
+       WHERE f.ID_FERIAS = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows || rows.length === 0) return res.status(404).json({ error: 'Registro de férias não encontrado.' });
+    const rec = rows[0];
+
+    const canApprove = await canActorManageTargetUserSchedule(
+      pool,
+      dbActor,
+      {
+        id: String(rec.USUARIO_ID || ''),
+        unitId: String(rec.UNIDADE_ID || rec.UNIDADE_ID_USUARIOS || ''),
+        departmentId: String(rec.DEPARTAMENTO_ID || rec.DEPARTAMENTO_ID_USUARIOS || '')
+      },
+      false
+    );
+    if (!canApprove) {
+      return res.status(403).json({ error: 'Apenas gestores com acesso ao módulo Usuários podem aprovar férias.' });
+    }
+
+    await pool.query(
+      `UPDATE USUARIOS_FERIAS
+       SET STATUS_APROVACAO = 'APROVADA', APROVADO_POR_ID = ?, APROVADO_POR_NOME = ?, APROVADO_EM = NOW()
+       WHERE ID_FERIAS = ?`,
+      [dbActor.id, dbActor.name, id]
+    );
+
+    await insertAuditLog(
+      'Usuários',
+      'Aprovar Férias',
+      `Férias (${rec.TIPO_FERIAS}) de ${rec.NOME_USUARIOS || rec.USUARIO_ID} (${rec.DATA_INICIO} a ${rec.DATA_RETORNO}) aprovadas por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    const [updated]: any = await pool.query(
+      `SELECT f.*, u.NOME_USUARIOS AS USER_NAME
+       FROM USUARIOS_FERIAS f
+       LEFT JOIN USUARIOS u ON u.ID_USUARIOS = f.USUARIO_ID
+       WHERE f.ID_FERIAS = ? LIMIT 1`,
+      [id]
+    );
+    return res.json(updated?.[0] ? mapUsuarioFeriasRow(updated[0]) : { id });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/usuarios-ferias/aprovar-unidade', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim();
+    const anoReferencia = Number(b.anoReferencia || 0);
+    if (!unitId || anoReferencia < 2000 || anoReferencia > 2100) {
+      return res.status(400).json({ error: 'Informe a unidade e o ano de referência para aprovar.' });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const canApprove = await canActorManageTargetUserSchedule(
+      pool,
+      dbActor,
+      { id: '', unitId, departmentId: '' },
+      false
+    );
+    if (!canApprove) {
+      return res.status(403).json({ error: 'Apenas gestores com acesso ao módulo Usuários podem aprovar as férias da unidade.' });
+    }
+
+    const params: any[] = [dbActor.id, dbActor.name, unitId, unitId, anoReferencia];
+    let tipoClause = '';
+    if (b.tipo === 'REGULAMENTAR' || b.tipo === 'PREMIO') {
+      tipoClause = 'AND f.TIPO_FERIAS = ?';
+      params.push(b.tipo);
+    }
+
+    const [result]: any = await pool.query(
+      `UPDATE USUARIOS_FERIAS f
+       LEFT JOIN USUARIOS u ON u.ID_USUARIOS = f.USUARIO_ID
+       SET f.STATUS_APROVACAO = 'APROVADA', f.APROVADO_POR_ID = ?, f.APROVADO_POR_NOME = ?, f.APROVADO_EM = NOW()
+       WHERE (f.UNIDADE_ID = ? OR u.UNIDADE_ID_USUARIOS = ?)
+         AND f.ANO_REFERENCIA = ?
+         AND (f.STATUS_APROVACAO IS NULL OR f.STATUS_APROVACAO <> 'APROVADA')
+         ${tipoClause}`,
+      params
+    );
+
+    const approvedCount = Number(result?.affectedRows || 0);
+    await insertAuditLog(
+      'Usuários',
+      'Aprovar Férias da Unidade',
+      `${approvedCount} registro(s) de férias de ${anoReferencia} aprovados na unidade ${unitId} por ${dbActor.name}`,
+      actor,
+      req.ip
+    );
+
+    return res.json({ success: true, approvedCount });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.post('/usuarios-ferias/coletiva/interpretar', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim();
+    const anoReferencia = Number(b.anoReferencia || new Date().getFullYear());
+    const mimeType = String(b.mimeType || '').trim().toLowerCase();
+    const fileBase64 = String(b.fileBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!unitId) return res.status(400).json({ error: 'Unidade não informada.' });
+    if (!fileBase64) return res.status(400).json({ error: 'Envie uma imagem ou PDF da folha de férias.' });
+    if (!mimeType.startsWith('image/') && mimeType !== 'application/pdf') {
+      return res.status(400).json({ error: 'Formato não suportado. Envie uma imagem (JPG, PNG, WEBP) ou PDF.' });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const allowed = await canActorManageTargetUserSchedule(
+      pool,
+      dbActor,
+      { id: '', unitId, departmentId: '' },
+      false
+    );
+    if (!allowed) {
+      return res.status(403).json({ error: 'Apenas gestores com acesso ao módulo Usuários podem lançar férias coletivas.' });
+    }
+
+    const [unitUsers]: any = await pool.query(
+      'SELECT ID_USUARIOS, MASP_USUARIOS, CARGO_USUARIOS, NOME_USUARIOS FROM USUARIOS WHERE UNIDADE_ID_USUARIOS = ? ORDER BY NOME_USUARIOS ASC',
+      [unitId]
+    );
+    const location = await resolveHolidayLocationForUnitOrDept(pool, unitId, null);
+
+    const rosterText = (unitUsers || [])
+      .map((u: any) => `- MASP: ${u.MASP_USUARIOS || ''} | Carreira: ${getCargoSigla(u.CARREIRA_USUARIOS || u.CARGO_USUARIOS)} | Nome: ${u.NOME_USUARIOS || ''}`)
+      .join('\n');
+
+    const prompt = `Você é um especialista em OCR e leitura de manuscritos em formulários impressos da Polícia Civil de Minas Gerais.
+Analise a imagem/PDF anexada de uma "Folha de Pedido de Férias" referente ao ano de ${anoReferencia}.
+Cada linha contém: MASP, Sigla do Cargo, Nome e até dois períodos manuscritos no formato "Data Saída — Data Retorno — Data Saída — Data Retorno" (ex: XX/XX).
+
+INSTRUÇÕES IMPORTANTES:
+1. Interprete cuidadosamente números manuscritos mesmo com caligrafias variadas (distinguindo 1/7, 0/6/8, 2/3, 4/9, 5/6).
+2. Devolva as datas APENAS no formato "DD/MM". Se um campo estiver em branco, tracejado ou riscado, devolva "".
+3. Utilize a lista oficial de servidores da unidade abaixo para corrigir nomes/MASPs parcialmente legíveis:
+${rosterText || '(Lista vazia)'}
+4. Não invente datas que não estejam escritas no documento.
+5. Para cada linha que possuir ao menos uma data preenchida (ou que conste na tabela), inclua um item em "linhas" com o grau de confiança ("ALTA", "MEDIA" ou "BAIXA") e observação curta caso algum dígito esteja ambíguo.`;
+
+    const ai = createServerGeminiClient(
+      'Serviço de leitura manuscrita não configurado (GEMINI_API_KEY ausente no servidor).'
+    );
+
+    const isPdf = mimeType === 'application/pdf';
+    const mediaPart: any = isPdf
+      ? { type: 'document', mime_type: 'application/pdf', data: fileBase64 }
+      : { type: 'image', mime_type: mimeType, data: fileBase64 };
+
+    const interaction: any = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      input: [
+        mediaPart,
+        { type: 'text', text: prompt }
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            linhas: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  masp: { type: 'string' },
+                  carreiraSigla: { type: 'string' },
+                  nome: { type: 'string' },
+                  periodo1Inicio: { type: 'string' },
+                  periodo1Retorno: { type: 'string' },
+                  periodo2Inicio: { type: 'string' },
+                  periodo2Retorno: { type: 'string' },
+                  confianca: { type: 'string' },
+                  observacao: { type: 'string' }
+                },
+                required: ['masp', 'nome', 'periodo1Inicio', 'periodo1Retorno']
+              }
+            },
+            observacaoGeral: { type: 'string' }
+          },
+          required: ['linhas']
+        }
+      }
+    } as any);
+
+    let rawJsonText = '';
+    if (Array.isArray(interaction?.outputs)) {
+      for (const out of interaction.outputs) {
+        if (out?.type === 'text' && typeof out.text === 'string') {
+          rawJsonText += out.text;
+        }
+      }
+    } else if (typeof interaction?.output_text === 'string') {
+      rawJsonText = interaction.output_text;
+    }
+
+    if (!rawJsonText.trim()) {
+      return res.status(502).json({
+        error: 'Não foi possível extrair texto estruturado da folha enviada. Tente uma foto mais nítida ou bem iluminada.'
+      });
+    }
+
+    const parsed = parseGeminiJsonResponse<{
+      linhas?: Array<{
+        masp?: string;
+        carreiraSigla?: string;
+        nome?: string;
+        periodo1Inicio?: string;
+        periodo1Retorno?: string;
+        periodo2Inicio?: string;
+        periodo2Retorno?: string;
+        confianca?: string;
+        observacao?: string;
+      }>;
+      observacaoGeral?: string;
+    }>(rawJsonText);
+
+    const rawLines = Array.isArray(parsed?.linhas) ? parsed.linhas : [];
+    const matchedRows = rawLines.map((ln, idx) => {
+      const digits = String(ln.masp || '').replace(/\D/g, '');
+      const normName = normalizeNameForMatch(ln.nome || '');
+      let found: any = null;
+      if (digits) {
+        found = (unitUsers || []).find(
+          (u: any) => String(u.MASP_USUARIOS || '').replace(/\D/g, '') === digits
+        );
+      }
+      if (!found && normName) {
+        found = (unitUsers || []).find(
+          (u: any) => normalizeNameForMatch(u.NOME_USUARIOS || '') === normName
+        );
+        if (!found && normName.length >= 6) {
+          found = (unitUsers || []).find((u: any) => {
+            const un = normalizeNameForMatch(u.NOME_USUARIOS || '');
+            return un.includes(normName) || normName.includes(un);
+          });
+        }
+      }
+
+      return {
+        tempId: `col-${idx}-${Date.now()}`,
+        userId: found ? String(found.ID_USUARIOS) : '',
+        masp: found ? String(found.MASP_USUARIOS || '') : String(ln.masp || '').trim(),
+        carreiraSigla: found
+          ? getCargoSigla(found.CARGO_USUARIOS)
+          : String(ln.carreiraSigla || '').trim().toUpperCase(),
+        nomeUsuario: found ? String(found.NOME_USUARIOS || '') : String(ln.nome || '').trim(),
+        periodo1InicioBr: sanitizeDayMonthBr(ln.periodo1Inicio),
+        periodo1RetornoBr: sanitizeDayMonthBr(ln.periodo1Retorno),
+        periodo2InicioBr: sanitizeDayMonthBr(ln.periodo2Inicio),
+        periodo2RetornoBr: sanitizeDayMonthBr(ln.periodo2Retorno),
+        confianca: String(ln.confianca || 'MEDIA').toUpperCase(),
+        observacao: String(ln.observacao || '').trim(),
+        matchStatus: found ? 'MATCHED' : 'UNMATCHED'
+      };
+    });
+
+    return res.json({
+      rows: matchedRows,
+      locationLabel: getLocationHolidayLabel(location),
+      observacaoGeral: String(parsed?.observacaoGeral || '').trim()
+    });
+  } catch (err: any) {
+    console.error('[FeriasColetiva OCR] Erro:', err);
+    const statusCode = Number(err?.statusCode || err?.status || 500);
+    return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+      error: err?.message || 'Erro ao interpretar a folha de férias coletiva.'
+    });
+  }
+});
+
+apiRouter.post('/usuarios-ferias/coletiva/salvar', async (req: Request, res: Response) => {
+  try {
+    const b = req.body || {};
+    const actor = b.actor || {};
+    const actorId = String(actor.id || '').trim();
+    if (!actorId) return res.status(401).json({ error: 'Usuário não autenticado.' });
+
+    const unitId = String(b.unitId || '').trim();
+    const anoReferencia = Number(b.anoReferencia || new Date().getFullYear());
+    const arquivoOrigem = String(b.arquivoOrigem || '').trim().slice(0, 255) || null;
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (!unitId || items.length === 0) {
+      return res.status(400).json({ error: 'Nenhum período válido para salvar na ficha coletiva.' });
+    }
+
+    const pool = getPool();
+    await ensureUsuariosFeriasAfastamentosTables(pool);
+
+    const dbActor = await resolveDbActorForPolTreino(pool, actorId);
+    if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
+
+    const allowed = await canActorManageTargetUserSchedule(
+      pool,
+      dbActor,
+      { id: '', unitId, departmentId: '' },
+      false
+    );
+    if (!allowed) {
+      return res.status(403).json({ error: 'Apenas gestores com acesso ao módulo Usuários podem salvar férias coletivas.' });
+    }
+
+    const [uRows]: any = await pool.query(
+      'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [unitId]
+    );
+    const unitDeptId = uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES ? String(uRows[0].DEPARTAMENTO_ID_UNIDADES) : null;
+    const location = await resolveHolidayLocationForUnitOrDept(pool, unitId, unitDeptId);
+
+    const loteId = `lote-fer-${anoReferencia}-${Date.now()}`;
+    const skipped: Array<{ nomeUsuario: string; reason: string }> = [];
+    let savedCount = 0;
+
+    for (const raw of items) {
+      const userId = String(raw.userId || '').trim();
+      const nomeUsuario = String(raw.nomeUsuario || '').trim();
+      const dataInicio = String(raw.dataInicio || '').trim();
+      const dataRetorno = String(raw.dataRetorno || '').trim();
+      const ordemPeriodo = Number(raw.ordemPeriodo || 1) === 2 ? 2 : 1;
+
+      if (!userId) {
+        skipped.push({ nomeUsuario: nomeUsuario || 'Desconhecido', reason: 'Servidor não vinculado a um cadastro do sistema.' });
+        continue;
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(dataRetorno)) {
+        skipped.push({ nomeUsuario, reason: 'Datas inválidas.' });
+        continue;
+      }
+      if (diffDaysDateStr(dataRetorno, dataInicio) <= 0) {
+        skipped.push({ nomeUsuario, reason: 'Data de retorno deve ser posterior à data de saída.' });
+        continue;
+      }
+
+      const diasUteis = countBusinessDaysBetween(dataInicio, dataRetorno, location);
+      const diasCorridos = diffDaysDateStr(dataRetorno, dataInicio);
+      if (diasUteis <= 0) {
+        skipped.push({ nomeUsuario, reason: 'Período sem dias úteis válidos.' });
+        continue;
+      }
+
+      const [sumRows]: any = await pool.query(
+        "SELECT COALESCE(SUM(DIAS_UTEIS), 0) AS totalUteis FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND TIPO_FERIAS = 'REGULAMENTAR' AND ANO_REFERENCIA = ?",
+        [userId, anoReferencia]
+      );
+      const jaUsados = Number(sumRows?.[0]?.totalUteis || 0);
+      if (jaUsados + diasUteis > 25) {
+        skipped.push({
+          nomeUsuario,
+          reason: `Excederia o limite de 25 dias úteis em ${anoReferencia} (usados: ${jaUsados}, novo período: ${diasUteis}).`
+        });
+        continue;
+      }
+
+      const [overlapRows]: any = await pool.query(
+        'SELECT ID_FERIAS FROM USUARIOS_FERIAS WHERE USUARIO_ID = ? AND DATA_INICIO < ? AND DATA_RETORNO > ? LIMIT 1',
+        [userId, dataRetorno, dataInicio]
+      );
+      if (overlapRows && overlapRows.length > 0) {
+        skipped.push({ nomeUsuario, reason: `Já existe férias sobrepostas (${dataInicio} a ${dataRetorno}).` });
+        continue;
+      }
+
+      const feriasId = `fer-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      const regId = `fcol-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      const masp = String(raw.masp || '').trim().slice(0, 40);
+      const carreiraSigla = String(raw.carreiraSigla || '').trim().slice(0, 24).toUpperCase();
+
+      await pool.query(
+        `INSERT INTO USUARIOS_FERIAS (
+          ID_FERIAS, USUARIO_ID, UNIDADE_ID, DEPARTAMENTO_ID, TIPO_FERIAS, ANO_REFERENCIA,
+          DATA_INICIO, DATA_RETORNO, DIAS_UTEIS, DIAS_CORRIDOS, OBSERVACAO,
+          STATUS_APROVACAO, ORIGEM, LOTE_COLETIVA_ID, CRIADO_POR_ID, CRIADO_POR_NOME
+        ) VALUES (?, ?, ?, ?, 'REGULAMENTAR', ?, ?, ?, ?, ?, ?, 'PREVISAO', 'COLETIVA', ?, ?, ?)`,
+        [
+          feriasId,
+          userId,
+          unitId,
+          unitDeptId,
+          anoReferencia,
+          dataInicio,
+          dataRetorno,
+          diasUteis,
+          diasCorridos,
+          `Lançado via Ficha Coletiva ${anoReferencia} (${ordemPeriodo}º período)`,
+          loteId,
+          dbActor.id,
+          dbActor.name
+        ]
+      );
+
+      await pool.query(
+        `INSERT INTO USUARIOS_FERIAS_COLETIVA_REGISTROS (
+          ID_REGISTRO, LOTE_ID, ANO_REFERENCIA, UNIDADE_ID, DEPARTAMENTO_ID, USUARIO_ID, FERIAS_ID,
+          MASP, CARREIRA_SIGLA, NOME_USUARIO, ORDEM_PERIODO, DATA_INICIO, DATA_RETORNO,
+          DIAS_UTEIS, DIAS_CORRIDOS, ARQUIVO_ORIGEM, IMPORTADO_POR_ID, IMPORTADO_POR_NOME
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          regId,
+          loteId,
+          anoReferencia,
+          unitId,
+          unitDeptId,
+          userId,
+          feriasId,
+          masp,
+          carreiraSigla,
+          nomeUsuario,
+          ordemPeriodo,
+          dataInicio,
+          dataRetorno,
+          diasUteis,
+          diasCorridos,
+          arquivoOrigem,
+          dbActor.id,
+          dbActor.name
+        ]
+      );
+      savedCount += 1;
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Lançar Férias Coletivas',
+      `Lote ${loteId} (${anoReferencia}) salvo na unidade ${unitId}: ${savedCount} período(s) lançado(s), ${skipped.length} ignorado(s).`,
+      actor,
+      req.ip
+    );
+
+    return res.status(201).json({ success: true, loteId, savedCount, skipped });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -23808,18 +24631,23 @@ apiRouter.delete('/usuarios-ferias/:id', async (req: Request, res: Response) => 
     );
     if (!rows || rows.length === 0) return res.status(404).json({ error: 'Registro de férias não encontrado.' });
     const rec = rows[0];
+    const targetInfo = {
+      id: String(rec.USUARIO_ID || ''),
+      unitId: String(rec.UNIDADE_ID || rec.UNIDADE_ID_USUARIOS || ''),
+      departmentId: String(rec.DEPARTAMENTO_ID || rec.DEPARTAMENTO_ID_USUARIOS || '')
+    };
 
-    const allowed = await canActorManageTargetUserSchedule(
-      pool,
-      dbActor,
-      {
-        id: String(rec.USUARIO_ID || ''),
-        unitId: String(rec.UNIDADE_ID || rec.UNIDADE_ID_USUARIOS || ''),
-        departmentId: String(rec.DEPARTAMENTO_ID || rec.DEPARTAMENTO_ID_USUARIOS || '')
-      },
-      true
-    );
-    if (!allowed) return res.status(403).json({ error: 'Você não tem permissão para remover este período de férias.' });
+    const isApproved = String(rec.STATUS_APROVACAO || 'PREVISAO').toUpperCase() === 'APROVADA';
+    const allowed = isApproved
+      ? await canActorManageTargetUserSchedule(pool, dbActor, targetInfo, false)
+      : await canActorManageTargetUserSchedule(pool, dbActor, targetInfo, true);
+    if (!allowed) {
+      return res.status(403).json({
+        error: isApproved
+          ? 'Estas férias já foram aprovadas e só podem ser excluídas por um gestor com privilégio no módulo Usuários.'
+          : 'Você não tem permissão para remover este período de férias.'
+      });
+    }
 
     await pool.query('DELETE FROM USUARIOS_FERIAS WHERE ID_FERIAS = ?', [id]);
     await insertAuditLog(
@@ -23918,13 +24746,14 @@ apiRouter.post('/usuarios-afastamentos', async (req: Request, res: Response) => 
       return res.status(400).json({ error: 'O motivo do afastamento deve ter no máximo 200 caracteres.' });
     }
     const exibirNaEscala = b.exibirNaEscala !== false ? 1 : 0;
+    const podePlantaoPatrimonial = b.podeParticiparPlantaoPatrimonial ? 1 : 0;
 
     const afastId = `afast-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
       `INSERT INTO USUARIOS_AFASTAMENTOS (
         ID_AFASTAMENTO, USUARIO_ID, UNIDADE_ID, DEPARTAMENTO_ID,
-        DATA_INICIO, DATA_FIM, MOTIVO, EXIBIR_NA_ESCALA, ATIVO, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        DATA_INICIO, DATA_FIM, MOTIVO, EXIBIR_NA_ESCALA, PODE_PLANTAO_PATRIMONIAL, ATIVO, CRIADO_POR_ID, CRIADO_POR_NOME
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       [
         afastId,
         targetUserId,
@@ -23934,6 +24763,7 @@ apiRouter.post('/usuarios-afastamentos', async (req: Request, res: Response) => 
         dataFim,
         motivo,
         exibirNaEscala,
+        podePlantaoPatrimonial,
         dbActor.id,
         dbActor.name
       ]
@@ -23942,7 +24772,7 @@ apiRouter.post('/usuarios-afastamentos', async (req: Request, res: Response) => 
     await insertAuditLog(
       'Usuários',
       'Registrar Afastamento',
-      `Afastamento de ${targetUser.name} registrado a partir de ${dataInicio} (Exibir na escala: ${exibirNaEscala ? 'Sim' : 'Não'})`,
+      `Afastamento de ${targetUser.name} registrado a partir de ${dataInicio} (Exibir na escala: ${exibirNaEscala ? 'Sim' : 'Não'} | Plantão patrimonial: ${podePlantaoPatrimonial ? 'Sim' : 'Não'})`,
       actor,
       req.ip
     );
@@ -24012,13 +24842,17 @@ apiRouter.put('/usuarios-afastamentos/:id', async (req: Request, res: Response) 
     }
     const exibirNaEscala =
       b.exibirNaEscala !== undefined ? (b.exibirNaEscala ? 1 : 0) : Number(rec.EXIBIR_NA_ESCALA ?? 1);
+    const podePlantaoPatrimonial =
+      b.podeParticiparPlantaoPatrimonial !== undefined
+        ? (b.podeParticiparPlantaoPatrimonial ? 1 : 0)
+        : Number(rec.PODE_PLANTAO_PATRIMONIAL ?? 0);
     const ativo = b.ativo !== undefined ? (b.ativo ? 1 : 0) : Number(rec.ATIVO ?? 1);
 
     await pool.query(
       `UPDATE USUARIOS_AFASTAMENTOS
-       SET DATA_INICIO = ?, DATA_FIM = ?, MOTIVO = ?, EXIBIR_NA_ESCALA = ?, ATIVO = ?
+       SET DATA_INICIO = ?, DATA_FIM = ?, MOTIVO = ?, EXIBIR_NA_ESCALA = ?, PODE_PLANTAO_PATRIMONIAL = ?, ATIVO = ?
        WHERE ID_AFASTAMENTO = ?`,
-      [dataInicio, dataFim, motivo, exibirNaEscala, ativo, id]
+      [dataInicio, dataFim, motivo, exibirNaEscala, podePlantaoPatrimonial, ativo, id]
     );
 
     const [updated]: any = await pool.query(

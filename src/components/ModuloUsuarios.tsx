@@ -10,6 +10,7 @@ import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
 import { GerenciaPlantoesPanel } from './GerenciaPlantoesPanel';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
+import { PainelFeriasUnidade } from './PainelFeriasUnidade';
 import { formatDisambiguatedFirstNames, suggestEquipeAbreviacao } from '../utils/plantaoSchedule';
 
 const ACTIVE_TEACHER_LEVELS: Array<'01' | '02' | '03'> = ['01', '02', '03'];
@@ -103,9 +104,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   // Férias & Afastamentos modal & badges state
   const [feriasAfastModalUser, setFeriasAfastModalUser] = useState<User | null>(null);
+  const [feriasAfastInitialTab, setFeriasAfastInitialTab] = useState<'FERIAS' | 'AFASTAMENTO'>('FERIAS');
+  const [showUnitFeriasTab, setShowUnitFeriasTab] = useState(false);
   const [unitFeriasList, setUnitFeriasList] = useState<UsuarioFerias[]>([]);
   const [unitAfastamentosList, setUnitAfastamentosList] = useState<UsuarioAfastamento[]>([]);
   const [feriasAfastRefreshTick, setFeriasAfastRefreshTick] = useState(0);
+  // Campos diretos de Afastamento dentro do modal de Usuário
+  const [userModalAfastado, setUserModalAfastado] = useState(false);
+  const [userModalAfastMotivo, setUserModalAfastMotivo] = useState('');
+  const [userModalAfastPodePatrimonial, setUserModalAfastPodePatrimonial] = useState(false);
+  const [userModalAfastActiveId, setUserModalAfastActiveId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,6 +165,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setRoleFilter('');
     setAccessFilter('todos');
     setEquipeFilter('');
+    setShowUnitFeriasTab(false);
   };
   const [maspRaw, setMaspRaw] = useState('');
   const [name, setName] = useState('');
@@ -824,6 +833,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setErrorMsg('');
     if (usr) {
       setEditingUser(usr);
+      const todayIsoModal = new Date().toISOString().slice(0, 10);
+      const existingAfast = unitAfastamentosList.find(
+        (a) =>
+          a.userId === usr.id &&
+          a.ativo &&
+          a.dataInicio <= todayIsoModal &&
+          (!a.dataFim || todayIsoModal <= a.dataFim)
+      );
+      setUserModalAfastado(Boolean(existingAfast));
+      setUserModalAfastMotivo(existingAfast?.motivo || '');
+      setUserModalAfastPodePatrimonial(existingAfast?.podeParticiparPlantaoPatrimonial === true);
+      setUserModalAfastActiveId(existingAfast?.id || null);
       setMaspRaw(usr.masp);
       setName(usr.name);
       setPhone(usr.phone);
@@ -996,6 +1017,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setCanMoveAmmo(false);
       setCanMoveWeapons(false);
       setHasSystemAccess(true);
+      setUserModalAfastado(false);
+      setUserModalAfastMotivo('');
+      setUserModalAfastPodePatrimonial(false);
+      setUserModalAfastActiveId(null);
       setManagementScope('unit');
       setOcupacaoEstrategica('');
       setGerenciarPops(false);
@@ -1202,6 +1227,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
       const canGrantPopPerm = canUserGrantGerenciarPops(currentUser);
       const finalGerenciarPops = canGrantPopPerm ? gerenciarPops : Boolean(editingUser?.gerenciarPops);
 
+      if (userModalAfastado && !userModalAfastMotivo.trim()) {
+        setErrorMsg('Informe o motivo do afastamento das funções (até 200 caracteres).');
+        return;
+      }
+
+      let savedUserId = editingUser?.id || '';
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
           masp: canEditOtherUserMasp ? cleanMaspInput : editingUser.masp,
@@ -1242,7 +1273,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         });
         setSuccessMsg('Policial atualizado com sucesso.');
       } else {
-        await storage.addUser({
+        const added = await storage.addUser({
           name: name.trim(),
           masp: cleanMaspInput,
           phone: cleanPhone(phone),
@@ -1279,7 +1310,38 @@ export const UserModule: React.FC<UserModuleProps> = ({
           catAeronaveIds: finalCatAeronaveIds,
           catHabilitacoes: finalCatHabilitacoes
         });
+        savedUserId = added?.id || '';
         setSuccessMsg('Novo policial cadastrado com sucesso. A senha inicial será o número do MASP.');
+      }
+
+      // Sincroniza status de afastamento das funções se alterado no modal do usuário
+      if (savedUserId && !isPolicial) {
+        const todayIsoSave = new Date().toISOString().slice(0, 10);
+        if (userModalAfastado) {
+          if (userModalAfastActiveId) {
+            await storage.updateUsuarioAfastamento(userModalAfastActiveId, {
+              motivo: userModalAfastMotivo.trim().slice(0, 200),
+              podeParticiparPlantaoPatrimonial: userModalAfastPodePatrimonial,
+              ativo: true
+            });
+          } else {
+            await storage.saveUsuarioAfastamento({
+              userId: savedUserId,
+              dataInicio: todayIsoSave,
+              dataFim: null,
+              motivo: userModalAfastMotivo.trim().slice(0, 200),
+              exibirNaEscala: true,
+              podeParticiparPlantaoPatrimonial: userModalAfastPodePatrimonial
+            });
+          }
+          setFeriasAfastRefreshTick((t) => t + 1);
+        } else if (userModalAfastActiveId) {
+          await storage.updateUsuarioAfastamento(userModalAfastActiveId, {
+            ativo: false,
+            dataFim: todayIsoSave
+          });
+          setFeriasAfastRefreshTick((t) => t + 1);
+        }
       }
 
       setShowUserModal(false);
@@ -3037,6 +3099,41 @@ export const UserModule: React.FC<UserModuleProps> = ({
             )}
           </div>
 
+          {/* Botão Férias da Unidade (aba dedicada) */}
+          {selectedUnitObj && !selectedUnitId?.startsWith('__DEPT__:') && selectedUnitId !== '__SEM_UNIDADE__' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowUnitFeriasTab((v) => !v)}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition shadow-sm ${
+                  showUnitFeriasTab
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-500/40'
+                }`}
+              >
+                <Sun className="w-4 h-4" />
+                <span>{showUnitFeriasTab ? 'Ocultar Férias da Unidade' : `Férias (${unitFeriasList.length})`}</span>
+              </button>
+            </div>
+          )}
+
+          {showUnitFeriasTab && selectedUnitObj && !selectedUnitId?.startsWith('__DEPT__:') && selectedUnitId !== '__SEM_UNIDADE__' && (
+            <PainelFeriasUnidade
+              unit={selectedUnitObj}
+              department={selectedUnitDeptObj || undefined}
+              users={usersInSelectedUnit}
+              equipes={unitEquipes}
+              feriasList={unitFeriasList}
+              afastamentosList={unitAfastamentosList}
+              canManage={!isPolicial}
+              onOpenUserModal={(u, tab = 'FERIAS') => {
+                setFeriasAfastInitialTab(tab);
+                setFeriasAfastModalUser(u);
+              }}
+              onRefresh={() => setFeriasAfastRefreshTick((t) => t + 1)}
+            />
+          )}
+
           {/* Painel de Equipes da Unidade (após selecionar uma unidade válida) */}
           {selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && !selectedUnitId.startsWith('__DEPT__:') && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
@@ -3329,9 +3426,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       {activeAfastToday && (
                         <span
                           className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-bold"
-                          title={`Afastado: ${activeAfastToday.motivo}`}
+                          title={`Afastado: ${activeAfastToday.motivo} | Plantão patrimonial: ${activeAfastToday.podeParticiparPlantaoPatrimonial ? 'SIM' : 'NÃO'}`}
                         >
-                          Afastado
+                          {activeAfastToday.podeParticiparPlantaoPatrimonial
+                            ? 'Afastado (Patrim. SIM)'
+                            : 'Afastado (Patrim. NÃO)'}
                         </span>
                       )}
                     </div>
@@ -3545,9 +3644,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => setFeriasAfastModalUser(usr)}
+                              onClick={() => {
+                                setFeriasAfastInitialTab('FERIAS');
+                                setFeriasAfastModalUser(usr);
+                              }}
                               className="px-2 py-1 text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-lg transition text-[10px] font-bold flex items-center gap-1"
-                              title="Registrar Férias (Regulamentares / Prêmio) ou Afastamento das Atividades"
+                              title="Registrar Férias (Regulamentares / Prêmio) ou Afastamento das Funções"
                             >
                               <Sun className="w-3.5 h-3.5" />
                               <span>Férias / Afast.</span>
@@ -4999,6 +5101,77 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
               </div>
 
+              {/* Afastamento das Funções (direto no cadastro do usuário) */}
+              {!isPolicial && (
+                <div className="bg-slate-950/70 border border-rose-500/30 rounded-xl p-4 space-y-3">
+                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={userModalAfastado}
+                      onChange={(e) => setUserModalAfastado(e.target.checked)}
+                      className="w-4 h-4 accent-rose-500 rounded"
+                    />
+                    <span className="text-xs font-bold text-rose-300 uppercase tracking-wider">
+                      Usuário afastado das funções
+                    </span>
+                  </label>
+
+                  {userModalAfastado && (
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-[11px] font-semibold text-slate-300 uppercase">
+                            Motivo do Afastamento *
+                          </label>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {userModalAfastMotivo.length}/200
+                          </span>
+                        </div>
+                        <textarea
+                          rows={2}
+                          maxLength={200}
+                          required
+                          value={userModalAfastMotivo}
+                          onChange={(e) => setUserModalAfastMotivo(e.target.value.slice(0, 200))}
+                          placeholder="Informe o motivo do afastamento (até 200 caracteres)..."
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-rose-500 resize-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
+                        <span className="text-xs font-semibold text-amber-200">
+                          Mesmo afastado, poderá participar do plantão patrimonial?
+                        </span>
+                        <div className="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setUserModalAfastPodePatrimonial(true)}
+                            className={`px-3 py-1 rounded text-xs font-bold transition ${
+                              userModalAfastPodePatrimonial
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Sim
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setUserModalAfastPodePatrimonial(false)}
+                            className={`px-3 py-1 rounded text-xs font-bold transition ${
+                              !userModalAfastPodePatrimonial
+                                ? 'bg-rose-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Não
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-4 border-t border-slate-800 flex justify-end space-x-3">
                 <button
                   type="button"
@@ -6432,6 +6605,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
           targetUser={feriasAfastModalUser}
           currentUser={currentUser}
           canManageAfastamento={!isPolicial}
+          initialTab={feriasAfastInitialTab}
+          location={{
+            estado:
+              allSystemUnitsUnfiltered.find((u) => u.id === feriasAfastModalUser.unitId)?.estado ||
+              departments.find((d) => d.id === feriasAfastModalUser.departmentId)?.estado,
+            cidade:
+              allSystemUnitsUnfiltered.find((u) => u.id === feriasAfastModalUser.unitId)?.cidade ||
+              departments.find((d) => d.id === feriasAfastModalUser.departmentId)?.cidade
+          }}
+          unitEquipes={unitEquipes}
+          unitFeriasList={unitFeriasList}
+          allUsers={Array.from(allUsersByIdMap.values())}
           onClose={() => setFeriasAfastModalUser(null)}
           onChanged={() => setFeriasAfastRefreshTick((t) => t + 1)}
         />

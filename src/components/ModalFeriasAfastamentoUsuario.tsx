@@ -3,23 +3,35 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  Edit2,
   Eye,
   EyeOff,
   Info,
+  Lock,
   Plus,
+  ShieldCheck,
   Sun,
   Trash2,
   UserX,
   X
 } from 'lucide-react';
-import { FeriasTipo, User, UsuarioAfastamento, UsuarioFerias } from '../types';
+import {
+  EquipeUnidade,
+  FeriasTipo,
+  User,
+  UsuarioAfastamento,
+  UsuarioFerias
+} from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
+import { getLocationHolidayLabel } from '../utils/feriadosBancarios';
 import {
+  HolidayLocationContext,
   addDaysDateStr,
   calculateFeriasPremioReturnDate,
   calculateReturnDateFromBusinessDays,
   countBusinessDaysBetween,
+  detectFeriasTeamConflicts,
   diffDaysDateStr,
   formatDateBr,
   getDayOfWeekUtc,
@@ -31,6 +43,10 @@ interface ModalFeriasAfastamentoUsuarioProps {
   currentUser: User;
   canManageAfastamento: boolean;
   initialTab?: 'FERIAS' | 'AFASTAMENTO';
+  location?: HolidayLocationContext;
+  unitEquipes?: EquipeUnidade[];
+  unitFeriasList?: UsuarioFerias[];
+  allUsers?: User[];
   onClose: () => void;
   onChanged?: () => void;
 }
@@ -45,6 +61,10 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   currentUser,
   canManageAfastamento,
   initialTab = 'FERIAS',
+  location,
+  unitEquipes = [],
+  unitFeriasList = [],
+  allUsers = [],
   onClose,
   onChanged
 }) => {
@@ -60,24 +80,29 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
 
   // Form Férias
   const currentYear = new Date().getFullYear();
+  const [editingFeriasId, setEditingFeriasId] = useState<string | null>(null);
   const [tipoFerias, setTipoFerias] = useState<FeriasTipo>('REGULAMENTAR');
   const [anoReferencia, setAnoReferencia] = useState<number>(currentYear);
   const [feriasInicio, setFeriasInicio] = useState<string>(getTodayIso());
   const [feriasRetorno, setFeriasRetorno] = useState<string>(() =>
-    calculateReturnDateFromBusinessDays(getTodayIso(), 10)
+    calculateReturnDateFromBusinessDays(getTodayIso(), 10, location)
   );
-  const [premioDiasCorridos, setPremioDiasCorridos] = useState<15 | 30>(30);
+  const [premioDiasCorridos, setPremioDiasCorridos] = useState<number>(30);
   const [feriasObs, setFeriasObs] = useState<string>('');
   const [savingFerias, setSavingFerias] = useState(false);
   const [deletingFeriasId, setDeletingFeriasId] = useState<string | null>(null);
+  const [approvingFeriasId, setApprovingFeriasId] = useState<string | null>(null);
 
   // Form Afastamento
   const [afastInicio, setAfastInicio] = useState<string>(getTodayIso());
   const [afastFim, setAfastFim] = useState<string>('');
   const [afastMotivo, setAfastMotivo] = useState<string>('');
   const [afastExibirNaEscala, setAfastExibirNaEscala] = useState<boolean>(true);
+  const [afastPodePlantaoPatrimonial, setAfastPodePlantaoPatrimonial] = useState<boolean>(false);
   const [savingAfast, setSavingAfast] = useState(false);
   const [updatingAfastId, setUpdatingAfastId] = useState<string | null>(null);
+
+  const locationLabel = getLocationHolidayLabel(location);
 
   const loadData = async () => {
     setLoading(true);
@@ -98,30 +123,76 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetUser.id]);
 
-  // Keep anoReferencia synced with feriasInicio year when changing start date
+  const allUsersById = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of allUsers) map.set(u.id, u);
+    map.set(targetUser.id, targetUser);
+    return map;
+  }, [allUsers, targetUser]);
+
   const handleFeriasInicioChange = (val: string) => {
     setFeriasInicio(val);
     const m = /^(\d{4})-\d{2}-\d{2}$/.exec(val);
-    if (m) {
+    if (m && !editingFeriasId) {
       setAnoReferencia(Number(m[1]));
     }
   };
 
-  // Annual usage for Férias Regulamentares in anoReferencia
+  const resetFeriasForm = () => {
+    setEditingFeriasId(null);
+    setFeriasObs('');
+    setTipoFerias('REGULAMENTAR');
+    setAnoReferencia(currentYear);
+    setFeriasInicio(getTodayIso());
+    setFeriasRetorno(calculateReturnDateFromBusinessDays(getTodayIso(), 10, location));
+    setPremioDiasCorridos(30);
+  };
+
+  const startEditFerias = (f: UsuarioFerias) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setEditingFeriasId(f.id);
+    setTipoFerias(f.tipo);
+    setAnoReferencia(Number(f.anoReferencia || currentYear));
+    setFeriasInicio(f.dataInicio);
+    setFeriasRetorno(f.dataRetorno);
+    setPremioDiasCorridos(Math.max(1, Math.min(30, Number(f.diasCorridos || 30))));
+    setFeriasObs(f.observacao || '');
+  };
+
+  // Annual usage for Férias Regulamentares in anoReferencia (excluding the entry being edited)
   const regulamentarUsedDays = useMemo(() => {
     return feriasList
-      .filter((f) => f.tipo === 'REGULAMENTAR' && Number(f.anoReferencia) === Number(anoReferencia))
+      .filter(
+        (f) =>
+          f.id !== editingFeriasId &&
+          f.tipo === 'REGULAMENTAR' &&
+          Number(f.anoReferencia) === Number(anoReferencia)
+      )
       .reduce((acc, f) => acc + (Number(f.diasUteis) || 0), 0);
-  }, [feriasList, anoReferencia]);
+  }, [feriasList, anoReferencia, editingFeriasId]);
 
   const regulamentarRemainingDays = Math.max(0, 25 - regulamentarUsedDays);
+
+  const premioUsedDays = useMemo(() => {
+    return feriasList
+      .filter(
+        (f) =>
+          f.id !== editingFeriasId &&
+          f.tipo === 'PREMIO' &&
+          Number(f.anoReferencia) === Number(anoReferencia)
+      )
+      .reduce((acc, f) => acc + (Number(f.diasCorridos) || 0), 0);
+  }, [feriasList, anoReferencia, editingFeriasId]);
+
+  const premioRemainingDays = Math.max(0, 30 - premioUsedDays);
 
   const premioCalc = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio)) {
       return { ultimoDiaFerias: '', dataRetorno: '' };
     }
-    return calculateFeriasPremioReturnDate(feriasInicio, premioDiasCorridos);
-  }, [feriasInicio, premioDiasCorridos]);
+    return calculateFeriasPremioReturnDate(feriasInicio, premioDiasCorridos, location);
+  }, [feriasInicio, premioDiasCorridos, location]);
 
   const effectiveReturnDate = tipoFerias === 'PREMIO' ? premioCalc.dataRetorno : feriasRetorno;
 
@@ -130,10 +201,17 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(feriasRetorno)) {
       return 0;
     }
-    return countBusinessDaysBetween(feriasInicio, feriasRetorno);
-  }, [tipoFerias, feriasInicio, feriasRetorno]);
+    return countBusinessDaysBetween(feriasInicio, feriasRetorno, location);
+  }, [tipoFerias, feriasInicio, feriasRetorno, location]);
 
-  // Collect holidays inside [feriasInicio, effectiveReturnDate)
+  const calculatedDiasCorridos = useMemo(() => {
+    if (tipoFerias === 'PREMIO') return premioDiasCorridos;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(feriasRetorno)) {
+      return 0;
+    }
+    return Math.max(0, diffDaysDateStr(feriasRetorno, feriasInicio));
+  }, [tipoFerias, premioDiasCorridos, feriasInicio, feriasRetorno]);
+
   const holidaysInRange = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveReturnDate)) {
       return [];
@@ -143,11 +221,25 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     const found: Array<{ date: string; name: string }> = [];
     for (let i = 0; i < diff; i++) {
       const cur = addDaysDateStr(feriasInicio, i);
-      const h = getHolidayName(cur);
+      const h = getHolidayName(cur, location);
       if (h) found.push({ date: cur, name: h });
     }
     return found;
-  }, [feriasInicio, effectiveReturnDate]);
+  }, [feriasInicio, effectiveReturnDate, location]);
+
+  const teamConflict = useMemo(() => {
+    if (unitEquipes.length === 0 || unitFeriasList.length === 0) return null;
+    const res = detectFeriasTeamConflicts({
+      targetUser: { id: targetUser.id, name: targetUser.name, masp: targetUser.masp },
+      equipes: unitEquipes,
+      feriasList: unitFeriasList,
+      allUsersById,
+      candidateStart: feriasInicio,
+      candidateReturn: effectiveReturnDate,
+      excludeFeriasId: editingFeriasId || undefined
+    });
+    return res.hasConflict ? res : null;
+  }, [unitEquipes, unitFeriasList, allUsersById, targetUser, feriasInicio, effectiveReturnDate, editingFeriasId]);
 
   const returnFallsOnFriday = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveReturnDate)) return false;
@@ -156,7 +248,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
 
   const handleQuickFillBusinessDays = (days: number) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio)) return;
-    setFeriasRetorno(calculateReturnDateFromBusinessDays(feriasInicio, days));
+    setFeriasRetorno(calculateReturnDateFromBusinessDays(feriasInicio, days, location));
   };
 
   const handleSaveFerias = async (e: React.FormEvent) => {
@@ -175,7 +267,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
         return;
       }
       if (calculatedDiasUteis <= 0) {
-        setErrorMsg('O período informado não contém nenhum dia útil (desconsiderando sábados, domingos e feriados).');
+        setErrorMsg('O período informado não contém nenhum dia útil (desconsiderando sábados, domingos e feriados bancários).');
         return;
       }
       if (regulamentarUsedDays + calculatedDiasUteis > 25) {
@@ -184,33 +276,61 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
         );
         return;
       }
+    } else if (premioDiasCorridos < 1 || premioDiasCorridos > premioRemainingDays) {
+      setErrorMsg(
+        `Limite anual de Férias-Prêmio excedido para ${anoReferencia}: já utilizados ${premioUsedDays} de 30 dias corridos (saldo restante: ${premioRemainingDays} dias).`
+      );
+      return;
     }
 
     setSavingFerias(true);
     try {
-      const res = await storage.saveUsuarioFerias({
-        userId: targetUser.id,
+      const payload = {
         tipo: tipoFerias,
         anoReferencia,
         dataInicio: feriasInicio,
         dataRetorno: effectiveReturnDate,
         diasCorridos: tipoFerias === 'PREMIO' ? premioDiasCorridos : undefined,
         observacao: feriasObs.trim() || undefined
-      });
+      };
+      const res = editingFeriasId
+        ? await storage.updateUsuarioFerias(editingFeriasId, payload)
+        : await storage.saveUsuarioFerias({ ...payload, userId: targetUser.id });
+
       if (!res.success) {
-        setErrorMsg(res.error || 'Erro ao registrar férias.');
+        setErrorMsg(res.error || 'Erro ao salvar férias.');
         return;
       }
-      setFeriasObs('');
       setSuccessMsg(
-        tipoFerias === 'REGULAMENTAR'
-          ? `Férias Regulamentares registradas (${res.data?.diasUteis || calculatedDiasUteis} dias úteis).`
-          : `Férias-Prêmio de ${premioDiasCorridos} dias corridos registradas com retorno obrigatório em ${formatDateBr(res.data?.dataRetorno || effectiveReturnDate)}.`
+        editingFeriasId
+          ? `Período de férias atualizado (${res.data?.diasUteis || calculatedDiasUteis} dias úteis / ${res.data?.diasCorridos || calculatedDiasCorridos} dias corridos).`
+          : tipoFerias === 'REGULAMENTAR'
+            ? `Previsão de Férias Regulamentares registrada (${res.data?.diasUteis || calculatedDiasUteis} dias úteis / ${res.data?.diasCorridos || calculatedDiasCorridos} dias corridos).`
+            : `Previsão de Férias-Prêmio de ${premioDiasCorridos} dias corridos registrada com retorno obrigatório em ${formatDateBr(res.data?.dataRetorno || effectiveReturnDate)}.`
       );
+      resetFeriasForm();
       await loadData();
       onChanged?.();
     } finally {
       setSavingFerias(false);
+    }
+  };
+
+  const handleAprovarFerias = async (id: string) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setApprovingFeriasId(id);
+    try {
+      const res = await storage.aprovarUsuarioFerias(id);
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao aprovar férias.');
+        return;
+      }
+      setSuccessMsg('Férias aprovadas com sucesso! Alterações futuras agora exigem privilégio no módulo Usuários.');
+      await loadData();
+      onChanged?.();
+    } finally {
+      setApprovingFeriasId(null);
     }
   };
 
@@ -224,6 +344,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
         setErrorMsg(res.error || 'Erro ao remover férias.');
         return;
       }
+      if (editingFeriasId === id) resetFeriasForm();
       setSuccessMsg('Período de férias removido.');
       await loadData();
       onChanged?.();
@@ -262,7 +383,8 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
         dataInicio: afastInicio,
         dataFim: afastFim || null,
         motivo: motivoClean,
-        exibirNaEscala: afastExibirNaEscala
+        exibirNaEscala: afastExibirNaEscala,
+        podeParticiparPlantaoPatrimonial: afastPodePlantaoPatrimonial
       });
       if (!res.success) {
         setErrorMsg(res.error || 'Erro ao registrar afastamento.');
@@ -270,10 +392,11 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
       }
       setAfastMotivo('');
       setAfastFim('');
+      setAfastPodePlantaoPatrimonial(false);
       setSuccessMsg(
-        afastExibirNaEscala
-          ? 'Afastamento registrado. O usuário aparecerá como (Afastado) na escala.'
-          : 'Afastamento registrado. O nome do usuário será ocultado da escala.'
+        afastPodePlantaoPatrimonial
+          ? 'Afastamento registrado. Usuário marcado como LIBERADO para participar do plantão patrimonial.'
+          : 'Afastamento registrado. Usuário marcado como IMPEDIDO de participar do plantão patrimonial (será retirado da escala).'
       );
       await loadData();
       onChanged?.();
@@ -298,6 +421,31 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
         !af.exibirNaEscala
           ? 'Usuário configurado para aparecer como (Afastado) na escala.'
           : 'Usuário configurado para ficar oculto na escala durante o afastamento.'
+      );
+      await loadData();
+      onChanged?.();
+    } finally {
+      setUpdatingAfastId(null);
+    }
+  };
+
+  const handleToggleAfastamentoPatrimonial = async (af: UsuarioAfastamento) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setUpdatingAfastId(af.id);
+    const nextVal = !(af.podeParticiparPlantaoPatrimonial === true);
+    try {
+      const res = await storage.updateUsuarioAfastamento(af.id, {
+        podeParticiparPlantaoPatrimonial: nextVal
+      });
+      if (!res.success) {
+        setErrorMsg(res.error || 'Erro ao atualizar participação no plantão patrimonial.');
+        return;
+      }
+      setSuccessMsg(
+        nextVal
+          ? 'Usuário liberado para participar do plantão patrimonial mesmo afastado.'
+          : 'Usuário impedido de participar do plantão patrimonial durante o afastamento.'
       );
       await loadData();
       onChanged?.();
@@ -358,7 +506,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
               <span>Férias e Afastamentos — {targetUser.name}</span>
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5 font-mono">
-              MASP: {formatMasp(targetUser.masp)} • {targetUser.cargo}
+              MASP: {formatMasp(targetUser.masp)} • {targetUser.cargo} • Feriados bancários: {locationLabel}
             </p>
           </div>
           <button
@@ -403,7 +551,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
               }`}
             >
               <UserX className="w-4 h-4" />
-              <span>Afastamento de Atividades ({afastamentosList.filter((a) => a.ativo).length})</span>
+              <span>Afastamento das Funções ({afastamentosList.filter((a) => a.ativo).length})</span>
             </button>
           )}
         </div>
@@ -450,7 +598,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Férias Regulamentares podem ser parceladas até completar <strong>25 dias úteis no ano</strong> (desconsiderando sábados, domingos e feriados). Férias-Prêmio são de <strong>30 ou 15 dias corridos</strong> (podendo haver mais de uma no ano), com retorno obrigatório no <strong>próximo dia útil</strong>.
+                  Dias úteis consideram segunda a sexta, excluindo sábados, domingos e feriados bancários ({locationLabel}). Férias Regulamentares: até <strong>25 dias úteis/ano</strong> parceláveis. Férias-Prêmio: <strong>15 ou 30 dias corridos</strong> (não possui importação coletiva).
                 </p>
               </div>
 
@@ -461,31 +609,42 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                      Registrar Novo Período de Férias
+                      {editingFeriasId ? 'Alterar Período de Férias' : 'Registrar Novo Período de Férias'}
                     </span>
-                    <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-1">
-                      <button
-                        type="button"
-                        onClick={() => setTipoFerias('REGULAMENTAR')}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                          tipoFerias === 'REGULAMENTAR'
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        Férias Regulamentares
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTipoFerias('PREMIO')}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                          tipoFerias === 'PREMIO'
-                            ? 'bg-cyan-500 text-slate-950'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        Férias-Prêmio
-                      </button>
+                    <div className="flex items-center gap-2">
+                      {editingFeriasId && (
+                        <button
+                          type="button"
+                          onClick={resetFeriasForm}
+                          className="text-[11px] text-slate-400 hover:text-slate-200 underline"
+                        >
+                          Cancelar edição
+                        </button>
+                      )}
+                      <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setTipoFerias('REGULAMENTAR')}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                            tipoFerias === 'REGULAMENTAR'
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Férias Regulamentares
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTipoFerias('PREMIO')}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                            tipoFerias === 'PREMIO'
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Férias-Prêmio
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -534,31 +693,34 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     ) : (
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                          Período Férias-Prêmio *
+                          Dias Corridos (Saldo: {premioRemainingDays}/30) *
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setPremioDiasCorridos(30)}
-                            className={`py-2 rounded-xl text-xs font-bold border transition ${
-                              premioDiasCorridos === 30
-                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-400'
-                            }`}
-                          >
-                            30 dias corridos
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPremioDiasCorridos(15)}
-                            className={`py-2 rounded-xl text-xs font-bold border transition ${
-                              premioDiasCorridos === 15
-                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-400'
-                            }`}
-                          >
-                            15 dias corridos
-                          </button>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={Math.max(1, premioRemainingDays)}
+                            value={premioDiasCorridos}
+                            onChange={(e) =>
+                              setPremioDiasCorridos(Math.max(1, Math.min(30, Number(e.target.value) || 1)))
+                            }
+                            className="w-20 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100 font-mono text-center focus:outline-none focus:border-cyan-500"
+                          />
+                          {[15, 30].map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              disabled={d > premioRemainingDays}
+                              onClick={() => setPremioDiasCorridos(d)}
+                              className={`flex-1 py-2 rounded-xl text-xs font-bold border transition disabled:opacity-35 ${
+                                premioDiasCorridos === d
+                                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              {d}d
+                            </button>
+                          ))}
                         </div>
                       </div>
                     )}
@@ -583,7 +745,6 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                         ))}
                       </div>
                       <div className="text-xs font-mono">
-                        Calculado:{' '}
                         <strong
                           className={
                             calculatedDiasUteis > regulamentarRemainingDays
@@ -591,18 +752,19 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                               : 'text-emerald-400'
                           }
                         >
-                          {calculatedDiasUteis} dia(s) útil(eis)
-                        </strong>
+                          {calculatedDiasUteis} útil(eis)
+                        </strong>{' '}
+                        <span className="text-slate-400">/ {calculatedDiasCorridos} corrido(s)</span>
                       </div>
                     </div>
                   ) : (
                     <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-xl px-3.5 py-2.5 text-xs text-cyan-100 flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        Último dia corrido ({premioDiasCorridos}º dia):{' '}
+                        Último dia ({premioDiasCorridos}º corrido):{' '}
                         <strong className="font-mono">{formatDateBr(premioCalc.ultimoDiaFerias)}</strong>
                       </span>
                       <span>
-                        Retorno obrigatório (próximo dia útil):{' '}
+                        Retorno (próx. dia útil):{' '}
                         <strong className="font-mono text-amber-300">
                           {formatDateBr(premioCalc.dataRetorno)}
                         </strong>
@@ -610,9 +772,21 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     </div>
                   )}
 
+                  {teamConflict && (
+                    <div className="bg-amber-500/15 border border-amber-500/50 rounded-xl px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-amber-300">
+                          Alerta de Conflito na Equipe ({teamConflict.equipeNames.join(', ')})
+                        </div>
+                        <p className="text-[11px]">{teamConflict.message}</p>
+                      </div>
+                    </div>
+                  )}
+
                   {holidaysInRange.length > 0 && (
                     <div className="text-[11px] text-slate-400 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5">
-                      <strong className="text-amber-300">Feriados no período (não contabilizados como dia útil):</strong>{' '}
+                      <strong className="text-amber-300">Feriados bancários no período ({locationLabel}):</strong>{' '}
                       {holidaysInRange.map((h) => `${formatDateBr(h.date)} (${h.name})`).join(' • ')}
                     </div>
                   )}
@@ -621,7 +795,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl px-3 py-2 text-[11px] text-sky-200 flex items-start gap-2">
                       <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                       <span>
-                        O retorno cai em uma <strong>sexta-feira ({formatDateBr(effectiveReturnDate)})</strong>. Em caso de escala de plantão, se a equipe natural deste policial estiver de plantão no sábado seguinte, o retorno operacional será automaticamente transferido para o <strong>sábado</strong>.
+                        O retorno cai em uma <strong>sexta-feira ({formatDateBr(effectiveReturnDate)})</strong>. Em caso de escala de plantão com turno no sábado seguinte, o retorno operacional será transferido automaticamente para o <strong>sábado</strong>.
                       </span>
                     </div>
                   )}
@@ -644,8 +818,10 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                       disabled={savingFerias}
                       className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
                     >
-                      <Plus className="w-4 h-4" />
-                      <span>{savingFerias ? 'Salvando...' : 'Adicionar Férias'}</span>
+                      {editingFeriasId ? <CheckCircle2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                      <span>
+                        {savingFerias ? 'Salvando...' : editingFeriasId ? 'Salvar Alteração' : 'Adicionar Previsão'}
+                      </span>
                     </button>
                   </div>
                 </form>
@@ -664,48 +840,107 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {feriasList.map((f) => (
-                      <div
-                        key={f.id}
-                        className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
-                                f.tipo === 'PREMIO'
-                                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                              }`}
-                            >
-                              {f.tipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'}
-                            </span>
-                            <span className="text-xs font-mono font-bold text-slate-100">
-                              Saída: {formatDateBr(f.dataInicio)} → Retorno: {formatDateBr(f.dataRetorno)}
-                            </span>
-                            <span className="text-[11px] font-mono text-slate-400">
-                              ({f.tipo === 'PREMIO'
-                                ? `${f.diasCorridos} dias corridos`
-                                : `${f.diasUteis} dias úteis`} • Ref. {f.anoReferencia})
-                            </span>
+                    {feriasList.map((f) => {
+                      const isApproved = f.statusAprovacao === 'APROVADA';
+                      const canModifyEntry = canManageAfastamento || (isSelf && !isApproved);
+                      return (
+                        <div
+                          key={f.id}
+                          className={`bg-slate-950 border rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 ${
+                            isApproved ? 'border-emerald-500/40' : 'border-slate-800'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                                  f.tipo === 'PREMIO'
+                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                                    : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                }`}
+                              >
+                                {f.tipo === 'PREMIO' ? 'Férias-Prêmio' : 'Regulamentares'}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border inline-flex items-center gap-1 ${
+                                  isApproved
+                                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                                    : 'bg-slate-800 border-slate-700 text-amber-200'
+                                }`}
+                              >
+                                {isApproved ? <ShieldCheck className="w-3 h-3" /> : null}
+                                <span>{isApproved ? 'Férias Aprovada' : 'Previsão de Férias'}</span>
+                              </span>
+                              {f.origem === 'COLETIVA' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border bg-indigo-500/15 border-indigo-500/40 text-indigo-300">
+                                  Coletiva
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                              <span className="font-bold text-slate-100">
+                                {formatDateBr(f.dataInicio)} → {formatDateBr(f.dataRetorno)}
+                              </span>
+                              <span className="text-slate-400">
+                                Ref. {f.anoReferencia} • {f.diasUteis} dia(s) útil(eis) • {f.diasCorridos} dia(s) corrido(s)
+                              </span>
+                            </div>
+                            {f.observacao && (
+                              <p className="text-[11px] text-slate-400">{f.observacao}</p>
+                            )}
+                            {isApproved && f.aprovadoPorNome && (
+                              <p className="text-[10px] text-emerald-400/80">
+                                Aprovado por {f.aprovadoPorNome}
+                              </p>
+                            )}
                           </div>
-                          {f.observacao && (
-                            <p className="text-[11px] text-slate-400">{f.observacao}</p>
-                          )}
+
+                          <div className="flex items-center gap-1.5">
+                            {canManageAfastamento && !isApproved && (
+                              <button
+                                type="button"
+                                disabled={approvingFeriasId === f.id}
+                                onClick={() => handleAprovarFerias(f.id)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold flex items-center gap-1 transition disabled:opacity-50"
+                                title="Aprovar férias (bloqueia edição pelo usuário comum)"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{approvingFeriasId === f.id ? '...' : 'Aprovado'}</span>
+                              </button>
+                            )}
+                            {canModifyEntry ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditFerias(f)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-slate-900 transition"
+                                  title="Editar período de férias"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingFeriasId === f.id}
+                                  onClick={() => handleDeleteFerias(f.id)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-900 transition"
+                                  title="Excluir período de férias"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[10px] text-slate-400"
+                                title="Aprovadas: alteração permitida somente por gestor do módulo Usuários"
+                              >
+                                <Lock className="w-3 h-3" />
+                                <span>Bloqueado</span>
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        {canEditFerias && (
-                          <button
-                            type="button"
-                            disabled={deletingFeriasId === f.id}
-                            onClick={() => handleDeleteFerias(f.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-900 transition"
-                            title="Excluir período de férias"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -720,10 +955,10 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
                     <UserX className="w-4 h-4" />
-                    <span>Registrar Afastamento das Atividades</span>
+                    <span>Marcar Usuário como Afastado das Funções</span>
                   </h4>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Informe o período e o motivo (até 200 caracteres). Você pode escolher se o nome do policial continua aparecendo na escala marcado como <strong>(Afastado)</strong> ou se fica totalmente oculto da escala.
+                    Informe o motivo (até 200 caracteres) e defina se o usuário pode ou não participar do plantão patrimonial enquanto estiver afastado.
                   </p>
                 </div>
 
@@ -742,7 +977,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                      Data de Término (Opcional — deixe em aberto se indeterminado)
+                      Data de Término (Opcional — indeterminado se vazio)
                     </label>
                     <input
                       type="date"
@@ -772,10 +1007,48 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     maxLength={200}
                     value={afastMotivo}
                     onChange={(e) => setAfastMotivo(e.target.value.slice(0, 200))}
-                    placeholder="Descreva objetivamente o motivo do afastamento (ex.: Licença médica, afastamento preventivo, curso externo...) — máximo 200 caracteres."
+                    placeholder="Descreva objetivamente o motivo do afastamento (máximo 200 caracteres)."
                     required
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-rose-500 resize-none"
                   />
+                </div>
+
+                {/* Pode participar do plantão patrimonial? */}
+                <div className="bg-slate-900 border border-amber-500/30 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-amber-200">
+                      Pode participar do plantão patrimonial?
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {afastPodePlantaoPatrimonial
+                        ? 'SIM — Mesmo afastado das funções, permanece apto na escala de plantão patrimonial.'
+                        : 'NÃO — Será informado e retirado automaticamente da escala de plantão patrimonial.'}
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-xl bg-slate-950 border border-slate-700 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setAfastPodePlantaoPatrimonial(true)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        afastPodePlantaoPatrimonial
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAfastPodePlantaoPatrimonial(false)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        !afastPodePlantaoPatrimonial
+                          ? 'bg-rose-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Não
+                    </button>
+                  </div>
                 </div>
 
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
@@ -785,7 +1058,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     </div>
                     <div className="text-[11px] text-slate-400">
                       {afastExibirNaEscala
-                        ? 'O nome do policial continuará aparecendo na equipe/escala com a marcação (Afastado).'
+                        ? 'O nome do policial aparecerá na escala com a marcação (Afastado).'
                         : 'O nome do policial NÃO aparecerá na escala enquanto estiver afastado.'}
                     </div>
                   </div>
@@ -812,7 +1085,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                       }`}
                     >
                       <EyeOff className="w-3.5 h-3.5" />
-                      <span>Ocultar da Escala</span>
+                      <span>Ocultar</span>
                     </button>
                   </div>
                 </div>
@@ -842,73 +1115,92 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {afastamentosList.map((af) => (
-                      <div
-                        key={af.id}
-                        className={`bg-slate-950 border rounded-xl p-3 space-y-2 ${
-                          af.ativo ? 'border-rose-500/40' : 'border-slate-800 opacity-70'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
-                                  af.ativo
-                                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                                    : 'bg-slate-800 border-slate-700 text-slate-400'
-                                }`}
-                              >
-                                {af.ativo ? 'Afastado (Ativo)' : 'Encerrado'}
-                              </span>
-                              <span className="text-xs font-mono font-bold text-slate-100">
-                                Desde {formatDateBr(af.dataInicio)}
-                                {af.dataFim ? ` até ${formatDateBr(af.dataFim)}` : ' (tempo indeterminado)'}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
-                                  af.exibirNaEscala
-                                    ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                                    : 'bg-slate-800 border-slate-700 text-slate-300'
-                                }`}
-                              >
-                                {af.exibirNaEscala ? 'Exibido como (Afastado)' : 'Oculto na escala'}
-                              </span>
+                    {afastamentosList.map((af) => {
+                      const canPatrimonial = af.podeParticiparPlantaoPatrimonial === true;
+                      return (
+                        <div
+                          key={af.id}
+                          className={`bg-slate-950 border rounded-xl p-3 space-y-2 ${
+                            af.ativo ? 'border-rose-500/40' : 'border-slate-800 opacity-70'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                                    af.ativo
+                                      ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  {af.ativo ? 'Afastado (Ativo)' : 'Encerrado'}
+                                </span>
+                                <span className="text-xs font-mono font-bold text-slate-100">
+                                  Desde {formatDateBr(af.dataInicio)}
+                                  {af.dataFim ? ` até ${formatDateBr(af.dataFim)}` : ' (indeterminado)'}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                    canPatrimonial
+                                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                      : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                                  }`}
+                                >
+                                  Plantão Patrimonial: {canPatrimonial ? 'SIM' : 'NÃO'}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                    af.exibirNaEscala
+                                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {af.exibirNaEscala ? 'Exibido (Afastado)' : 'Oculto'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-200">{af.motivo}</p>
                             </div>
-                            <p className="text-xs text-slate-200">{af.motivo}</p>
-                          </div>
 
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={updatingAfastId === af.id}
-                              onClick={() => handleToggleAfastamentoVisibility(af)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200 transition"
-                              title="Alternar visibilidade na escala"
-                            >
-                              {af.exibirNaEscala ? 'Ocultar na Escala' : 'Exibir (Afastado)'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={updatingAfastId === af.id}
-                              onClick={() => handleToggleAfastamentoAtivo(af)}
-                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-cyan-300 transition"
-                            >
-                              {af.ativo ? 'Encerrar' : 'Reativar'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={updatingAfastId === af.id}
-                              onClick={() => handleDeleteAfastamento(af.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-900 transition"
-                              title="Excluir afastamento"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={updatingAfastId === af.id}
+                                onClick={() => handleToggleAfastamentoPatrimonial(af)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-200 transition"
+                              >
+                                {canPatrimonial ? 'Impedir Patrimonial' : 'Liberar Patrimonial'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingAfastId === af.id}
+                                onClick={() => handleToggleAfastamentoVisibility(af)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200 transition"
+                              >
+                                {af.exibirNaEscala ? 'Ocultar' : 'Exibir'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingAfastId === af.id}
+                                onClick={() => handleToggleAfastamentoAtivo(af)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-cyan-300 transition"
+                              >
+                                {af.ativo ? 'Encerrar' : 'Reativar'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingAfastId === af.id}
+                                onClick={() => handleDeleteAfastamento(af.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-900 transition"
+                                title="Excluir afastamento"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

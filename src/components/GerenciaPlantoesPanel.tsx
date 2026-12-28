@@ -709,6 +709,75 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       <TopLayerAlert type="success" message={successMsg} onClose={() => setSuccessMsg('')} />
       <TopLayerAlert type="error" message={errorMsg} onClose={() => setErrorMsg('')} />
 
+      {/* Aviso de usuários retirados da escala (Férias ou Afastado sem permissão p/ plantão patrimonial) */}
+      {(() => {
+        const monthStart = `${viewYear}-${String(viewMonth).padStart(2, '0')}-01`;
+        const monthEnd = `${viewYear}-${String(viewMonth).padStart(2, '0')}-${String(new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate()).padStart(2, '0')}`;
+        const feriasNoMes = feriasList.filter((f) => f.dataInicio <= monthEnd && f.dataRetorno > monthStart);
+        const afastBloqueadosNoMes = afastamentosList.filter(
+          (a) =>
+            a.ativo &&
+            a.dataInicio <= monthEnd &&
+            (!a.dataFim || a.dataFim >= monthStart) &&
+            (!isPatrimonialUnit || a.podeParticiparPlantaoPatrimonial !== true)
+        );
+        const afastLiberadosNoMes = isPatrimonialUnit
+          ? afastamentosList.filter(
+              (a) =>
+                a.ativo &&
+                a.dataInicio <= monthEnd &&
+                (!a.dataFim || a.dataFim >= monthStart) &&
+                a.podeParticiparPlantaoPatrimonial === true
+            )
+          : [];
+        if (feriasNoMes.length === 0 && afastBloqueadosNoMes.length === 0 && afastLiberadosNoMes.length === 0) {
+          return null;
+        }
+        return (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-2 text-xs">
+            <div className="font-bold text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Usuários Informados / Retirados da Escala em {String(viewMonth).padStart(2, '0')}/{viewYear}</span>
+            </div>
+            {feriasNoMes.length > 0 && (
+              <div className="text-amber-100">
+                <strong>Em Férias (retirados da escala):</strong>{' '}
+                {feriasNoMes
+                  .map((f) => {
+                    const nm = allUsersById.get(f.userId)?.name || f.userName || f.userId;
+                    return `${nm} (${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)})`;
+                  })
+                  .join(' • ')}
+              </div>
+            )}
+            {afastBloqueadosNoMes.length > 0 && (
+              <div className="text-rose-200">
+                <strong>
+                  Afastados {isPatrimonialUnit ? '(NÃO podem participar do plantão patrimonial — retirados da escala)' : '(retirados da escala)'}:
+                </strong>{' '}
+                {afastBloqueadosNoMes
+                  .map((a) => {
+                    const nm = allUsersById.get(a.userId)?.name || a.userName || a.userId;
+                    return `${nm} (${a.motivo})`;
+                  })
+                  .join(' • ')}
+              </div>
+            )}
+            {afastLiberadosNoMes.length > 0 && (
+              <div className="text-emerald-200">
+                <strong>Afastados das funções, porém LIBERADOS para plantão patrimonial:</strong>{' '}
+                {afastLiberadosNoMes
+                  .map((a) => {
+                    const nm = allUsersById.get(a.userId)?.name || a.userName || a.userId;
+                    return `${nm}`;
+                  })
+                  .join(' • ')}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Top Navigation & Unit Picker */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3">

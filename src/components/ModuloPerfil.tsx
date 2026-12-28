@@ -19,6 +19,7 @@ import { User as UserIcon, Briefcase, GraduationCap, Calendar, AlertTriangle, Ch
 import { extractCftpCourseTimeSlots } from '../utils/cftpEquipeScheduler';
 import { ThemeToggle } from './AlternadorTema';
 import { TopLayerAlert } from './TopLayerAlert';
+import { PainelMinhasFerias } from './PainelMinhasFerias';
 
 interface ProfileModuleProps {
   currentUser?: User | null;
@@ -1309,6 +1310,14 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
         </div>
 
       </div>
+
+      {/* Minhas Férias (Previsão / Aprovação / Conflito por Equipe) */}
+      <PainelMinhasFerias
+        activeUser={activeUser}
+        unit={units.find(u => u.id === activeUser.unitId)}
+        department={departments.find(d => d.id === activeUser.departmentId)}
+        allUsers={storage.getAllUsersUnfiltered()}
+      />
     </div>
   );
 };
