@@ -27,8 +27,11 @@ import {
   countBusinessDaysBetween,
   detectFeriasTeamConflicts,
   diffDaysDateStr,
-  formatDateBr
+  formatDateBr,
+  getAllowedRegulamentarPackages,
+  validateRegulamentarPackageDays
 } from '../utils/plantaoSchedule';
+import { MapaCalendarioFerias } from './MapaCalendarioFerias';
 
 interface PainelMinhasFeriasProps {
   activeUser: User;
@@ -67,9 +70,7 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
   const [tipo, setTipo] = useState<FeriasTipo>('REGULAMENTAR');
   const [anoReferencia, setAnoReferencia] = useState<number>(currentYear);
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
-  const [dataRetorno, setDataRetorno] = useState<string>(() =>
-    calculateReturnDateFromBusinessDays(getTodayIso(), 10, location)
-  );
+  const [regDiasUteis, setRegDiasUteis] = useState<number>(10);
   const [premioDias, setPremioDias] = useState<number>(30);
   const [observacao, setObservacao] = useState('');
   const [saving, setSaving] = useState(false);
@@ -106,13 +107,6 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
     return map;
   }, [allUsers, activeUser]);
 
-  const premioCalc = useMemo(
-    () => calculateFeriasPremioReturnDate(dataInicio, premioDias, location),
-    [dataInicio, premioDias, location]
-  );
-
-  const effectiveReturn = tipo === 'PREMIO' ? premioCalc.dataRetorno : dataRetorno;
-
   const regUsed = useMemo(
     () =>
       feriasList
@@ -121,6 +115,21 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
     [feriasList, anoReferencia, editingId]
   );
   const regRemaining = Math.max(0, 25 - regUsed);
+  const regPackageRule = useMemo(() => getAllowedRegulamentarPackages(regUsed), [regUsed]);
+
+  useEffect(() => {
+    if (regPackageRule.allowed.length > 0 && !regPackageRule.allowed.includes(regDiasUteis)) {
+      setRegDiasUteis(regPackageRule.allowed[0]);
+    }
+  }, [regPackageRule.allowed, regDiasUteis]);
+
+  const regPackageOptions = useMemo(() => {
+    const base = [10, 15, 25];
+    for (const d of regPackageRule.allowed) {
+      if (!base.includes(d)) base.push(d);
+    }
+    return base.sort((a, b) => a - b);
+  }, [regPackageRule.allowed]);
 
   const premioUsed = useMemo(
     () =>
@@ -131,16 +140,37 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
   );
   const premioRemaining = Math.max(0, 30 - premioUsed);
 
+  const premioCalc = useMemo(
+    () => calculateFeriasPremioReturnDate(dataInicio, premioDias, location),
+    [dataInicio, premioDias, location]
+  );
+
+  const regReturn = useMemo(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio) || regDiasUteis <= 0) return '';
+    return calculateReturnDateFromBusinessDays(dataInicio, regDiasUteis, location);
+  }, [dataInicio, regDiasUteis, location]);
+
+  const effectiveReturn = tipo === 'PREMIO' ? premioCalc.dataRetorno : regReturn;
+
   const calcUteis = useMemo(
-    () => (tipo === 'REGULAMENTAR' ? countBusinessDaysBetween(dataInicio, dataRetorno, location) : 0),
-    [tipo, dataInicio, dataRetorno, location]
+    () =>
+      tipo === 'REGULAMENTAR' && regReturn
+        ? countBusinessDaysBetween(dataInicio, regReturn, location)
+        : 0,
+    [tipo, dataInicio, regReturn, location]
   );
   const calcCorridos = useMemo(
-    () => (tipo === 'PREMIO' ? premioDias : Math.max(0, diffDaysDateStr(dataRetorno, dataInicio))),
-    [tipo, premioDias, dataInicio, dataRetorno]
+    () =>
+      tipo === 'PREMIO'
+        ? premioDias
+        : regReturn && dataInicio
+          ? Math.max(0, diffDaysDateStr(regReturn, dataInicio))
+          : 0,
+    [tipo, premioDias, dataInicio, regReturn]
   );
 
   const teamConflict = useMemo(() => {
+    if (!effectiveReturn || !dataInicio) return null;
     const res = detectFeriasTeamConflicts({
       targetUser: { id: activeUser.id, name: activeUser.name, masp: activeUser.masp },
       equipes: unitEquipes,
@@ -158,7 +188,7 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
     setTipo('REGULAMENTAR');
     setAnoReferencia(currentYear);
     setDataInicio(getTodayIso());
-    setDataRetorno(calculateReturnDateFromBusinessDays(getTodayIso(), 10, location));
+    setRegDiasUteis(10);
     setPremioDias(30);
     setObservacao('');
   };
@@ -166,6 +196,21 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    if (tipo === 'REGULAMENTAR') {
+      const pkgCheck = validateRegulamentarPackageDays(regUsed, calcUteis, anoReferencia);
+      if (!pkgCheck.valid) {
+        setFeedback({ type: 'err', text: pkgCheck.error || 'Período de férias regulamentares inválido.' });
+        return;
+      }
+    } else if (premioDias < 1 || premioDias > premioRemaining) {
+      setFeedback({
+        type: 'err',
+        text: `Saldo insuficiente de Férias-Prêmio em ${anoReferencia} (${premioRemaining}/30 dias corridos disponíveis).`
+      });
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
@@ -213,6 +258,10 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
     }
   };
 
+  const formBlocked =
+    (tipo === 'REGULAMENTAR' && regPackageRule.isComplete) ||
+    (tipo === 'PREMIO' && premioRemaining <= 0);
+
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
       <div className="border-b border-slate-800 pb-3 flex flex-wrap items-center justify-between gap-2">
@@ -220,13 +269,20 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
           <Sun className="w-5 h-5 text-amber-400" />
           <span>Minhas Férias</span>
         </h2>
-        <span className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-lg font-bold">
-          Saldo {anoReferencia}: {regRemaining} / 25 dias úteis
-        </span>
+        {regPackageRule.isComplete ? (
+          <span className="text-xs font-mono text-emerald-200 bg-emerald-500/20 border border-emerald-400/50 px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            Pedido Completo ({anoReferencia}): 25/25 dias úteis
+          </span>
+        ) : (
+          <span className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-lg font-bold">
+            Saldo {anoReferencia}: {regRemaining} / 25 dias úteis
+          </span>
+        )}
       </div>
 
       <p className="text-xs text-slate-400">
-        Lance ou ajuste sua <strong>Previsão de Férias</strong> (Regulamentares até 25 dias úteis/ano ou Férias-Prêmio de 15/30 dias corridos).
+        Lance ou ajuste seu <strong>Pedido de Férias</strong> (Regulamentares: <strong>25 dias úteis</strong> ou fracionado em <strong>10 + 15 dias úteis</strong> por ano; Férias-Prêmio: até 30 dias corridos).
         Calendário bancário: <strong className="text-slate-200">{locationLabel}</strong>.
         Após aprovação pelo gestor no módulo Usuários, alterações ficam bloqueadas neste perfil.
       </p>
@@ -248,7 +304,7 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+      <form onSubmit={handleSubmit} className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-1">
             <button
@@ -277,6 +333,25 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
           )}
         </div>
 
+        {tipo === 'REGULAMENTAR' && (
+          <div
+            className={`rounded-xl px-3 py-2 text-xs border flex items-center gap-2 ${
+              regPackageRule.isComplete
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+            }`}
+          >
+            {regPackageRule.isComplete ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+            <span>
+              <strong>{anoReferencia}:</strong> {regPackageRule.statusLabel}
+            </span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Ano</label>
@@ -293,30 +368,54 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Saída</label>
+            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Data de Saída</label>
             <input
               type="date"
               value={dataInicio}
+              disabled={formBlocked}
               onChange={(e) => {
                 setDataInicio(e.target.value);
                 const m = /^(\d{4})-/.exec(e.target.value);
                 if (m && !editingId) setAnoReferencia(Number(m[1]));
               }}
               required
-              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
+              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 disabled:opacity-50"
             />
           </div>
           {tipo === 'REGULAMENTAR' ? (
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Retorno</label>
-              <input
-                type="date"
-                value={dataRetorno}
-                min={dataInicio}
-                onChange={(e) => setDataRetorno(e.target.value)}
-                required
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
-              />
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Período (Dias Úteis)
+              </label>
+              <div className="flex items-center gap-1.5">
+                {regPackageOptions.map((d) => {
+                  const isAllowed = regPackageRule.allowed.includes(d);
+                  const isSelected = !regPackageRule.isComplete && regDiasUteis === d;
+                  const disabledReason = regPackageRule.isComplete
+                    ? 'Pedido anual já completo (25/25 dias úteis).'
+                    : regPackageRule.requiredNext
+                      ? `Obrigatório selecionar ${regPackageRule.requiredNext} dias úteis para completar 25 dias úteis no ano.`
+                      : 'Opção indisponível para o saldo atual.';
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={!isAllowed}
+                      title={!isAllowed ? disabledReason : `Selecionar ${d} dias úteis`}
+                      onClick={() => setRegDiasUteis(d)}
+                      className={`flex-1 py-2 rounded-xl text-xs font-bold border transition ${
+                        isSelected
+                          ? 'bg-amber-500 text-slate-950 border-amber-300 shadow'
+                          : isAllowed
+                            ? 'bg-slate-900 hover:bg-amber-500/20 border-slate-700 text-slate-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-600 line-through cursor-not-allowed opacity-45'
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <div>
@@ -329,8 +428,9 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
                   min={1}
                   max={Math.max(1, premioRemaining)}
                   value={premioDias}
+                  disabled={premioRemaining <= 0}
                   onChange={(e) => setPremioDias(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
-                  className="w-20 bg-slate-900 border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100 font-mono text-center"
+                  className="w-20 bg-slate-900 border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100 font-mono text-center disabled:opacity-50"
                 />
                 {[15, 30].map((d) => (
                   <button
@@ -354,34 +454,74 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono bg-slate-900 rounded-lg px-3 py-2 border border-slate-800">
           <span className="text-slate-400">
-            Retorno efetivo: <strong className="text-slate-100">{formatDateBr(effectiveReturn)}</strong>
+            Retorno automático:{' '}
+            <strong className="text-slate-100">
+              {formBlocked ? '—' : formatDateBr(effectiveReturn)}
+            </strong>
           </span>
           <span className={tipo === 'REGULAMENTAR' && calcUteis > regRemaining ? 'text-red-400 font-bold' : 'text-emerald-300 font-bold'}>
-            {tipo === 'REGULAMENTAR' ? `${calcUteis} úteis / ${calcCorridos} corridos` : `${premioDias} dias corridos`}
+            {formBlocked
+              ? '25/25 dias úteis completos'
+              : tipo === 'REGULAMENTAR'
+                ? `${calcUteis} úteis / ${calcCorridos} corridos`
+                : `${premioDias} dias corridos`}
           </span>
         </div>
 
-        {teamConflict && (
+        {teamConflict && !formBlocked && (
           <div className="bg-amber-500/15 border border-amber-500/50 rounded-xl px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <div className="font-bold text-amber-300">Alerta de Conflito na Equipe!</div>
               <p className="text-[11px]">{teamConflict.message}</p>
+              <p className="text-[11px] text-emerald-300 font-semibold">
+                Selecione abaixo no mapa uma das datas em verde sugeridas sem conflito.
+              </p>
             </div>
           </div>
         )}
+
+        {/* Mapa interativo de datas possíveis em verde */}
+        <MapaCalendarioFerias
+          targetUser={{ id: activeUser.id, name: activeUser.name, masp: activeUser.masp }}
+          tipo={tipo}
+          durationDays={
+            tipo === 'PREMIO'
+              ? Math.min(premioDias, premioRemaining)
+              : regPackageRule.isComplete
+                ? 0
+                : regDiasUteis
+          }
+          anoReferencia={anoReferencia}
+          selectedStart={formBlocked ? '' : dataInicio}
+          selectedReturn={formBlocked ? '' : effectiveReturn}
+          ownFeriasList={feriasList}
+          unitEquipes={unitEquipes}
+          unitFeriasList={unitFeriasList}
+          allUsersById={allUsersById}
+          location={location}
+          excludeFeriasId={editingId || undefined}
+          disabled={formBlocked}
+          hasActiveConflict={Boolean(teamConflict && !formBlocked)}
+          onSelectStartDate={(iso) => {
+            setDataInicio(iso);
+            const m = /^(\d{4})-/.exec(iso);
+            if (m && !editingId) setAnoReferencia(Number(m[1]));
+          }}
+        />
 
         <div className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             value={observacao}
+            disabled={formBlocked}
             onChange={(e) => setObservacao(e.target.value.slice(0, 200))}
             placeholder="Observação opcional..."
-            className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100"
+            className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 disabled:opacity-50"
           />
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || formBlocked}
             className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
             {editingId ? <CheckCircle2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
@@ -447,7 +587,7 @@ export const PainelMinhasFerias: React.FC<PainelMinhasFeriasProps> = ({
                         setTipo(f.tipo);
                         setAnoReferencia(Number(f.anoReferencia));
                         setDataInicio(f.dataInicio);
-                        setDataRetorno(f.dataRetorno);
+                        setRegDiasUteis(Number(f.diasUteis) || 10);
                         setPremioDias(Math.max(1, Math.min(30, Number(f.diasCorridos || 30))));
                         setObservacao(f.observacao || '');
                       }}

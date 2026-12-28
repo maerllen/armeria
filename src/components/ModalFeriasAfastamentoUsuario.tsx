@@ -34,9 +34,12 @@ import {
   detectFeriasTeamConflicts,
   diffDaysDateStr,
   formatDateBr,
+  getAllowedRegulamentarPackages,
   getDayOfWeekUtc,
-  getHolidayName
+  getHolidayName,
+  validateRegulamentarPackageDays
 } from '../utils/plantaoSchedule';
+import { MapaCalendarioFerias } from './MapaCalendarioFerias';
 
 interface ModalFeriasAfastamentoUsuarioProps {
   targetUser: User;
@@ -75,6 +78,8 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   const [loading, setLoading] = useState(true);
   const [feriasList, setFeriasList] = useState<UsuarioFerias[]>([]);
   const [afastamentosList, setAfastamentosList] = useState<UsuarioAfastamento[]>([]);
+  const [loadedUnitFerias, setLoadedUnitFerias] = useState<UsuarioFerias[]>([]);
+  const [loadedUnitEquipes, setLoadedUnitEquipes] = useState<EquipeUnidade[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -84,9 +89,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   const [tipoFerias, setTipoFerias] = useState<FeriasTipo>('REGULAMENTAR');
   const [anoReferencia, setAnoReferencia] = useState<number>(currentYear);
   const [feriasInicio, setFeriasInicio] = useState<string>(getTodayIso());
-  const [feriasRetorno, setFeriasRetorno] = useState<string>(() =>
-    calculateReturnDateFromBusinessDays(getTodayIso(), 10, location)
-  );
+  const [regDiasUteis, setRegDiasUteis] = useState<number>(10);
   const [premioDiasCorridos, setPremioDiasCorridos] = useState<number>(30);
   const [feriasObs, setFeriasObs] = useState<string>('');
   const [savingFerias, setSavingFerias] = useState(false);
@@ -107,12 +110,24 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   const loadData = async () => {
     setLoading(true);
     try {
-      const [feriasRes, afastRes] = await Promise.all([
+      const needUnitFerias = unitFeriasList.length === 0 && Boolean(targetUser.unitId);
+      const [feriasRes, afastRes, unitFeriasRes] = await Promise.all([
         storage.getUsuariosFerias({ userId: targetUser.id }),
-        storage.getUsuariosAfastamentos({ userId: targetUser.id })
+        storage.getUsuariosAfastamentos({ userId: targetUser.id }),
+        needUnitFerias
+          ? storage.getUsuariosFerias({ unitId: targetUser.unitId })
+          : Promise.resolve<UsuarioFerias[]>([])
       ]);
       setFeriasList(feriasRes);
       setAfastamentosList(afastRes);
+      if (needUnitFerias) {
+        setLoadedUnitFerias(unitFeriasRes);
+      }
+      if (unitEquipes.length === 0 && targetUser.unitId) {
+        setLoadedUnitEquipes(
+          storage.getEquipesUnidade().filter((e) => e.unitId === targetUser.unitId)
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -121,11 +136,19 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetUser.id]);
+  }, [targetUser.id, targetUser.unitId]);
+
+  const effectiveUnitEquipes = unitEquipes.length > 0 ? unitEquipes : loadedUnitEquipes;
+  const effectiveUnitFeriasList = useMemo(() => {
+    const base = unitFeriasList.length > 0 ? unitFeriasList : loadedUnitFerias;
+    if (base.length > 0) return base;
+    return feriasList;
+  }, [unitFeriasList, loadedUnitFerias, feriasList]);
 
   const allUsersById = useMemo(() => {
     const map = new Map<string, User>();
-    for (const u of allUsers) map.set(u.id, u);
+    const sourceUsers = allUsers.length > 0 ? allUsers : storage.getUsers();
+    for (const u of sourceUsers) map.set(u.id, u);
     map.set(targetUser.id, targetUser);
     return map;
   }, [allUsers, targetUser]);
@@ -144,7 +167,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     setTipoFerias('REGULAMENTAR');
     setAnoReferencia(currentYear);
     setFeriasInicio(getTodayIso());
-    setFeriasRetorno(calculateReturnDateFromBusinessDays(getTodayIso(), 10, location));
+    setRegDiasUteis(10);
     setPremioDiasCorridos(30);
   };
 
@@ -155,7 +178,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     setTipoFerias(f.tipo);
     setAnoReferencia(Number(f.anoReferencia || currentYear));
     setFeriasInicio(f.dataInicio);
-    setFeriasRetorno(f.dataRetorno);
+    setRegDiasUteis(Number(f.diasUteis || 10));
     setPremioDiasCorridos(Math.max(1, Math.min(30, Number(f.diasCorridos || 30))));
     setFeriasObs(f.observacao || '');
   };
@@ -173,6 +196,24 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   }, [feriasList, anoReferencia, editingFeriasId]);
 
   const regulamentarRemainingDays = Math.max(0, 25 - regulamentarUsedDays);
+  const regPackageRule = useMemo(
+    () => getAllowedRegulamentarPackages(regulamentarUsedDays),
+    [regulamentarUsedDays]
+  );
+
+  useEffect(() => {
+    if (regPackageRule.allowed.length > 0 && !regPackageRule.allowed.includes(regDiasUteis)) {
+      setRegDiasUteis(regPackageRule.allowed[0]);
+    }
+  }, [regPackageRule.allowed, regDiasUteis]);
+
+  const regPackageOptions = useMemo(() => {
+    const base = [10, 15, 25];
+    for (const d of regPackageRule.allowed) {
+      if (!base.includes(d)) base.push(d);
+    }
+    return base.sort((a, b) => a - b);
+  }, [regPackageRule.allowed]);
 
   const premioUsedDays = useMemo(() => {
     return feriasList
@@ -194,23 +235,28 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     return calculateFeriasPremioReturnDate(feriasInicio, premioDiasCorridos, location);
   }, [feriasInicio, premioDiasCorridos, location]);
 
-  const effectiveReturnDate = tipoFerias === 'PREMIO' ? premioCalc.dataRetorno : feriasRetorno;
+  const regReturnDate = useMemo(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || regDiasUteis <= 0) return '';
+    return calculateReturnDateFromBusinessDays(feriasInicio, regDiasUteis, location);
+  }, [feriasInicio, regDiasUteis, location]);
+
+  const effectiveReturnDate = tipoFerias === 'PREMIO' ? premioCalc.dataRetorno : regReturnDate;
 
   const calculatedDiasUteis = useMemo(() => {
     if (tipoFerias !== 'REGULAMENTAR') return 0;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(feriasRetorno)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(regReturnDate)) {
       return 0;
     }
-    return countBusinessDaysBetween(feriasInicio, feriasRetorno, location);
-  }, [tipoFerias, feriasInicio, feriasRetorno, location]);
+    return countBusinessDaysBetween(feriasInicio, regReturnDate, location);
+  }, [tipoFerias, feriasInicio, regReturnDate, location]);
 
   const calculatedDiasCorridos = useMemo(() => {
     if (tipoFerias === 'PREMIO') return premioDiasCorridos;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(feriasRetorno)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(regReturnDate)) {
       return 0;
     }
-    return Math.max(0, diffDaysDateStr(feriasRetorno, feriasInicio));
-  }, [tipoFerias, premioDiasCorridos, feriasInicio, feriasRetorno]);
+    return Math.max(0, diffDaysDateStr(regReturnDate, feriasInicio));
+  }, [tipoFerias, premioDiasCorridos, feriasInicio, regReturnDate]);
 
   const holidaysInRange = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveReturnDate)) {
@@ -228,28 +274,36 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
   }, [feriasInicio, effectiveReturnDate, location]);
 
   const teamConflict = useMemo(() => {
-    if (unitEquipes.length === 0 || unitFeriasList.length === 0) return null;
+    if (effectiveUnitEquipes.length === 0 || effectiveUnitFeriasList.length === 0) return null;
+    if (!effectiveReturnDate || !feriasInicio) return null;
     const res = detectFeriasTeamConflicts({
       targetUser: { id: targetUser.id, name: targetUser.name, masp: targetUser.masp },
-      equipes: unitEquipes,
-      feriasList: unitFeriasList,
+      equipes: effectiveUnitEquipes,
+      feriasList: effectiveUnitFeriasList,
       allUsersById,
       candidateStart: feriasInicio,
       candidateReturn: effectiveReturnDate,
       excludeFeriasId: editingFeriasId || undefined
     });
     return res.hasConflict ? res : null;
-  }, [unitEquipes, unitFeriasList, allUsersById, targetUser, feriasInicio, effectiveReturnDate, editingFeriasId]);
+  }, [
+    effectiveUnitEquipes,
+    effectiveUnitFeriasList,
+    allUsersById,
+    targetUser,
+    feriasInicio,
+    effectiveReturnDate,
+    editingFeriasId
+  ]);
 
   const returnFallsOnFriday = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveReturnDate)) return false;
     return getDayOfWeekUtc(effectiveReturnDate) === 5;
   }, [effectiveReturnDate]);
 
-  const handleQuickFillBusinessDays = (days: number) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasInicio)) return;
-    setFeriasRetorno(calculateReturnDateFromBusinessDays(feriasInicio, days, location));
-  };
+  const feriasFormBlocked =
+    (tipoFerias === 'REGULAMENTAR' && regPackageRule.isComplete) ||
+    (tipoFerias === 'PREMIO' && premioRemainingDays <= 0);
 
   const handleSaveFerias = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,18 +316,17 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
     }
 
     if (tipoFerias === 'REGULAMENTAR') {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(feriasRetorno) || feriasRetorno <= feriasInicio) {
-        setErrorMsg('A data de retorno deve ser posterior à data de saída.');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(regReturnDate) || regReturnDate <= feriasInicio) {
+        setErrorMsg('Não foi possível calcular a data de retorno para o período informado.');
         return;
       }
-      if (calculatedDiasUteis <= 0) {
-        setErrorMsg('O período informado não contém nenhum dia útil (desconsiderando sábados, domingos e feriados bancários).');
-        return;
-      }
-      if (regulamentarUsedDays + calculatedDiasUteis > 25) {
-        setErrorMsg(
-          `Limite anual excedido para ${anoReferencia}: já utilizados ${regulamentarUsedDays} de 25 dias úteis (saldo restante: ${regulamentarRemainingDays} dias úteis).`
-        );
+      const pkgCheck = validateRegulamentarPackageDays(
+        regulamentarUsedDays,
+        calculatedDiasUteis,
+        anoReferencia
+      );
+      if (!pkgCheck.valid) {
+        setErrorMsg(pkgCheck.error || 'Período de férias regulamentares inválido.');
         return;
       }
     } else if (premioDiasCorridos < 1 || premioDiasCorridos > premioRemainingDays) {
@@ -584,21 +637,28 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     <span className="text-[11px] font-mono text-amber-300 font-bold">
                       {regulamentarUsedDays} / 25 dias úteis usados
                     </span>
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
-                      Saldo: {regulamentarRemainingDays} dias úteis
-                    </span>
+                    {regPackageRule.isComplete ? (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        Pedido Completo (25/25)
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                        Saldo: {regulamentarRemainingDays} dias úteis
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full transition-all ${
-                      regulamentarUsedDays >= 25 ? 'bg-amber-500' : 'bg-emerald-500'
+                      regulamentarUsedDays >= 25 ? 'bg-emerald-400' : 'bg-amber-500'
                     }`}
                     style={{ width: `${Math.min(100, (regulamentarUsedDays / 25) * 100)}%` }}
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Dias úteis consideram segunda a sexta, excluindo sábados, domingos e feriados bancários ({locationLabel}). Férias Regulamentares: até <strong>25 dias úteis/ano</strong> parceláveis. Férias-Prêmio: <strong>15 ou 30 dias corridos</strong> (não possui importação coletiva).
+                  Dias úteis consideram segunda a sexta, excluindo sábados, domingos e feriados bancários ({locationLabel}). Férias Regulamentares: <strong>25 dias úteis/ano</strong> (inteiro ou parcelado em <strong>10 + 15 dias úteis</strong>). Férias-Prêmio: <strong>15 ou 30 dias corridos</strong>.
                 </p>
               </div>
 
@@ -648,6 +708,25 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     </div>
                   </div>
 
+                  {tipoFerias === 'REGULAMENTAR' && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs border flex items-center gap-2 ${
+                        regPackageRule.isComplete
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      {regPackageRule.isComplete ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
+                      )}
+                      <span>
+                        <strong>{anoReferencia}:</strong> {regPackageRule.statusLabel}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
@@ -670,25 +749,47 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                       <input
                         type="date"
                         value={feriasInicio}
+                        disabled={feriasFormBlocked}
                         onChange={(e) => handleFeriasInicioChange(e.target.value)}
                         required
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-50"
                       />
                     </div>
 
                     {tipoFerias === 'REGULAMENTAR' ? (
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                          Dia de Retorno *
+                          Período (Dias Úteis) *
                         </label>
-                        <input
-                          type="date"
-                          value={feriasRetorno}
-                          min={feriasInicio}
-                          onChange={(e) => setFeriasRetorno(e.target.value)}
-                          required
-                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          {regPackageOptions.map((d) => {
+                            const isAllowed = regPackageRule.allowed.includes(d);
+                            const isSelected = !regPackageRule.isComplete && regDiasUteis === d;
+                            const disabledReason = regPackageRule.isComplete
+                              ? 'Pedido anual já completo (25/25 dias úteis).'
+                              : regPackageRule.requiredNext
+                                ? `Obrigatório selecionar ${regPackageRule.requiredNext} dias úteis para completar 25 dias úteis no ano.`
+                                : 'Opção indisponível para o saldo atual.';
+                            return (
+                              <button
+                                key={d}
+                                type="button"
+                                disabled={!isAllowed}
+                                title={!isAllowed ? disabledReason : `Selecionar ${d} dias úteis`}
+                                onClick={() => setRegDiasUteis(d)}
+                                className={`flex-1 py-2 rounded-xl text-xs font-bold border transition ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-300 shadow'
+                                    : isAllowed
+                                      ? 'bg-slate-900 hover:bg-amber-500/20 border-slate-700 text-slate-200'
+                                      : 'bg-slate-950 border-slate-800 text-slate-600 line-through cursor-not-allowed opacity-45'
+                                }`}
+                              >
+                                {d}d
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     ) : (
                       <div>
@@ -701,10 +802,11 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                             min={1}
                             max={Math.max(1, premioRemainingDays)}
                             value={premioDiasCorridos}
+                            disabled={premioRemainingDays <= 0}
                             onChange={(e) =>
                               setPremioDiasCorridos(Math.max(1, Math.min(30, Number(e.target.value) || 1)))
                             }
-                            className="w-20 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100 font-mono text-center focus:outline-none focus:border-cyan-500"
+                            className="w-20 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100 font-mono text-center focus:outline-none focus:border-cyan-500 disabled:opacity-50"
                           />
                           {[15, 30].map((d) => (
                             <button
@@ -727,24 +829,14 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                   </div>
 
                   {tipoFerias === 'REGULAMENTAR' ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">
-                          Preencher retorno:
-                        </span>
-                        {[5, 10, 15, 25].map((d) => (
-                          <button
-                            key={d}
-                            type="button"
-                            disabled={d > regulamentarRemainingDays}
-                            onClick={() => handleQuickFillBusinessDays(d)}
-                            className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-amber-500/20 hover:text-amber-200 border border-slate-700 text-[10px] font-bold text-slate-300 disabled:opacity-35 transition"
-                          >
-                            +{d} úteis
-                          </button>
-                        ))}
-                      </div>
-                      <div className="text-xs font-mono">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 text-xs font-mono">
+                      <span className="text-slate-400">
+                        Retorno automático (próx. dia útil):{' '}
+                        <strong className="text-amber-300">
+                          {feriasFormBlocked ? '—' : formatDateBr(effectiveReturnDate)}
+                        </strong>
+                      </span>
+                      <div>
                         <strong
                           className={
                             calculatedDiasUteis > regulamentarRemainingDays
@@ -752,9 +844,11 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                               : 'text-emerald-400'
                           }
                         >
-                          {calculatedDiasUteis} útil(eis)
+                          {feriasFormBlocked ? '25/25 úteis' : `${calculatedDiasUteis} útil(eis)`}
                         </strong>{' '}
-                        <span className="text-slate-400">/ {calculatedDiasCorridos} corrido(s)</span>
+                        {!feriasFormBlocked && (
+                          <span className="text-slate-400">/ {calculatedDiasCorridos} corrido(s)</span>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -772,7 +866,7 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                     </div>
                   )}
 
-                  {teamConflict && (
+                  {teamConflict && !feriasFormBlocked && (
                     <div className="bg-amber-500/15 border border-amber-500/50 rounded-xl px-3.5 py-2.5 text-xs text-amber-100 flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="space-y-0.5">
@@ -780,18 +874,46 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                           Alerta de Conflito na Equipe ({teamConflict.equipeNames.join(', ')})
                         </div>
                         <p className="text-[11px]">{teamConflict.message}</p>
+                        <p className="text-[11px] text-emerald-300 font-semibold">
+                          Selecione abaixo no mapa uma das datas em verde sugeridas sem conflito.
+                        </p>
                       </div>
                     </div>
                   )}
 
-                  {holidaysInRange.length > 0 && (
+                  {/* Mapa interativo de datas possíveis em verde */}
+                  <MapaCalendarioFerias
+                    targetUser={{ id: targetUser.id, name: targetUser.name, masp: targetUser.masp }}
+                    tipo={tipoFerias}
+                    durationDays={
+                      tipoFerias === 'PREMIO'
+                        ? Math.min(premioDiasCorridos, premioRemainingDays)
+                        : regPackageRule.isComplete
+                          ? 0
+                          : regDiasUteis
+                    }
+                    anoReferencia={anoReferencia}
+                    selectedStart={feriasFormBlocked ? '' : feriasInicio}
+                    selectedReturn={feriasFormBlocked ? '' : effectiveReturnDate}
+                    ownFeriasList={feriasList}
+                    unitEquipes={effectiveUnitEquipes}
+                    unitFeriasList={effectiveUnitFeriasList}
+                    allUsersById={allUsersById}
+                    location={location}
+                    excludeFeriasId={editingFeriasId || undefined}
+                    disabled={feriasFormBlocked}
+                    hasActiveConflict={Boolean(teamConflict && !feriasFormBlocked)}
+                    onSelectStartDate={(iso) => handleFeriasInicioChange(iso)}
+                  />
+
+                  {holidaysInRange.length > 0 && !feriasFormBlocked && (
                     <div className="text-[11px] text-slate-400 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5">
                       <strong className="text-amber-300">Feriados bancários no período ({locationLabel}):</strong>{' '}
                       {holidaysInRange.map((h) => `${formatDateBr(h.date)} (${h.name})`).join(' • ')}
                     </div>
                   )}
 
-                  {returnFallsOnFriday && (
+                  {returnFallsOnFriday && !feriasFormBlocked && (
                     <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl px-3 py-2 text-[11px] text-sky-200 flex items-start gap-2">
                       <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                       <span>
@@ -808,14 +930,15 @@ export const ModalFeriasAfastamentoUsuario: React.FC<ModalFeriasAfastamentoUsuar
                       <input
                         type="text"
                         value={feriasObs}
+                        disabled={feriasFormBlocked}
                         onChange={(e) => setFeriasObs(e.target.value.slice(0, 200))}
                         placeholder="Ex.: 1ª parcela de férias regulamentares / Férias-prêmio 2026..."
-                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 disabled:opacity-50"
                       />
                     </div>
                     <button
                       type="submit"
-                      disabled={savingFerias}
+                      disabled={savingFerias || feriasFormBlocked}
                       className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
                     >
                       {editingFeriasId ? <CheckCircle2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}

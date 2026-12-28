@@ -504,6 +504,245 @@ export function detectFeriasTeamConflicts(params: {
   };
 }
 
+export interface RegulamentarPackageRule {
+  allowed: number[];
+  isComplete: boolean;
+  requiredNext: number | null;
+  statusLabel: string;
+}
+
+/**
+ * Regras oficiais de parcelamento de Férias Regulamentares (25 dias úteis/ano):
+ * - 0 usados -> pode escolher 10, 15 ou 25 dias úteis
+ * - 10 usados -> deve escolher obrigatoriamente 15 dias úteis
+ * - 15 usados -> deve escolher obrigatoriamente 10 dias úteis
+ * - 25 usados -> pedido completo no ano
+ */
+export function getAllowedRegulamentarPackages(usedBusinessDays: number): RegulamentarPackageRule {
+  const used = Math.max(0, Math.floor(Number(usedBusinessDays) || 0));
+  const remaining = Math.max(0, 25 - used);
+
+  if (used >= 25 || remaining <= 0) {
+    return {
+      allowed: [],
+      isComplete: true,
+      requiredNext: null,
+      statusLabel: 'Pedido completo (25/25 dias úteis preenchidos no ano)'
+    };
+  }
+  if (used === 0) {
+    return {
+      allowed: [10, 15, 25],
+      isComplete: false,
+      requiredNext: null,
+      statusLabel: 'Escolha 25 dias úteis ou divida em 10 + 15 dias úteis'
+    };
+  }
+  if (used === 10) {
+    return {
+      allowed: [15],
+      isComplete: false,
+      requiredNext: 15,
+      statusLabel: 'Você já utilizou 10 dias úteis — o próximo período deve ser obrigatoriamente de 15 dias úteis'
+    };
+  }
+  if (used === 15) {
+    return {
+      allowed: [10],
+      isComplete: false,
+      requiredNext: 10,
+      statusLabel: 'Você já utilizou 15 dias úteis — o próximo período deve ser obrigatoriamente de 10 dias úteis'
+    };
+  }
+  return {
+    allowed: [remaining],
+    isComplete: false,
+    requiredNext: remaining,
+    statusLabel: `Restam ${remaining} dia(s) útil(eis) para completar os 25 dias úteis do ano`
+  };
+}
+
+export function validateRegulamentarPackageDays(
+  usedBusinessDays: number,
+  requestedBusinessDays: number,
+  anoReferencia: number
+): { valid: boolean; error?: string } {
+  const used = Math.max(0, Math.floor(Number(usedBusinessDays) || 0));
+  const req = Math.floor(Number(requestedBusinessDays) || 0);
+  const remaining = Math.max(0, 25 - used);
+
+  if (used >= 25 || remaining <= 0) {
+    return {
+      valid: false,
+      error: `Pedido completo para ${anoReferencia}: os 25 dias úteis de Férias Regulamentares já foram preenchidos.`
+    };
+  }
+  if (req <= 0) {
+    return { valid: false, error: 'O período selecionado deve conter ao menos 1 dia útil.' };
+  }
+  if (used === 0) {
+    if (req !== 10 && req !== 15 && req !== 25) {
+      return {
+        valid: false,
+        error: 'O pedido de Férias Regulamentares deve ser de 10, 15 ou 25 dias úteis.'
+      };
+    }
+    return { valid: true };
+  }
+  if (used === 10 && req !== 15) {
+    return {
+      valid: false,
+      error: `Como já há 10 dias úteis lançados em ${anoReferencia}, não é permitido selecionar ${req} dias. O próximo período deve ser obrigatoriamente de 15 dias úteis para completar 25 dias.`
+    };
+  }
+  if (used === 15 && req !== 10) {
+    return {
+      valid: false,
+      error: `Como já há 15 dias úteis lançados em ${anoReferencia}, não é permitido selecionar ${req} dias. O próximo período deve ser obrigatoriamente de 10 dias úteis para completar 25 dias.`
+    };
+  }
+  if (used + req > 25) {
+    return {
+      valid: false,
+      error: `Limite anual de 25 dias úteis excedido para ${anoReferencia}. Já utilizados: ${used}; saldo restante: ${remaining} dia(s).`
+    };
+  }
+  return { valid: true };
+}
+
+export interface SuggestedVacationOption {
+  dataInicio: string;
+  dataRetorno: string;
+  diasCount: number;
+}
+
+/**
+ * Sugere datas de saída livres (sem conflito na equipe e sem sobreposição com períodos do próprio servidor)
+ * para um período de férias regulamentares (dias úteis) ou férias-prêmio (dias corridos).
+ */
+export function findSuggestedGreenVacationStarts(params: {
+  targetUser: { id: string; name: string; masp?: string };
+  tipo: 'REGULAMENTAR' | 'PREMIO';
+  durationDays: number;
+  anoReferencia: number;
+  preferredStartDate?: string;
+  ownFeriasList: UsuarioFerias[];
+  unitEquipes: EquipeUnidade[];
+  unitFeriasList: UsuarioFerias[];
+  allUsersById: Map<string, User>;
+  location?: HolidayLocationContext;
+  excludeFeriasId?: string;
+  maxSuggestions?: number;
+}): SuggestedVacationOption[] {
+  const {
+    targetUser,
+    tipo,
+    durationDays,
+    anoReferencia,
+    preferredStartDate,
+    ownFeriasList,
+    unitEquipes,
+    unitFeriasList,
+    allUsersById,
+    location,
+    excludeFeriasId,
+    maxSuggestions = 4
+  } = params;
+
+  if (!durationDays || durationDays <= 0) return [];
+
+  const yearStart = `${anoReferencia}-01-01`;
+  const yearEnd = `${anoReferencia}-12-31`;
+  const todayNow = new Date();
+  const todayIso = `${todayNow.getFullYear()}-${String(todayNow.getMonth() + 1).padStart(2, '0')}-${String(todayNow.getDate()).padStart(2, '0')}`;
+
+  let anchor =
+    preferredStartDate && /^\d{4}-\d{2}-\d{2}$/.test(preferredStartDate) && preferredStartDate.startsWith(`${anoReferencia}-`)
+      ? preferredStartDate
+      : todayIso.startsWith(`${anoReferencia}-`)
+      ? todayIso
+      : yearStart;
+
+  if (anchor < yearStart) anchor = yearStart;
+
+  const ownOthers = (ownFeriasList || []).filter((f) => f.id !== excludeFeriasId);
+
+  const checkDateFree = (candidateStart: string): SuggestedVacationOption | null => {
+    if (tipo === 'REGULAMENTAR' && !isBusinessDay(candidateStart, location)) return null;
+    const candidateReturn =
+      tipo === 'PREMIO'
+        ? calculateFeriasPremioReturnDate(candidateStart, durationDays, location).dataRetorno
+        : calculateReturnDateFromBusinessDays(candidateStart, durationDays, location);
+    if (!candidateReturn || candidateReturn <= candidateStart) return null;
+
+    // Sem sobreposição com férias do próprio usuário
+    for (const own of ownOthers) {
+      if (own.dataInicio < candidateReturn && own.dataRetorno > candidateStart) {
+        return null;
+      }
+    }
+
+    // Sem conflito com colegas da equipe
+    const conflict = detectFeriasTeamConflicts({
+      targetUser,
+      equipes: unitEquipes,
+      feriasList: unitFeriasList,
+      allUsersById,
+      candidateStart,
+      candidateReturn,
+      excludeFeriasId
+    });
+    if (conflict.hasConflict) return null;
+
+    return {
+      dataInicio: candidateStart,
+      dataRetorno: candidateReturn,
+      diasCount: durationDays
+    };
+  };
+
+  const results: SuggestedVacationOption[] = [];
+  let cursor = anchor;
+  let lastAcceptedReturn = '';
+
+  // Busca para frente a partir da data de referência (até o fim do ano)
+  let guard = 0;
+  while (cursor <= yearEnd && results.length < maxSuggestions && guard < 370) {
+    if (!lastAcceptedReturn || cursor >= lastAcceptedReturn) {
+      const ok = checkDateFree(cursor);
+      if (ok) {
+        results.push(ok);
+        // Pula para depois do retorno ou ao menos 14 dias à frente para oferecer opções bem distribuídas
+        const minJump = addDaysDateStr(cursor, 14);
+        lastAcceptedReturn = ok.dataRetorno > minJump ? ok.dataRetorno : minJump;
+      }
+    }
+    cursor = addDaysDateStr(cursor, 1);
+    guard += 1;
+  }
+
+  // Se encontrou poucas opções para frente, busca também antes de anchor dentro do mesmo ano
+  if (results.length < maxSuggestions && anchor > yearStart) {
+    cursor = yearStart;
+    lastAcceptedReturn = '';
+    guard = 0;
+    while (cursor < anchor && results.length < maxSuggestions && guard < 370) {
+      if (!lastAcceptedReturn || cursor >= lastAcceptedReturn) {
+        const ok = checkDateFree(cursor);
+        if (ok && !results.some((r) => r.dataInicio === ok.dataInicio)) {
+          results.push(ok);
+          const minJump = addDaysDateStr(cursor, 14);
+          lastAcceptedReturn = ok.dataRetorno > minJump ? ok.dataRetorno : minJump;
+        }
+      }
+      cursor = addDaysDateStr(cursor, 1);
+      guard += 1;
+    }
+  }
+
+  return results;
+}
+
 /**
  * Determina o status oficial vs. previsão de um mês/ano da escala:
  * - Mês anterior: Histórico / Oficial

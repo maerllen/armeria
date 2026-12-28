@@ -31,7 +31,8 @@ import {
   countBusinessDaysBetween,
   calculateFeriasPremioReturnDate,
   diffDaysDateStr,
-  HolidayLocationContext
+  HolidayLocationContext,
+  validateRegulamentarPackageDays
 } from '../utils/plantaoSchedule';
 import { getCargoSigla, getLocationHolidayLabel } from '../utils/feriadosBancarios';
 import { createServerGeminiClient, parseGeminiJsonResponse } from '../server/geminiRetry';
@@ -23983,10 +23984,10 @@ apiRouter.post('/usuarios-ferias', async (req: Request, res: Response) => {
         [targetUserId, anoReferencia]
       );
       const jaUsados = Number(sumRows?.[0]?.totalUteis || 0);
-      if (jaUsados + diasUteis > 25) {
-        const saldo = Math.max(0, 25 - jaUsados);
+      const pkgCheck = validateRegulamentarPackageDays(jaUsados, diasUteis, anoReferencia);
+      if (!pkgCheck.valid) {
         return res.status(400).json({
-          error: `Limite anual de 25 dias úteis excedido para ${anoReferencia}. Já utilizados: ${jaUsados} dia(s) útil(eis); saldo disponível: ${saldo} dia(s).`
+          error: pkgCheck.error
         });
       }
     } else {
@@ -24146,9 +24147,10 @@ apiRouter.put('/usuarios-ferias/:id', async (req: Request, res: Response) => {
         [targetInfo.id, anoReferencia, id]
       );
       const jaUsados = Number(sumRows?.[0]?.totalUteis || 0);
-      if (jaUsados + diasUteis > 25) {
+      const pkgCheck = validateRegulamentarPackageDays(jaUsados, diasUteis, anoReferencia);
+      if (!pkgCheck.valid) {
         return res.status(400).json({
-          error: `Limite anual de 25 dias úteis excedido para ${anoReferencia}. Outros períodos já somam ${jaUsados} dia(s) útil(eis); saldo disponível: ${Math.max(0, 25 - jaUsados)} dia(s).`
+          error: pkgCheck.error
         });
       }
     } else {
