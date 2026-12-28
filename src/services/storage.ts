@@ -3,6 +3,7 @@ import {
   Department,
   Unit,
   EquipeEscalaTipo,
+  EquipeTipoCadastro,
   EquipeSubequipe,
   FeriasTipo,
   UsuarioFerias,
@@ -6055,6 +6056,8 @@ class StorageService {
 
   public async saveEquipeUnidade(payload: {
     nome: string;
+    tipo?: EquipeTipoCadastro;
+    setorPaiId?: string | null;
     abreviacao?: string;
     concorreEscala?: boolean;
     escalaTipo?: EquipeEscalaTipo;
@@ -6085,6 +6088,8 @@ class StorageService {
     id: string,
     payload: {
       nome: string;
+      tipo?: EquipeTipoCadastro;
+      setorPaiId?: string | null;
       abreviacao?: string;
       concorreEscala?: boolean;
       escalaTipo?: EquipeEscalaTipo;

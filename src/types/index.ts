@@ -1031,6 +1031,7 @@ export interface EquipeUnidadeMembro {
 }
 
 export type EquipeEscalaTipo = 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
+export type EquipeTipoCadastro = 'EQUIPE' | 'SETOR';
 
 export interface EquipeSubequipe {
   id: string;
@@ -1042,6 +1043,9 @@ export interface EquipeSubequipe {
 export interface EquipeUnidade {
   id: string;
   nome: string;
+  tipo?: EquipeTipoCadastro;
+  setorPaiId?: string | null;
+  setorPaiNome?: string;
   abreviacao?: string;
   concorreEscala?: boolean;
   escalaTipo?: EquipeEscalaTipo;

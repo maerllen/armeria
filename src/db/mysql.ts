@@ -1936,6 +1936,8 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       CREATE TABLE IF NOT EXISTS \`EQUIPES_UNIDADE\` (
         \`ID_EQUIPE_UNIDADE\` VARCHAR(64) NOT NULL,
         \`NOME_EQUIPE\` VARCHAR(120) NOT NULL,
+        \`TIPO_CADASTRO\` VARCHAR(20) NOT NULL DEFAULT 'EQUIPE',
+        \`SETOR_PAI_ID\` VARCHAR(64) DEFAULT NULL,
         \`ABREVIACAO_EQUIPE\` VARCHAR(20) DEFAULT NULL,
         \`CONCORRE_ESCALA\` TINYINT(1) NOT NULL DEFAULT 0,
         \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
@@ -1951,7 +1953,8 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         PRIMARY KEY (\`ID_EQUIPE_UNIDADE\`),
         UNIQUE KEY \`uk_equipe_nome_unidade\` (\`NOME_EQUIPE\`, \`UNIDADE_ID\`),
         KEY \`idx_equipe_unidade\` (\`UNIDADE_ID\`),
-        KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`)
+        KEY \`idx_equipe_departamento\` (\`DEPARTAMENTO_ID\`),
+        KEY \`idx_equipe_setor_pai\` (\`SETOR_PAI_ID\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
     try {
@@ -1977,6 +1980,12 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       }
       if (!eqColSet.has('SUBSTITUTO_USER_ID')) {
         await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL');
+      }
+      if (!eqColSet.has('TIPO_CADASTRO')) {
+        await connection.query("ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `TIPO_CADASTRO` VARCHAR(20) NOT NULL DEFAULT 'EQUIPE'");
+      }
+      if (!eqColSet.has('SETOR_PAI_ID')) {
+        await connection.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SETOR_PAI_ID` VARCHAR(64) DEFAULT NULL');
       }
     } catch (_) {}
 

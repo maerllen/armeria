@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeTipoCadastro, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -144,6 +144,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [showEquipeModal, setShowEquipeModal] = useState(false);
   const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
   const [equipeNomeInput, setEquipeNomeInput] = useState('');
+  const [equipeTipoInput, setEquipeTipoInput] = useState<EquipeTipoCadastro>('EQUIPE');
+  const [equipeSetorPaiId, setEquipeSetorPaiId] = useState('');
   const [equipeAbreviacaoInput, setEquipeAbreviacaoInput] = useState('');
   const [equipeConcorreEscala, setEquipeConcorreEscala] = useState(false);
   const [equipeEscalaTipo, setEquipeEscalaTipo] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
@@ -1951,6 +1953,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (equipe) {
       setEditingEquipe(equipe);
       setEquipeNomeInput(equipe.nome);
+      setEquipeTipoInput(equipe.tipo === 'SETOR' ? 'SETOR' : 'EQUIPE');
+      setEquipeSetorPaiId(equipe.tipo === 'SETOR' ? '' : (equipe.setorPaiId || ''));
       setEquipeAbreviacaoInput(equipe.abreviacao || '');
       setEquipeConcorreEscala(Boolean(equipe.concorreEscala));
       setEquipeEscalaTipo(equipe.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES');
@@ -1971,6 +1975,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
     } else {
       setEditingEquipe(null);
       setEquipeNomeInput('');
+      setEquipeTipoInput('EQUIPE');
+      setEquipeSetorPaiId('');
       setEquipeAbreviacaoInput('');
       setEquipeConcorreEscala(false);
       setEquipeEscalaTipo('ESCALA_EQUIPES');
@@ -2146,10 +2152,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
         : null;
 
     setSavingEquipe(true);
+    const effectiveSetorPaiId = equipeTipoInput === 'EQUIPE' ? (equipeSetorPaiId || null) : null;
+    const cadastroLabel = equipeTipoInput === 'SETOR' ? 'Setor' : 'Equipe';
     try {
       const res = editingEquipe
         ? await storage.updateEquipeUnidade(editingEquipe.id, {
             nome: cleanNome,
+            tipo: equipeTipoInput,
+            setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
             concorreEscala: equipeConcorreEscala,
             escalaTipo: equipeEscalaTipo,
@@ -2161,6 +2171,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
           })
         : await storage.saveEquipeUnidade({
             nome: cleanNome,
+            tipo: equipeTipoInput,
+            setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
             concorreEscala: equipeConcorreEscala,
             escalaTipo: equipeEscalaTipo,
@@ -2173,14 +2185,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
             segundoChefeEquipeId: equipeSegundoChefeId || null
           });
       if (!res.success) {
-        setEquipeModalError(res.error || 'Erro ao salvar equipe.');
+        setEquipeModalError(res.error || `Erro ao salvar ${cadastroLabel.toLowerCase()}.`);
         return;
       }
       setShowEquipeModal(false);
-      setSuccessMsg(editingEquipe ? `Equipe "${cleanNome}" atualizada com sucesso.` : `Equipe "${cleanNome}" criada com sucesso.`);
+      setSuccessMsg(
+        editingEquipe
+          ? `${cadastroLabel} "${cleanNome}" atualizado(a) com sucesso.`
+          : `${cadastroLabel} "${cleanNome}" criado(a) com sucesso.`
+      );
       onRefresh();
     } catch (err: any) {
-      setEquipeModalError(err.message || 'Erro ao salvar equipe.');
+      setEquipeModalError(err.message || `Erro ao salvar ${cadastroLabel.toLowerCase()}.`);
     } finally {
       setSavingEquipe(false);
     }
@@ -2246,19 +2262,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setShowGerenciaPlantoes((prev) => !prev)}
-            className={`font-bold text-xs px-4 py-2.5 rounded-xl shadow transition flex items-center space-x-1.5 border ${
-              showGerenciaPlantoes
-                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border-cyan-500/40'
-            }`}
-            title="Gerenciar escalas de plantão 12x24 / 12x72 das equipes"
-          >
-            <Calendar className="w-4 h-4" />
-            <span>{showGerenciaPlantoes ? 'Voltar para Usuários' : 'Gerência de Plantões'}</span>
-          </button>
+          {showGerenciaPlantoes && (
+            <button
+              type="button"
+              onClick={() => setShowGerenciaPlantoes(false)}
+              className="font-bold text-xs px-4 py-2.5 rounded-xl shadow transition flex items-center space-x-1.5 border bg-cyan-500 text-slate-950 border-cyan-400"
+              title="Voltar para a gestão de usuários"
+            >
+              <Calendar className="w-4 h-4" />
+              <span>Voltar para Usuários</span>
+            </button>
+          )}
 
           {/* Attach Excel Users Button & New User Button */}
           {!isPolicial && !showGerenciaPlantoes && (
@@ -3099,52 +3113,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
             )}
           </div>
 
-          {/* Botão Férias da Unidade (aba dedicada) */}
-          {selectedUnitObj && !selectedUnitId?.startsWith('__DEPT__:') && selectedUnitId !== '__SEM_UNIDADE__' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowUnitFeriasTab((v) => !v)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition shadow-sm ${
-                  showUnitFeriasTab
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-500/40'
-                }`}
-              >
-                <Sun className="w-4 h-4" />
-                <span>{showUnitFeriasTab ? 'Ocultar Férias da Unidade' : `Férias (${unitFeriasList.length})`}</span>
-              </button>
-            </div>
-          )}
-
-          {showUnitFeriasTab && selectedUnitObj && !selectedUnitId?.startsWith('__DEPT__:') && selectedUnitId !== '__SEM_UNIDADE__' && (
-            <PainelFeriasUnidade
-              unit={selectedUnitObj}
-              department={selectedUnitDeptObj || undefined}
-              users={usersInSelectedUnit}
-              equipes={unitEquipes}
-              feriasList={unitFeriasList}
-              afastamentosList={unitAfastamentosList}
-              canManage={!isPolicial}
-              onOpenUserModal={(u, tab = 'FERIAS') => {
-                setFeriasAfastInitialTab(tab);
-                setFeriasAfastModalUser(u);
-              }}
-              onRefresh={() => setFeriasAfastRefreshTick((t) => t + 1)}
-            />
-          )}
-
-          {/* Painel de Equipes da Unidade (após selecionar uma unidade válida) */}
+          {/* Painel de Equipes e Setores da Unidade (após selecionar uma unidade válida) */}
           {selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__' && !selectedUnitId.startsWith('__DEPT__:') && (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-xs font-bold text-cyan-400 uppercase tracking-wider flex items-center space-x-2">
                     <Shield className="w-4 h-4" />
-                    <span>Equipes da Unidade ({unitEquipes.length})</span>
+                    <span>Equipes e Setores da Unidade ({unitEquipes.length})</span>
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Crie equipes na unidade e associe policiais desta unidade ou policiais externos de outras unidades. Os usuários abaixo são organizados por equipe.
+                    Crie equipes ou setores na unidade (um setor pode conter uma ou mais equipes) e associe policiais desta unidade ou externos.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -3167,25 +3146,48 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       <span>Nova Equipe</span>
                     </button>
                   )}
+                  {selectedUnitObj && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnitFeriasTab((v) => !v)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition shadow-sm ${
+                        showUnitFeriasTab
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-slate-950 hover:bg-slate-800 text-amber-300 border-amber-500/40'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      <span>{showUnitFeriasTab ? 'Ocultar Férias' : `Férias (${unitFeriasList.length})`}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               {unitEquipes.length === 0 ? (
                 <div className="text-xs text-slate-500 italic bg-slate-950/50 border border-slate-800/80 rounded-xl px-3.5 py-3">
-                  Nenhuma equipe cadastrada nesta unidade ainda.
-                  {canManageUnitTeams ? ' Clique em "Nova Equipe" para organizar os policiais por equipe ou vincular integrantes externos.' : ''}
+                  Nenhuma equipe ou setor cadastrado nesta unidade ainda.
+                  {canManageUnitTeams ? ' Clique em "Nova Equipe" para criar uma equipe ou setor e organizar os policiais.' : ''}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
                   {unitEquipes.map((eq, eqIdx) => {
                     const extCount = (eq.membros || []).filter(m => m.isExterno).length;
                     const isActiveFilter = equipeFilter === eq.id;
+                    const isSetor = eq.tipo === 'SETOR';
+                    const childEquipesCount = isSetor
+                      ? unitEquipes.filter((sub) => sub.tipo !== 'SETOR' && sub.setorPaiId === eq.id).length
+                      : 0;
+                    const parentSetorName = !isSetor && eq.setorPaiId
+                      ? (eq.setorPaiNome || unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome || '')
+                      : '';
                     return (
                       <div
                         key={eq.id}
                         className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs transition ${
                           isActiveFilter
                             ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : isSetor
+                            ? 'bg-slate-950 border-violet-500/40 text-slate-200'
                             : 'bg-slate-950 border-slate-800 text-slate-200'
                         }`}
                       >
@@ -3195,7 +3197,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             value={eqIdx}
                             disabled={reorderingEquipes}
                             onChange={(e) => handleMoveEquipeOrder(eq.id, Number(e.target.value))}
-                            title="Escolher ordem de exibição desta equipe"
+                            title="Escolher ordem de exibição"
                             className="bg-slate-900 border border-slate-700 text-cyan-300 font-mono font-bold text-[10px] rounded-md px-1.5 py-0.5 focus:outline-none focus:border-cyan-400 disabled:opacity-50"
                           >
                             {unitEquipes.map((_, posIdx) => (
@@ -3209,14 +3211,33 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           type="button"
                           onClick={() => setEquipeFilter(prev => (prev === eq.id ? '' : eq.id))}
                           className="flex items-center gap-1.5 font-bold hover:text-cyan-300 transition"
-                          title="Clique para filtrar por esta equipe"
+                          title={`Clique para filtrar por ${isSetor ? 'este setor' : 'esta equipe'}`}
                         >
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${
+                              isSetor
+                                ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                                : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                            }`}
+                          >
+                            {isSetor ? 'Setor' : 'Equipe'}
+                          </span>
                           {eq.abreviacao && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-black">
                               {eq.abreviacao}
                             </span>
                           )}
                           <span>{eq.nome}</span>
+                          {parentSetorName && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-semibold">
+                              Setor: {parentSetorName}
+                            </span>
+                          )}
+                          {isSetor && childEquipesCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-200 text-[10px] font-semibold">
+                              {childEquipesCount} eq.
+                            </span>
+                          )}
                           <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-300 font-mono">
                             {(eq.membros || []).length}
                           </span>
@@ -3237,7 +3258,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               type="button"
                               onClick={() => handleOpenEquipeModal(eq)}
                               className="p-1 text-slate-400 hover:text-amber-400 rounded transition"
-                              title="Editar Equipe e Integrantes"
+                              title={isSetor ? 'Editar Setor e Integrantes' : 'Editar Equipe e Integrantes'}
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
@@ -3247,11 +3268,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                 setDeleteTargetUser({
                                   type: 'equipe',
                                   id: eq.id,
-                                  name: `a equipe "${eq.nome}"`
+                                  name: `${isSetor ? 'o setor' : 'a equipe'} "${eq.nome}"`
                                 })
                               }
                               className="p-1 text-slate-400 hover:text-red-400 rounded transition"
-                              title="Excluir Equipe"
+                              title={isSetor ? 'Excluir Setor' : 'Excluir Equipe'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -3263,6 +3284,23 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {showUnitFeriasTab && selectedUnitObj && !selectedUnitId?.startsWith('__DEPT__:') && selectedUnitId !== '__SEM_UNIDADE__' && (
+            <PainelFeriasUnidade
+              unit={selectedUnitObj}
+              department={selectedUnitDeptObj || undefined}
+              users={usersInSelectedUnit}
+              equipes={unitEquipes}
+              feriasList={unitFeriasList}
+              afastamentosList={unitAfastamentosList}
+              canManage={!isPolicial}
+              onOpenUserModal={(u, tab = 'FERIAS') => {
+                setFeriasAfastInitialTab(tab);
+                setFeriasAfastModalUser(u);
+              }}
+              onRefresh={() => setFeriasAfastRefreshTick((t) => t + 1)}
+            />
           )}
 
           {/* Barra de Filtros: Busca, Cargo, Perfil, Acesso e Equipe */}
@@ -3787,7 +3825,21 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               {globalEqIdx + 1}º
                             </span>
                           )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
+                              eq.tipo === 'SETOR'
+                                ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                                : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                            }`}
+                          >
+                            {eq.tipo === 'SETOR' ? 'Setor' : 'Equipe'}
+                          </span>
                           <h4 className="text-sm font-bold text-slate-100">{eq.nome}</h4>
+                          {eq.tipo !== 'SETOR' && (eq.setorPaiNome || (eq.setorPaiId && unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome)) && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/15 border border-violet-500/40 text-violet-300">
+                              Setor: {eq.setorPaiNome || unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome}
+                            </span>
+                          )}
                           {eq.abreviacao && (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-black bg-amber-500/20 border border-amber-500/40 text-amber-300">
                               Sigla: {eq.abreviacao}
@@ -5970,10 +6022,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
               <div>
                 <h3 className="text-lg font-bold text-slate-100 flex items-center gap-2">
                   <Users className="w-5 h-5 text-cyan-400" />
-                  <span>{editingEquipe ? `Editar Equipe — ${editingEquipe.nome}` : `Nova Equipe — ${selectedUnitObj.name}`}</span>
+                  <span>
+                    {editingEquipe
+                      ? `Editar ${equipeTipoInput === 'SETOR' ? 'Setor' : 'Equipe'} — ${editingEquipe.nome}`
+                      : `Nova Equipe / Setor — ${selectedUnitObj.name}`}
+                  </span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Inclua policiais da unidade ou policiais externos de outras unidades. Um usuário pode pertencer a equipes de mais de uma unidade.
+                  Defina se o cadastro é uma Equipe ou um Setor (um setor pode agrupar uma ou mais equipes). Inclua policiais da unidade ou externos.
                 </p>
               </div>
               <button
@@ -5992,10 +6048,101 @@ export const UserModule: React.FC<UserModuleProps> = ({
             )}
 
             <form onSubmit={handleSaveEquipeModal} className="space-y-4">
+              {/* Tipo de Cadastro (Equipe ou Setor) e Vínculo com Setor */}
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="block text-xs font-bold text-slate-200 uppercase tracking-wider">
+                      Tipo de Cadastro *
+                    </span>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Escolha se este cadastro representa uma Equipe ou um Setor da unidade.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setEquipeTipoInput('EQUIPE')}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                        equipeTipoInput === 'EQUIPE'
+                          ? 'bg-cyan-500 text-slate-950 shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Equipe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEquipeTipoInput('SETOR');
+                        setEquipeSetorPaiId('');
+                      }}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                        equipeTipoInput === 'SETOR'
+                          ? 'bg-violet-500 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Setor
+                    </button>
+                  </div>
+                </div>
+
+                {equipeTipoInput === 'EQUIPE' ? (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-violet-300 uppercase tracking-wider mb-1">
+                      Setor ao qual esta Equipe pertence (opcional)
+                    </label>
+                    <select
+                      value={equipeSetorPaiId}
+                      onChange={(e) => setEquipeSetorPaiId(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                    >
+                      <option value="">Nenhum setor vinculado (Equipe independente)</option>
+                      {unitEquipes
+                        .filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id)
+                        .map((setor) => (
+                          <option key={setor.id} value={setor.id}>
+                            Setor: {setor.nome}
+                          </option>
+                        ))}
+                    </select>
+                    {unitEquipes.filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id).length === 0 && (
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Para agrupar equipes dentro de um setor, cadastre primeiro um item com tipo "Setor".
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="bg-violet-500/10 border border-violet-500/30 rounded-lg px-3 py-2 text-[11px] text-violet-200">
+                    Este cadastro será tratado como um <strong>Setor</strong>. Você poderá vincular uma ou mais equipes a este setor ao criar ou editar equipes desta unidade.
+                    {editingEquipe && (() => {
+                      const linkedEquipes = unitEquipes.filter(
+                        (item) => item.tipo !== 'SETOR' && item.setorPaiId === editingEquipe.id
+                      );
+                      if (linkedEquipes.length === 0) return null;
+                      return (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-violet-300 font-semibold">Equipes neste setor:</span>
+                          {linkedEquipes.map((le) => (
+                            <span
+                              key={le.id}
+                              className="px-2 py-0.5 rounded bg-slate-900 border border-violet-500/40 text-violet-200 text-[10px] font-bold"
+                            >
+                              {le.nome}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    Nome da Equipe *
+                    {equipeTipoInput === 'SETOR' ? 'Nome do Setor *' : 'Nome da Equipe *'}
                   </label>
                   <input
                     type="text"
@@ -6004,7 +6151,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       const nextName = e.target.value.slice(0, 120);
                       setEquipeNomeInput(nextName);
                     }}
-                    placeholder="Ex.: Equipe Alfa, Equipe B, Esquadrão Antibombas..."
+                    placeholder={
+                      equipeTipoInput === 'SETOR'
+                        ? 'Ex.: Setor de Investigação, Cartório, Inteligência...'
+                        : 'Ex.: Equipe Alfa, Equipe B, Esquadrão Antibombas...'
+                    }
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
                     required
                   />

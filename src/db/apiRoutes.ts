@@ -22310,6 +22310,16 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
         await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL');
       } catch (_) {}
     }
+    if (!eqColSet.has('TIPO_CADASTRO')) {
+      try {
+        await pool.query("ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `TIPO_CADASTRO` VARCHAR(20) NOT NULL DEFAULT 'EQUIPE'");
+      } catch (_) {}
+    }
+    if (!eqColSet.has('SETOR_PAI_ID')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SETOR_PAI_ID` VARCHAR(64) DEFAULT NULL');
+      } catch (_) {}
+    }
 
     const [memCols]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -22497,6 +22507,9 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   const params = equipeId ? [equipeId] : [];
   const [teamRows]: any = await pool.query(
     `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE,
+            COALESCE(e.TIPO_CADASTRO, 'EQUIPE') AS TIPO_CADASTRO,
+            e.SETOR_PAI_ID,
+            sp.NOME_EQUIPE AS SETOR_PAI_NOME,
             e.ABREVIACAO_EQUIPE, COALESCE(e.CONCORRE_ESCALA, 0) AS CONCORRE_ESCALA,
             COALESCE(e.TIPO_ESCALA, 'ESCALA_EQUIPES') AS TIPO_ESCALA,
             e.SUBEQUIPES_JSON, e.SUBSTITUTO_USER_ID,
@@ -22508,6 +22521,7 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
             u.NOME_UNIDADES AS UNIDADE_NOME
      FROM EQUIPES_UNIDADE e
      LEFT JOIN UNIDADES u ON u.ID_UNIDADES = e.UNIDADE_ID
+     LEFT JOIN EQUIPES_UNIDADE sp ON sp.${idCol} = e.SETOR_PAI_ID
      ${whereClause}
      ORDER BY COALESCE(e.ORDEM_EXIBICAO, 0) ASC, e.NOME_EQUIPE ASC`,
     params
@@ -22556,6 +22570,9 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   return (teamRows || []).map((t: any) => ({
     id: String(t.EQUIPE_PK),
     nome: String(t.NOME_EQUIPE || ''),
+    tipo: String(t.TIPO_CADASTRO || 'EQUIPE').toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE',
+    setorPaiId: t.SETOR_PAI_ID ? String(t.SETOR_PAI_ID) : null,
+    setorPaiNome: t.SETOR_PAI_NOME ? String(t.SETOR_PAI_NOME) : '',
     abreviacao: t.ABREVIACAO_EQUIPE ? String(t.ABREVIACAO_EQUIPE) : '',
     concorreEscala: Number(t.CONCORRE_ESCALA || 0) === 1,
     escalaTipo: String(t.TIPO_ESCALA || 'ESCALA_EQUIPES') === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES',
@@ -22675,13 +22692,38 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       return res.status(400).json({ error: escalaCheck.error });
     }
 
+    const tipoCadastro = String(b.tipo || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE';
+    let setorPaiId: string | null = null;
+    if (tipoCadastro === 'EQUIPE' && b.setorPaiId) {
+      const candidateSetorId = String(b.setorPaiId || '').trim().slice(0, 64);
+      if (candidateSetorId) {
+        const [setorRows]: any = await pool.query(
+          `SELECT ${idCol}, UNIDADE_ID, COALESCE(TIPO_CADASTRO, 'EQUIPE') AS TIPO_CADASTRO
+           FROM EQUIPES_UNIDADE WHERE ${idCol} = ? LIMIT 1`,
+          [candidateSetorId]
+        );
+        if (!setorRows || setorRows.length === 0) {
+          return res.status(400).json({ error: 'O setor selecionado não foi encontrado.' });
+        }
+        if (String(setorRows[0].UNIDADE_ID || '') !== unitId) {
+          return res.status(400).json({ error: 'O setor vinculado deve pertencer à mesma unidade.' });
+        }
+        if (String(setorRows[0].TIPO_CADASTRO || 'EQUIPE').toUpperCase() !== 'SETOR') {
+          return res.status(400).json({ error: 'O vínculo selecionado precisa ser um cadastro do tipo Setor.' });
+        }
+        setorPaiId = candidateSetorId;
+      }
+    }
+
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, ABREVIACAO_EQUIPE, CONCORRE_ESCALA, TIPO_ESCALA, SUBEQUIPES_JSON, SUBSTITUTO_USER_ID, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, TIPO_CADASTRO, SETOR_PAI_ID, ABREVIACAO_EQUIPE, CONCORRE_ESCALA, TIPO_ESCALA, SUBEQUIPES_JSON, SUBSTITUTO_USER_ID, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         equipeId,
         nome,
+        tipoCadastro,
+        setorPaiId,
         escalaCheck.abreviacao,
         escalaCheck.concorreEscala,
         escalaCheck.escalaTipo,
@@ -22898,9 +22940,48 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ error: escalaCheck.error });
     }
 
+    const prevTipo = String(existing.TIPO_CADASTRO || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE';
+    const nextTipo =
+      b.tipo !== undefined
+        ? (String(b.tipo || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE')
+        : prevTipo;
+
+    let nextSetorPaiId: string | null =
+      b.setorPaiId !== undefined
+        ? (String(b.setorPaiId || '').trim().slice(0, 64) || null)
+        : (existing.SETOR_PAI_ID ? String(existing.SETOR_PAI_ID) : null);
+
+    if (nextTipo === 'SETOR') {
+      nextSetorPaiId = null;
+    } else if (nextSetorPaiId) {
+      if (nextSetorPaiId === String(id)) {
+        return res.status(400).json({ error: 'Uma equipe não pode ser vinculada a si mesma como setor.' });
+      }
+      const [setorRows]: any = await pool.query(
+        `SELECT ${idCol}, UNIDADE_ID, COALESCE(TIPO_CADASTRO, 'EQUIPE') AS TIPO_CADASTRO
+         FROM EQUIPES_UNIDADE WHERE ${idCol} = ? LIMIT 1`,
+        [nextSetorPaiId]
+      );
+      if (!setorRows || setorRows.length === 0) {
+        return res.status(400).json({ error: 'O setor selecionado não foi encontrado.' });
+      }
+      if (String(setorRows[0].UNIDADE_ID || '') !== unitId) {
+        return res.status(400).json({ error: 'O setor vinculado deve pertencer à mesma unidade.' });
+      }
+      if (String(setorRows[0].TIPO_CADASTRO || 'EQUIPE').toUpperCase() !== 'SETOR') {
+        return res.status(400).json({ error: 'O vínculo selecionado precisa ser um cadastro do tipo Setor.' });
+      }
+    }
+
+    if (prevTipo === 'SETOR' && nextTipo === 'EQUIPE') {
+      await pool.query('UPDATE EQUIPES_UNIDADE SET SETOR_PAI_ID = NULL WHERE SETOR_PAI_ID = ?', [id]);
+    }
+
     await pool.query(
       `UPDATE EQUIPES_UNIDADE
        SET NOME_EQUIPE = ?,
+           TIPO_CADASTRO = ?,
+           SETOR_PAI_ID = ?,
            ABREVIACAO_EQUIPE = ?,
            CONCORRE_ESCALA = ?,
            TIPO_ESCALA = ?,
@@ -22913,6 +22994,8 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
        WHERE ${idCol} = ?`,
       [
         nome,
+        nextTipo,
+        nextSetorPaiId,
         escalaCheck.abreviacao,
         escalaCheck.concorreEscala,
         escalaCheck.escalaTipo,
@@ -23007,6 +23090,7 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
       }
     }
 
+    await pool.query('UPDATE EQUIPES_UNIDADE SET SETOR_PAI_ID = NULL WHERE SETOR_PAI_ID = ?', [id]);
     await pool.query('DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE EQUIPE_ID = ?', [id]);
     await pool.query(`DELETE FROM EQUIPES_UNIDADE WHERE ${idCol} = ?`, [id]);
 
