@@ -1100,6 +1100,11 @@ export interface UsuarioAfastamento {
   updatedAt?: string;
 }
 
+export interface PlantaoBinomio {
+  id: string;
+  userIds: [string, string];
+}
+
 export interface PlantaoEscalaConfig {
   id: string;
   unitId: string;
@@ -1109,6 +1114,7 @@ export interface PlantaoEscalaConfig {
   tipoEscala: EquipeEscalaTipo;
   equipeUnicaId?: string | null;
   substitutoUserId?: string | null;
+  binomios?: PlantaoBinomio[];
   dataInicio: string; // YYYY-MM-DD
   horaInicioDiurno: string; // HH:mm (default 07:00)
   horaInicioNoturno: string; // HH:mm (default 19:00)
@@ -5836,6 +5842,9 @@ export interface RelatorioPlantaoViaturaItem {
   descricao: string;
   teveAlteracao: boolean;
   alteracaoDescricao: string;
+  unitId?: string;
+  unitName?: string;
+  sobVigia?: boolean;
 }
 
 export interface RelatorioPlantaoTopicoItem {

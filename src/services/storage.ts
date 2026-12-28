@@ -7,6 +7,7 @@ import {
   FeriasTipo,
   UsuarioFerias,
   UsuarioAfastamento,
+  PlantaoBinomio,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
   RelatorioPlantaoImagem,
@@ -6126,6 +6127,7 @@ class StorageService {
     tipoEscala: EquipeEscalaTipo;
     equipeUnicaId?: string | null;
     substitutoUserId?: string | null;
+    binomios?: PlantaoBinomio[];
     dataInicio: string;
     horaInicioDiurno: string;
     horaInicioNoturno: string;
@@ -6153,6 +6155,7 @@ class StorageService {
       tipoEscala: EquipeEscalaTipo;
       equipeUnicaId?: string | null;
       substitutoUserId?: string | null;
+      binomios?: PlantaoBinomio[];
       dataInicio: string;
       horaInicioDiurno: string;
       horaInicioNoturno: string;

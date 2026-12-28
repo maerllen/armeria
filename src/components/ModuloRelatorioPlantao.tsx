@@ -10,6 +10,7 @@ import {
   ClipboardList,
   ClipboardPaste,
   Clock,
+  Copy,
   Dog,
   Edit2,
   Eye,
@@ -65,6 +66,7 @@ import {
   compareUnitsByDisplayOrder,
   formatCoeLabelForReports,
   getTipoPlantaoLabel,
+  getUnitDisplayName,
   isCocUnitName,
   parseMaspNumeric
 } from '../types';
@@ -280,6 +282,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   // Unit-scoped server data
   const [unitEquipes, setUnitEquipes] = useState<EquipeUnidade[]>([]);
   const [unitViaturas, setUnitViaturas] = useState<ViaturaUnidade[]>([]);
+  const [allFleetViaturas, setAllFleetViaturas] = useState<ViaturaUnidade[]>([]);
   const [unitEscalas, setUnitEscalas] = useState<PlantaoEscalaConfig[]>([]);
   const [feriasList, setFeriasList] = useState<UsuarioFerias[]>([]);
   const [afastamentosList, setAfastamentosList] = useState<UsuarioAfastamento[]>([]);
@@ -305,6 +308,18 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   // Previous report Ciente state
   const [acknowledgingCienteId, setAcknowledgingCienteId] = useState<string | null>(null);
   const [showPrevReportPreview, setShowPrevReportPreview] = useState(false);
+  const [openCientePopoverId, setOpenCientePopoverId] = useState<string | null>(null);
+
+  // Patrimonial-only: Repetir Relatório modal & Guarda de viaturas state
+  const [showRepeatModal, setShowRepeatModal] = useState(false);
+  const [guardaViaturas, setGuardaViaturas] = useState<boolean>(false);
+  const [guardaOrigemMinhaUnidade, setGuardaOrigemMinhaUnidade] = useState<boolean>(true);
+  const [guardaOrigemOutrasUnidades, setGuardaOrigemOutrasUnidades] = useState<boolean>(false);
+  const [guardaOutrasUnidadesIds, setGuardaOutrasUnidadesIds] = useState<string[]>([]);
+  const [guardaViaturasSelectedIds, setGuardaViaturasSelectedIds] = useState<string[]>([]);
+  const [guardaViaturasAlteracoes, setGuardaViaturasAlteracoes] = useState<
+    Record<string, { teveAlteracao: boolean; alteracaoDescricao: string }>
+  >({});
 
   // History filters & starting counter config
   const currentYearRef = new Date().getFullYear();
@@ -495,6 +510,35 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     [activeUnitButton, allUnits]
   );
 
+  const isPatrimonialUnit = Boolean(
+    selectedUnitObj?.possuiPlantao && selectedUnitObj?.tipoPlantao === 'PATRIMONIAL'
+  );
+
+  const otherDepartmentUnits = useMemo(() => {
+    if (!selectedUnitObj?.departmentId) return [];
+    return allUnits
+      .filter((u) => u.departmentId === selectedUnitObj.departmentId && u.id !== selectedUnitObj.id)
+      .sort(compareUnitsByDisplayOrder);
+  }, [allUnits, selectedUnitObj]);
+
+  const binomioPartnerByUserId = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    if (!isPatrimonialUnit) return map;
+    for (const esc of unitEscalas) {
+      if (esc.tipoEscala !== 'ESCALA_INDIVIDUAL' || !Array.isArray(esc.binomios)) continue;
+      for (const b of esc.binomios) {
+        if (!Array.isArray(b.userIds) || b.userIds.length !== 2) continue;
+        const [a, c] = b.userIds;
+        if (!a || !c) continue;
+        if (!map.has(a)) map.set(a, new Set());
+        if (!map.has(c)) map.set(c, new Set());
+        map.get(a)!.add(c);
+        map.get(c)!.add(a);
+      }
+    }
+    return map;
+  }, [isPatrimonialUnit, unitEscalas]);
+
   const selectedDeptObj = useMemo(
     () =>
       selectedUnitObj
@@ -557,6 +601,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       );
 
       const allViats: ViaturaUnidade[] = Array.isArray(viatRes) ? viatRes : storage.getViaturas();
+      setAllFleetViaturas(allViats);
       setUnitViaturas(
         allViats
           .filter((v) => v.unitId === uId)
@@ -643,7 +688,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         equipes: unitEquipes,
         allUsersById,
         feriasList,
-        afastamentosList
+        afastamentosList,
+        isPatrimonial: isPatrimonialUnit
       });
 
       const primaryVer = timeline.primaryVersion || chosenVersions[chosenVersions.length - 1];
@@ -753,6 +799,51 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     };
   };
 
+  const syncGuardaViaturasFromItems = (
+    items: RelatorioPlantaoViaturaItem[] | undefined,
+    myUnitId: string | undefined
+  ) => {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) {
+      setGuardaViaturas(false);
+      setGuardaOrigemMinhaUnidade(true);
+      setGuardaOrigemOutrasUnidades(false);
+      setGuardaOutrasUnidadesIds([]);
+      setGuardaViaturasSelectedIds([]);
+      setGuardaViaturasAlteracoes({});
+      return;
+    }
+    const fleetById = new Map<string, ViaturaUnidade>();
+    for (const f of allFleetViaturas) fleetById.set(f.id, f);
+    const selectedIds: string[] = [];
+    const altMap: Record<string, { teveAlteracao: boolean; alteracaoDescricao: string }> = {};
+    const otherUnitIdSet = new Set<string>();
+    let hasOwn = false;
+
+    for (const item of list) {
+      const idKey = item.viaturaId || item.placa;
+      if (!idKey) continue;
+      selectedIds.push(idKey);
+      altMap[idKey] = {
+        teveAlteracao: Boolean(item.teveAlteracao),
+        alteracaoDescricao: item.teveAlteracao ? item.alteracaoDescricao || '' : ''
+      };
+      const resolvedUnitId = item.unitId || fleetById.get(item.viaturaId)?.unitId || '';
+      if (resolvedUnitId && myUnitId && resolvedUnitId !== myUnitId) {
+        otherUnitIdSet.add(resolvedUnitId);
+      } else {
+        hasOwn = true;
+      }
+    }
+
+    setGuardaViaturas(true);
+    setGuardaOrigemMinhaUnidade(hasOwn || otherUnitIdSet.size === 0);
+    setGuardaOrigemOutrasUnidades(otherUnitIdSet.size > 0);
+    setGuardaOutrasUnidadesIds(Array.from(otherUnitIdSet));
+    setGuardaViaturasSelectedIds(Array.from(new Set(selectedIds)));
+    setGuardaViaturasAlteracoes(altMap);
+  };
+
   // Load existing report into the Relatar form
   const populateFormFromReport = (rep: RelatorioPlantaoRecord) => {
     setEditingReportId(rep.id);
@@ -767,6 +858,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setTeveAlteracaoEquipe(Boolean(rep.teveAlteracaoEquipe));
     setIntegrantes(rep.integrantes || []);
     setViaturas(buildDefaultViaturasList(rep.viaturas || []));
+    if (isPatrimonialUnit) {
+      syncGuardaViaturasFromItems(rep.viaturas || [], rep.unitId || activeUnitButton?.id);
+    }
     setTopicos(rep.topicos || []);
     setSinopseModo(rep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
     setSinopseGeral(rep.sinopseGeral || '');
@@ -813,6 +907,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             )
           );
           setViaturas(buildDefaultViaturasList());
+          if (isPatrimonialUnit) {
+            setGuardaViaturas(false);
+            setGuardaOrigemMinhaUnidade(true);
+            setGuardaOrigemOutrasUnidades(false);
+            setGuardaOutrasUnidadesIds([]);
+            setGuardaViaturasSelectedIds([]);
+            setGuardaViaturasAlteracoes({});
+          }
           setTopicos([]);
           setSinopseModo('UNICA');
           setSinopseGeral('');
@@ -923,6 +1025,93 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     importOrigem === 'MANUAL' &&
     Boolean(previousShiftReport) &&
     !previousShiftReport?.cienteEm;
+
+  const availableGuardaViaturas = useMemo<Array<ViaturaUnidade & { unitDisplayName?: string }>>(() => {
+    if (!isPatrimonialUnit || !guardaViaturas) return [];
+    const allowedUnitIds = new Set<string>();
+    if (guardaOrigemMinhaUnidade && activeUnitButton?.id) {
+      allowedUnitIds.add(activeUnitButton.id);
+    }
+    if (guardaOrigemOutrasUnidades) {
+      for (const uid of guardaOutrasUnidadesIds) allowedUnitIds.add(uid);
+    }
+    if (allowedUnitIds.size === 0) return [];
+    return allFleetViaturas
+      .filter((v) => allowedUnitIds.has(v.unitId))
+      .map((v) => {
+        const uObj = allUnits.find((u) => u.id === v.unitId);
+        return {
+          ...v,
+          unitDisplayName: uObj ? formatCoeLabelForReports(getUnitDisplayName(uObj)) : ''
+        };
+      })
+      .sort((a, b) => {
+        const ownA = a.unitId === activeUnitButton?.id ? 0 : 1;
+        const ownB = b.unitId === activeUnitButton?.id ? 0 : 1;
+        if (ownA !== ownB) return ownA - ownB;
+        return (a.placa || '').localeCompare(b.placa || '', 'pt-BR');
+      });
+  }, [
+    isPatrimonialUnit,
+    guardaViaturas,
+    guardaOrigemMinhaUnidade,
+    guardaOrigemOutrasUnidades,
+    guardaOutrasUnidadesIds,
+    activeUnitButton?.id,
+    allFleetViaturas,
+    allUnits
+  ]);
+
+  // Reference reports for "Repetir Relatório" (Patrimonial units only)
+  const repeatReportCandidates = useMemo(() => {
+    const sortedAll = [...relatoriosList]
+      .filter((r) => !editingReportId || r.id !== editingReportId)
+      .sort((a, b) => {
+        const ka = `${a.dataPlantao}-${a.turno === 'NOTURNO' ? '1' : '0'}`;
+        const kb = `${b.dataPlantao}-${b.turno === 'NOTURNO' ? '1' : '0'}`;
+        if (ka !== kb) return kb.localeCompare(ka);
+        return b.numeroSequencial - a.numeroSequencial;
+      });
+    const highlighted = previousShiftReport || sortedAll[0] || null;
+    const sameTeam = sortedAll.filter((r) => {
+      if (highlighted && r.id === highlighted.id) return false;
+      const matchEqId = Boolean(equipeId && r.equipeId && r.equipeId === equipeId);
+      const matchEqName = Boolean(
+        equipeNome.trim() && r.equipeNome.trim().toLowerCase() === equipeNome.trim().toLowerCase()
+      );
+      const matchMember = (r.integrantes || []).some(
+        (m) => m.userId === currentUser.id || m.substitutoUserId === currentUser.id
+      );
+      return matchEqId || matchEqName || matchMember;
+    });
+    const others = sortedAll.filter(
+      (r) => (!highlighted || r.id !== highlighted.id) && !sameTeam.some((t) => t.id === r.id)
+    );
+    return { highlighted, sameTeam, others };
+  }, [relatoriosList, editingReportId, previousShiftReport, equipeId, equipeNome, currentUser.id]);
+
+  const handleApplyRepeatReport = (refRep: RelatorioPlantaoRecord) => {
+    if (requiresCienteBeforeNew) {
+      setFeedbackError('Registre o ciente no relatório da equipe anterior antes de repetir um relatório.');
+      return;
+    }
+    if (!equipeNome.trim()) {
+      setEquipeId(refRep.equipeId || '');
+      setEquipeNome(refRep.equipeNome || '');
+      setEquipeAbreviacao(refRep.equipeAbreviacao || '');
+    }
+    setTopicos(Array.isArray(refRep.topicos) ? [...refRep.topicos] : []);
+    setSinopseModo(refRep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
+    setSinopseGeral(refRep.sinopseGeral || '');
+    setSinopsesPorTopico(refRep.sinopsesPorTopico ? { ...refRep.sinopsesPorTopico } : {});
+    setImagensSinopse(Array.isArray(refRep.imagensSinopse) ? [...refRep.imagensSinopse] : []);
+    syncGuardaViaturasFromItems(refRep.viaturas || [], activeUnitButton?.id);
+    setShowRepeatModal(false);
+    setFeedbackError('');
+    setFeedbackSuccess(
+      `Dados importados do relatório de referência ${refRep.comunicacaoNumero}. Revise e faça as alterações necessárias antes de salvar (a numeração sequencial deste novo plantão é mantida automaticamente).`
+    );
+  };
 
   const availableTopicTitles = useMemo<string[]>(() => {
     const base =
@@ -1260,7 +1449,36 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       return;
     }
 
-    const invalidViatura = viaturas.find(
+    const viaturasPayload: RelatorioPlantaoViaturaItem[] = isPatrimonialUnit
+      ? guardaViaturas
+        ? guardaViaturasSelectedIds
+            .map((selId) => {
+              const fleetV = allFleetViaturas.find((fv) => fv.id === selId || fv.placa === selId);
+              const histV = (editingReportMeta?.viaturas || []).find(
+                (hv) => hv.viaturaId === selId || hv.placa === selId
+              );
+              const alt = guardaViaturasAlteracoes[selId] || {
+                teveAlteracao: false,
+                alteracaoDescricao: ''
+              };
+              const uObj = fleetV ? allUnits.find((u) => u.id === fleetV.unitId) : null;
+              if (!fleetV && !histV) return null;
+              return {
+                viaturaId: fleetV?.id || histV?.viaturaId || selId,
+                placa: fleetV?.placa || histV?.placa || '',
+                descricao: fleetV?.descricao || histV?.descricao || '',
+                teveAlteracao: Boolean(alt.teveAlteracao),
+                alteracaoDescricao: alt.teveAlteracao ? (alt.alteracaoDescricao || '').trim() : '',
+                unitId: fleetV?.unitId || histV?.unitId,
+                unitName: uObj ? formatCoeLabelForReports(getUnitDisplayName(uObj)) : histV?.unitName,
+                sobVigia: true
+              } as RelatorioPlantaoViaturaItem;
+            })
+            .filter((x): x is RelatorioPlantaoViaturaItem => Boolean(x))
+        : []
+      : viaturas;
+
+    const invalidViatura = viaturasPayload.find(
       (v) => v.teveAlteracao && !v.alteracaoDescricao.trim()
     );
     if (invalidViatura) {
@@ -1297,7 +1515,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         chefeEfetivoMasp: actingChief.masp,
         chefeEfetivoMotivo: actingChief.motivo,
         integrantes,
-        viaturas,
+        viaturas: viaturasPayload,
         topicos,
         sinopseModo,
         sinopseGeral,
@@ -1463,15 +1681,62 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               </span>
               {renderStatusBadge(rep)}
               {rep.cienteEm && (
-                <span
-                  title={`Ciente registrado por ${rep.cientePorNome || 'equipe seguinte'}${
-                    rep.cienteEquipeNome ? ` (${rep.cienteEquipeNome})` : ''
-                  } em ${formatDateTimeBr(rep.cienteEm)}`}
-                  className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1"
-                >
-                  <ThumbsUp className="w-3 h-3 fill-emerald-400/30" />
-                  <span>Ciente</span>
-                </span>
+                <div className="relative inline-block group">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenCientePopoverId((prev) => (prev === rep.id ? null : rep.id));
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                    aria-label="Ver quem deu ciente"
+                  >
+                    <ThumbsUp className="w-3 h-3 fill-emerald-400/30" />
+                    <span>Ciente</span>
+                  </button>
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className={`absolute left-0 top-full mt-1.5 z-40 w-64 rounded-xl bg-slate-950 border border-emerald-500/50 shadow-2xl p-3 text-[11px] text-slate-200 space-y-1 ${
+                      openCientePopoverId === rep.id ? 'block' : 'hidden group-hover:block'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-800">
+                      <span className="font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                        <ThumbsUp className="w-3 h-3 fill-emerald-400/30" />
+                        Ciente Registrado
+                      </span>
+                      {openCientePopoverId === rep.id && (
+                        <button
+                          type="button"
+                          onClick={() => setOpenCientePopoverId(null)}
+                          className="text-slate-400 hover:text-white"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Usuário: </span>
+                      <strong className="text-white">{rep.cientePorNome || 'Não informado'}</strong>
+                    </div>
+                    {rep.cientePorMasp && (
+                      <div>
+                        <span className="text-slate-400">MASP: </span>
+                        <span className="font-mono text-slate-200">{formatMasp(rep.cientePorMasp)}</span>
+                      </div>
+                    )}
+                    {rep.cienteEquipeNome && (
+                      <div>
+                        <span className="text-slate-400">Equipe: </span>
+                        <span className="text-cyan-300 font-semibold">{rep.cienteEquipeNome}</span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-slate-400">Em: </span>
+                      <span className="font-mono text-emerald-200">{formatDateTimeBr(rep.cienteEm)}</span>
+                    </div>
+                  </div>
+                </div>
               )}
               {rep.status === 'RASCUNHO' && rep.autoEncerrarEm && (
                 <span
@@ -1616,7 +1881,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div
+      className="space-y-6"
+      onClick={() => {
+        if (openCientePopoverId) setOpenCientePopoverId(null);
+      }}
+    >
       {/* Cabeçalho + Seletor de Unidades (mesmo padrão visual do Módulo Operações) */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4 print:hidden">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1891,8 +2161,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         />
       ) : activeSubTab === 'RELATAR' ? (
         <div className="space-y-5">
-          {/* Configuração de Início da Contagem (somente se histórico do ano estiver vazio) */}
-          {unitConfig && !unitConfig.hasReports && !editingReportId && (
+          {/* Configuração de Início da Contagem (somente Operacional e quando histórico do ano estiver vazio) */}
+          {!isPatrimonialUnit && unitConfig && !unitConfig.hasReports && !editingReportId && (
             <form
               onSubmit={handleSaveConfigStartNumber}
               className="bg-blue-950/40 border border-blue-500/40 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
@@ -2101,6 +2371,28 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {isPatrimonialUnit && (
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    <span>Numeração imutável</span>
+                  </span>
+                )}
+                {isPatrimonialUnit && !editingReportId && !isEditingLocked && (
+                  <button
+                    type="button"
+                    disabled={requiresCienteBeforeNew || relatoriosList.length === 0}
+                    onClick={() => setShowRepeatModal(true)}
+                    title={
+                      requiresCienteBeforeNew
+                        ? 'Dê ciente no relatório da equipe anterior antes de repetir um relatório'
+                        : 'Selecionar um relatório anterior como referência para preencher este plantão'
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/50 text-indigo-200 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-40"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Repetir Relatório</span>
+                  </button>
+                )}
                 {editingReportMeta ? (
                   renderStatusBadge(editingReportMeta)
                 ) : numeroPreview?.isFromReservation ? (
@@ -2239,7 +2531,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-cyan-400" />
                 <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                  1. Equipe de Plantão e Integrantes (Escala Vigente)
+                  {isPatrimonialUnit && integrantes.length === 1
+                    ? '1. Manter integrante (Escala Vigente)'
+                    : '1. Equipe de Plantão e Integrantes (Escala Vigente)'}
                 </h2>
               </div>
 
@@ -2462,11 +2756,22 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                     <option value="">Selecione quem assumiu o plantão...</option>
                                     {substituteCandidates
                                       .filter((u) => u.id !== m.userId)
-                                      .map((u) => (
-                                        <option key={u.id} value={u.id}>
-                                          {u.name} — MASP {formatMasp(u.masp)}
-                                        </option>
-                                      ))}
+                                      .sort((a, b) => {
+                                        const partners = binomioPartnerByUserId.get(m.userId);
+                                        const pa = partners?.has(a.id) ? 0 : 1;
+                                        const pb = partners?.has(b.id) ? 0 : 1;
+                                        if (pa !== pb) return pa - pb;
+                                        return a.name.localeCompare(b.name, 'pt-BR');
+                                      })
+                                      .map((u) => {
+                                        const isBinPartner = Boolean(binomioPartnerByUserId.get(m.userId)?.has(u.id));
+                                        return (
+                                          <option key={u.id} value={u.id}>
+                                            {isBinPartner ? '★ [Parceiro do Binômio] ' : ''}
+                                            {u.name} — MASP {formatMasp(u.masp)}
+                                          </option>
+                                        );
+                                      })}
                                   </select>
                                 ) : (
                                   <div className="text-[11px] text-sky-200">
@@ -2555,7 +2860,309 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             )}
           </div>
 
-          {/* Bloco 2: Viaturas da Unidade */}
+          {/* Bloco 2: Guarda de Viaturas (Patrimonial) OU Viaturas da Unidade (Operacional) */}
+          {isPatrimonialUnit ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Car className="w-4 h-4 text-amber-400" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    2. Guarda de viaturas?
+                  </h2>
+                </div>
+                <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => {
+                      setGuardaViaturas(false);
+                      setGuardaViaturasSelectedIds([]);
+                      setGuardaViaturasAlteracoes({});
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                      !guardaViaturas
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Não
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => {
+                      setGuardaViaturas(true);
+                      if (!guardaOrigemMinhaUnidade && !guardaOrigemOutrasUnidades) {
+                        setGuardaOrigemMinhaUnidade(true);
+                      }
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                      guardaViaturas
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Sim
+                  </button>
+                </div>
+              </div>
+
+              {!guardaViaturas ? (
+                <div className="text-xs text-emerald-300/90 bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-3 flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Não há viaturas sob guarda neste plantão patrimonial.</span>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Origem das viaturas */}
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 block">
+                      Origem das viaturas sob guarda
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={isEditingLocked}
+                          checked={guardaOrigemMinhaUnidade}
+                          onChange={(e) => setGuardaOrigemMinhaUnidade(e.target.checked)}
+                          className="accent-amber-500 w-4 h-4"
+                        />
+                        <span className="font-semibold">Da minha unidade</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={isEditingLocked}
+                          checked={guardaOrigemOutrasUnidades}
+                          onChange={(e) => setGuardaOrigemOutrasUnidades(e.target.checked)}
+                          className="accent-amber-500 w-4 h-4"
+                        />
+                        <span className="font-semibold">De outras unidades do meu departamento</span>
+                      </label>
+                    </div>
+
+                    {guardaOrigemOutrasUnidades && (
+                      <div className="pt-2 border-t border-slate-800 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-400">
+                            Selecione uma, várias ou todas as unidades do departamento:
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isEditingLocked || otherDepartmentUnits.length === 0}
+                              onClick={() =>
+                                setGuardaOutrasUnidadesIds(otherDepartmentUnits.map((u) => u.id))
+                              }
+                              className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200"
+                            >
+                              Todas
+                            </button>
+                            <span className="text-slate-600">|</span>
+                            <button
+                              type="button"
+                              disabled={isEditingLocked}
+                              onClick={() => setGuardaOutrasUnidadesIds([])}
+                              className="text-[11px] font-bold text-slate-400 hover:text-slate-200"
+                            >
+                              Limpar
+                            </button>
+                          </div>
+                        </div>
+                        {otherDepartmentUnits.length === 0 ? (
+                          <p className="text-xs text-slate-500 italic">
+                            Não há outras unidades vinculadas a este departamento.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                            {otherDepartmentUnits.map((u) => {
+                              const checked = guardaOutrasUnidadesIds.includes(u.id);
+                              return (
+                                <label
+                                  key={u.id}
+                                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs cursor-pointer transition ${
+                                    checked
+                                      ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-100'
+                                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isEditingLocked}
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setGuardaOutrasUnidadesIds((prev) =>
+                                        e.target.checked
+                                          ? Array.from(new Set([...prev, u.id]))
+                                          : prev.filter((id) => id !== u.id)
+                                      );
+                                    }}
+                                    className="accent-cyan-500 w-3.5 h-3.5 shrink-0"
+                                  />
+                                  <span className="truncate font-semibold">
+                                    {formatCoeLabelForReports(getUnitDisplayName(u))}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Seleção das viaturas sob vigia */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                        Selecione as viaturas sob sua vigia ({guardaViaturasSelectedIds.length} selecionada(s))
+                      </span>
+                    </div>
+
+                    {availableGuardaViaturas.length === 0 ? (
+                      <div className="text-xs text-slate-500 italic bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-4">
+                        Nenhuma viatura encontrada para a(s) unidade(s) selecionada(s). Marque &ldquo;Da minha unidade&rdquo; ou selecione outras unidades do departamento acima.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {availableGuardaViaturas.map((v) => {
+                          const isSelected = guardaViaturasSelectedIds.includes(v.id);
+                          const alt = guardaViaturasAlteracoes[v.id] || {
+                            teveAlteracao: false,
+                            alteracaoDescricao: ''
+                          };
+                          return (
+                            <div
+                              key={v.id}
+                              className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                                isSelected
+                                  ? alt.teveAlteracao
+                                    ? 'bg-amber-500/10 border-amber-500/50'
+                                    : 'bg-cyan-500/10 border-cyan-500/45'
+                                  : 'bg-slate-950/70 border-slate-800'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <label className="flex items-start gap-2.5 min-w-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    disabled={isEditingLocked}
+                                    checked={isSelected}
+                                    onChange={(e) => {
+                                      setGuardaViaturasSelectedIds((prev) =>
+                                        e.target.checked
+                                          ? Array.from(new Set([...prev, v.id]))
+                                          : prev.filter((id) => id !== v.id)
+                                      );
+                                    }}
+                                    className="accent-amber-500 w-4 h-4 mt-1 shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
+                                        {v.placa || 'SEM PLACA'}
+                                      </span>
+                                      {v.unitDisplayName && (
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-slate-300 truncate max-w-[180px]">
+                                          {v.unitDisplayName}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
+                                      {v.descricao || 'Viatura'}
+                                    </div>
+                                  </div>
+                                </label>
+
+                                {isSelected && (
+                                  <div className="shrink-0 flex flex-col items-end gap-1">
+                                    <span className="text-[10px] font-bold uppercase text-slate-400">
+                                      Alteração?
+                                    </span>
+                                    <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={isEditingLocked}
+                                        onClick={() =>
+                                          setGuardaViaturasAlteracoes((prev) => ({
+                                            ...prev,
+                                            [v.id]: { teveAlteracao: false, alteracaoDescricao: '' }
+                                          }))
+                                        }
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                          !alt.teveAlteracao
+                                            ? 'bg-emerald-500 text-slate-950'
+                                            : 'text-slate-400 hover:text-white'
+                                        }`}
+                                      >
+                                        Não
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isEditingLocked}
+                                        onClick={() =>
+                                          setGuardaViaturasAlteracoes((prev) => ({
+                                            ...prev,
+                                            [v.id]: {
+                                              teveAlteracao: true,
+                                              alteracaoDescricao: alt.alteracaoDescricao || ''
+                                            }
+                                          }))
+                                        }
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                          alt.teveAlteracao
+                                            ? 'bg-amber-500 text-slate-950'
+                                            : 'text-slate-400 hover:text-white'
+                                        }`}
+                                      >
+                                        Sim
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {isSelected &&
+                                (alt.teveAlteracao ? (
+                                  <div className="space-y-1 pl-6">
+                                    <textarea
+                                      rows={2}
+                                      maxLength={200}
+                                      disabled={isEditingLocked}
+                                      value={alt.alteracaoDescricao}
+                                      onChange={(e) =>
+                                        setGuardaViaturasAlteracoes((prev) => ({
+                                          ...prev,
+                                          [v.id]: {
+                                            teveAlteracao: true,
+                                            alteracaoDescricao: e.target.value.slice(0, 200)
+                                          }
+                                        }))
+                                      }
+                                      placeholder="Descreva a alteração verificada na viatura sob vigia..."
+                                      className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                                    />
+                                    <div className="text-right text-[10px] font-mono text-amber-300">
+                                      {alt.alteracaoDescricao.length}/200 caracteres
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="text-[11px] text-emerald-400/80 flex items-center gap-1 pl-6">
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Sob vigia • Sem alterações</span>
+                                  </div>
+                                ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2675,6 +3282,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão (inserir, alterar e excluir tópicos) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
@@ -3152,7 +3760,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             </div>
           </div>
 
-          {unitConfig && !unitConfig.hasReports && (
+          {!isPatrimonialUnit && unitConfig && !unitConfig.hasReports && (
             <form
               onSubmit={handleSaveConfigStartNumber}
               className="bg-blue-950/40 border border-blue-500/40 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
@@ -3608,6 +4216,131 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{deletingReport ? 'Excluindo...' : 'Confirmar Exclusão'}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Repetir Relatório (Patrimonial) */}
+      {isPatrimonialUnit && showRepeatModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black uppercase tracking-wider text-indigo-300 flex items-center gap-2">
+                  <Copy className="w-4 h-4" />
+                  Repetir Relatório de Referência
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Escolha um relatório anterior para preencher este novo plantão. Todos os campos poderão ser alterados, exceto a numeração sequencial.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRepeatModal(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {repeatReportCandidates.highlighted && (
+                <div className="space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 block">
+                    Destaque — Último relatório de plantão patrimonial (equipe anterior)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyRepeatReport(repeatReportCandidates.highlighted!)}
+                    className="w-full text-left rounded-xl bg-amber-950/35 hover:bg-amber-900/35 border border-amber-500/50 p-4 space-y-1.5 transition"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-amber-300">
+                        {repeatReportCandidates.highlighted.comunicacaoNumero}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-black uppercase">
+                        Último Plantão
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-200 font-mono">
+                      {formatDateBr(repeatReportCandidates.highlighted.dataPlantao)} •{' '}
+                      {repeatReportCandidates.highlighted.horaInicio} às{' '}
+                      {repeatReportCandidates.highlighted.horaFim} • Equipe:{' '}
+                      <strong>{repeatReportCandidates.highlighted.equipeNome}</strong>
+                    </div>
+                    <div className="text-[11px] text-slate-300 line-clamp-2">
+                      {repeatReportCandidates.highlighted.sinopseGeral ||
+                        `${(repeatReportCandidates.highlighted.viaturas || []).length} viatura(s), ${(repeatReportCandidates.highlighted.topicos || []).length} tópico(s)`}
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {repeatReportCandidates.sameTeam.length > 0 && (
+                <div className="space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300 block">
+                    Relatórios anteriores usados pela sua equipe ({repeatReportCandidates.sameTeam.length})
+                  </span>
+                  <div className="space-y-2">
+                    {repeatReportCandidates.sameTeam.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleApplyRepeatReport(r)}
+                        className="w-full text-left rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/50 p-3.5 space-y-1 transition"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-cyan-300">{r.comunicacaoNumero}</span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {formatDateBr(r.dataPlantao)} • {r.turno}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300">
+                          Equipe: <strong className="text-slate-100">{r.equipeNome}</strong> •{' '}
+                          {(r.viaturas || []).length} viatura(s) • {(r.topicos || []).length} tópico(s)
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {repeatReportCandidates.others.length > 0 && (
+                <div className="space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                    Outros relatórios da unidade ({repeatReportCandidates.others.length})
+                  </span>
+                  <div className="space-y-2">
+                    {repeatReportCandidates.others.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleApplyRepeatReport(r)}
+                        className="w-full text-left rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-600 p-3 space-y-1 transition"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-200">{r.comunicacaoNumero}</span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {formatDateBr(r.dataPlantao)} • {r.turno}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Equipe: {r.equipeNome} • {(r.viaturas || []).length} viatura(s)
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!repeatReportCandidates.highlighted &&
+                repeatReportCandidates.sameTeam.length === 0 &&
+                repeatReportCandidates.others.length === 0 && (
+                  <p className="text-xs text-slate-400 text-center py-6">
+                    Ainda não há relatórios anteriores registrados nesta unidade para repetir.
+                  </p>
+                )}
             </div>
           </div>
         </div>

@@ -1993,6 +1993,7 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
         \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
         \`EQUIPE_UNICA_ID\` VARCHAR(64) DEFAULT NULL,
         \`SUBSTITUTO_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`BINOMIOS_JSON\` LONGTEXT DEFAULT NULL,
         \`DATA_INICIO\` VARCHAR(10) NOT NULL,
         \`HORA_INICIO_DIURNO\` VARCHAR(5) NOT NULL DEFAULT '07:00',
         \`HORA_INICIO_NOTURNO\` VARCHAR(5) NOT NULL DEFAULT '19:00',
@@ -2014,6 +2015,13 @@ export async function initializeDatabaseSchema(): Promise<{ success: boolean; me
       );
       if (!plCols || plCols.length === 0) {
         await connection.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `EQUIPE_UNICA_ID`');
+      }
+      const [binCols]: any = await connection.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'BINOMIOS_JSON'`
+      );
+      if (!binCols || binCols.length === 0) {
+        await connection.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `BINOMIOS_JSON` LONGTEXT DEFAULT NULL AFTER `SUBSTITUTO_USER_ID`');
       }
     } catch (_) {}
 

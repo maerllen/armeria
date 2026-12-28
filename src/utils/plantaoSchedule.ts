@@ -1,6 +1,7 @@
 import {
   EquipeSubequipe,
   EquipeUnidade,
+  PlantaoBinomio,
   PlantaoEscalaConfig,
   User,
   UsuarioAfastamento,
@@ -28,6 +29,7 @@ export interface PlantaoCompetitor {
   chefeNome?: string;
   segundoChefeNome?: string;
   isSubstitute?: boolean;
+  isBinomio?: boolean;
   membros: PlantaoCompetitorMember[];
 }
 
@@ -581,6 +583,8 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
   equipes: EquipeUnidade[];
   equipeUnicaId?: string | null;
   substitutoUserId?: string | null;
+  binomios?: PlantaoBinomio[];
+  isPatrimonial?: boolean;
   allUsersById: Map<string, User>;
   ordemCompetidores?: string[];
 }): {
@@ -588,7 +592,16 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
   substituteCompetitor: PlantaoCompetitor | null;
   allIndividualCandidates: PlantaoCompetitorMember[];
 } {
-  const { tipoEscala, equipes, equipeUnicaId, substitutoUserId, allUsersById, ordemCompetidores } = params;
+  const {
+    tipoEscala,
+    equipes,
+    equipeUnicaId,
+    substitutoUserId,
+    binomios,
+    isPatrimonial,
+    allUsersById,
+    ordemCompetidores
+  } = params;
   let raw: PlantaoCompetitor[] = [];
   let substituteCompetitor: PlantaoCompetitor | null = null;
   let allIndividualCandidates: PlantaoCompetitorMember[] = [];
@@ -686,7 +699,26 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
       (sub) => sub && sub.id && (sub.membroUserIds || []).length > 0
     );
 
-    if (validSubequipes.length > 0 || membersMap.size > 6) {
+    const validBinomios: Array<{ id: string; members: [PlantaoCompetitorMember, PlantaoCompetitorMember] }> = [];
+    const pairedUserIds = new Set<string>();
+    if (isPatrimonial && validSubequipes.length === 0 && membersMap.size > 5 && Array.isArray(binomios)) {
+      for (const b of binomios) {
+        const uIds = b?.userIds;
+        if (!Array.isArray(uIds) || uIds.length !== 2) continue;
+        const [idA, idB] = uIds;
+        if (!idA || !idB || idA === idB) continue;
+        if (pairedUserIds.has(idA) || pairedUserIds.has(idB)) continue;
+        const mA = membersMap.get(idA);
+        const mB = membersMap.get(idB);
+        if (!mA || !mB) continue;
+        pairedUserIds.add(idA);
+        pairedUserIds.add(idB);
+        const sortedPair = [mA, mB].sort(sortTargetMembers) as [PlantaoCompetitorMember, PlantaoCompetitorMember];
+        validBinomios.push({ id: b.id || `bin-${idA}-${idB}`, members: sortedPair });
+      }
+    }
+
+    if (validSubequipes.length > 0 || (!isPatrimonial && membersMap.size > 6)) {
       raw = validSubequipes.map((sub, idx) => {
         const subMembers = (sub.membroUserIds || [])
           .map((uid) => membersMap.get(uid))
@@ -702,6 +734,40 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
           membros: subMembers
         };
       });
+    } else if (isPatrimonial && membersMap.size > 5 && (validBinomios.length > 0 || membersMap.size > 6)) {
+      const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
+      allIndividualCandidates = memberList;
+      const shortNames = formatDisambiguatedFirstNames(
+        memberList.map((m) => ({ id: m.userId, name: m.name }))
+      );
+
+      const pairComps: PlantaoCompetitor[] = validBinomios.map((vb, idx) => {
+        const [mA, mB] = vb.members;
+        const sA = shortNames.get(mA.userId) || mA.name.split(/\s+/)[0] || mA.name;
+        const sB = shortNames.get(mB.userId) || mB.name.split(/\s+/)[0] || mB.name;
+        return {
+          id: vb.id,
+          tipo: 'SUBEQUIPE',
+          isBinomio: true,
+          nome: `${mA.name} / ${mB.name}`,
+          abreviacao: `${sA}/${sB}`,
+          colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
+          membros: [mA, mB]
+        };
+      });
+
+      const soloComps: PlantaoCompetitor[] = memberList
+        .filter((m) => !pairedUserIds.has(m.userId))
+        .map((m, idx) => ({
+          id: m.userId,
+          tipo: 'USUARIO',
+          nome: m.name,
+          abreviacao: shortNames.get(m.userId) || m.name.split(/\s+/)[0] || m.name,
+          colorIndex: (pairComps.length + idx) % PLANTAO_COLOR_PALETTE.length,
+          membros: [m]
+        }));
+
+      raw = [...pairComps, ...soloComps];
     } else {
       const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
       allIndividualCandidates = memberList;
@@ -1095,8 +1161,21 @@ export function generatePlantaoCalendarMonth(params: {
       }
     }
 
+    let statusNote: string | undefined;
+    if (naturalComp.isBinomio && naturalComp.membros.length === 2) {
+      const absentNames = [...vacationMemberNames, ...afastadoVisibleMemberNames];
+      if (absentNames.length === 1) {
+        const activePartner = naturalComp.membros.find((m) => !absentNames.includes(m.name));
+        if (activePartner) {
+          const isVac = vacationMemberNames.includes(absentNames[0]);
+          statusNote = `${absentNames[0]} (${isVac ? 'Férias' : 'Afastado'}) — cobertura pelo parceiro do binômio (${activePartner.name})`;
+        }
+      }
+    }
+
     return {
       competitor: naturalComp,
+      statusNote,
       vacationMemberNames,
       afastadoVisibleMemberNames,
       fridayShiftReturnNames
@@ -1278,6 +1357,7 @@ export function generatePlantaoTimelineCalendarMonth(params: {
   feriasList?: UsuarioFerias[];
   afastamentosList?: UsuarioAfastamento[];
   referenceNow?: Date;
+  isPatrimonial?: boolean;
 }): PlantaoTimelineMonthResult {
   const {
     versions,
@@ -1287,7 +1367,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
     allUsersById,
     feriasList = [],
     afastamentosList = [],
-    referenceNow = new Date()
+    referenceNow = new Date(),
+    isPatrimonial = false
   } = params;
 
   const sortedVersions = sortPlantaoTrackVersions(versions);
@@ -1301,6 +1382,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
       equipes,
       equipeUnicaId: cfg.equipeUnicaId,
       substitutoUserId: cfg.substitutoUserId,
+      binomios: cfg.binomios,
+      isPatrimonial,
       allUsersById,
       ordemCompetidores: cfg.ordemCompetidores
     });

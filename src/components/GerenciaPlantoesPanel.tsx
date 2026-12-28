@@ -24,6 +24,7 @@ import {
   Department,
   EquipeEscalaTipo,
   EquipeUnidade,
+  PlantaoBinomio,
   PlantaoEscalaConfig,
   Unit,
   User,
@@ -97,6 +98,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [tipoEscala, setTipoEscala] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
   const [equipeUnicaId, setEquipeUnicaId] = useState<string>('');
   const [substitutoUserId, setSubstitutoUserId] = useState<string>('');
+  const [binomios, setBinomios] = useState<PlantaoBinomio[]>([]);
+  const [binomioUserA, setBinomioUserA] = useState<string>('');
+  const [binomioUserB, setBinomioUserB] = useState<string>('');
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
   const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
   const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
@@ -122,6 +126,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const selectedUnit = useMemo(
     () => units.find((u) => u.id === selectedUnitId) || null,
     [units, selectedUnitId]
+  );
+
+  const isPatrimonialUnit = Boolean(
+    selectedUnit?.possuiPlantao && selectedUnit?.tipoPlantao === 'PATRIMONIAL'
   );
 
   const selectedDepartment = useMemo(
@@ -194,6 +202,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     setTipoEscala(esc.tipoEscala || 'ESCALA_EQUIPES');
     setEquipeUnicaId(esc.equipeUnicaId || '');
     setSubstitutoUserId(esc.substitutoUserId || '');
+    setBinomios(Array.isArray(esc.binomios) ? esc.binomios : []);
+    setBinomioUserA('');
+    setBinomioUserB('');
     setDataInicio(esc.dataInicio || getTodayIso());
     setHoraInicioDiurno(esc.horaInicioDiurno || '07:00');
     setHoraInicioNoturno(esc.horaInicioNoturno || '19:00');
@@ -224,6 +235,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       setEquipeUnicaId(firstInd?.id || '');
       setSubstitutoUserId('');
     }
+    setBinomios([]);
+    setBinomioUserA('');
+    setBinomioUserB('');
     setDataInicio(getTodayIso());
     setHoraInicioDiurno('07:00');
     setHoraInicioNoturno('19:00');
@@ -258,6 +272,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       equipes: unitEquipes,
       equipeUnicaId,
       substitutoUserId: substitutoUserId || selectedIndividualTeam?.substitutoUserId || null,
+      binomios,
+      isPatrimonial: isPatrimonialUnit,
       allUsersById,
       ordemCompetidores
     });
@@ -266,6 +282,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     unitEquipes,
     equipeUnicaId,
     substitutoUserId,
+    binomios,
+    isPatrimonialUnit,
     selectedIndividualTeam,
     allUsersById,
     ordemCompetidores
@@ -273,11 +291,48 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const { competitors, substituteCompetitor, allIndividualCandidates } = builtCompetitors;
 
+  const canConfigureBinomios =
+    isPatrimonialUnit &&
+    tipoEscala === 'ESCALA_INDIVIDUAL' &&
+    Boolean(selectedIndividualTeam) &&
+    (selectedIndividualTeam?.membros || []).length > 5 &&
+    (selectedIndividualTeam?.subequipes || []).length === 0;
+
+  const pairedBinomioUserIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of binomios) {
+      for (const uid of b.userIds) set.add(uid);
+    }
+    return set;
+  }, [binomios]);
+
+  const availableUsersForBinomio = useMemo(
+    () => allIndividualCandidates.filter((m) => !pairedBinomioUserIds.has(m.userId)),
+    [allIndividualCandidates, pairedBinomioUserIds]
+  );
+
+  const handleAddBinomio = () => {
+    if (!binomioUserA || !binomioUserB || binomioUserA === binomioUserB) return;
+    if (pairedBinomioUserIds.has(binomioUserA) || pairedBinomioUserIds.has(binomioUserB)) return;
+    const newPair: PlantaoBinomio = {
+      id: `bin-${binomioUserA}-${binomioUserB}-${Date.now()}`,
+      userIds: [binomioUserA, binomioUserB]
+    };
+    setBinomios((prev) => [...prev, newPair]);
+    setBinomioUserA('');
+    setBinomioUserB('');
+  };
+
+  const handleRemoveBinomio = (binId: string) => {
+    setBinomios((prev) => prev.filter((b) => b.id !== binId));
+  };
+
   const isSixUserSubstituteTeam =
     tipoEscala === 'ESCALA_INDIVIDUAL' &&
     Boolean(selectedIndividualTeam) &&
     (selectedIndividualTeam?.membros || []).length === 6 &&
-    (selectedIndividualTeam?.subequipes || []).length === 0;
+    (selectedIndividualTeam?.subequipes || []).length === 0 &&
+    !(isPatrimonialUnit && binomios.length > 0);
 
   // Keep competidorInicioId synchronized if empty or removed
   useEffect(() => {
@@ -324,6 +379,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       tipoEscala,
       equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
       substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
+      binomios: canConfigureBinomios ? binomios : [],
       dataInicio,
       horaInicioDiurno,
       horaInicioNoturno,
@@ -350,6 +406,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     tipoEscala,
     equipeUnicaId,
     isSixUserSubstituteTeam,
+    canConfigureBinomios,
+    binomios,
     substituteCompetitor?.id,
     dataInicio,
     horaInicioDiurno,
@@ -368,7 +426,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       equipes: unitEquipes,
       allUsersById,
       feriasList,
-      afastamentosList
+      afastamentosList,
+      isPatrimonial: isPatrimonialUnit
     });
   }, [
     effectiveVersionsForCalendar,
@@ -377,7 +436,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     unitEquipes,
     allUsersById,
     feriasList,
-    afastamentosList
+    afastamentosList,
+    isPatrimonialUnit
   ]);
 
   const schedule = timelineResult.schedule;
@@ -461,6 +521,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         tipoEscala,
         equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
         substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
+        binomios: canConfigureBinomios ? binomios : [],
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -1128,7 +1189,111 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </div>
         ) : null}
 
-        {tipoEscala === 'ESCALA_INDIVIDUAL' &&
+        {canConfigureBinomios && (
+          <div className="bg-amber-950/25 border border-amber-500/40 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h4 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-amber-400" />
+                  Binômios (Duplas de Plantão Patrimonial)
+                </h4>
+                <p className="text-[11px] text-amber-100/80">
+                  Esta equipe possui <strong>{(selectedIndividualTeam?.membros || []).length}</strong> servidores (mais de 5). Selecione um ou mais binômios para trabalharem em dupla no mesmo plantão. Quando um integrante estiver de férias, o parceiro do binômio poderá cobrir o plantão.
+                </p>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
+                {binomios.length} binômio(s)
+              </span>
+            </div>
+
+            {binomios.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {binomios.map((b, idx) => {
+                  const mA = allIndividualCandidates.find((m) => m.userId === b.userIds[0]);
+                  const mB = allIndividualCandidates.find((m) => m.userId === b.userIds[1]);
+                  return (
+                    <div
+                      key={b.id}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-amber-500/40 text-xs text-slate-100"
+                    >
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
+                        B{idx + 1}
+                      </span>
+                      <span className="font-semibold">
+                        {mA?.name || b.userIds[0]} <span className="text-amber-400">+</span> {mB?.name || b.userIds[1]}
+                      </span>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBinomio(b.id)}
+                          className="p-0.5 rounded hover:bg-rose-500/20 text-rose-300 hover:text-rose-200"
+                          title="Remover binômio"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {canManage && availableUsersForBinomio.length >= 2 && (
+              <div className="flex flex-wrap items-end gap-2 pt-1">
+                <div className="flex-1 min-w-[180px]">
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Integrante 1 do Binômio
+                  </label>
+                  <select
+                    value={binomioUserA}
+                    onChange={(e) => setBinomioUserA(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="">Selecione o 1º servidor...</option>
+                    {availableUsersForBinomio
+                      .filter((m) => m.userId !== binomioUserB)
+                      .map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.name}{m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="flex-1 min-w-[180px]">
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Integrante 2 do Binômio
+                  </label>
+                  <select
+                    value={binomioUserB}
+                    onChange={(e) => setBinomioUserB(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                  >
+                    <option value="">Selecione o 2º servidor...</option>
+                    {availableUsersForBinomio
+                      .filter((m) => m.userId !== binomioUserA)
+                      .map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.name}{m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={!binomioUserA || !binomioUserB || binomioUserA === binomioUserB}
+                  onClick={handleAddBinomio}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar Binômio</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isPatrimonialUnit &&
+          tipoEscala === 'ESCALA_INDIVIDUAL' &&
           selectedIndividualTeam &&
           (selectedIndividualTeam.membros || []).length > 6 &&
           (selectedIndividualTeam.subequipes || []).length === 0 && (

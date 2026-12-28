@@ -23006,6 +23006,7 @@ async function ensurePlantaoEscalasTable(pool: any): Promise<void> {
         \`TIPO_ESCALA\` VARCHAR(32) NOT NULL DEFAULT 'ESCALA_EQUIPES',
         \`EQUIPE_UNICA_ID\` VARCHAR(64) DEFAULT NULL,
         \`SUBSTITUTO_USER_ID\` VARCHAR(64) DEFAULT NULL,
+        \`BINOMIOS_JSON\` LONGTEXT DEFAULT NULL,
         \`DATA_INICIO\` VARCHAR(10) NOT NULL,
         \`HORA_INICIO_DIURNO\` VARCHAR(5) NOT NULL DEFAULT '07:00',
         \`HORA_INICIO_NOTURNO\` VARCHAR(5) NOT NULL DEFAULT '19:00',
@@ -23029,10 +23030,38 @@ async function ensurePlantaoEscalasTable(pool: any): Promise<void> {
         await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `SUBSTITUTO_USER_ID` VARCHAR(64) DEFAULT NULL AFTER `EQUIPE_UNICA_ID`');
       } catch (_) {}
     }
+    const [binCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'BINOMIOS_JSON'`
+    );
+    if (!binCols || binCols.length === 0) {
+      try {
+        await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `BINOMIOS_JSON` LONGTEXT DEFAULT NULL AFTER `SUBSTITUTO_USER_ID`');
+      } catch (_) {}
+    }
     plantaoEscalasTableEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabela PLANTAO_ESCALAS:', err);
   }
+}
+
+function sanitizePlantaoBinomios(raw: any): Array<{ id: string; userIds: [string, string] }> {
+  if (!Array.isArray(raw)) return [];
+  const usedUsers = new Set<string>();
+  const result: Array<{ id: string; userIds: [string, string] }> = [];
+  for (let i = 0; i < raw.length && i < 50; i++) {
+    const item = raw[i];
+    const ids = Array.isArray(item?.userIds)
+      ? item.userIds.map((u: any) => String(u || '').trim().slice(0, 64)).filter(Boolean)
+      : [];
+    if (ids.length !== 2 || ids[0] === ids[1]) continue;
+    if (usedUsers.has(ids[0]) || usedUsers.has(ids[1])) continue;
+    usedUsers.add(ids[0]);
+    usedUsers.add(ids[1]);
+    const id = String(item?.id || `bin-${ids[0]}-${ids[1]}`).trim().slice(0, 64);
+    result.push({ id, userIds: [ids[0], ids[1]] });
+  }
+  return result;
 }
 
 function mapPlantaoEscalaRow(r: any) {
@@ -23045,6 +23074,13 @@ function mapPlantaoEscalaRow(r: any) {
       }
     } catch {}
   }
+  let binomios: Array<{ id: string; userIds: [string, string] }> = [];
+  if (r.BINOMIOS_JSON) {
+    try {
+      const parsedBin = JSON.parse(String(r.BINOMIOS_JSON));
+      binomios = sanitizePlantaoBinomios(parsedBin);
+    } catch {}
+  }
   return {
     id: String(r.ID_ESCALA),
     unitId: String(r.UNIDADE_ID || ''),
@@ -23054,6 +23090,7 @@ function mapPlantaoEscalaRow(r: any) {
     tipoEscala: String(r.TIPO_ESCALA || 'ESCALA_EQUIPES') === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES',
     equipeUnicaId: r.EQUIPE_UNICA_ID ? String(r.EQUIPE_UNICA_ID) : null,
     substitutoUserId: r.SUBSTITUTO_USER_ID ? String(r.SUBSTITUTO_USER_ID) : null,
+    binomios,
     dataInicio: String(r.DATA_INICIO || ''),
     horaInicioDiurno: String(r.HORA_INICIO_DIURNO || '07:00'),
     horaInicioNoturno: String(r.HORA_INICIO_NOTURNO || '19:00'),
@@ -23142,6 +23179,8 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
       tipoEscala === 'ESCALA_INDIVIDUAL' && b.substitutoUserId
         ? String(b.substitutoUserId).trim().slice(0, 64) || null
         : null;
+    const binomios =
+      tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoBinomios(b.binomios) : [];
 
     const dataInicio = String(b.dataInicio || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23167,10 +23206,10 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
     const escalaId = `plt-esc-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
       `INSERT INTO PLANTAO_ESCALAS (
-        ID_ESCALA, UNIDADE_ID, DEPARTAMENTO_ID, NOME_ESCALA, TIPO_ESCALA, EQUIPE_UNICA_ID, SUBSTITUTO_USER_ID,
+        ID_ESCALA, UNIDADE_ID, DEPARTAMENTO_ID, NOME_ESCALA, TIPO_ESCALA, EQUIPE_UNICA_ID, SUBSTITUTO_USER_ID, BINOMIOS_JSON,
         DATA_INICIO, HORA_INICIO_DIURNO, HORA_INICIO_NOTURNO, COMPETIDOR_INICIO_ID,
         ORDEM_COMPETIDORES_JSON, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         escalaId,
         unitId,
@@ -23179,6 +23218,7 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
         tipoEscala,
         equipeUnicaId,
         substitutoUserId,
+        binomios.length > 0 ? JSON.stringify(binomios) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -23274,6 +23314,12 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
             ? String(b.substitutoUserId || '').trim().slice(0, 64) || null
             : existing.SUBSTITUTO_USER_ID || null)
         : null;
+    const binomios =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? b.binomios !== undefined
+          ? sanitizePlantaoBinomios(b.binomios)
+          : mapPlantaoEscalaRow(existing).binomios
+        : [];
 
     const dataInicio = String(b.dataInicio || existing.DATA_INICIO || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23302,6 +23348,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
            TIPO_ESCALA = ?,
            EQUIPE_UNICA_ID = ?,
            SUBSTITUTO_USER_ID = ?,
+           BINOMIOS_JSON = ?,
            DATA_INICIO = ?,
            HORA_INICIO_DIURNO = ?,
            HORA_INICIO_NOTURNO = ?,
@@ -23313,6 +23360,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
         tipoEscala,
         equipeUnicaId,
         substitutoUserId,
+        binomios.length > 0 ? JSON.stringify(binomios) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -36447,6 +36495,20 @@ apiRouter.put('/relatorios-plantao/config', async (req: Request, res: Response) 
       return res.status(403).json({ error: 'Você não possui permissão para configurar relatórios desta unidade.' });
     }
 
+    const [unitPlantaoRows]: any = await pool.query(
+      'SELECT POSSUI_PLANTAO_UNIDADES, TIPO_PLANTAO_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [unitId]
+    );
+    const uPlantaoRow = unitPlantaoRows?.[0];
+    if (
+      Number(uPlantaoRow?.POSSUI_PLANTAO_UNIDADES || 0) === 1 &&
+      String(uPlantaoRow?.TIPO_PLANTAO_UNIDADES || '').toUpperCase() === 'PATRIMONIAL'
+    ) {
+      return res.status(403).json({
+        error: 'A numeração sequencial dos relatórios de plantão patrimonial não pode ser alterada.'
+      });
+    }
+
     const [cntRows]: any = await pool.query(
       'SELECT COUNT(*) AS TOTAL FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ?',
       [unitId, ano]
@@ -36507,12 +36569,17 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
   const viaturas = Array.isArray(b.viaturas)
     ? b.viaturas.slice(0, 100).map((v: any) => {
         const teveAlteracao = Boolean(v?.teveAlteracao);
+        const unitIdVal = v?.unitId ? String(v.unitId).trim().slice(0, 64) : undefined;
+        const unitNameVal = v?.unitName ? String(v.unitName).trim().slice(0, 160) : undefined;
         return {
           viaturaId: String(v?.viaturaId || v?.id || '').trim().slice(0, 64),
           placa: String(v?.placa || '').trim().slice(0, 24),
           descricao: String(v?.descricao || '').trim().slice(0, 140),
           teveAlteracao,
-          alteracaoDescricao: teveAlteracao ? String(v?.alteracaoDescricao || '').trim().slice(0, 200) : ''
+          alteracaoDescricao: teveAlteracao ? String(v?.alteracaoDescricao || '').trim().slice(0, 200) : '',
+          ...(unitIdVal ? { unitId: unitIdVal } : {}),
+          ...(unitNameVal ? { unitName: unitNameVal } : {}),
+          ...(v?.sobVigia !== undefined ? { sobVigia: Boolean(v.sobVigia) } : {})
         };
       })
     : [];
