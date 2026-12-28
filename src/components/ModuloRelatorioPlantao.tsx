@@ -269,9 +269,15 @@ function buildPatrimonialSinopseText(params: {
 }): string {
   const { teveAlteracao, alteracaoTexto, viaturas, isBinomioOuEquipeMultipla } = params;
   const cleanAlt = alteracaoTexto.trim();
+  const hasViaturaAlteracao = viaturas.some((v) => Boolean(v.teveAlteracao));
+
   const abertura =
     teveAlteracao && cleanAlt
-      ? `Até o seu efetivo encerramento, o plantão transcorreu normalmente, com a(s) seguinte(s) alteração(ões): ${cleanAlt}, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade`
+      ? hasViaturaAlteracao
+        ? `Até o seu efetivo encerramento, o plantão transcorreu normalmente, com alteração na viatura policial, conforme narrado posteriormente, e com a(s) seguinte(s) alteração(ões): ${cleanAlt}, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade`
+        : `Até o seu efetivo encerramento, o plantão transcorreu normalmente, com a(s) seguinte(s) alteração(ões): ${cleanAlt}, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade`
+      : hasViaturaAlteracao
+      ? 'Até o seu efetivo encerramento, o plantão transcorreu normalmente, com alteração na viatura policial, conforme narrado posteriormente, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade'
       : 'Até o seu efetivo encerramento, o plantão transcorreu normalmente, sem alterações, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade';
 
   let corpoViaturas = '';
@@ -298,6 +304,51 @@ function buildPatrimonialSinopseText(params: {
     : 'É o que tenho a comunicar.';
 
   return `Senhor Inspetor,\n${abertura}${corpoViaturas}\n${fecho}`;
+}
+
+function isAlteredViaturaSinopseLine(
+  line: string,
+  alteredPlacas: Set<string>
+): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('-')) return false;
+  if (/:\s*com alteração\b/i.test(trimmed)) return true;
+  if (alteredPlacas.size === 0) return false;
+  const upper = trimmed.toUpperCase();
+  for (const placa of alteredPlacas) {
+    if (upper.startsWith(`- ${placa}`)) return true;
+  }
+  return false;
+}
+
+function renderSinopseFormattedNodes(
+  rawText: string,
+  viaturasList?: RelatorioPlantaoViaturaItem[]
+): React.ReactNode {
+  const hasViaturaAlteracao = (viaturasList || []).some((v) => Boolean(v.teveAlteracao));
+  const alteredPlacas = new Set(
+    (viaturasList || [])
+      .filter((v) => v.teveAlteracao)
+      .map((v) => String(v.placa || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const adjustedText = hasViaturaAlteracao
+    ? rawText.replace(
+        /transcorreu normalmente,\s*sem alterações?,/gi,
+        'transcorreu normalmente, com alteração na viatura policial, conforme narrado posteriormente,'
+      )
+    : rawText;
+
+  const lines = adjustedText.split('\n');
+  return lines.map((line, idx) => {
+    const isBold = isAlteredViaturaSinopseLine(line, alteredPlacas);
+    return (
+      <React.Fragment key={idx}>
+        {isBold ? <strong className="font-bold text-white">{line}</strong> : line}
+        {idx < lines.length - 1 ? '\n' : null}
+      </React.Fragment>
+    );
+  });
 }
 
 function extractPatrimonialAlteracaoFromReport(rep: RelatorioPlantaoRecord): {
@@ -4004,7 +4055,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed bg-slate-900/70 border border-slate-800/80 rounded-lg p-3.5 font-serif">
-                    {patrimonialSinopsePreview}
+                    {renderSinopseFormattedNodes(patrimonialSinopsePreview, patrimonialViaturasPayload)}
                   </div>
                 </div>
               </div>
@@ -4608,9 +4659,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                             {v.teveAlteracao ? 'Com Alteração' : 'Sem Alteração'}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5">{v.descricao}</div>
+                        <div className={`text-[11px] mt-0.5 ${v.teveAlteracao ? 'font-bold text-white' : 'text-slate-300'}`}>
+                          {v.descricao}
+                        </div>
                         {v.teveAlteracao && (
-                          <div className="text-xs text-amber-100 mt-1.5 pt-1.5 border-t border-amber-500/30">
+                          <div className="text-xs font-bold text-amber-100 mt-1.5 pt-1.5 border-t border-amber-500/30">
                             {v.alteracaoDescricao}
                           </div>
                         )}
@@ -4673,7 +4726,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   </div>
                 ) : (
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 whitespace-pre-wrap text-slate-200 leading-relaxed">
-                    {viewingReport.sinopseGeral || 'Sem relato informado.'}
+                    {viewingReport.sinopseGeral
+                      ? renderSinopseFormattedNodes(viewingReport.sinopseGeral, viewingReport.viaturas)
+                      : 'Sem relato informado.'}
                   </div>
                 )}
 

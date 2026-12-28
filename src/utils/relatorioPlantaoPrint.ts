@@ -86,22 +86,25 @@ export function printRelatorioPlantao(params: {
     })
     .join('');
 
-  const renderViaturaRow = (v: RelatorioPlantaoRecord['viaturas'][number]) => `
-        <tr>
+  const renderViaturaRow = (v: RelatorioPlantaoRecord['viaturas'][number]) => {
+    const isAlt = Boolean(v.teveAlteracao);
+    return `
+        <tr${isAlt ? ' class="viatura-alterada"' : ''}>
           <td style="font-family:monospace;font-weight:700;text-align:center;">${escapeHtml(v.placa || '—')}</td>
-          <td>${escapeHtml(v.descricao || '—')}${v.perfil ? `<div class="sub-line">${escapeHtml(v.perfil)}</div>` : ''}</td>
+          <td>${isAlt ? `<strong>${escapeHtml(v.descricao || '—')}</strong>` : escapeHtml(v.descricao || '—')}${v.perfil ? `<div class="sub-line">${isAlt ? `<strong>${escapeHtml(v.perfil)}</strong>` : escapeHtml(v.perfil)}</div>` : ''}</td>
           <td style="text-align:center;">
-            <span class="badge ${v.teveAlteracao ? 'badge-warn' : 'badge-ok'}">
-              ${v.teveAlteracao ? 'SIM' : 'NÃO'}
+            <span class="badge ${isAlt ? 'badge-warn' : 'badge-ok'}">
+              ${isAlt ? 'SIM' : 'NÃO'}
             </span>
           </td>
           <td>${
-            v.teveAlteracao
-              ? escapeHtml(v.alteracaoDescricao || 'Alteração registrada.')
+            isAlt
+              ? `<strong>${escapeHtml(v.alteracaoDescricao || 'Alteração registrada.')}</strong>`
               : '<span class="muted">Sem alterações</span>'
           }</td>
         </tr>
       `;
+  };
 
   const viaturasList = relatorio.viaturas || [];
   const viaturasRows = viaturasList.map(renderViaturaRow).join('');
@@ -170,6 +173,46 @@ export function printRelatorioPlantao(params: {
           .join('')}</div>`
       : '<p class="muted">Nenhum tópico específico selecionado.</p>';
 
+  const hasViaturaAlteracao = viaturasList.some((v) => Boolean(v.teveAlteracao));
+  const alteredViaturaPlacas = new Set(
+    viaturasList
+      .filter((v) => v.teveAlteracao)
+      .map((v) => String(v.placa || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const formatSinopseTextHtml = (rawText: string): string => {
+    const adjusted = hasViaturaAlteracao
+      ? rawText.replace(
+          /transcorreu normalmente,\s*sem alterações?,/gi,
+          'transcorreu normalmente, com alteração na viatura policial, conforme narrado posteriormente,'
+        )
+      : rawText;
+
+    return adjusted
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        let isAlteredLine = false;
+        if (trimmed.startsWith('-')) {
+          if (/:\s*com alteração\b/i.test(trimmed)) {
+            isAlteredLine = true;
+          } else if (alteredViaturaPlacas.size > 0) {
+            const upper = trimmed.toUpperCase();
+            for (const placa of alteredViaturaPlacas) {
+              if (upper.startsWith(`- ${placa}`)) {
+                isAlteredLine = true;
+                break;
+              }
+            }
+          }
+        }
+        const escaped = escapeHtml(line);
+        return isAlteredLine ? `<strong>${escaped}</strong>` : escaped;
+      })
+      .join('<br/>');
+  };
+
   let sinopseHtml = '';
   if (relatorio.sinopseModo === 'POR_TOPICO' && (relatorio.topicos || []).length > 0) {
     sinopseHtml = relatorio.topicos
@@ -179,7 +222,7 @@ export function printRelatorioPlantao(params: {
           <div class="sinopse-topic-block">
             <div class="sinopse-topic-title">${escapeHtml(t)}</div>
             <div class="sinopse-body">${
-              text ? escapeHtml(text).replace(/\n/g, '<br/>') : '<span class="muted">Sem relato específico informado para este tópico.</span>'
+              text ? formatSinopseTextHtml(text) : '<span class="muted">Sem relato específico informado para este tópico.</span>'
             }</div>
           </div>
         `;
@@ -189,14 +232,14 @@ export function printRelatorioPlantao(params: {
       sinopseHtml += `
         <div class="sinopse-topic-block">
           <div class="sinopse-topic-title">Observações Gerais do Plantão</div>
-          <div class="sinopse-body">${escapeHtml(relatorio.sinopseGeral).replace(/\n/g, '<br/>')}</div>
+          <div class="sinopse-body">${formatSinopseTextHtml(relatorio.sinopseGeral)}</div>
         </div>
       `;
     }
   } else {
     sinopseHtml = `<div class="sinopse-body">${
       relatorio.sinopseGeral
-        ? escapeHtml(relatorio.sinopseGeral).replace(/\n/g, '<br/>')
+        ? formatSinopseTextHtml(relatorio.sinopseGeral)
         : '<span class="muted">Sem relato registrado.</span>'
     }</div>`;
   }
@@ -305,6 +348,7 @@ export function printRelatorioPlantao(params: {
       vertical-align: top;
     }
     tr { page-break-inside: avoid; }
+    tr.viatura-alterada td { font-weight: 700; background: #fffbeb; }
     .sub-line { font-size: 9px; color: #334155; margin-top: 2px; }
     .muted { color: #64748b; font-style: italic; }
     .badge {
