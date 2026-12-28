@@ -31,8 +31,9 @@ export function printRelatorioPlantao(params: {
   departamentoNome?: string;
   regionalNome?: string;
   geradoPorNome?: string;
+  isPatrimonial?: boolean;
 }): void {
-  const { relatorio, unidadeNome, departamentoNome, regionalNome, geradoPorNome } = params;
+  const { relatorio, unidadeNome, departamentoNome, regionalNome, geradoPorNome, isPatrimonial } = params;
 
   const integrantesRows = (relatorio.integrantes || [])
     .map((m) => {
@@ -85,12 +86,10 @@ export function printRelatorioPlantao(params: {
     })
     .join('');
 
-  const viaturasRows = (relatorio.viaturas || [])
-    .map((v) => {
-      return `
+  const renderViaturaRow = (v: RelatorioPlantaoRecord['viaturas'][number]) => `
         <tr>
           <td style="font-family:monospace;font-weight:700;text-align:center;">${escapeHtml(v.placa || '—')}</td>
-          <td>${escapeHtml(v.descricao || '—')}</td>
+          <td>${escapeHtml(v.descricao || '—')}${v.perfil ? `<div class="sub-line">${escapeHtml(v.perfil)}</div>` : ''}</td>
           <td style="text-align:center;">
             <span class="badge ${v.teveAlteracao ? 'badge-warn' : 'badge-ok'}">
               ${v.teveAlteracao ? 'SIM' : 'NÃO'}
@@ -103,8 +102,66 @@ export function printRelatorioPlantao(params: {
           }</td>
         </tr>
       `;
-    })
-    .join('');
+
+  const viaturasList = relatorio.viaturas || [];
+  const viaturasRows = viaturasList.map(renderViaturaRow).join('');
+  const viaturasCaracterizadas = viaturasList.filter(
+    (v) => String(v.perfil || 'Caracterizada').toLowerCase() !== 'descaracterizada'
+  );
+  const viaturasDescaracterizadas = viaturasList.filter(
+    (v) => String(v.perfil || '').toLowerCase() === 'descaracterizada'
+  );
+
+  const viaturasSectionHtml = isPatrimonial
+    ? viaturasList.length === 0
+      ? '<p class="muted">Não há viaturas sob guarda neste plantão patrimonial.</p>'
+      : `
+        ${
+          viaturasCaracterizadas.length > 0
+            ? `<div class="sub-line" style="font-weight:800;margin:4px 0;">Viaturas Caracterizadas (${viaturasCaracterizadas.length})</div>
+               <table>
+                 <thead>
+                   <tr>
+                     <th style="width:16%;text-align:center;">Placa</th>
+                     <th style="width:30%;">Viatura / Modelo</th>
+                     <th style="width:12%;text-align:center;">Alteração?</th>
+                     <th style="width:42%;">Descrição da Alteração</th>
+                   </tr>
+                 </thead>
+                 <tbody>${viaturasCaracterizadas.map(renderViaturaRow).join('')}</tbody>
+               </table>`
+            : ''
+        }
+        ${
+          viaturasDescaracterizadas.length > 0
+            ? `<div class="sub-line" style="font-weight:800;margin:6px 0 4px 0;">Viaturas Descaracterizadas (${viaturasDescaracterizadas.length})</div>
+               <table>
+                 <thead>
+                   <tr>
+                     <th style="width:16%;text-align:center;">Placa</th>
+                     <th style="width:30%;">Viatura / Modelo</th>
+                     <th style="width:12%;text-align:center;">Alteração?</th>
+                     <th style="width:42%;">Descrição da Alteração</th>
+                   </tr>
+                 </thead>
+                 <tbody>${viaturasDescaracterizadas.map(renderViaturaRow).join('')}</tbody>
+               </table>`
+            : ''
+        }
+      `
+    : `<table>
+        <thead>
+          <tr>
+            <th style="width:16%;text-align:center;">Placa</th>
+            <th style="width:30%;">Viatura / Modelo</th>
+            <th style="width:12%;text-align:center;">Alteração?</th>
+            <th style="width:42%;">Descrição da Alteração</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${viaturasRows || '<tr><td colspan="4" class="muted">Nenhuma viatura cadastrada nesta unidade.</td></tr>'}
+        </tbody>
+      </table>`;
 
   const topicosHtml =
     (relatorio.topicos || []).length > 0
@@ -381,25 +438,21 @@ export function printRelatorioPlantao(params: {
     </tbody>
   </table>
 
-  <div class="section-title">2. Viaturas da Unidade</div>
-  <table>
-    <thead>
-      <tr>
-        <th style="width:16%;text-align:center;">Placa</th>
-        <th style="width:30%;">Viatura / Modelo</th>
-        <th style="width:12%;text-align:center;">Alteração?</th>
-        <th style="width:42%;">Descrição da Alteração</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${viaturasRows || '<tr><td colspan="4" class="muted">Nenhuma viatura cadastrada nesta unidade.</td></tr>'}
-    </tbody>
-  </table>
+  <div class="section-title">${isPatrimonial ? '2. Guarda de Viaturas' : '2. Viaturas da Unidade'}</div>
+  ${viaturasSectionHtml}
 
-  <div class="section-title">3. Tipos de Atendimento Realizados no Plantão</div>
-  ${topicosHtml}
+  ${
+    !isPatrimonial
+      ? `<div class="section-title">3. Tipos de Atendimento Realizados no Plantão</div>
+  ${topicosHtml}`
+      : ''
+  }
 
-  <div class="section-title">4. Sinopse do Plantão (${relatorio.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})</div>
+  <div class="section-title">${
+    isPatrimonial
+      ? '3. Sinopse do Plantão'
+      : `4. Sinopse do Plantão (${relatorio.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})`
+  }</div>
   ${sinopseHtml}
   ${imagensSinopseHtml}
 

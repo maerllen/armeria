@@ -37437,10 +37437,18 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
         const teveAlteracao = Boolean(v?.teveAlteracao);
         const unitIdVal = v?.unitId ? String(v.unitId).trim().slice(0, 64) : undefined;
         const unitNameVal = v?.unitName ? String(v.unitName).trim().slice(0, 160) : undefined;
+        const rawPerfil = String(v?.perfil || '').trim();
+        const perfilVal =
+          rawPerfil === 'Descaracterizada'
+            ? 'Descaracterizada'
+            : rawPerfil === 'Caracterizada'
+            ? 'Caracterizada'
+            : undefined;
         return {
           viaturaId: String(v?.viaturaId || v?.id || '').trim().slice(0, 64),
           placa: String(v?.placa || '').trim().slice(0, 24),
           descricao: String(v?.descricao || '').trim().slice(0, 140),
+          ...(perfilVal ? { perfil: perfilVal } : {}),
           teveAlteracao,
           alteracaoDescricao: teveAlteracao ? String(v?.alteracaoDescricao || '').trim().slice(0, 200) : '',
           ...(unitIdVal ? { unitId: unitIdVal } : {}),

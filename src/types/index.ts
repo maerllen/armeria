@@ -5874,6 +5874,7 @@ export interface RelatorioPlantaoViaturaItem {
   viaturaId: string;
   placa: string;
   descricao: string;
+  perfil?: PerfilViatura;
   teveAlteracao: boolean;
   alteracaoDescricao: string;
   unitId?: string;

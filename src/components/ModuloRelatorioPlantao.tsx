@@ -252,6 +252,80 @@ function getChefeMotivoLabel(motivo?: string | null): string {
   return 'Chefe de Equipe';
 }
 
+const PATRIMONIAL_META_TEVE_ALT_KEY = '__PATRIMONIAL_TEVE_ALTERACAO';
+const PATRIMONIAL_META_ALT_TEXTO_KEY = '__PATRIMONIAL_ALTERACAO_TEXTO';
+
+function normalizePerfilViatura(perfil?: string | null): 'Caracterizada' | 'Descaracterizada' {
+  return String(perfil || '').trim().toLowerCase() === 'descaracterizada'
+    ? 'Descaracterizada'
+    : 'Caracterizada';
+}
+
+function buildPatrimonialSinopseText(params: {
+  teveAlteracao: boolean;
+  alteracaoTexto: string;
+  viaturas: RelatorioPlantaoViaturaItem[];
+  isBinomioOuEquipeMultipla: boolean;
+}): string {
+  const { teveAlteracao, alteracaoTexto, viaturas, isBinomioOuEquipeMultipla } = params;
+  const cleanAlt = alteracaoTexto.trim();
+  const abertura =
+    teveAlteracao && cleanAlt
+      ? `Até o seu efetivo encerramento, o plantão transcorreu normalmente, com a(s) seguinte(s) alteração(ões): ${cleanAlt}, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade`
+      : 'Até o seu efetivo encerramento, o plantão transcorreu normalmente, sem alterações, sendo transmitido para a equipe subsequente, com todos os materiais, pertences e chaves das dependências desta Unidade';
+
+  let corpoViaturas = '';
+  if (viaturas.length > 0) {
+    const linhasViaturas = viaturas.map((v) => {
+      const perfilPart = v.perfil ? ` — ${v.perfil}` : '';
+      const modeloPart = v.descricao
+        ? ` (${v.descricao}${perfilPart})`
+        : perfilPart
+        ? ` (${v.perfil})`
+        : '';
+      const statusPart = v.teveAlteracao
+        ? `com alteração: ${(v.alteracaoDescricao || '').trim() || 'alteração registrada'}`
+        : 'sem alteração';
+      return `- ${v.placa || 'SEM PLACA'}${modeloPart}: ${statusPart}`;
+    });
+    corpoViaturas = `,\nCom os veículos citados:\n${linhasViaturas.join('\n')}\nrecebidos na assunção deste signatário.`;
+  } else {
+    corpoViaturas = ', recebidos na assunção deste signatário.';
+  }
+
+  const fecho = isBinomioOuEquipeMultipla
+    ? 'É o que temos a comunicar.'
+    : 'É o que tenho a comunicar.';
+
+  return `Senhor Inspetor,\n${abertura}${corpoViaturas}\n${fecho}`;
+}
+
+function extractPatrimonialAlteracaoFromReport(rep: RelatorioPlantaoRecord): {
+  teveAlteracao: boolean;
+  alteracaoTexto: string;
+} {
+  const metaMap = rep.sinopsesPorTopico || {};
+  if (PATRIMONIAL_META_TEVE_ALT_KEY in metaMap) {
+    const teve = String(metaMap[PATRIMONIAL_META_TEVE_ALT_KEY] || '').toUpperCase() === 'SIM';
+    return {
+      teveAlteracao: teve,
+      alteracaoTexto: teve ? String(metaMap[PATRIMONIAL_META_ALT_TEXTO_KEY] || '').slice(0, 600) : ''
+    };
+  }
+  const texto = String(rep.sinopseGeral || '').trim();
+  if (!texto) return { teveAlteracao: false, alteracaoTexto: '' };
+  const match = texto.match(
+    /com a\(s\) seguinte\(s\) alteração\(ões\):?\s*([\s\S]*?),\s*sendo transmitido para a equipe subsequente/i
+  );
+  if (match && match[1]) {
+    return { teveAlteracao: true, alteracaoTexto: match[1].trim().slice(0, 600) };
+  }
+  if (/sem alterações/i.test(texto)) {
+    return { teveAlteracao: false, alteracaoTexto: '' };
+  }
+  return { teveAlteracao: false, alteracaoTexto: '' };
+}
+
 const isCocUnitRecord = (unit?: Unit | null, depts?: Department[]): boolean => {
   if (!unit) return false;
   const dept = Array.isArray(depts) ? depts.find((d) => d.id === unit.departmentId) || null : null;
@@ -310,7 +384,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [showPrevReportPreview, setShowPrevReportPreview] = useState(false);
   const [openCientePopoverId, setOpenCientePopoverId] = useState<string | null>(null);
 
-  // Patrimonial-only: Repetir Relatório modal & Guarda de viaturas state
+  // Patrimonial-only: Repetir Relatório modal, Guarda de viaturas, Alteração na Sinopse & Auto-Substituição
   const [showRepeatModal, setShowRepeatModal] = useState(false);
   const [guardaViaturas, setGuardaViaturas] = useState<boolean>(false);
   const [guardaOrigemMinhaUnidade, setGuardaOrigemMinhaUnidade] = useState<boolean>(true);
@@ -320,6 +394,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [guardaViaturasAlteracoes, setGuardaViaturasAlteracoes] = useState<
     Record<string, { teveAlteracao: boolean; alteracaoDescricao: string }>
   >({});
+  const [patrimonialTeveAlteracao, setPatrimonialTeveAlteracao] = useState<boolean>(false);
+  const [patrimonialAlteracaoTexto, setPatrimonialAlteracaoTexto] = useState<string>('');
+  const [dismissedAutoSubPromptKey, setDismissedAutoSubPromptKey] = useState<string>('');
 
   // History filters & starting counter config
   const currentYearRef = new Date().getFullYear();
@@ -539,6 +616,72 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     return map;
   }, [isPatrimonialUnit, unitEscalas]);
 
+  // Equipes e usuários efetivamente vinculados à escala de plantão desta unidade
+  const plantaoLinkedTeamAndUserIds = useMemo(() => {
+    const teamIds = new Set<string>();
+    const userIds = new Set<string>();
+    for (const esc of unitEscalas) {
+      if (esc.equipeUnicaId) teamIds.add(esc.equipeUnicaId);
+      if (esc.substitutoUserId) userIds.add(esc.substitutoUserId);
+      if (Array.isArray(esc.binomios)) {
+        for (const b of esc.binomios) {
+          if (Array.isArray(b.userIds)) {
+            for (const uid of b.userIds) {
+              if (uid) userIds.add(uid);
+            }
+          }
+        }
+      }
+      if (esc.tipoEscala === 'ESCALA_EQUIPES') {
+        if (esc.competidorInicioId) teamIds.add(esc.competidorInicioId);
+        for (const cid of esc.ordemCompetidores || []) {
+          if (cid) teamIds.add(cid);
+        }
+      } else {
+        if (esc.competidorInicioId) userIds.add(esc.competidorInicioId);
+        for (const cid of esc.ordemCompetidores || []) {
+          if (cid) userIds.add(cid);
+        }
+      }
+    }
+    return { teamIds, userIds };
+  }, [unitEscalas]);
+
+  // Em plantão patrimonial, exibir apenas equipes que possuem usuários vinculados ao plantão
+  const visibleEquipesNoPlantao = useMemo(() => {
+    if (!isPatrimonialUnit) return unitEquipes;
+    const nonEmpty = unitEquipes.filter((eq) => (eq.membros || []).length > 0);
+    const { teamIds, userIds } = plantaoLinkedTeamAndUserIds;
+    const base =
+      unitEscalas.length === 0
+        ? nonEmpty
+        : nonEmpty.filter(
+            (eq) => teamIds.has(eq.id) || (eq.membros || []).some((m) => userIds.has(m.userId))
+          );
+    const result = base.length > 0 ? [...base] : [...nonEmpty];
+    if (equipeId && !result.some((e) => e.id === equipeId)) {
+      const currentEq = unitEquipes.find((e) => e.id === equipeId);
+      if (currentEq) result.push(currentEq);
+    }
+    return result;
+  }, [isPatrimonialUnit, unitEquipes, unitEscalas.length, plantaoLinkedTeamAndUserIds, equipeId]);
+
+  const activePlantaoTeamMemberIds = useMemo(() => {
+    const ids = new Set<string>(plantaoLinkedTeamAndUserIds.userIds);
+    const activeEq = unitEquipes.find((e) => e.id === equipeId);
+    if (activeEq) {
+      for (const m of activeEq.membros || []) {
+        if (m.userId) ids.add(m.userId);
+      }
+    }
+    for (const eq of visibleEquipesNoPlantao) {
+      for (const m of eq.membros || []) {
+        if (m.userId) ids.add(m.userId);
+      }
+    }
+    return ids;
+  }, [plantaoLinkedTeamAndUserIds.userIds, unitEquipes, equipeId, visibleEquipesNoPlantao]);
+
   const selectedDeptObj = useMemo(
     () =>
       selectedUnitObj
@@ -635,6 +778,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         viaturaId: v.id,
         placa: v.placa,
         descricao: v.descricao,
+        perfil: normalizePerfilViatura(v.perfil || prev?.perfil),
         teveAlteracao: prev ? Boolean(prev.teveAlteracao) : false,
         alteracaoDescricao: prev && prev.teveAlteracao ? prev.alteracaoDescricao || '' : ''
       };
@@ -860,6 +1004,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setViaturas(buildDefaultViaturasList(rep.viaturas || []));
     if (isPatrimonialUnit) {
       syncGuardaViaturasFromItems(rep.viaturas || [], rep.unitId || activeUnitButton?.id);
+      const parsedAlt = extractPatrimonialAlteracaoFromReport(rep);
+      setPatrimonialTeveAlteracao(parsedAlt.teveAlteracao);
+      setPatrimonialAlteracaoTexto(parsedAlt.alteracaoTexto);
     }
     setTopicos(rep.topicos || []);
     setSinopseModo(rep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
@@ -914,6 +1061,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             setGuardaOutrasUnidadesIds([]);
             setGuardaViaturasSelectedIds([]);
             setGuardaViaturasAlteracoes({});
+            setPatrimonialTeveAlteracao(false);
+            setPatrimonialAlteracaoTexto('');
           }
           setTopicos([]);
           setSinopseModo('UNICA');
@@ -1062,6 +1211,110 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     allUnits
   ]);
 
+  const availableGuardaViaturasCaracterizadas = useMemo(
+    () =>
+      availableGuardaViaturas.filter(
+        (v) => normalizePerfilViatura(v.perfil) === 'Caracterizada'
+      ),
+    [availableGuardaViaturas]
+  );
+
+  const availableGuardaViaturasDescaracterizadas = useMemo(
+    () =>
+      availableGuardaViaturas.filter(
+        (v) => normalizePerfilViatura(v.perfil) === 'Descaracterizada'
+      ),
+    [availableGuardaViaturas]
+  );
+
+  // Viaturas selecionadas sob guarda no plantão patrimonial (usado na prévia e ao salvar)
+  const patrimonialViaturasPayload = useMemo<RelatorioPlantaoViaturaItem[]>(() => {
+    if (!isPatrimonialUnit || !guardaViaturas) return [];
+    return guardaViaturasSelectedIds
+      .map((selId) => {
+        const fleetV = allFleetViaturas.find((fv) => fv.id === selId || fv.placa === selId);
+        const histV = (editingReportMeta?.viaturas || []).find(
+          (hv) => hv.viaturaId === selId || hv.placa === selId
+        );
+        const alt = guardaViaturasAlteracoes[selId] || {
+          teveAlteracao: false,
+          alteracaoDescricao: ''
+        };
+        const uObj = fleetV ? allUnits.find((u) => u.id === fleetV.unitId) : null;
+        if (!fleetV && !histV) return null;
+        return {
+          viaturaId: fleetV?.id || histV?.viaturaId || selId,
+          placa: fleetV?.placa || histV?.placa || '',
+          descricao: fleetV?.descricao || histV?.descricao || '',
+          perfil: normalizePerfilViatura(fleetV?.perfil || histV?.perfil),
+          teveAlteracao: Boolean(alt.teveAlteracao),
+          alteracaoDescricao: alt.teveAlteracao ? (alt.alteracaoDescricao || '').trim() : '',
+          unitId: fleetV?.unitId || histV?.unitId,
+          unitName: uObj ? formatCoeLabelForReports(getUnitDisplayName(uObj)) : histV?.unitName,
+          sobVigia: true
+        } as RelatorioPlantaoViaturaItem;
+      })
+      .filter((x): x is RelatorioPlantaoViaturaItem => Boolean(x));
+  }, [
+    isPatrimonialUnit,
+    guardaViaturas,
+    guardaViaturasSelectedIds,
+    guardaViaturasAlteracoes,
+    allFleetViaturas,
+    editingReportMeta?.viaturas,
+    allUnits
+  ]);
+
+  const workingOfficersCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of integrantes) {
+      if (m.status === 'PRESENTE' && m.userId) {
+        ids.add(m.userId);
+      } else if (m.status === 'SUBSTITUIDO' && m.substitutoUserId) {
+        ids.add(m.substitutoUserId);
+      }
+    }
+    return ids.size;
+  }, [integrantes]);
+
+  const isBinomioOuEquipeMultipla = workingOfficersCount >= 2;
+
+  const isCurrentUserInIntegrantes = useMemo(() => {
+    if (!integrantes.length) return true;
+    return integrantes.some(
+      (m) => m.userId === currentUser.id || m.substitutoUserId === currentUser.id
+    );
+  }, [integrantes, currentUser.id]);
+
+  const autoSubPromptShiftKey = `${activeUnitButton?.id || ''}|${dataPlantao}|${turno}`;
+
+  const showAutoSubstitutionModal =
+    isPatrimonialUnit &&
+    activeSubTab === 'RELATAR' &&
+    !loadingPreview &&
+    !editingReportId &&
+    !Boolean(editingReportMeta?.isLocked) &&
+    !requiresCienteBeforeNew &&
+    integrantes.length > 0 &&
+    !isCurrentUserInIntegrantes &&
+    dismissedAutoSubPromptKey !== autoSubPromptShiftKey;
+
+  const patrimonialSinopsePreview = useMemo(() => {
+    if (!isPatrimonialUnit) return '';
+    return buildPatrimonialSinopseText({
+      teveAlteracao: patrimonialTeveAlteracao,
+      alteracaoTexto: patrimonialAlteracaoTexto,
+      viaturas: patrimonialViaturasPayload,
+      isBinomioOuEquipeMultipla
+    });
+  }, [
+    isPatrimonialUnit,
+    patrimonialTeveAlteracao,
+    patrimonialAlteracaoTexto,
+    patrimonialViaturasPayload,
+    isBinomioOuEquipeMultipla
+  ]);
+
   // Reference reports for "Repetir Relatório" (Patrimonial units only)
   const repeatReportCandidates = useMemo(() => {
     const sortedAll = [...relatoriosList]
@@ -1100,10 +1353,18 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       setEquipeNome(refRep.equipeNome || '');
       setEquipeAbreviacao(refRep.equipeAbreviacao || '');
     }
-    setTopicos(Array.isArray(refRep.topicos) ? [...refRep.topicos] : []);
-    setSinopseModo(refRep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
-    setSinopseGeral(refRep.sinopseGeral || '');
-    setSinopsesPorTopico(refRep.sinopsesPorTopico ? { ...refRep.sinopsesPorTopico } : {});
+    if (isPatrimonialUnit) {
+      setTopicos([]);
+      setSinopseModo('UNICA');
+      const parsedAlt = extractPatrimonialAlteracaoFromReport(refRep);
+      setPatrimonialTeveAlteracao(parsedAlt.teveAlteracao);
+      setPatrimonialAlteracaoTexto(parsedAlt.alteracaoTexto);
+    } else {
+      setTopicos(Array.isArray(refRep.topicos) ? [...refRep.topicos] : []);
+      setSinopseModo(refRep.sinopseModo === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA');
+      setSinopseGeral(refRep.sinopseGeral || '');
+      setSinopsesPorTopico(refRep.sinopsesPorTopico ? { ...refRep.sinopsesPorTopico } : {});
+    }
     setImagensSinopse(Array.isArray(refRep.imagensSinopse) ? [...refRep.imagensSinopse] : []);
     syncGuardaViaturasFromItems(refRep.viaturas || [], activeUnitButton?.id);
     setShowRepeatModal(false);
@@ -1358,6 +1619,30 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     );
   };
 
+  const handleSubstituteIntegranteWithUser = (idx: number, subUser: User | null) => {
+    if (subUser) {
+      setTeveAlteracaoEquipe(true);
+      handleUpdateIntegrante(idx, {
+        status: 'SUBSTITUIDO',
+        substitutoUserId: subUser.id,
+        substitutoUserName: subUser.name,
+        substitutoUserMasp: subUser.masp || null
+      });
+    } else {
+      handleUpdateIntegrante(idx, {
+        status: 'PRESENTE',
+        substitutoUserId: null,
+        substitutoUserName: null,
+        substitutoUserMasp: null
+      });
+    }
+  };
+
+  const handleConfirmAutoSubstituteCurrentUser = (idx: number) => {
+    handleSubstituteIntegranteWithUser(idx, currentUser);
+    setDismissedAutoSubPromptKey(autoSubPromptShiftKey);
+  };
+
   const handleAddExtraMember = () => {
     if (!extraMemberSelectId) return;
     if (integrantes.some((m) => m.userId === extraMemberSelectId)) {
@@ -1450,32 +1735,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     }
 
     const viaturasPayload: RelatorioPlantaoViaturaItem[] = isPatrimonialUnit
-      ? guardaViaturas
-        ? guardaViaturasSelectedIds
-            .map((selId) => {
-              const fleetV = allFleetViaturas.find((fv) => fv.id === selId || fv.placa === selId);
-              const histV = (editingReportMeta?.viaturas || []).find(
-                (hv) => hv.viaturaId === selId || hv.placa === selId
-              );
-              const alt = guardaViaturasAlteracoes[selId] || {
-                teveAlteracao: false,
-                alteracaoDescricao: ''
-              };
-              const uObj = fleetV ? allUnits.find((u) => u.id === fleetV.unitId) : null;
-              if (!fleetV && !histV) return null;
-              return {
-                viaturaId: fleetV?.id || histV?.viaturaId || selId,
-                placa: fleetV?.placa || histV?.placa || '',
-                descricao: fleetV?.descricao || histV?.descricao || '',
-                teveAlteracao: Boolean(alt.teveAlteracao),
-                alteracaoDescricao: alt.teveAlteracao ? (alt.alteracaoDescricao || '').trim() : '',
-                unitId: fleetV?.unitId || histV?.unitId,
-                unitName: uObj ? formatCoeLabelForReports(getUnitDisplayName(uObj)) : histV?.unitName,
-                sobVigia: true
-              } as RelatorioPlantaoViaturaItem;
-            })
-            .filter((x): x is RelatorioPlantaoViaturaItem => Boolean(x))
-        : []
+      ? patrimonialViaturasPayload
       : viaturas;
 
     const invalidViatura = viaturasPayload.find(
@@ -1488,7 +1748,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       return;
     }
 
-    if (encerrarAgora) {
+    if (isPatrimonialUnit) {
+      if (patrimonialTeveAlteracao && !patrimonialAlteracaoTexto.trim()) {
+        setFeedbackError('Descreva a alteração ocorrida no plantão (até 600 caracteres).');
+        return;
+      }
+    } else if (encerrarAgora) {
       const hasAnySynopsis =
         sinopseModo === 'UNICA'
           ? Boolean(sinopseGeral.trim()) || imagensSinopse.length > 0
@@ -1503,6 +1768,25 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       }
     }
 
+    const finalTopicos = isPatrimonialUnit ? [] : topicos;
+    const finalSinopseModo: RelatorioPlantaoSinopseModo = isPatrimonialUnit ? 'UNICA' : sinopseModo;
+    const finalSinopseGeral = isPatrimonialUnit
+      ? buildPatrimonialSinopseText({
+          teveAlteracao: patrimonialTeveAlteracao,
+          alteracaoTexto: patrimonialAlteracaoTexto,
+          viaturas: viaturasPayload,
+          isBinomioOuEquipeMultipla
+        })
+      : sinopseGeral;
+    const finalSinopsesPorTopico: Record<string, string> = isPatrimonialUnit
+      ? {
+          [PATRIMONIAL_META_TEVE_ALT_KEY]: patrimonialTeveAlteracao ? 'SIM' : 'NAO',
+          [PATRIMONIAL_META_ALT_TEXTO_KEY]: patrimonialTeveAlteracao
+            ? patrimonialAlteracaoTexto.trim().slice(0, 600)
+            : ''
+        }
+      : sinopsesPorTopico;
+
     setSavingReport(true);
     try {
       const commonPayload = {
@@ -1516,10 +1800,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         chefeEfetivoMotivo: actingChief.motivo,
         integrantes,
         viaturas: viaturasPayload,
-        topicos,
-        sinopseModo,
-        sinopseGeral,
-        sinopsesPorTopico,
+        topicos: finalTopicos,
+        sinopseModo: finalSinopseModo,
+        sinopseGeral: finalSinopseGeral,
+        sinopsesPorTopico: finalSinopsesPorTopico,
         imagensSinopse,
         encerrarAgora,
         avisosImportacao: []
@@ -1626,12 +1910,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   };
 
   const handlePrintReport = (rep: RelatorioPlantaoRecord) => {
+    const repUnit = allUnits.find((u) => u.id === rep.unitId);
+    const repIsPatrimonial = Boolean(
+      repUnit ? repUnit.possuiPlantao && repUnit.tipoPlantao === 'PATRIMONIAL' : isPatrimonialUnit
+    );
     printRelatorioPlantao({
       relatorio: rep,
       unidadeNome: activeUnitDisplayName,
       departamentoNome: selectedDeptObj ? formatCoeLabelForReports(selectedDeptObj.name) : undefined,
       regionalNome: selectedRegionalObj ? formatCoeLabelForReports(selectedRegionalObj.name) : undefined,
-      geradoPorNome: currentUser.name
+      geradoPorNome: currentUser.name,
+      isPatrimonial: repIsPatrimonial
     });
   };
 
@@ -1857,7 +2146,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           </span>
         </div>
 
-        {(rep.topicos || []).length > 0 && (
+        {!isPatrimonialUnit && (rep.topicos || []).length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {rep.topicos.map((t) => (
               <span
@@ -2297,7 +2586,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         ))}
                     </div>
                   )}
-                  {(previousShiftReport.topicos || []).length > 0 && (
+                  {!isPatrimonialUnit && (previousShiftReport.topicos || []).length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {previousShiftReport.topicos.map((t) => (
                         <span
@@ -2310,9 +2599,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     </div>
                   )}
                   <div className="text-slate-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-                    {previousShiftReport.sinopseModo === 'POR_TOPICO' &&
-                    Object.keys(previousShiftReport.sinopsesPorTopico || {}).length > 0
+                    {!isPatrimonialUnit &&
+                    previousShiftReport.sinopseModo === 'POR_TOPICO' &&
+                    Object.keys(previousShiftReport.sinopsesPorTopico || {}).filter(
+                      (k) => !k.startsWith('__PATRIMONIAL_')
+                    ).length > 0
                       ? Object.entries(previousShiftReport.sinopsesPorTopico)
+                          .filter(([k]) => !k.startsWith('__PATRIMONIAL_'))
                           .map(([k, v]) => `• ${k}: ${v}`)
                           .join('\n')
                       : previousShiftReport.sinopseGeral || 'Sem sinopse registrada.'}
@@ -2572,7 +2865,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
 
             {/* Seleção / nome da equipe */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {unitEquipes.length > 0 && (
+              {visibleEquipesNoPlantao.length > 0 && (
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-400 uppercase mb-1">
                     Equipe Escalada na Unidade
@@ -2584,7 +2877,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
                   >
                     <option value="">Selecione ou confirme a equipe...</option>
-                    {unitEquipes.map((eq) => (
+                    {visibleEquipesNoPlantao.map((eq) => (
                       <option key={eq.id} value={eq.id}>
                         {eq.nome} {eq.abreviacao ? `(${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
                       </option>
@@ -2607,6 +2900,64 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 />
               </div>
             </div>
+
+            {/* Resumo do Plantonista / Binômio de Plantão (Patrimonial) + Sugestão de Substituição */}
+            {isPatrimonialUnit && integrantes.length > 0 && (
+              <div className="bg-cyan-500/10 border border-cyan-500/35 rounded-xl px-4 py-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                      {integrantes.length === 2
+                        ? 'Binômio de Plantão (Escala Vigente)'
+                        : integrantes.length === 1
+                        ? 'Policial de Plantão (Escala Vigente)'
+                        : 'Integrantes de Plantão (Escala Vigente)'}
+                    </div>
+                    <div className="text-xs font-bold text-slate-100 mt-0.5 flex flex-wrap items-center gap-1.5">
+                      {integrantes.map((m, i) => (
+                        <span
+                          key={`${m.userId}-${i}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950/80 border border-slate-700 text-xs"
+                        >
+                          <span>{m.name}</span>
+                          {m.status === 'SUBSTITUIDO' && m.substitutoUserName && (
+                            <span className="text-sky-300 font-semibold">
+                              → {m.substitutoUserName}
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-slate-300">
+                    Você pode alterar ou substituir qualquer integrante diretamente na tabela abaixo.
+                  </span>
+                </div>
+
+                {!isEditingLocked && !isCurrentUserInIntegrantes && (
+                  <div className="pt-2 border-t border-cyan-500/25 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-amber-200 font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>
+                        Você (<strong>{currentUser.name}</strong>) não consta como escalado neste plantão. Deseja registrar sua substituição?
+                      </span>
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {integrantes.map((m, idx) => (
+                        <button
+                          key={`quick-sub-${m.userId}-${idx}`}
+                          type="button"
+                          onClick={() => handleConfirmAutoSubstituteCurrentUser(idx)}
+                          className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] transition"
+                        >
+                          Substituir {m.name} por {currentUser.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Banner automático do Chefe de Equipe no Plantão */}
             <div className="bg-emerald-500/10 border border-emerald-500/35 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
@@ -2688,11 +3039,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                             {formatMasp(m.masp || '')}
                           </td>
                           <td className="py-2.5 px-3 align-top">
-                            {teveAlteracaoEquipe && !isEditingLocked ? (
+                            {(teveAlteracaoEquipe || isPatrimonialUnit) && !isEditingLocked ? (
                               <select
                                 value={m.status}
                                 onChange={(e) => {
                                   const nextSt = e.target.value as RelatorioPlantaoIntegranteStatus;
+                                  if (nextSt !== 'PRESENTE') setTeveAlteracaoEquipe(true);
                                   handleUpdateIntegrante(idx, {
                                     status: nextSt,
                                     ...(nextSt !== 'SUBSTITUIDO'
@@ -2737,37 +3089,55 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                             )}
                           </td>
                           <td className="py-2.5 px-3 align-top space-y-1.5">
-                            {m.status === 'SUBSTITUIDO' && (
+                            {(m.status === 'SUBSTITUIDO' || (isPatrimonialUnit && !isEditingLocked)) && (
                               <div>
-                                {teveAlteracaoEquipe && !isEditingLocked ? (
+                                {(teveAlteracaoEquipe || isPatrimonialUnit) && !isEditingLocked ? (
                                   <select
-                                    value={m.substitutoUserId || ''}
+                                    value={m.status === 'SUBSTITUIDO' ? m.substitutoUserId || '' : ''}
                                     onChange={(e) => {
                                       const subId = e.target.value;
-                                      const subUser = allUsersById.get(subId);
-                                      handleUpdateIntegrante(idx, {
-                                        substitutoUserId: subId || null,
-                                        substitutoUserName: subUser?.name || null,
-                                        substitutoUserMasp: subUser?.masp || null
-                                      });
+                                      const subUser = subId ? allUsersById.get(subId) || null : null;
+                                      if (subId && subUser) {
+                                        handleSubstituteIntegranteWithUser(idx, subUser);
+                                      } else if (m.status === 'SUBSTITUIDO') {
+                                        handleUpdateIntegrante(idx, {
+                                          substitutoUserId: null,
+                                          substitutoUserName: null,
+                                          substitutoUserMasp: null,
+                                          ...(isPatrimonialUnit ? { status: 'PRESENTE' } : {})
+                                        });
+                                      }
                                     }}
-                                    className="w-full bg-slate-950 border border-sky-500/50 rounded-lg px-2 py-1.5 text-xs text-sky-100 focus:outline-none focus:border-sky-400"
+                                    className={`w-full bg-slate-950 rounded-lg px-2 py-1.5 text-xs focus:outline-none ${
+                                      m.status === 'SUBSTITUIDO'
+                                        ? 'border border-sky-500/50 text-sky-100 focus:border-sky-400'
+                                        : 'border border-slate-700 text-slate-300 focus:border-cyan-400'
+                                    }`}
                                   >
-                                    <option value="">Selecione quem assumiu o plantão...</option>
+                                    <option value="">
+                                      {m.status === 'SUBSTITUIDO'
+                                        ? 'Selecione quem assumiu o plantão...'
+                                        : 'Substituir por outro integrante da equipe...'}
+                                    </option>
                                     {substituteCandidates
                                       .filter((u) => u.id !== m.userId)
                                       .sort((a, b) => {
                                         const partners = binomioPartnerByUserId.get(m.userId);
-                                        const pa = partners?.has(a.id) ? 0 : 1;
-                                        const pb = partners?.has(b.id) ? 0 : 1;
+                                        const pa = partners?.has(a.id) ? 0 : activePlantaoTeamMemberIds.has(a.id) ? 1 : 2;
+                                        const pb = partners?.has(b.id) ? 0 : activePlantaoTeamMemberIds.has(b.id) ? 1 : 2;
                                         if (pa !== pb) return pa - pb;
                                         return a.name.localeCompare(b.name, 'pt-BR');
                                       })
                                       .map((u) => {
                                         const isBinPartner = Boolean(binomioPartnerByUserId.get(m.userId)?.has(u.id));
+                                        const isTeamMember = !isBinPartner && activePlantaoTeamMemberIds.has(u.id);
                                         return (
                                           <option key={u.id} value={u.id}>
-                                            {isBinPartner ? '★ [Parceiro do Binômio] ' : ''}
+                                            {isBinPartner
+                                              ? '★ [Parceiro do Binômio] '
+                                              : isTeamMember
+                                              ? '[Equipe do Plantão] '
+                                              : ''}
                                             {u.name} — MASP {formatMasp(u.masp)}
                                           </option>
                                         );
@@ -2785,7 +3155,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                               </div>
                             )}
 
-                            {teveAlteracaoEquipe && !isEditingLocked ? (
+                            {(teveAlteracaoEquipe || isPatrimonialUnit) && !isEditingLocked ? (
                               <div className="flex items-center gap-1.5">
                                 <input
                                   type="text"
@@ -3012,8 +3382,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     )}
                   </div>
 
-                  {/* Seleção das viaturas sob vigia */}
-                  <div className="space-y-2">
+                  {/* Seleção das viaturas sob vigia separadas por Caracterizadas e Descaracterizadas */}
+                  <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                         Selecione as viaturas sob sua vigia ({guardaViaturasSelectedIds.length} selecionada(s))
@@ -3025,137 +3395,215 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         Nenhuma viatura encontrada para a(s) unidade(s) selecionada(s). Marque &ldquo;Da minha unidade&rdquo; ou selecione outras unidades do departamento acima.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {availableGuardaViaturas.map((v) => {
-                          const isSelected = guardaViaturasSelectedIds.includes(v.id);
-                          const alt = guardaViaturasAlteracoes[v.id] || {
-                            teveAlteracao: false,
-                            alteracaoDescricao: ''
-                          };
-                          return (
-                            <div
-                              key={v.id}
-                              className={`rounded-xl border p-3.5 space-y-2.5 transition ${
-                                isSelected
-                                  ? alt.teveAlteracao
-                                    ? 'bg-amber-500/10 border-amber-500/50'
-                                    : 'bg-cyan-500/10 border-cyan-500/45'
-                                  : 'bg-slate-950/70 border-slate-800'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <label className="flex items-start gap-2.5 min-w-0 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    disabled={isEditingLocked}
-                                    checked={isSelected}
-                                    onChange={(e) => {
+                      <div className="space-y-4">
+                        {[
+                          {
+                            key: 'CARACTERIZADA',
+                            title: 'Viaturas Caracterizadas',
+                            accent: 'text-amber-300 border-amber-500/35 bg-amber-500/10',
+                            badgeClass: 'bg-amber-500/15 border-amber-500/40 text-amber-200',
+                            items: availableGuardaViaturasCaracterizadas
+                          },
+                          {
+                            key: 'DESCARACTERIZADA',
+                            title: 'Viaturas Descaracterizadas',
+                            accent: 'text-cyan-300 border-cyan-500/35 bg-cyan-500/10',
+                            badgeClass: 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200',
+                            items: availableGuardaViaturasDescaracterizadas
+                          }
+                        ].map((group) => (
+                          <div
+                            key={group.key}
+                            className="rounded-xl border border-slate-800 bg-slate-950/40 p-3.5 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${group.accent}`}
+                                >
+                                  {group.title}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                  {group.items.length} disponível(is) •{' '}
+                                  {group.items.filter((v) => guardaViaturasSelectedIds.includes(v.id)).length}{' '}
+                                  selecionada(s)
+                                </span>
+                              </div>
+                              {!isEditingLocked && group.items.length > 0 && (
+                                <div className="flex items-center gap-2 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
                                       setGuardaViaturasSelectedIds((prev) =>
-                                        e.target.checked
-                                          ? Array.from(new Set([...prev, v.id]))
-                                          : prev.filter((id) => id !== v.id)
+                                        Array.from(new Set([...prev, ...group.items.map((v) => v.id)]))
+                                      )
+                                    }
+                                    className="font-bold text-cyan-300 hover:text-cyan-200"
+                                  >
+                                    Selecionar todas
+                                  </button>
+                                  <span className="text-slate-600">|</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const groupIds = new Set(group.items.map((v) => v.id));
+                                      setGuardaViaturasSelectedIds((prev) =>
+                                        prev.filter((id) => !groupIds.has(id))
                                       );
                                     }}
-                                    className="accent-amber-500 w-4 h-4 mt-1 shrink-0"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
-                                        {v.placa || 'SEM PLACA'}
-                                      </span>
-                                      {v.unitDisplayName && (
-                                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-slate-300 truncate max-w-[180px]">
-                                          {v.unitDisplayName}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
-                                      {v.descricao || 'Viatura'}
-                                    </div>
-                                  </div>
-                                </label>
-
-                                {isSelected && (
-                                  <div className="shrink-0 flex flex-col items-end gap-1">
-                                    <span className="text-[10px] font-bold uppercase text-slate-400">
-                                      Alteração?
-                                    </span>
-                                    <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-                                      <button
-                                        type="button"
-                                        disabled={isEditingLocked}
-                                        onClick={() =>
-                                          setGuardaViaturasAlteracoes((prev) => ({
-                                            ...prev,
-                                            [v.id]: { teveAlteracao: false, alteracaoDescricao: '' }
-                                          }))
-                                        }
-                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
-                                          !alt.teveAlteracao
-                                            ? 'bg-emerald-500 text-slate-950'
-                                            : 'text-slate-400 hover:text-white'
-                                        }`}
-                                      >
-                                        Não
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isEditingLocked}
-                                        onClick={() =>
-                                          setGuardaViaturasAlteracoes((prev) => ({
-                                            ...prev,
-                                            [v.id]: {
-                                              teveAlteracao: true,
-                                              alteracaoDescricao: alt.alteracaoDescricao || ''
-                                            }
-                                          }))
-                                        }
-                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
-                                          alt.teveAlteracao
-                                            ? 'bg-amber-500 text-slate-950'
-                                            : 'text-slate-400 hover:text-white'
-                                        }`}
-                                      >
-                                        Sim
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-
-                              {isSelected &&
-                                (alt.teveAlteracao ? (
-                                  <div className="space-y-1 pl-6">
-                                    <textarea
-                                      rows={2}
-                                      maxLength={200}
-                                      disabled={isEditingLocked}
-                                      value={alt.alteracaoDescricao}
-                                      onChange={(e) =>
-                                        setGuardaViaturasAlteracoes((prev) => ({
-                                          ...prev,
-                                          [v.id]: {
-                                            teveAlteracao: true,
-                                            alteracaoDescricao: e.target.value.slice(0, 200)
-                                          }
-                                        }))
-                                      }
-                                      placeholder="Descreva a alteração verificada na viatura sob vigia..."
-                                      className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
-                                    />
-                                    <div className="text-right text-[10px] font-mono text-amber-300">
-                                      {alt.alteracaoDescricao.length}/200 caracteres
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="text-[11px] text-emerald-400/80 flex items-center gap-1 pl-6">
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Sob vigia • Sem alterações</span>
-                                  </div>
-                                ))}
+                                    className="font-bold text-slate-400 hover:text-slate-200"
+                                  >
+                                    Limpar
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                          );
-                        })}
+
+                            {group.items.length === 0 ? (
+                              <p className="text-xs text-slate-500 italic">
+                                Nenhuma viatura {group.key === 'CARACTERIZADA' ? 'caracterizada' : 'descaracterizada'} cadastrada para a(s) unidade(s) selecionada(s).
+                              </p>
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {group.items.map((v) => {
+                                  const isSelected = guardaViaturasSelectedIds.includes(v.id);
+                                  const alt = guardaViaturasAlteracoes[v.id] || {
+                                    teveAlteracao: false,
+                                    alteracaoDescricao: ''
+                                  };
+                                  return (
+                                    <div
+                                      key={v.id}
+                                      className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                                        isSelected
+                                          ? alt.teveAlteracao
+                                            ? 'bg-amber-500/10 border-amber-500/50'
+                                            : 'bg-cyan-500/10 border-cyan-500/45'
+                                          : 'bg-slate-950/70 border-slate-800'
+                                      }`}
+                                    >
+                                      <div className="flex items-start justify-between gap-2">
+                                        <label className="flex items-start gap-2.5 min-w-0 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            disabled={isEditingLocked}
+                                            checked={isSelected}
+                                            onChange={(e) => {
+                                              setGuardaViaturasSelectedIds((prev) =>
+                                                e.target.checked
+                                                  ? Array.from(new Set([...prev, v.id]))
+                                                  : prev.filter((id) => id !== v.id)
+                                              );
+                                            }}
+                                            className="accent-amber-500 w-4 h-4 mt-1 shrink-0"
+                                          />
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
+                                                {v.placa || 'SEM PLACA'}
+                                              </span>
+                                              <span
+                                                className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${group.badgeClass}`}
+                                              >
+                                                {normalizePerfilViatura(v.perfil)}
+                                              </span>
+                                              {v.unitDisplayName && (
+                                                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-bold text-slate-300 truncate max-w-[180px]">
+                                                  {v.unitDisplayName}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
+                                              {v.descricao || 'Viatura'}
+                                            </div>
+                                          </div>
+                                        </label>
+
+                                        {isSelected && (
+                                          <div className="shrink-0 flex flex-col items-end gap-1">
+                                            <span className="text-[10px] font-bold uppercase text-slate-400">
+                                              Alteração?
+                                            </span>
+                                            <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                                              <button
+                                                type="button"
+                                                disabled={isEditingLocked}
+                                                onClick={() =>
+                                                  setGuardaViaturasAlteracoes((prev) => ({
+                                                    ...prev,
+                                                    [v.id]: { teveAlteracao: false, alteracaoDescricao: '' }
+                                                  }))
+                                                }
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                                  !alt.teveAlteracao
+                                                    ? 'bg-emerald-500 text-slate-950'
+                                                    : 'text-slate-400 hover:text-white'
+                                                }`}
+                                              >
+                                                Não
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={isEditingLocked}
+                                                onClick={() =>
+                                                  setGuardaViaturasAlteracoes((prev) => ({
+                                                    ...prev,
+                                                    [v.id]: {
+                                                      teveAlteracao: true,
+                                                      alteracaoDescricao: alt.alteracaoDescricao || ''
+                                                    }
+                                                  }))
+                                                }
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                                  alt.teveAlteracao
+                                                    ? 'bg-amber-500 text-slate-950'
+                                                    : 'text-slate-400 hover:text-white'
+                                                }`}
+                                              >
+                                                Sim
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {isSelected &&
+                                        (alt.teveAlteracao ? (
+                                          <div className="space-y-1 pl-6">
+                                            <textarea
+                                              rows={2}
+                                              maxLength={200}
+                                              disabled={isEditingLocked}
+                                              value={alt.alteracaoDescricao}
+                                              onChange={(e) =>
+                                                setGuardaViaturasAlteracoes((prev) => ({
+                                                  ...prev,
+                                                  [v.id]: {
+                                                    teveAlteracao: true,
+                                                    alteracaoDescricao: e.target.value.slice(0, 200)
+                                                  }
+                                                }))
+                                              }
+                                              placeholder="Descreva a alteração verificada na viatura sob vigia..."
+                                              className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                                            />
+                                            <div className="text-right text-[10px] font-mono text-amber-300">
+                                              {alt.alteracaoDescricao.length}/200 caracteres
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="text-[11px] text-emerald-400/80 flex items-center gap-1 pl-6">
+                                            <Check className="w-3.5 h-3.5" />
+                                            <span>Sob vigia • Sem alterações</span>
+                                          </div>
+                                        ))}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -3284,7 +3732,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           </div>
           )}
 
-          {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão (inserir, alterar e excluir tópicos) */}
+          {/* Bloco 3: Tipos de Atendimento ao Longo do Plantão (somente Plantão Operacional) */}
+          {!isPatrimonialUnit && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -3441,46 +3890,125 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               })}
             </div>
           </div>
+          )}
 
-          {/* Bloco 4: Sinopse do Plantão */}
+          {/* Bloco 4 (ou 3 no Patrimonial): Sinopse do Plantão */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-amber-400" />
                 <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  4. Sinopse do Plantão
+                  {isPatrimonialUnit ? '3. Sinopse do Plantão' : '4. Sinopse do Plantão'}
                 </h2>
               </div>
 
-              <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
-                <button
-                  type="button"
-                  disabled={isEditingLocked}
-                  onClick={() => setSinopseModo('UNICA')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                    sinopseModo === 'UNICA'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Sinopse Única (Todos os Tópicos)
-                </button>
-                <button
-                  type="button"
-                  disabled={isEditingLocked}
-                  onClick={() => setSinopseModo('POR_TOPICO')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                    sinopseModo === 'POR_TOPICO'
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Sinopse Por Tópico
-                </button>
-              </div>
+              {isPatrimonialUnit ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-300 font-semibold">
+                    Houve alteração no plantão?
+                  </span>
+                  <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                    <button
+                      type="button"
+                      disabled={isEditingLocked}
+                      onClick={() => {
+                        setPatrimonialTeveAlteracao(false);
+                        setPatrimonialAlteracaoTexto('');
+                      }}
+                      className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        !patrimonialTeveAlteracao
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Não (Sem alterações)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isEditingLocked}
+                      onClick={() => setPatrimonialTeveAlteracao(true)}
+                      className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        patrimonialTeveAlteracao
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Sim (Com alteração)
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setSinopseModo('UNICA')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      sinopseModo === 'UNICA'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Sinopse Única (Todos os Tópicos)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setSinopseModo('POR_TOPICO')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      sinopseModo === 'POR_TOPICO'
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Sinopse Por Tópico
+                  </button>
+                </div>
+              )}
             </div>
 
-            {sinopseModo === 'POR_TOPICO' && topicos.length > 0 ? (
+            {isPatrimonialUnit ? (
+              <div className="space-y-4">
+                {patrimonialTeveAlteracao && (
+                  <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-black uppercase tracking-wider text-amber-300">
+                        Alteração:
+                      </label>
+                      <span className="text-[11px] font-mono text-amber-200">
+                        {patrimonialAlteracaoTexto.length}/600 caracteres
+                      </span>
+                    </div>
+                    <textarea
+                      rows={4}
+                      maxLength={600}
+                      disabled={isEditingLocked}
+                      value={patrimonialAlteracaoTexto}
+                      onChange={(e) => setPatrimonialAlteracaoTexto(e.target.value.slice(0, 600))}
+                      placeholder="Descreva a(s) alteração(ões) ocorrida(s) durante o plantão (até 600 caracteres). Você pode salvar em rascunho e, ao encerrar o relatório, o texto será inserido automaticamente na Sinopse."
+                      className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                    />
+                  </div>
+                )}
+
+                <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                      Prévia do Texto Automático da Sinopse (inserido ao salvar / encerrar)
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      {isBinomioOuEquipeMultipla ? 'Binômio / Equipe (plural)' : 'Individual (singular)'} •{' '}
+                      {patrimonialViaturasPayload.length > 0
+                        ? `${patrimonialViaturasPayload.length} viatura(s) citada(s)`
+                        : 'Sem viaturas sob guarda'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed bg-slate-900/70 border border-slate-800/80 rounded-lg p-3.5 font-serif">
+                    {patrimonialSinopsePreview}
+                  </div>
+                </div>
+              </div>
+            ) : sinopseModo === 'POR_TOPICO' && topicos.length > 0 ? (
               <div className="space-y-3">
                 {topicos.map((topic) => (
                   <div
@@ -4038,11 +4566,15 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               {/* Viaturas */}
               <div className="space-y-2">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
-                  Viaturas da Unidade
+                  {isPatrimonialUnit ? 'Guarda de Viaturas' : 'Viaturas da Unidade'}
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {(viewingReport.viaturas || []).length === 0 ? (
-                    <div className="text-slate-500 italic">Nenhuma viatura registrada.</div>
+                    <div className="text-slate-500 italic">
+                      {isPatrimonialUnit
+                        ? 'Nenhuma viatura sob guarda neste plantão.'
+                        : 'Nenhuma viatura registrada.'}
+                    </div>
                   ) : (
                     viewingReport.viaturas.map((v, i) => (
                       <div
@@ -4054,7 +4586,20 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                            {v.perfil && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                                  v.perfil === 'Descaracterizada'
+                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                                    : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                }`}
+                              >
+                                {v.perfil}
+                              </span>
+                            )}
+                          </div>
                           <span
                             className={`text-[10px] font-bold uppercase ${
                               v.teveAlteracao ? 'text-amber-300' : 'text-emerald-400'
@@ -4075,31 +4620,35 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </div>
               </div>
 
-              {/* Tópicos */}
-              <div className="space-y-2">
-                <h4 className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
-                  Tipos de Atendimento
-                </h4>
-                {(viewingReport.topicos || []).length === 0 ? (
-                  <p className="text-slate-500 italic">Nenhum tópico selecionado.</p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {viewingReport.topicos.map((t) => (
-                      <span
-                        key={t}
-                        className="px-2.5 py-1 rounded-lg bg-blue-500/20 border border-blue-400/40 text-blue-200 text-xs font-semibold"
-                      >
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* Tópicos (somente Plantão Operacional) */}
+              {!isPatrimonialUnit && (
+                <div className="space-y-2">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                    Tipos de Atendimento
+                  </h4>
+                  {(viewingReport.topicos || []).length === 0 ? (
+                    <p className="text-slate-500 italic">Nenhum tópico selecionado.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {viewingReport.topicos.map((t) => (
+                        <span
+                          key={t}
+                          className="px-2.5 py-1 rounded-lg bg-blue-500/20 border border-blue-400/40 text-blue-200 text-xs font-semibold"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Sinopse */}
               <div className="space-y-2">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
-                  Sinopse ({viewingReport.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})
+                  {isPatrimonialUnit
+                    ? 'Sinopse do Plantão'
+                    : `Sinopse (${viewingReport.sinopseModo === 'POR_TOPICO' ? 'Por Tópico' : 'Relato Único'})`}
                 </h4>
                 {viewingReport.sinopseModo === 'POR_TOPICO' && (viewingReport.topicos || []).length > 0 ? (
                   <div className="space-y-2.5">
@@ -4271,7 +4820,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-300 line-clamp-2">
                       {repeatReportCandidates.highlighted.sinopseGeral ||
-                        `${(repeatReportCandidates.highlighted.viaturas || []).length} viatura(s), ${(repeatReportCandidates.highlighted.topicos || []).length} tópico(s)`}
+                        `${(repeatReportCandidates.highlighted.viaturas || []).length} viatura(s) sob guarda`}
                     </div>
                   </button>
                 </div>
@@ -4298,7 +4847,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         </div>
                         <div className="text-[11px] text-slate-300">
                           Equipe: <strong className="text-slate-100">{r.equipeNome}</strong> •{' '}
-                          {(r.viaturas || []).length} viatura(s) • {(r.topicos || []).length} tópico(s)
+                          {(r.viaturas || []).length} viatura(s) sob guarda
                         </div>
                       </button>
                     ))}
@@ -4341,6 +4890,81 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     Ainda não há relatórios anteriores registrados nesta unidade para repetir.
                   </p>
                 )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Pergunta Automática de Substituição (Patrimonial — usuário não escalado) */}
+      {showAutoSubstitutionModal && (
+        <div className="fixed inset-0 z-[55] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-500/50 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 bg-amber-950/30 flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300">
+                <UserCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-white">
+                  Substituição no Plantão Patrimonial
+                </h3>
+                <p className="text-[11px] text-amber-200/80">
+                  Escala vigente para {formatDateBr(dataPlantao)} ({turno === 'DIURNO' ? 'Diurno' : 'Noturno'})
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-200">
+              {integrantes.length === 1 ? (
+                <p className="leading-relaxed">
+                  Você (<strong className="text-white">{currentUser.name}</strong>) não consta como o policial escalado neste plantão. Deseja informar a substituição do policial{' '}
+                  <strong className="text-amber-300">{integrantes[0].name}</strong> por{' '}
+                  <strong className="text-cyan-300">{currentUser.name}</strong>?
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="leading-relaxed">
+                    Você (<strong className="text-white">{currentUser.name}</strong>) não consta no binômio/equipe escalada para este plantão. Deseja informar a substituição de qual policial escalado por{' '}
+                    <strong className="text-cyan-300">{currentUser.name}</strong>?
+                  </p>
+                  <div className="space-y-2 pt-1">
+                    {integrantes.map((m, idx) => (
+                      <button
+                        key={`modal-sub-${m.userId}-${idx}`}
+                        type="button"
+                        onClick={() => handleConfirmAutoSubstituteCurrentUser(idx)}
+                        className="w-full text-left px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-100 font-bold text-xs flex items-center justify-between gap-2 transition"
+                      >
+                        <span>
+                          Substituir <strong>{m.name}</strong> por <strong>{currentUser.name}</strong>
+                        </span>
+                        <span className="text-[10px] font-mono text-amber-300">
+                          MASP {formatMasp(m.masp || '')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/70 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDismissedAutoSubPromptKey(autoSubPromptShiftKey)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                {integrantes.length === 1 ? 'Não' : 'Não informar substituição'}
+              </button>
+              {integrantes.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleConfirmAutoSubstituteCurrentUser(0)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black inline-flex items-center gap-1.5"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Sim, informar substituição</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
