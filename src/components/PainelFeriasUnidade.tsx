@@ -1214,17 +1214,28 @@ export const PainelFeriasUnidade: React.FC<PainelFeriasUnidadeProps> = ({
                   </span>
                 </div>
 
-                <label className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition">
-                  {interpreting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                  <span>{interpreting ? 'Lendo manuscritos...' : 'Importar Imagem ou PDF'}</span>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAddManualRow}
                     disabled={interpreting}
-                    onChange={handleCollectiveFileChange}
-                    className="hidden"
-                  />
-                </label>
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Adicionar linha manual</span>
+                  </button>
+                  <label className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition">
+                    {interpreting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    <span>{interpreting ? 'Lendo manuscritos...' : 'Importar Imagem ou PDF'}</span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      disabled={interpreting}
+                      onChange={handleCollectiveFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
 
               {importError && (

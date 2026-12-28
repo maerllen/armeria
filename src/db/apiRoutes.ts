@@ -24406,53 +24406,95 @@ ${rosterText || '(Lista vazia)'}
       ? { type: 'document', mime_type: 'application/pdf', data: fileBase64 }
       : { type: 'image', mime_type: mimeType, data: fileBase64 };
 
-    const interaction: any = await ai.interactions.create({
-      model: 'gemini-helium',
-      store: false,
-      input: [
-        mediaPart,
-        { type: 'text', text: prompt }
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            linhas: {
-              type: 'array',
-              items: {
+    const createInteractionWithRetry = async () => {
+      const maxAttempts = 3;
+      let lastErr: any = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          return await ai.interactions.create({
+            model: 'gemini-helium',
+            store: false,
+            input: [
+              mediaPart,
+              { type: 'text', text: prompt }
+            ],
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
                 type: 'object',
                 properties: {
-                  masp: { type: 'string' },
-                  carreiraSigla: { type: 'string' },
-                  nome: { type: 'string' },
-                  periodo1Inicio: { type: 'string' },
-                  periodo1Retorno: { type: 'string' },
-                  periodo2Inicio: { type: 'string' },
-                  periodo2Retorno: { type: 'string' },
-                  confianca: { type: 'string' },
-                  observacao: { type: 'string' }
+                  linhas: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        masp: { type: 'string' },
+                        carreiraSigla: { type: 'string' },
+                        nome: { type: 'string' },
+                        periodo1Inicio: { type: 'string' },
+                        periodo1Retorno: { type: 'string' },
+                        periodo2Inicio: { type: 'string' },
+                        periodo2Retorno: { type: 'string' },
+                        confianca: { type: 'string' },
+                        observacao: { type: 'string' }
+                      },
+                      required: ['masp', 'nome', 'periodo1Inicio', 'periodo1Retorno']
+                    }
+                  },
+                  observacaoGeral: { type: 'string' }
                 },
-                required: ['masp', 'nome', 'periodo1Inicio', 'periodo1Retorno']
+                required: ['linhas']
               }
-            },
-            observacaoGeral: { type: 'string' }
-          },
-          required: ['linhas']
+            }
+          } as any);
+        } catch (err: any) {
+          lastErr = err;
+          const code = Number(err?.statusCode || err?.status || 0);
+          const msg = `${String(err?.message || '')} ${String(err?.body || '')}`;
+          const isAuthErr =
+            code === 401 ||
+            code === 402 ||
+            code === 403 ||
+            /API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED|ACCESS_TOKEN_TYPE_UNSUPPORTED|API key not valid/i.test(msg);
+          const isRetryable =
+            !isAuthErr &&
+            (code === 429 ||
+              code === 500 ||
+              code === 502 ||
+              code === 503 ||
+              code === 504 ||
+              /UNAVAILABLE|OVERLOADED|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|FETCH FAILED|TIMEOUT/i.test(msg));
+          if (!isRetryable || attempt === maxAttempts) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 900 * attempt));
         }
       }
-    } as any);
+      throw lastErr;
+    };
+
+    const interaction: any = await createInteractionWithRetry();
 
     let rawJsonText = '';
-    if (Array.isArray(interaction?.outputs)) {
+    if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+      rawJsonText = interaction.output_text;
+    } else if (Array.isArray(interaction?.outputs)) {
       for (const out of interaction.outputs) {
         if (out?.type === 'text' && typeof out.text === 'string') {
           rawJsonText += out.text;
         }
       }
-    } else if (typeof interaction?.output_text === 'string') {
-      rawJsonText = interaction.output_text;
+    } else if (Array.isArray(interaction?.steps)) {
+      for (const step of interaction.steps) {
+        if (step?.type === 'model_output' && Array.isArray(step?.content)) {
+          for (const block of step.content) {
+            if (block?.type === 'text' && typeof block.text === 'string') {
+              rawJsonText += block.text;
+            }
+          }
+        }
+      }
     }
 
     if (!rawJsonText.trim()) {
@@ -24524,6 +24566,33 @@ ${rosterText || '(Lista vazia)'}
   } catch (err: any) {
     console.error('[FeriasColetiva OCR] Erro:', err);
     const statusCode = Number(err?.statusCode || err?.status || 500);
+    const combinedErrText = `${String(err?.message || '')} ${String(err?.body || '')}`;
+    if (
+      statusCode === 401 ||
+      statusCode === 403 ||
+      /API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED|ACCESS_TOKEN_TYPE_UNSUPPORTED|API key not valid/i.test(combinedErrText)
+    ) {
+      return res.status(statusCode === 403 ? 403 : 401).json({
+        error:
+          'Falha de autenticação na API Gemini (401). Verifique ou selecione uma chave GEMINI_API_KEY válida no painel Settings > Secrets e tente novamente.'
+      });
+    }
+    if (statusCode === 402 || /PREPAYMENT|CREDITS ARE DEPLETED/i.test(combinedErrText)) {
+      return res.status(402).json({
+        error:
+          'Créditos da API Gemini esgotados no projeto vinculado. Verifique o faturamento da chave em Settings > Secrets.'
+      });
+    }
+    if (statusCode === 429 || /RESOURCE_EXHAUSTED/i.test(combinedErrText)) {
+      return res.status(429).json({
+        error: 'Limite temporário de requisições da API Gemini atingido. Aguarde alguns instantes e tente novamente.'
+      });
+    }
+    if (statusCode === 503 || statusCode === 504 || /UNAVAILABLE|OVERLOADED|TIMEOUT/i.test(combinedErrText)) {
+      return res.status(statusCode === 504 ? 504 : 503).json({
+        error: 'Serviço de leitura manuscrita temporariamente indisponível. Aguarde alguns segundos e tente novamente.'
+      });
+    }
     return res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
       error: err?.message || 'Erro ao interpretar a folha de férias coletiva.'
     });
