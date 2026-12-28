@@ -27,6 +27,7 @@ export type ModuleType =
   | 'qr-code'
   | 'permutas-aulas'
   | 'escala'
+  | 'pop'
   | 'relatorio-plantao';
 
 export type UserCargo = 
@@ -3233,6 +3234,7 @@ export interface RelatorioOperacaoCanil {
   localEncerramento?: PopLocalEncerramento | null;
   localEncerramentoNaoListado?: boolean;
   localEncerramentoMotivoOutro?: string;
+  localEncerramentoReds?: string[];
   horariosDiferentesPop?: boolean;
   motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
@@ -3638,6 +3640,7 @@ export interface RelatorioOperacaoPolicial {
   localEncerramento?: PopLocalEncerramento | null;
   localEncerramentoNaoListado?: boolean;
   localEncerramentoMotivoOutro?: string;
+  localEncerramentoReds?: string[];
   horariosDiferentesPop?: boolean;
   motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
@@ -3823,6 +3826,7 @@ export interface RelatorioOperacaoCat {
   localEncerramento?: PopLocalEncerramento | null;
   localEncerramentoNaoListado?: boolean;
   localEncerramentoMotivoOutro?: string;
+  localEncerramentoReds?: string[];
   horariosDiferentesPop?: boolean;
   motivoAlteracaoHorariosPop?: string;
   distanciaPercorridaKm?: number | null;
@@ -4141,6 +4145,7 @@ export const getAllowedModulesForUser = (
       'permutas-aulas',
       'certificados',
       'veterinario',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'whatsapp',
@@ -4165,6 +4170,7 @@ export const getAllowedModulesForUser = (
       'movimentacoes',
       'materiais',
       'permutas-aulas',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4193,6 +4199,7 @@ export const getAllowedModulesForUser = (
       'iniciar-aula-mobile',
       'calendario',
       'certificados',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'whatsapp',
@@ -4213,6 +4220,7 @@ export const getAllowedModulesForUser = (
       'materiais',
       'unidade',
       'cofre',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4224,6 +4232,7 @@ export const getAllowedModulesForUser = (
     return appendCoordinatorModules([
       'meu-perfil',
       'veterinario',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4237,6 +4246,7 @@ export const getAllowedModulesForUser = (
       'cautela-armas',
       'cautela-municoes',
       'cautela-materiais',
+      'pop',
       'relatorio-plantao',
       'relatorio',
       'manual'

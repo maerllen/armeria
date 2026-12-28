@@ -808,6 +808,14 @@ export function printRelatorioOperacaoCat(
             : ''
         }
         ${
+          Array.isArray(rel.localEncerramentoReds) && rel.localEncerramentoReds.length > 0
+            ? `<div class="info-box full">
+                <div class="info-label">REDS do Encerramento (${rel.localEncerramentoReds.length})</div>
+                <div class="info-value" style="font-family: monospace;">${rel.localEncerramentoReds.map(r => escapeHtmlText(r)).join(' • ')}</div>
+              </div>`
+            : ''
+        }
+        ${
           rel.distanciaPercorridaKm != null || (rel.distanciaDetalhes || []).length > 0
             ? `<div class="info-box full">
                 <div class="info-label">Distância Percorrida (km)</div>
@@ -890,6 +898,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
   const [localEncerramentoNaoListado, setLocalEncerramentoNaoListado] = useState<boolean>(false);
   const [localEncerramentoMotivoOutro, setLocalEncerramentoMotivoOutro] = useState<string>('');
+  const [localEncerramentoReds, setLocalEncerramentoReds] = useState<string[]>([]);
   const [horariosDiferentesPop, setHorariosDiferentesPop] = useState<boolean>(false);
   const [motivoAlteracaoHorariosPop, setMotivoAlteracaoHorariosPop] = useState<string>('');
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
@@ -1328,6 +1337,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setLocalEncerramento(rel.localEncerramento || null);
     setLocalEncerramentoNaoListado(Boolean(rel.localEncerramentoNaoListado));
     setLocalEncerramentoMotivoOutro(rel.localEncerramentoMotivoOutro || '');
+    setLocalEncerramentoReds(Array.isArray(rel.localEncerramentoReds) ? [...rel.localEncerramentoReds] : []);
     setHorariosDiferentesPop(Boolean(rel.horariosDiferentesPop));
     setMotivoAlteracaoHorariosPop(rel.motivoAlteracaoHorariosPop || '');
     setDistanciaPercorridaKm(rel.distanciaPercorridaKm ?? null);
@@ -1432,6 +1442,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     }
     setLocalEncerramentoNaoListado(false);
     setLocalEncerramentoMotivoOutro('');
+    setLocalEncerramentoReds([]);
     setHorariosDiferentesPop(false);
     setMotivoAlteracaoHorariosPop('');
 
@@ -1553,6 +1564,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
     setLocalEncerramento(null);
     setLocalEncerramentoNaoListado(false);
     setLocalEncerramentoMotivoOutro('');
+    setLocalEncerramentoReds([]);
     setHorariosDiferentesPop(false);
     setMotivoAlteracaoHorariosPop('');
     setDistanciaPercorridaKm(null);
@@ -2469,6 +2481,7 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
         linkedPopObj && localEncerramentoNaoListado
           ? localEncerramentoMotivoOutro.trim().slice(0, 300)
           : '',
+      localEncerramentoReds,
       horariosDiferentesPop: Boolean(linkedPopObj && horariosDiferentesPop),
       motivoAlteracaoHorariosPop:
         linkedPopObj && horariosDiferentesPop
@@ -2772,6 +2785,8 @@ export const RelatorioOperacoesCatForm: React.FC<RelatorioOperacoesCatFormProps>
             setLocalEncerramentoNaoListado(naoListado);
             setLocalEncerramentoMotivoOutro(motivo);
           }}
+          localEncerramentoReds={localEncerramentoReds}
+          onChangeLocalEncerramentoReds={setLocalEncerramentoReds}
           horariosDiferentesPop={horariosDiferentesPop}
           motivoAlteracaoHorariosPop={motivoAlteracaoHorariosPop}
           onChangeHorariosDiferentesPop={(dif, motivo) => {

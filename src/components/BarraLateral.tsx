@@ -22,6 +22,7 @@ import {
   Dog,
   MessageCircle,
   ClipboardList,
+  ClipboardCheck,
   QrCode,
   ArrowLeftRight
 } from 'lucide-react';
@@ -221,6 +222,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'CANIL',
       icon: Dog,
       visible: allowedModules.includes('veterinario')
+    },
+    {
+      id: 'pop',
+      label: 'POP',
+      icon: ClipboardCheck,
+      visible: allowedModules.includes('pop')
     },
     {
       id: 'relatorio-plantao',

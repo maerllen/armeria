@@ -8,6 +8,7 @@ import {
   Caliber,
   Weapon,
   VaultSpace,
+  PopOperacional,
   getSystemLogo,
   getAllowedModulesForUser,
   isUserExplosivista,
@@ -61,6 +62,8 @@ interface ReportModuleProps {
   weapons: Weapon[];
   users: User[];
   vaultSpaces?: VaultSpace[];
+  pendingPopForOperation?: PopOperacional | null;
+  onConsumePendingPopForOperation?: () => void;
   onRefresh?: () => void;
 }
 
@@ -125,6 +128,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   weapons = [],
   users = [],
   vaultSpaces = [],
+  pendingPopForOperation = null,
+  onConsumePendingPopForOperation,
   onRefresh
 }) => {
   const effectiveRole = currentUser.activeRole || currentUser.role;
@@ -416,6 +421,20 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
   const isPolicialUnitReportView =
     (isPolicialRole || isArmeiroRole || isAdministradorRole) && !isCocActive;
   const canRenderCanilSection = hasCanilAccess || isCocActive;
+
+  useEffect(() => {
+    if (!pendingPopForOperation) return;
+    setIsUnitPerformanceTabActive(false);
+    if (pendingPopForOperation.unidadeCriadoraId) {
+      const targetBtn = reportUnitButtons.find(
+        b => b.realUnitId === pendingPopForOperation.unidadeCriadoraId || b.id === pendingPopForOperation.unidadeCriadoraId
+      );
+      if (targetBtn && targetBtn.id !== activeUnitButtonId) {
+        setActiveUnitButtonId(targetBtn.id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPopForOperation?.id]);
 
   const handleSelectUnitButton = (btn: ReportUnitButton) => {
     setIsUnitPerformanceTabActive(false);
@@ -2764,6 +2783,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           onRefresh={handlePanelRefresh}
           dataVersion={dataVersion}
           defaultUnitId={activeUnitButton?.realUnitId}
+          externalPopPrefill={pendingPopForOperation}
+          onConsumeExternalPopPrefill={onConsumePendingPopForOperation}
         />
       ) : isPolicialUnitReportView ? (
         <RelatorioPolicialUnidadePanel
@@ -2777,6 +2798,8 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           activeDeptName={activeDeptDisplayName}
           onRefresh={handlePanelRefresh}
           dataVersion={dataVersion}
+          externalPopPrefill={pendingPopForOperation}
+          onConsumeExternalPopPrefill={onConsumePendingPopForOperation}
         />
       ) : activeTab === 'MEUS_INDICES' ? (
         <UsuarioDesempenhoDashboard

@@ -59,7 +59,6 @@ import {
 } from './RelatorioOperacoesCatForm';
 import { TopLayerAlert } from './TopLayerAlert';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
-import { ModuloPopPanel } from './ModuloPopPanel';
 import {
   OperacaoRetornoBaseModal,
   getRetornoBaseRemainingHours
@@ -108,9 +107,11 @@ interface RelatorioPolicialUnidadePanelProps {
   activeDeptName: string;
   onRefresh?: () => void;
   dataVersion?: number;
+  externalPopPrefill?: PopOperacional | null;
+  onConsumeExternalPopPrefill?: () => void;
 }
 
-type PolicialSubTab = 'TREINAMENTO' | 'OPERACOES' | 'POP' | 'MEUS_RELATORIOS' | 'MEUS_INDICES' | 'RELATORIOS_UNIDADE';
+type PolicialSubTab = 'OPERACOES' | 'TREINAMENTO' | 'MEUS_RELATORIOS' | 'MEUS_INDICES' | 'RELATORIOS_UNIDADE';
 type MyReportFilter = 'TODOS' | 'CRIADOS' | 'ASSINADOS' | 'PENDENTES';
 type MyCategoryFilter = 'TODOS' | 'TREINAMENTO' | 'OPERACOES';
 
@@ -264,7 +265,9 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   activeDeptId,
   activeDeptName,
   onRefresh,
-  dataVersion = 0
+  dataVersion = 0,
+  externalPopPrefill = null,
+  onConsumeExternalPopPrefill
 }) => {
   const effectiveUnitId = activeUnitId || currentUser.unitId || '';
   const effectiveDeptId = activeDeptId || currentUser.departmentId || '';
@@ -288,7 +291,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   const canViewUnitReports =
     effectiveRole === 'Armeiro' || effectiveRole === 'Administrador' || effectiveRole === 'Geral';
 
-  const [subTab, setSubTab] = useState<PolicialSubTab>('TREINAMENTO');
+  const [subTab, setSubTab] = useState<PolicialSubTab>('OPERACOES');
   const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -300,7 +303,7 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   // Reset tab if role does not permit RELATORIOS_UNIDADE
   useEffect(() => {
     if (!canViewUnitReports && subTab === 'RELATORIOS_UNIDADE') {
-      setSubTab('TREINAMENTO');
+      setSubTab('OPERACOES');
     }
   }, [canViewUnitReports, subTab]);
 
@@ -334,6 +337,16 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
   // Form state — Relatório de Operações (edição iniciada via Meus Relatórios)
   const [editingOpReport, setEditingOpReport] = useState<RelatorioOperacaoPolicial | null>(null);
   const [editingCatOpReport, setEditingCatOpReport] = useState<RelatorioOperacaoCat | null>(null);
+
+  useEffect(() => {
+    if (!externalPopPrefill) return;
+    setEditingOpReport(null);
+    setEditingCatOpReport(null);
+    setPopPrefillForOp(externalPopPrefill);
+    setSubTab('OPERACOES');
+    onConsumeExternalPopPrefill?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPopPrefill?.id]);
 
   // Inline confirmation states (no window.confirm)
   const [confirmDeleteTodayId, setConfirmDeleteTodayId] = useState<string | null>(null);
@@ -2134,19 +2147,6 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
         <button
           type="button"
-          onClick={() => setSubTab('TREINAMENTO')}
-          className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'TREINAMENTO'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PenTool className="w-4 h-4" />
-          <span>RELATÓRIO DE TREINAMENTO</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setSubTab('OPERACOES')}
           className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
             subTab === 'OPERACOES'
@@ -2160,15 +2160,15 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
 
         <button
           type="button"
-          onClick={() => setSubTab('POP')}
+          onClick={() => setSubTab('TREINAMENTO')}
           className={`px-4 py-2.5 text-xs font-bold rounded-xl transition flex items-center space-x-2 ${
-            subTab === 'POP'
+            subTab === 'TREINAMENTO'
               ? 'bg-amber-500 text-slate-950 shadow'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <FileText className="w-4 h-4" />
-          <span>POP</span>
+          <PenTool className="w-4 h-4" />
+          <span>RELATÓRIO DE TREINAMENTO</span>
         </button>
 
         <button
@@ -2912,33 +2912,6 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
             dataVersion={dataVersion + localVersion}
           />
         ))}
-
-      {/* ================================================================= */}
-      {/* GUIA POP: PLANEJAMENTO OPERACIONAL POLICIAL                        */}
-      {/* ================================================================= */}
-      {subTab === 'POP' && (
-        <ModuloPopPanel
-          currentUser={currentUser}
-          departments={departments}
-          units={units}
-          allUsers={allUsers}
-          activeUnitId={effectiveUnitId}
-          activeUnitName={activeUnitName}
-          activeDeptId={effectiveDeptId}
-          activeDeptName={activeDeptName}
-          onClosePopToOperationReport={pop => {
-            setEditingOpReport(null);
-            setEditingCatOpReport(null);
-            setPopPrefillForOp(pop);
-            setSubTab('OPERACOES');
-          }}
-          onRefresh={() => {
-            setLocalVersion(v => v + 1);
-            if (onRefresh) onRefresh();
-          }}
-          dataVersion={dataVersion + localVersion}
-        />
-      )}
 
       {/* ================================================================= */}
       {/* GUIA 3: MEUS RELATÓRIOS                                            */}

@@ -45,7 +45,6 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { RelatorioOperacoesCanilForm } from './RelatorioOperacoesCanilForm';
 import { RelatorioCanilAnimaisTab } from './RelatorioCanilAnimaisTab';
 import { UsuarioDesempenhoDashboard } from './UsuarioDesempenhoDashboard';
-import { ModuloPopPanel } from './ModuloPopPanel';
 import {
   OperacaoRetornoBaseModal,
   getRetornoBaseRemainingHours
@@ -88,12 +87,13 @@ interface RelatorioTreinamentoCanilPanelProps {
   onRefresh?: () => void;
   dataVersion?: number;
   defaultUnitId?: string;
+  externalPopPrefill?: PopOperacional | null;
+  onConsumeExternalPopPrefill?: () => void;
 }
 
 type CanilTrainingTab =
-  | 'relatorio-treinamento'
   | 'relatorio-operacoes'
-  | 'pop'
+  | 'relatorio-treinamento'
   | 'meus-relatorios'
   | 'meus-indices'
   | 'animais'
@@ -139,9 +139,11 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   allUsers,
   onRefresh,
   dataVersion = 0,
-  defaultUnitId
+  defaultUnitId,
+  externalPopPrefill = null,
+  onConsumeExternalPopPrefill
 }) => {
-  const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-treinamento');
+  const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-operacoes');
   const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [retornoBaseModal, setRetornoBaseModal] = useState<{
@@ -438,6 +440,15 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const [viewingTreinoReport, setViewingTreinoReport] = useState<RelatorioTreinamentoCanil | null>(null);
   const [editingOperacaoReport, setEditingOperacaoReport] = useState<RelatorioOperacaoCanil | null>(null);
   const [viewingOperacaoReport, setViewingOperacaoReport] = useState<RelatorioOperacaoCanil | null>(null);
+
+  useEffect(() => {
+    if (!externalPopPrefill) return;
+    setEditingOperacaoReport(null);
+    setPopPrefillForOp(externalPopPrefill);
+    setActiveTab('relatorio-operacoes');
+    onConsumeExternalPopPrefill?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPopPrefill?.id]);
 
   // Estado de recolhimento (todos os itens e seções iniciam ocultos em Meus Relatórios e Relatórios da Unidade)
   const [meusOperacoesSectionOpen, setMeusOperacoesSectionOpen] = useState(false);
@@ -1877,6 +1888,14 @@ ${infoTableHtml}
           </div>`
         : ''
     }
+    ${
+      Array.isArray(rel.localEncerramentoReds) && rel.localEncerramentoReds.length > 0
+        ? `<div class="info-card" style="grid-column: 1 / -1;">
+            <span class="lbl">REDS do Encerramento (${rel.localEncerramentoReds.length})</span>
+            <span class="val" style="font-family: monospace;">${rel.localEncerramentoReds.map(r => escapeHtmlText(r)).join(' • ')}</span>
+          </div>`
+        : ''
+    }
   </div>
   ${
     Array.isArray(rel.distanciaDetalhes) && rel.distanciaDetalhes.length > 0
@@ -2300,6 +2319,7 @@ ${infoTableHtml}
       dataRetornoBase?: string;
       horaRetornoBase?: string;
       localEncerramento?: PopLocalEncerramento | null;
+      localEncerramentoReds?: string[];
       distanciaPercorridaKm?: number | null;
       distanciaSugeridaKm?: number | null;
       distanciaDetalhes?: OperacaoDistanciaTrecho[];
@@ -2406,19 +2426,6 @@ ${infoTableHtml}
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
         <button
           type="button"
-          onClick={() => setActiveTab('relatorio-treinamento')}
-          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-            activeTab === 'relatorio-treinamento'
-              ? 'bg-amber-500 text-slate-950 shadow'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <PenTool className="w-4 h-4" />
-          <span>RELATÓRIO DE TREINAMENTO</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveTab('relatorio-operacoes')}
           className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
             activeTab === 'relatorio-operacoes'
@@ -2432,15 +2439,15 @@ ${infoTableHtml}
 
         <button
           type="button"
-          onClick={() => setActiveTab('pop')}
+          onClick={() => setActiveTab('relatorio-treinamento')}
           className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-            activeTab === 'pop'
+            activeTab === 'relatorio-treinamento'
               ? 'bg-amber-500 text-slate-950 shadow'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
-          <FileText className="w-4 h-4" />
-          <span>POP</span>
+          <PenTool className="w-4 h-4" />
+          <span>RELATÓRIO DE TREINAMENTO</span>
         </button>
 
         <button
@@ -2565,31 +2572,6 @@ ${infoTableHtml}
           onSave={handleSaveOperacao}
           formatDateBr={formatDateBr}
           getTodayIsoBr={getTodayIsoBr}
-        />
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB POP: PLANEJAMENTO OPERACIONAL POLICIAL                                */}
-      {/* ========================================================================= */}
-      {activeTab === 'pop' && (
-        <ModuloPopPanel
-          currentUser={currentUser}
-          departments={departments}
-          units={units}
-          allUsers={allUsers}
-          activeUnitId={activeCanilUnitId}
-          activeUnitName={activeCanilUnit?.name || 'Coordenação Com Cães'}
-          activeDeptId={activeCanilDeptId}
-          activeDeptName={
-            departments.find(d => d.id === activeCanilDeptId)?.name || 'Polícia Civil de Minas Gerais'
-          }
-          onClosePopToOperationReport={pop => {
-            setEditingOperacaoReport(null);
-            setPopPrefillForOp(pop);
-            setActiveTab('relatorio-operacoes');
-          }}
-          onRefresh={triggerRefresh}
-          dataVersion={dataVersion + localVersion}
         />
       )}
 

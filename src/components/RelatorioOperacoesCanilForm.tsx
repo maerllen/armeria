@@ -88,6 +88,7 @@ interface RelatorioOperacoesCanilFormProps {
       dataRetornoBase?: string;
       horaRetornoBase?: string;
       localEncerramento?: PopLocalEncerramento | null;
+      localEncerramentoReds?: string[];
       distanciaPercorridaKm?: number | null;
       distanciaSugeridaKm?: number | null;
       distanciaDetalhes?: OperacaoDistanciaTrecho[];
@@ -185,6 +186,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
   const [localEncerramento, setLocalEncerramento] = useState<PopLocalEncerramento | null>(null);
   const [localEncerramentoNaoListado, setLocalEncerramentoNaoListado] = useState<boolean>(false);
   const [localEncerramentoMotivoOutro, setLocalEncerramentoMotivoOutro] = useState<string>('');
+  const [localEncerramentoReds, setLocalEncerramentoReds] = useState<string[]>([]);
   const [horariosDiferentesPop, setHorariosDiferentesPop] = useState<boolean>(false);
   const [motivoAlteracaoHorariosPop, setMotivoAlteracaoHorariosPop] = useState<string>('');
   const [distanciaPercorridaKm, setDistanciaPercorridaKm] = useState<number | null>(null);
@@ -347,6 +349,9 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setLocalEncerramento(editingReport.localEncerramento || null);
       setLocalEncerramentoNaoListado(Boolean(editingReport.localEncerramentoNaoListado));
       setLocalEncerramentoMotivoOutro(editingReport.localEncerramentoMotivoOutro || '');
+      setLocalEncerramentoReds(
+        Array.isArray(editingReport.localEncerramentoReds) ? [...editingReport.localEncerramentoReds] : []
+      );
       setHorariosDiferentesPop(Boolean(editingReport.horariosDiferentesPop));
       setMotivoAlteracaoHorariosPop(editingReport.motivoAlteracaoHorariosPop || '');
       setDistanciaPercorridaKm(editingReport.distanciaPercorridaKm ?? null);
@@ -398,6 +403,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setLocalEncerramento(null);
       setLocalEncerramentoNaoListado(false);
       setLocalEncerramentoMotivoOutro('');
+      setLocalEncerramentoReds([]);
       setHorariosDiferentesPop(false);
       setMotivoAlteracaoHorariosPop('');
       setDistanciaPercorridaKm(null);
@@ -452,6 +458,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
     }
     setLocalEncerramentoNaoListado(false);
     setLocalEncerramentoMotivoOutro('');
+    setLocalEncerramentoReds([]);
     setHorariosDiferentesPop(false);
     setMotivoAlteracaoHorariosPop('');
 
@@ -1009,6 +1016,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
           linkedPopObj && localEncerramentoNaoListado
             ? localEncerramentoMotivoOutro.trim().slice(0, 300)
             : '',
+        localEncerramentoReds,
         horariosDiferentesPop: Boolean(linkedPopObj && horariosDiferentesPop),
         motivoAlteracaoHorariosPop:
           linkedPopObj && horariosDiferentesPop
@@ -1036,6 +1044,7 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
       setLocalEncerramento(null);
       setLocalEncerramentoNaoListado(false);
       setLocalEncerramentoMotivoOutro('');
+      setLocalEncerramentoReds([]);
       setHorariosDiferentesPop(false);
       setMotivoAlteracaoHorariosPop('');
       setDistanciaPercorridaKm(null);
@@ -1270,6 +1279,8 @@ export const RelatorioOperacoesCanilForm: React.FC<RelatorioOperacoesCanilFormPr
             setLocalEncerramentoNaoListado(naoListado);
             setLocalEncerramentoMotivoOutro(motivo);
           }}
+          localEncerramentoReds={localEncerramentoReds}
+          onChangeLocalEncerramentoReds={setLocalEncerramentoReds}
           horariosDiferentesPop={horariosDiferentesPop}
           motivoAlteracaoHorariosPop={motivoAlteracaoHorariosPop}
           onChangeHorariosDiferentesPop={(dif, motivo) => {

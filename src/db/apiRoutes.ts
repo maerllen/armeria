@@ -1620,6 +1620,18 @@ function sanitizeOperationLogisticsServer(
   const localEncerramentoMotivoOutro = localEncerramentoNaoListado
     ? String(body?.localEncerramentoMotivoOutro || '').trim().slice(0, 300) || null
     : null;
+  const localEncerramentoReds: string[] = [];
+  if (Array.isArray(body?.localEncerramentoReds)) {
+    const seenReds = new Set<string>();
+    for (const item of body.localEncerramentoReds) {
+      const clean = String(item || '').replace(/[^0-9-]/g, '').slice(0, 25);
+      if (clean && !seenReds.has(clean)) {
+        seenReds.add(clean);
+        localEncerramentoReds.push(clean);
+        if (localEncerramentoReds.length >= 50) break;
+      }
+    }
+  }
   const horariosDiferentesPop = Boolean(body?.horariosDiferentesPop);
   const motivoAlteracaoHorariosPop = horariosDiferentesPop
     ? String(body?.motivoAlteracaoHorariosPop || '').trim().slice(0, 300) || null
@@ -1635,6 +1647,7 @@ function sanitizeOperationLogisticsServer(
     localEncerramento: localEncerramentoNaoListado ? null : localEncerramento,
     localEncerramentoNaoListado,
     localEncerramentoMotivoOutro,
+    localEncerramentoReds,
     horariosDiferentesPop,
     motivoAlteracaoHorariosPop,
     distanciaPercorridaKm,
@@ -20893,6 +20906,7 @@ async function ensureRelatoriosOperacoesCanilTable(pool: any): Promise<void> {
       ['RETORNO_BASE_ATUALIZADO_POR_NOME', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `RETORNO_BASE_ATUALIZADO_POR_NOME` VARCHAR(200) DEFAULT NULL'],
       ['LOCAL_ENCERRAMENTO_NAO_LISTADO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `LOCAL_ENCERRAMENTO_NAO_LISTADO` TINYINT(1) NOT NULL DEFAULT 0'],
       ['LOCAL_ENCERRAMENTO_MOTIVO_OUTRO', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `LOCAL_ENCERRAMENTO_MOTIVO_OUTRO` VARCHAR(300) DEFAULT NULL'],
+      ['LOCAL_ENCERRAMENTO_REDS_JSON', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `LOCAL_ENCERRAMENTO_REDS_JSON` LONGTEXT DEFAULT NULL'],
       ['HORARIOS_DIFERENTES_POP', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `HORARIOS_DIFERENTES_POP` TINYINT(1) NOT NULL DEFAULT 0'],
       ['MOTIVO_ALTERACAO_HORARIOS_POP', 'ALTER TABLE `RELATORIOS_OPERACOES_CANIL` ADD COLUMN `MOTIVO_ALTERACAO_HORARIOS_POP` VARCHAR(300) DEFAULT NULL']
     ];
@@ -21132,6 +21146,15 @@ function mapOperacaoRow(r: any) {
   } catch {
     distanciaDetalhes = [];
   }
+  let localEncerramentoReds: string[] = [];
+  try {
+    const parsedReds = r.LOCAL_ENCERRAMENTO_REDS_JSON ? JSON.parse(r.LOCAL_ENCERRAMENTO_REDS_JSON) : [];
+    localEncerramentoReds = Array.isArray(parsedReds)
+      ? parsedReds.map((x: any) => String(x || '').replace(/[^0-9-]/g, '').slice(0, 25)).filter(Boolean)
+      : [];
+  } catch {
+    localEncerramentoReds = [];
+  }
   const estadoOperacao = String(r.ESTADO_OPERACAO || 'MG').trim().toUpperCase() || 'MG';
   return {
     id: r.ID_REL_OPERACAO,
@@ -21170,6 +21193,7 @@ function mapOperacaoRow(r: any) {
     localEncerramento,
     localEncerramentoNaoListado: Boolean(r.LOCAL_ENCERRAMENTO_NAO_LISTADO),
     localEncerramentoMotivoOutro: r.LOCAL_ENCERRAMENTO_MOTIVO_OUTRO || undefined,
+    localEncerramentoReds,
     horariosDiferentesPop: Boolean(r.HORARIOS_DIFERENTES_POP),
     motivoAlteracaoHorariosPop: r.MOTIVO_ALTERACAO_HORARIOS_POP || undefined,
     distanciaPercorridaKm: r.DISTANCIA_PERCORRIDA_KM != null ? Number(r.DISTANCIA_PERCORRIDA_KM) : null,
@@ -21222,6 +21246,7 @@ apiRouter.get('/relatorios-operacoes-canil', async (_req: Request, res: Response
         LOCAL_ENCERRAMENTO_JSON,
         LOCAL_ENCERRAMENTO_NAO_LISTADO,
         LOCAL_ENCERRAMENTO_MOTIVO_OUTRO,
+        LOCAL_ENCERRAMENTO_REDS_JSON,
         HORARIOS_DIFERENTES_POP,
         MOTIVO_ALTERACAO_HORARIOS_POP,
         DISTANCIA_PERCORRIDA_KM,
@@ -21347,11 +21372,11 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         DATA_SAIDA_BASE, HORA_SAIDA_BASE,
         DATA_TERMINO_OPERACAO, HORA_TERMINO_OPERACAO,
         DATA_RETORNO_BASE, HORA_RETORNO_BASE,
-        LOCAL_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_NAO_LISTADO, LOCAL_ENCERRAMENTO_MOTIVO_OUTRO,
+        LOCAL_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_NAO_LISTADO, LOCAL_ENCERRAMENTO_MOTIVO_OUTRO, LOCAL_ENCERRAMENTO_REDS_JSON,
         HORARIOS_DIFERENTES_POP, MOTIVO_ALTERACAO_HORARIOS_POP,
         DISTANCIA_PERCORRIDA_KM, DISTANCIA_SUGERIDA_KM,
         DISTANCIA_DETALHES_JSON, TEMPO_VIAGEM_INTEGRAL_MIN, HORAS_DISPONIVEIS_OPERACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         dataOperacao,
@@ -21384,6 +21409,7 @@ apiRouter.post('/relatorios-operacoes-canil', async (req: Request, res: Response
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,
@@ -21585,6 +21611,7 @@ apiRouter.put('/relatorios-operacoes-canil/:id', async (req: Request, res: Respo
         LOCAL_ENCERRAMENTO_JSON = ?,
         LOCAL_ENCERRAMENTO_NAO_LISTADO = ?,
         LOCAL_ENCERRAMENTO_MOTIVO_OUTRO = ?,
+        LOCAL_ENCERRAMENTO_REDS_JSON = ?,
         HORARIOS_DIFERENTES_POP = ?,
         MOTIVO_ALTERACAO_HORARIOS_POP = ?,
         DISTANCIA_PERCORRIDA_KM = ?,
@@ -21616,6 +21643,7 @@ apiRouter.put('/relatorios-operacoes-canil/:id', async (req: Request, res: Respo
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,
@@ -30527,6 +30555,10 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `LOCAL_ENCERRAMENTO_MOTIVO_OUTRO` VARCHAR(300) DEFAULT NULL'
       },
       {
+        name: 'LOCAL_ENCERRAMENTO_REDS_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `LOCAL_ENCERRAMENTO_REDS_JSON` LONGTEXT DEFAULT NULL'
+      },
+      {
         name: 'HORARIOS_DIFERENTES_POP',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `HORARIOS_DIFERENTES_POP` TINYINT(1) NOT NULL DEFAULT 0'
       },
@@ -31409,6 +31441,11 @@ function mapPolOpRow(r: any) {
     localEncerramento: safeParse(r.localEncerramentoJson, null),
     localEncerramentoNaoListado: Boolean(r.localEncerramentoNaoListado),
     localEncerramentoMotivoOutro: r.localEncerramentoMotivoOutro || undefined,
+    localEncerramentoReds: Array.isArray(safeParse(r.localEncerramentoRedsJson, []))
+      ? safeParse(r.localEncerramentoRedsJson, [])
+          .map((x: any) => String(x || '').replace(/[^0-9-]/g, '').slice(0, 25))
+          .filter(Boolean)
+      : [],
     horariosDiferentesPop: Boolean(r.horariosDiferentesPop),
     motivoAlteracaoHorariosPop: r.motivoAlteracaoHorariosPop || undefined,
     distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
@@ -31486,6 +31523,7 @@ const POL_OP_SELECT_COLS = `
   LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
   LOCAL_ENCERRAMENTO_NAO_LISTADO as localEncerramentoNaoListado,
   LOCAL_ENCERRAMENTO_MOTIVO_OUTRO as localEncerramentoMotivoOutro,
+  LOCAL_ENCERRAMENTO_REDS_JSON as localEncerramentoRedsJson,
   HORARIOS_DIFERENTES_POP as horariosDiferentesPop,
   MOTIVO_ALTERACAO_HORARIOS_POP as motivoAlteracaoHorariosPop,
   DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
@@ -31981,6 +32019,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         LOCAL_ENCERRAMENTO_JSON,
         LOCAL_ENCERRAMENTO_NAO_LISTADO,
         LOCAL_ENCERRAMENTO_MOTIVO_OUTRO,
+        LOCAL_ENCERRAMENTO_REDS_JSON,
         HORARIOS_DIFERENTES_POP,
         MOTIVO_ALTERACAO_HORARIOS_POP,
         DISTANCIA_PERCORRIDA_KM,
@@ -31989,7 +32028,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         TEMPO_VIAGEM_INTEGRAL_MIN,
         HORAS_DISPONIVEIS_OPERACAO,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         dataSaidaBase,
@@ -32041,6 +32080,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,
@@ -32396,6 +32436,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            LOCAL_ENCERRAMENTO_JSON = ?,
            LOCAL_ENCERRAMENTO_NAO_LISTADO = ?,
            LOCAL_ENCERRAMENTO_MOTIVO_OUTRO = ?,
+           LOCAL_ENCERRAMENTO_REDS_JSON = ?,
            HORARIOS_DIFERENTES_POP = ?,
            MOTIVO_ALTERACAO_HORARIOS_POP = ?,
            DISTANCIA_PERCORRIDA_KM = ?,
@@ -32445,6 +32486,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,
@@ -33202,6 +33244,7 @@ async function ensureRelatoriosOperacoesCatTable(pool: any): Promise<void> {
       ['RETORNO_BASE_ATUALIZADO_POR_NOME', 'VARCHAR(200) DEFAULT NULL'],
       ['LOCAL_ENCERRAMENTO_NAO_LISTADO', 'TINYINT(1) NOT NULL DEFAULT 0'],
       ['LOCAL_ENCERRAMENTO_MOTIVO_OUTRO', 'VARCHAR(300) DEFAULT NULL'],
+      ['LOCAL_ENCERRAMENTO_REDS_JSON', 'LONGTEXT DEFAULT NULL'],
       ['HORARIOS_DIFERENTES_POP', 'TINYINT(1) NOT NULL DEFAULT 0'],
       ['MOTIVO_ALTERACAO_HORARIOS_POP', 'VARCHAR(300) DEFAULT NULL']
     ];
@@ -33808,6 +33851,11 @@ function mapCatOpRow(r: any) {
     localEncerramento: safeParse(r.localEncerramentoJson, null),
     localEncerramentoNaoListado: Boolean(r.localEncerramentoNaoListado),
     localEncerramentoMotivoOutro: r.localEncerramentoMotivoOutro || undefined,
+    localEncerramentoReds: Array.isArray(safeParse(r.localEncerramentoRedsJson, []))
+      ? safeParse(r.localEncerramentoRedsJson, [])
+          .map((x: any) => String(x || '').replace(/[^0-9-]/g, '').slice(0, 25))
+          .filter(Boolean)
+      : [],
     horariosDiferentesPop: Boolean(r.horariosDiferentesPop),
     motivoAlteracaoHorariosPop: r.motivoAlteracaoHorariosPop || undefined,
     distanciaPercorridaKm: r.distanciaPercorridaKm != null ? Number(r.distanciaPercorridaKm) : null,
@@ -33878,6 +33926,7 @@ const CAT_OP_SELECT_COLS = `
   LOCAL_ENCERRAMENTO_JSON as localEncerramentoJson,
   LOCAL_ENCERRAMENTO_NAO_LISTADO as localEncerramentoNaoListado,
   LOCAL_ENCERRAMENTO_MOTIVO_OUTRO as localEncerramentoMotivoOutro,
+  LOCAL_ENCERRAMENTO_REDS_JSON as localEncerramentoRedsJson,
   HORARIOS_DIFERENTES_POP as horariosDiferentesPop,
   MOTIVO_ALTERACAO_HORARIOS_POP as motivoAlteracaoHorariosPop,
   DISTANCIA_PERCORRIDA_KM as distanciaPercorridaKm,
@@ -34144,11 +34193,11 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         CRIADOR_ID, CRIADOR_NOME, CRIADOR_MASP, CRIADOR_CARGO,
         DEPARTAMENTO_ID, UNIDADE_ID, UNIDADE_NOME, POP_ID, POP_CODIGO,
         DATA_TERMINO_OPERACAO, HORA_TERMINO_OPERACAO, DATA_RETORNO_BASE, HORA_RETORNO_BASE,
-        LOCAL_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_NAO_LISTADO, LOCAL_ENCERRAMENTO_MOTIVO_OUTRO,
+        LOCAL_ENCERRAMENTO_JSON, LOCAL_ENCERRAMENTO_NAO_LISTADO, LOCAL_ENCERRAMENTO_MOTIVO_OUTRO, LOCAL_ENCERRAMENTO_REDS_JSON,
         HORARIOS_DIFERENTES_POP, MOTIVO_ALTERACAO_HORARIOS_POP,
         DISTANCIA_PERCORRIDA_KM, DISTANCIA_SUGERIDA_KM,
         DISTANCIA_DETALHES_JSON, TEMPO_VIAGEM_INTEGRAL_MIN, HORAS_DISPONIVEIS_OPERACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         comEmpregoAeronave ? 1 : 0,
@@ -34204,6 +34253,7 @@ apiRouter.post('/relatorios-operacoes-cat', async (req: Request, res: Response) 
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,
@@ -34534,6 +34584,7 @@ apiRouter.put('/relatorios-operacoes-cat/:id', async (req: Request, res: Respons
         LOCAL_ENCERRAMENTO_JSON = ?,
         LOCAL_ENCERRAMENTO_NAO_LISTADO = ?,
         LOCAL_ENCERRAMENTO_MOTIVO_OUTRO = ?,
+        LOCAL_ENCERRAMENTO_REDS_JSON = ?,
         HORARIOS_DIFERENTES_POP = ?,
         MOTIVO_ALTERACAO_HORARIOS_POP = ?,
         DISTANCIA_PERCORRIDA_KM = ?,
@@ -34587,6 +34638,7 @@ apiRouter.put('/relatorios-operacoes-cat/:id', async (req: Request, res: Respons
         opLog.localEncerramento ? JSON.stringify(opLog.localEncerramento) : null,
         opLog.localEncerramentoNaoListado ? 1 : 0,
         opLog.localEncerramentoMotivoOutro,
+        opLog.localEncerramentoReds.length > 0 ? JSON.stringify(opLog.localEncerramentoReds) : null,
         opLog.horariosDiferentesPop ? 1 : 0,
         opLog.motivoAlteracaoHorariosPop,
         opLog.distanciaPercorridaKm,

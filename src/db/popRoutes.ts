@@ -1576,6 +1576,53 @@ function isUnitLinkedToPop(
   return unitLinked || departmentLinked;
 }
 
+function doesPopReferenceUnit(
+  pop: any,
+  unitId?: string | null,
+  parentGerenciaPop?: any | null
+): boolean {
+  const cleanUnit = String(unitId || '').trim();
+  if (!cleanUnit) return false;
+  if (String(pop.unidadeCriadoraId || '').trim() === cleanUnit) return true;
+  if (
+    Array.isArray(pop.unidadesApoio) &&
+    pop.unidadesApoio.some((u: any) => String(u?.unitId || '').trim() === cleanUnit)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(pop.equipesUnidade) &&
+    pop.equipesUnidade.some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(pop.alvos) &&
+    pop.alvos.some((a: any) =>
+      getAllAlvoEquipes(a).some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
+    )
+  ) {
+    return true;
+  }
+  if (parentGerenciaPop) {
+    if (
+      Array.isArray(parentGerenciaPop.unidadesApoio) &&
+      parentGerenciaPop.unidadesApoio.some((u: any) => String(u?.unitId || '').trim() === cleanUnit)
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(parentGerenciaPop.alvos) &&
+      parentGerenciaPop.alvos.some((a: any) =>
+        getAllAlvoEquipes(a).some((eq: any) => String(eq?.unitId || '').trim() === cleanUnit)
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isUserParticipantInPop(pop: any, userId?: string | null): boolean {
   const cleanUser = String(userId || '').trim();
   if (!cleanUser) return false;
@@ -4097,18 +4144,28 @@ export function registerPopRoutes(apiRouter: Router, deps: PopRoutesDeps): void 
         .filter((pop: any) => {
           if (statusFilter && pop.status !== statusFilter) return false;
           if (citedOnly) {
-            if (!actorCtx.userId) return false;
+            if (!actorCtx.userId && !actorCtx.unitId) return false;
             // Não listar POP que já possui sinopse/relatório vinculado
             if (pop.relatorioOperacaoId) return false;
-            if (!isUserParticipantInPop(pop, actorCtx.userId)) return false;
-            // Se for POP de Gerência de outra unidade, usuário de unidade apoiadora deve selecionar o POP de Apoio
+            const userIsParticipant = Boolean(actorCtx.userId && isUserParticipantInPop(pop, actorCtx.userId));
+            const unitIsReferenced = Boolean(
+              actorCtx.unitId && doesPopReferenceUnit(pop, actorCtx.unitId, parentByPopId.get(pop.id) || null)
+            );
+            if (!userIsParticipant && !unitIsReferenced) return false;
+            // Se for POP de Gerência de outra unidade e a unidade já possui POP de Apoio próprio vinculado a ele, prioriza o POP de Apoio
             if (
               pop.tipoPop === 'GERENCIA' &&
               !actorCtx.isGeral &&
               actorCtx.unitId &&
               pop.unidadeCriadoraId !== actorCtx.unitId
             ) {
-              return false;
+              const childApoios = childApoiosByGerenciaId.get(pop.id) || [];
+              const unitAlreadyHasApoioPop = childApoios.some(
+                (child: any) =>
+                  String(child?.unidadeCriadoraId || '').trim() === actorCtx.unitId ||
+                  doesPopReferenceUnit(child, actorCtx.unitId)
+              );
+              if (unitAlreadyHasApoioPop) return false;
             }
             return true;
           }

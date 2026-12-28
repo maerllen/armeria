@@ -30,7 +30,9 @@ import {
   RefreshCw,
   Hotel,
   Lock,
-  Unlock
+  Unlock,
+  Plus,
+  FileText
 } from 'lucide-react';
 
 export interface OperacaoPopLogisticaSectionProps {
@@ -54,6 +56,8 @@ export interface OperacaoPopLogisticaSectionProps {
   localEncerramentoNaoListado?: boolean;
   localEncerramentoMotivoOutro?: string;
   onChangeLocalEncerramentoOutro?: (naoListado: boolean, motivo: string) => void;
+  localEncerramentoReds?: string[];
+  onChangeLocalEncerramentoReds?: (reds: string[]) => void;
   horariosDiferentesPop?: boolean;
   motivoAlteracaoHorariosPop?: string;
   onChangeHorariosDiferentesPop?: (diferente: boolean, motivo: string) => void;
@@ -141,6 +145,8 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
   localEncerramentoNaoListado = false,
   localEncerramentoMotivoOutro = '',
   onChangeLocalEncerramentoOutro,
+  localEncerramentoReds = [],
+  onChangeLocalEncerramentoReds,
   horariosDiferentesPop = false,
   motivoAlteracaoHorariosPop = '',
   onChangeHorariosDiferentesPop,
@@ -164,6 +170,34 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
   const [customEncLng, setCustomEncLng] = useState<number | null>(null);
   const [geocodingCustomEnc, setGeocodingCustomEnc] = useState(false);
   const [showEncMapPicker, setShowEncMapPicker] = useState(false);
+  const [newEncReds, setNewEncReds] = useState('');
+  const [encRedsError, setEncRedsError] = useState<string | null>(null);
+
+  const handleAddEncReds = () => {
+    const clean = newEncReds.replace(/[^0-9-]/g, '').slice(0, 25);
+    if (!clean) {
+      setEncRedsError('Informe um número de REDS válido.');
+      return;
+    }
+    const current = Array.isArray(localEncerramentoReds) ? localEncerramentoReds : [];
+    if (current.includes(clean)) {
+      setEncRedsError('Este REDS já foi adicionado.');
+      return;
+    }
+    if (current.length >= 50) {
+      setEncRedsError('Limite máximo de 50 REDS por operação.');
+      return;
+    }
+    onChangeLocalEncerramentoReds?.([...current, clean]);
+    setNewEncReds('');
+    setEncRedsError(null);
+  };
+
+  const handleRemoveEncReds = (redsToRemove: string) => {
+    const current = Array.isArray(localEncerramentoReds) ? localEncerramentoReds : [];
+    onChangeLocalEncerramentoReds?.(current.filter(r => r !== redsToRemove));
+    setEncRedsError(null);
+  };
 
   // Route calculation choices (hotel & target from POP)
   const [selectedHotelId, setSelectedHotelId] = useState<string>('');
@@ -441,7 +475,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
               <span>Integração com POP (Planejamento Operacional)</span>
             </h4>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Vincule um POP em aberto em que você está citado para herdar automaticamente os dados da operação. Ao salvar, o POP da equipe será encerrado seguindo a hierarquia Apoio → Gerência.
+              Vincule um POP em aberto que faça referência à sua unidade ou em que você esteja citado para herdar automaticamente os dados da operação. Ao salvar, o POP da equipe será encerrado seguindo a hierarquia Apoio → Gerência.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -910,6 +944,76 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
             )}
           </>
         )}
+
+        <div className="border-t border-slate-800/80 pt-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+              <FileText className="w-3.5 h-3.5" />
+              <span>REDS do Encerramento (permite vários)</span>
+            </label>
+            <span className="text-[10px] font-mono tabular-nums text-slate-400">
+              {localEncerramentoReds.length} adicionado{localEncerramentoReds.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={25}
+              value={newEncReds}
+              onChange={e => {
+                setNewEncReds(e.target.value.replace(/[^0-9-]/g, '').slice(0, 25));
+                if (encRedsError) setEncRedsError(null);
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddEncReds();
+                }
+              }}
+              placeholder="Ex.: 2026-012345678-001"
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 font-mono text-xs focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="button"
+              onClick={handleAddEncReds}
+              className="px-3 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar REDS</span>
+            </button>
+          </div>
+
+          {encRedsError && (
+            <p className="text-[11px] text-amber-300 font-semibold">{encRedsError}</p>
+          )}
+
+          {localEncerramentoReds.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {localEncerramentoReds.map(redsItem => (
+                <span
+                  key={redsItem}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 font-mono text-[11px] font-semibold"
+                >
+                  <span>{redsItem}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveEncReds(redsItem)}
+                    title={`Remover REDS ${redsItem}`}
+                    className="text-emerald-300/80 hover:text-red-400 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[10px] text-slate-500">
+            Aceita apenas números e traço (-), até 25 caracteres. Pressione Enter ou clique em Adicionar REDS para incluir mais de um.
+          </p>
+        </div>
       </div>
 
       {/* 4. DISTÂNCIA PERCORRIDA (KM) COM DETALHAMENTO DOS TRECHOS */}
@@ -1095,7 +1199,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
               <div>
                 <h3 className="text-sm font-extrabold text-amber-400 uppercase tracking-wider flex items-center gap-2">
                   <Link2 className="w-4 h-4" />
-                  <span>Comunicar com POP — POPs Abertos em que Você está Citado</span>
+                  <span>Comunicar com POP — POPs Abertos da Unidade ou em que Você está Citado</span>
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   Selecione um POP abaixo para herdar automaticamente as informações no formulário da operação.
@@ -1127,7 +1231,7 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
               {loadingPops ? (
                 <div className="flex items-center justify-center py-10 text-slate-400 text-xs gap-2">
                   <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                  <span>Buscando POPs abertos vinculados ao seu perfil...</span>
+                  <span>Buscando POPs abertos vinculados à sua unidade ou ao seu perfil...</span>
                 </div>
               ) : popSearchError ? (
                 <div className="bg-red-950/50 border border-red-500/40 rounded-xl p-3 text-xs text-red-200 flex items-center gap-2">
@@ -1137,10 +1241,10 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
               ) : filteredModalPops.length === 0 ? (
                 <div className="text-center py-10 text-xs text-slate-400 space-y-1">
                   <p className="font-bold text-slate-300">
-                    Nenhum POP em aberto encontrado em que você esteja citado.
+                    Nenhum POP em aberto encontrado para sua unidade ou em que você esteja citado.
                   </p>
                   <p>
-                    Você aparece como citado quando é criador do POP, integrante de equipe, guia de alvo ou contato para logística.
+                    São exibidos POPs abertos que referenciam sua unidade ou em que você consta como criador, integrante de equipe, guia de alvo ou contato para logística.
                   </p>
                 </div>
               ) : (
