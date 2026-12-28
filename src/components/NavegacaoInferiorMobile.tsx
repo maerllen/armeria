@@ -6,6 +6,7 @@ interface MobileBottomNavProps {
   currentUser?: UserType | null;
   departments?: Department[];
   units?: Unit[];
+  externalUnitIds?: Set<string>;
   activeModule: ModuleType;
   onSelectModule: (module: ModuleType) => void;
   onOpenMobileMenu: () => void;
@@ -20,6 +21,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   currentUser,
   departments = [],
   units = [],
+  externalUnitIds,
   activeModule,
   onSelectModule,
   onOpenMobileMenu,
@@ -29,7 +31,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   pendingMaterialCautelasCount = 0,
   showEscalaModule = false
 }) => {
-  const allowedModules = getAllowedModulesForUser(currentUser, units, departments);
+  const allowedModules = getAllowedModulesForUser(currentUser, units, departments, externalUnitIds);
 
   const allQuickTabs: { id: ModuleType; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
     {

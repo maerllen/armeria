@@ -1384,6 +1384,8 @@ class StorageService {
     tipoEstrutura?: Department['tipoEstrutura'];
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
+    possuiPlantao?: boolean;
+    tipoPlantao?: Department['tipoPlantao'];
     chefeDepartamentoId?: string | null;
     coordenadorId?: string | null;
     subcoordenadorId?: string | null;
@@ -1413,6 +1415,8 @@ class StorageService {
       tipoEstrutura?: Department['tipoEstrutura'];
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
+      possuiPlantao?: boolean;
+      tipoPlantao?: Department['tipoPlantao'];
       chefeDepartamentoId?: string | null;
       coordenadorId?: string | null;
       subcoordenadorId?: string | null;
@@ -1513,6 +1517,8 @@ class StorageService {
     lng?: number | null;
     possuiAeronaves?: boolean;
     possuiCanil?: boolean;
+    possuiPlantao?: boolean;
+    tipoPlantao?: Unit['tipoPlantao'];
     ordemExibicao?: number;
     delegadoTitularId?: string | null;
     subinspetorId?: string | null;
@@ -1546,6 +1552,8 @@ class StorageService {
       lng?: number | null;
       possuiAeronaves?: boolean;
       possuiCanil?: boolean;
+      possuiPlantao?: boolean;
+      tipoPlantao?: Unit['tipoPlantao'];
       ordemExibicao?: number;
       delegadoTitularId?: string | null;
       subinspetorId?: string | null;

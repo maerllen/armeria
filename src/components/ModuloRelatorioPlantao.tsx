@@ -52,16 +52,19 @@ import {
   RelatorioPlantaoTurno,
   RelatorioPlantaoViaturaItem,
   TOPICOS_RELATORIO_PLANTAO,
+  TipoPlantao,
   Unit,
   User,
   UsuarioAfastamento,
   UsuarioFerias,
   ViaturaUnidade,
   canOrgNodeHaveCanil,
+  canOrgNodeHavePlantao,
   canUserSeeCanilUnit,
   compareTeamUsersByHierarchyAndMasp,
   compareUnitsByDisplayOrder,
   formatCoeLabelForReports,
+  getTipoPlantaoLabel,
   isCocUnitName,
   parseMaspNumeric
 } from '../types';
@@ -75,6 +78,7 @@ import {
 } from '../utils/plantaoSchedule';
 import { printRelatorioPlantao } from '../utils/relatorioPlantaoPrint';
 import { ModalImportarTranscreverPlantao } from './ModalImportarTranscreverPlantao';
+import { GerenciaPlantoesPanel } from './GerenciaPlantoesPanel';
 import {
   MAX_RELATORIO_PLANTAO_IMAGES,
   ParsedRelatorioPlantaoShift,
@@ -100,10 +104,11 @@ interface PlantaoUnitButton {
   departmentCode?: string;
   ordemExibicao?: number;
   isCoc: boolean;
+  tipoPlantao?: TipoPlantao | null;
   isExternalTeamUnit?: boolean;
 }
 
-type SubTabType = 'RELATAR' | 'MEUS' | 'UNIDADE';
+type SubTabType = 'RELATAR' | 'MEUS' | 'UNIDADE' | 'GERENCIAR';
 
 function getTodayBrazilIso(): string {
   try {
@@ -415,6 +420,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     }
 
     const mapped: PlantaoUnitButton[] = Array.from(accessibleMap.values())
+      .filter((u) => canOrgNodeHavePlantao(u))
       .filter((u) => canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds))
       .map((u) => ({
         id: u.id,
@@ -425,12 +431,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         departmentCode: getDeptCode(u.departmentId),
         ordemExibicao: Number(u.ordemExibicao ?? 0),
         isCoc: isCocUnitRecord(u, allDepartments),
+        tipoPlantao: u.tipoPlantao || null,
         isExternalTeamUnit: false
       }));
 
     for (const extId of externalTeamUnitIds) {
       const u = allUnits.find((item) => item.id === extId);
       if (!u) continue;
+      if (!canOrgNodeHavePlantao(u)) continue;
       if (!canUserSeeCanilUnit(currentUser, u, allDepartments, externalTeamUnitIds)) continue;
       mapped.push({
         id: u.id,
@@ -441,6 +449,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         departmentCode: getDeptCode(u.departmentId),
         ordemExibicao: Number(u.ordemExibicao ?? 0),
         isCoc: isCocUnitRecord(u, allDepartments),
+        tipoPlantao: u.tipoPlantao || null,
         isExternalTeamUnit: true
       });
     }
@@ -465,6 +474,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     currentUser.unitId,
     dataVersion
   ]);
+
+  const plantaoUnitsForPanel = useMemo(() => {
+    const allowedIds = new Set(unitButtons.map((b) => b.id));
+    return allUnits.filter((u) => allowedIds.has(u.id));
+  }, [allUnits, unitButtons]);
+
+  const canManagePlantao = isGeral || isAdministradorRole || isArmeiroRole;
 
   const activeUnitButton = useMemo(() => {
     if (unitButtons.length === 0) return undefined;
@@ -1681,6 +1697,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                       <Building2 className="w-4 h-4 shrink-0" />
                     )}
                     <span>{buttonSiglaLabel}</span>
+                    {btn.tipoPlantao && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                          isSelected
+                            ? 'bg-slate-950/20 text-slate-950'
+                            : 'bg-cyan-500/20 border border-cyan-500/40 text-cyan-200'
+                        }`}
+                      >
+                        {getTipoPlantaoLabel(btn.tipoPlantao)}
+                      </span>
+                    )}
                     {btn.isExternalTeamUnit && (
                       <span
                         className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
@@ -1708,7 +1735,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           </div>
         )}
 
-        {/* Sub-abas da Unidade: Relatar | Meus Relatórios | Relatórios da Unidade */}
+        {/* Sub-abas da Unidade: Relatar | Meus Relatórios | Relatórios da Unidade | Gerenciamento de Plantão */}
         {activeUnitButton && (
           <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
@@ -1766,34 +1793,48 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   {relatoriosList.length}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('GERENCIAR')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 border ${
+                  activeSubTab === 'GERENCIAR'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                    : 'bg-slate-950 text-amber-200 border-amber-500/35 hover:border-amber-400 hover:bg-amber-500/10'
+                }`}
+              >
+                <Calendar className="w-4 h-4" />
+                <span>Gerenciamento de Plantão</span>
+              </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setImportModalMode('IMPORTAR')}
-                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-200 text-xs font-bold transition flex items-center gap-1.5"
-              >
-                <FileUp className="w-4 h-4 text-amber-400" />
-                <span>Importar Documento</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportModalMode('TRANSCREVER')}
-                className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition flex items-center gap-1.5"
-              >
-                <ClipboardPaste className="w-4 h-4 text-indigo-300" />
-                <span>Transcrever Documento</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => loadUnitWorkspace(activeUnitButton.id, historyYear)}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
-                title="Atualizar dados da unidade"
-              >
-                <RefreshCw className={`w-4 h-4 ${loadingUnitData ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
+            {activeSubTab !== 'GERENCIAR' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportModalMode('IMPORTAR')}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-200 text-xs font-bold transition flex items-center gap-1.5"
+                >
+                  <FileUp className="w-4 h-4 text-amber-400" />
+                  <span>Importar Documento</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportModalMode('TRANSCREVER')}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/45 text-indigo-200 text-xs font-bold transition flex items-center gap-1.5"
+                >
+                  <ClipboardPaste className="w-4 h-4 text-indigo-300" />
+                  <span>Transcrever Documento</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadUnitWorkspace(activeUnitButton.id, historyYear)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition"
+                  title="Atualizar dados da unidade"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingUnitData ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1824,9 +1865,30 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       )}
 
       {!activeUnitButton ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
-          Nenhuma unidade disponível para o seu perfil.
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
+          <div className="text-sm font-bold text-slate-200">
+            Nenhuma unidade com plantão disponível
+          </div>
+          <p className="text-xs text-slate-400 max-w-xl mx-auto">
+            {isGeral
+              ? 'Acesse Departamentos e Unidades para configurar quais unidades possuem plantão (Patrimonial ou Operacional).'
+              : 'Suas unidades vinculadas não possuem plantão configurado (Patrimonial ou Operacional).'}
+          </p>
         </div>
+      ) : activeSubTab === 'GERENCIAR' ? (
+        <GerenciaPlantoesPanel
+          currentUser={currentUser}
+          units={plantaoUnitsForPanel}
+          departments={allDepartments}
+          allEquipesUnidade={storage.getEquipesUnidade()}
+          allUsersById={allUsersById}
+          initialUnitId={activeUnitButton.id}
+          canManage={canManagePlantao}
+          onBack={() => {
+            setActiveSubTab('RELATAR');
+            loadUnitWorkspace(activeUnitButton.id, historyYear);
+          }}
+        />
       ) : activeSubTab === 'RELATAR' ? (
         <div className="space-y-5">
           {/* Configuração de Início da Contagem (somente se histórico do ano estiver vazio) */}

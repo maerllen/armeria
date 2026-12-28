@@ -352,11 +352,7 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
     }
 
     const hasCocInAccessible = mapped.some(b => b.isCoc);
-    const canSeeCocButton =
-      hasCocInAccessible ||
-      isGeral ||
-      isOperadorCanino ||
-      hasExplicitCanilSystemPrivilege(currentUser);
+    const canSeeCocButton = hasCocInAccessible || isGeral;
 
     if (canSeeCocButton && !hasCocInAccessible) {
       mapped.push({

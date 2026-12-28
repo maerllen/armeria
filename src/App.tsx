@@ -244,6 +244,26 @@ export default function App() {
     return currentUser;
   }, [currentUser]);
 
+  const externalTeamUnitIds = useMemo(() => {
+    const set = new Set<string>();
+    const uid = effectiveUser?.id;
+    if (!uid) return set;
+    const equipes = storage.getEquipesUnidade();
+    for (const eq of equipes) {
+      if (!eq.unitId) continue;
+      if (
+        eq.chefeEquipeId === uid ||
+        eq.segundoChefeEquipeId === uid ||
+        eq.substitutoUserId === uid ||
+        (eq.membros || []).some((m) => m.userId === uid) ||
+        (eq.subequipes || []).some((sub) => (sub.membroUserIds || []).includes(uid))
+      ) {
+        set.add(eq.unitId);
+      }
+    }
+    return set;
+  }, [effectiveUser?.id, dataSyncTick]);
+
   // Determina se o usuário logado participa de alguma escala de plantão (módulo "Escala" visível somente para quem está na escala)
   const [hasSavedScaleParticipation, setHasSavedScaleParticipation] = useState(false);
   const [scaleParticipationLoading, setScaleParticipationLoading] = useState(false);
@@ -301,7 +321,7 @@ export default function App() {
 
   useEffect(() => {
     if (!currentUser) return;
-    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess);
+    const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess, externalTeamUnitIds);
     if (activeModule === 'escala') {
       if (!scaleParticipationLoading && !isUserInAnyScale) {
         setActiveModule(allowed[0] || 'meu-perfil');
@@ -316,6 +336,7 @@ export default function App() {
     activeModule,
     allUnitsForAccess,
     allDepartmentsForAccess,
+    externalTeamUnitIds,
     isUserInAnyScale,
     scaleParticipationLoading
   ]);
@@ -841,6 +862,7 @@ export default function App() {
           currentUser={effectiveUser}
           departments={allDepartmentsForAccess}
           units={allUnitsForAccess}
+          externalUnitIds={externalTeamUnitIds}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}
           pendingMovementsCount={pendingMovementsCount}
@@ -1184,7 +1206,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'veterinario' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess, allDepartmentsForAccess).includes('veterinario') && (
+          {activeModule === 'veterinario' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess, allDepartmentsForAccess, externalTeamUnitIds).includes('veterinario') && (
             <ModuloVeterinario
               currentUser={effectiveUser}
               departments={departments}
@@ -1208,7 +1230,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'relatorio-plantao' && effectiveUser && (
+          {activeModule === 'relatorio-plantao' && effectiveUser && getAllowedModulesForUser(effectiveUser, allUnitsForAccess, allDepartmentsForAccess, externalTeamUnitIds).includes('relatorio-plantao') && (
             <ModuloRelatorioPlantao
               currentUser={effectiveUser}
               departments={departments}
@@ -1283,6 +1305,7 @@ export default function App() {
           currentUser={effectiveUser}
           departments={allDepartmentsForAccess}
           units={allUnitsForAccess}
+          externalUnitIds={externalTeamUnitIds}
           activeModule={activeModule}
           onSelectModule={handleSelectModule}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}

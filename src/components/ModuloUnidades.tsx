@@ -8,14 +8,17 @@ import {
   ViaturaUnidade,
   AeronaveUnidade,
   TipoAeronave,
+  TipoPlantao,
   BRAZILIAN_STATES,
   DEFAULT_SYSTEM_LOGO,
   getSystemLogo,
   isAcadepolDepartmentObj,
   getDeptStructureLabel,
   getUnitOrgTypeLabel,
+  getTipoPlantaoLabel,
   canOrgNodeHaveAircraft,
   canOrgNodeHaveCanil,
+  canOrgNodeHavePlantao,
   compareUnitsByDisplayOrder
 } from '../types';
 import { storage } from '../services/storage';
@@ -40,7 +43,8 @@ import {
   ArrowUp,
   ArrowDown,
   Loader2,
-  Map as MapIcon
+  Map as MapIcon,
+  Clock
 } from 'lucide-react';
 import { ConfirmDeleteModal } from './ModalConfirmarExclusao';
 import { TopLayerAlert } from './TopLayerAlert';
@@ -84,6 +88,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [deptTipoEstrutura, setDeptTipoEstrutura] = useState<DepartmentStructureType>('REGIONAL');
   const [deptPossuiAeronaves, setDeptPossuiAeronaves] = useState(false);
   const [deptPossuiCanil, setDeptPossuiCanil] = useState(false);
+  const [deptPossuiPlantao, setDeptPossuiPlantao] = useState(false);
+  const [deptTipoPlantao, setDeptTipoPlantao] = useState<TipoPlantao | ''>('');
   const [deptLogoUrl, setDeptLogoUrl] = useState('');
   const [deptChefeId, setDeptChefeId] = useState('');
   const [deptCoordenadorId, setDeptCoordenadorId] = useState('');
@@ -105,6 +111,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
   const [showUnitMapPicker, setShowUnitMapPicker] = useState(false);
   const [unitPossuiAeronaves, setUnitPossuiAeronaves] = useState(false);
   const [unitPossuiCanil, setUnitPossuiCanil] = useState(false);
+  const [unitPossuiPlantao, setUnitPossuiPlantao] = useState(false);
+  const [unitTipoPlantao, setUnitTipoPlantao] = useState<TipoPlantao | ''>('');
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedParentUnitId, setSelectedParentUnitId] = useState('');
   const [unitLogoUrl, setUnitLogoUrl] = useState('');
@@ -220,6 +228,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptTipoEstrutura(getEffectiveDeptStructure(dept));
       setDeptPossuiAeronaves(Boolean(dept.possuiAeronaves));
       setDeptPossuiCanil(Boolean(dept.possuiCanil));
+      setDeptPossuiPlantao(Boolean(dept.possuiPlantao));
+      setDeptTipoPlantao(
+        dept.possuiPlantao && (dept.tipoPlantao === 'PATRIMONIAL' || dept.tipoPlantao === 'OPERACIONAL')
+          ? dept.tipoPlantao
+          : ''
+      );
       setDeptLogoUrl(dept.logoUrl || '');
       setDeptChefeId(dept.chefeDepartamentoId || '');
       setDeptCoordenadorId(dept.coordenadorId || '');
@@ -236,6 +250,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setDeptTipoEstrutura('REGIONAL');
       setDeptPossuiAeronaves(false);
       setDeptPossuiCanil(false);
+      setDeptPossuiPlantao(false);
+      setDeptTipoPlantao('');
       setDeptLogoUrl('');
       setDeptChefeId('');
       setDeptCoordenadorId('');
@@ -260,6 +276,14 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
     const finalTipo: DepartmentStructureType = deptFormIsAcadepol ? 'PADRAO' : deptTipoEstrutura;
     const finalPossuiAeronaves = deptPossuiAeronaves;
     const finalPossuiCanil = deptPossuiCanil;
+    if (deptPossuiPlantao && deptTipoPlantao !== 'PATRIMONIAL' && deptTipoPlantao !== 'OPERACIONAL') {
+      setErrorMsg('Selecione o tipo de plantão do departamento (Patrimonial ou Operacional).');
+      return;
+    }
+    const finalPossuiPlantao = deptPossuiPlantao;
+    const finalTipoPlantao: TipoPlantao | null = deptPossuiPlantao
+      ? (deptTipoPlantao as TipoPlantao)
+      : null;
     const isCoordDept = finalTipo === 'COORDENACAO';
 
     const leadershipExtra = {
@@ -284,6 +308,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
             tipoEstrutura: finalTipo,
             possuiAeronaves: finalPossuiAeronaves,
             possuiCanil: finalPossuiCanil,
+            possuiPlantao: finalPossuiPlantao,
+            tipoPlantao: finalTipoPlantao,
             ...leadershipExtra
           }
         );
@@ -298,6 +324,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
           tipoEstrutura: finalTipo,
           possuiAeronaves: finalPossuiAeronaves,
           possuiCanil: finalPossuiCanil,
+          possuiPlantao: finalPossuiPlantao,
+          tipoPlantao: finalTipoPlantao,
           ...leadershipExtra
         });
         setSuccessMsg('Novo departamento cadastrado com sucesso.');
@@ -342,6 +370,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitLng(unit.lng != null ? Number(unit.lng) : null);
       setUnitPossuiAeronaves(Boolean(unit.possuiAeronaves));
       setUnitPossuiCanil(Boolean(unit.possuiCanil));
+      setUnitPossuiPlantao(Boolean(unit.possuiPlantao));
+      setUnitTipoPlantao(
+        unit.possuiPlantao && (unit.tipoPlantao === 'PATRIMONIAL' || unit.tipoPlantao === 'OPERACIONAL')
+          ? unit.tipoPlantao
+          : ''
+      );
       setSelectedDeptId(unit.departmentId);
       setSelectedParentUnitId(unit.parentUnitId || '');
       setUnitLogoUrl(unit.logoUrl || '');
@@ -397,6 +431,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       setUnitLng(null);
       setUnitPossuiAeronaves(false);
       setUnitPossuiCanil(false);
+      setUnitPossuiPlantao(false);
+      setUnitTipoPlantao('');
       setSelectedDeptId(initialDeptId);
       setSelectedParentUnitId(initialParentId);
       setUnitLogoUrl('');
@@ -571,6 +607,11 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
         ? Math.max(0, Math.floor(Number(unitOrdemExibicao)))
         : undefined;
 
+    if (unitPossuiPlantao && unitTipoPlantao !== 'PATRIMONIAL' && unitTipoPlantao !== 'OPERACIONAL') {
+      setErrorMsg('Selecione o tipo de plantão (Patrimonial ou Operacional).');
+      return;
+    }
+
     const payloadExtra = {
       tipoUnidade: unitModalType,
       parentUnitId: isTopLevelSubdivision ? null : selectedParentUnitId || null,
@@ -582,6 +623,8 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
       lng: unitLng,
       possuiAeronaves: targetDept?.possuiAeronaves ? unitPossuiAeronaves : false,
       possuiCanil: targetDept?.possuiCanil ? unitPossuiCanil : false,
+      possuiPlantao: unitPossuiPlantao,
+      tipoPlantao: unitPossuiPlantao ? (unitTipoPlantao as TipoPlantao) : null,
       delegadoTitularId: unitDelegadoTitularId || null,
       subinspetorId: unitSubinspetorId || null,
       coordenadorId: unitCoordenadorId || null,
@@ -909,6 +952,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                     <span className="text-[10px] font-semibold bg-amber-500/15 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/30 inline-flex items-center gap-0.5">
                       <Dog className="w-2.5 h-2.5" />
                       <span>Canil</span>
+                    </span>
+                  )}
+                  {canOrgNodeHavePlantao(node) && (
+                    <span className="text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 px-1.5 py-0.5 rounded border border-cyan-500/30 inline-flex items-center gap-0.5">
+                      <Clock className="w-2.5 h-2.5" />
+                      <span>Plantão {getTipoPlantaoLabel(node.tipoPlantao)}</span>
                     </span>
                   )}
                 </div>
@@ -1251,6 +1300,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                           <span className="text-[10px] bg-amber-500/15 text-amber-300 px-2 py-0.5 rounded border border-amber-500/30 font-semibold inline-flex items-center gap-1">
                             <Dog className="w-3 h-3" />
                             <span>Possui Canil</span>
+                          </span>
+                        )}
+                        {dept.possuiPlantao && dept.tipoPlantao && (
+                          <span className="text-[10px] bg-cyan-500/15 text-cyan-300 px-2 py-0.5 rounded border border-cyan-500/30 font-semibold inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            <span>Plantão {getTipoPlantaoLabel(dept.tipoPlantao)}</span>
                           </span>
                         )}
                         {dept.logoUrl && dept.logoUrl.trim() ? (
@@ -1639,6 +1694,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                                               <span>Possui Canil</span>
                                             </span>
                                           )}
+                                          {canOrgNodeHavePlantao(sub) && (
+                                            <span className="text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                              <Clock className="w-3 h-3" />
+                                              <span>Plantão {getTipoPlantaoLabel(sub.tipoPlantao)}</span>
+                                            </span>
+                                          )}
                                         </div>
                                         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 mt-1">
                                           <span>
@@ -1836,6 +1897,12 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                                               <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
                                                 <Dog className="w-3 h-3" />
                                                 <span>Possui Canil</span>
+                                              </span>
+                                            )}
+                                            {canOrgNodeHavePlantao(sede) && (
+                                              <span className="text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1">
+                                                <Clock className="w-3 h-3" />
+                                                <span>Plantão {getTipoPlantaoLabel(sede.tipoPlantao)}</span>
                                               </span>
                                             )}
                                           </div>
@@ -2345,6 +2412,51 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   <option value="nao">Não</option>
                   <option value="sim">Sim</option>
                 </select>
+              </div>
+
+              {/* Possui plantão (Patrimonial ou Operacional) */}
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Este departamento possui plantão?</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Informe se possui regime de plantão e selecione o tipo (Patrimonial ou Operacional).
+                    </p>
+                  </div>
+                  <select
+                    value={deptPossuiPlantao ? 'sim' : 'nao'}
+                    onChange={(e) => {
+                      const has = e.target.value === 'sim';
+                      setDeptPossuiPlantao(has);
+                      if (!has) setDeptTipoPlantao('');
+                      else if (!deptTipoPlantao) setDeptTipoPlantao('OPERACIONAL');
+                    }}
+                    className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 shrink-0"
+                  >
+                    <option value="nao">Não</option>
+                    <option value="sim">Sim</option>
+                  </select>
+                </div>
+                {deptPossuiPlantao && (
+                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
+                    <label className="text-xs font-semibold text-cyan-200">
+                      Tipo de Plantão *
+                    </label>
+                    <select
+                      value={deptTipoPlantao}
+                      onChange={(e) => setDeptTipoPlantao(e.target.value as TipoPlantao | '')}
+                      className="bg-slate-900 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-cyan-200 shrink-0"
+                      required
+                    >
+                      <option value="">Selecione...</option>
+                      <option value="PATRIMONIAL">Patrimonial</option>
+                      <option value="OPERACIONAL">Operacional</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               {/* Chefia e Ocupações Estratégicas do Departamento */}
@@ -3177,6 +3289,53 @@ export const UnitModule: React.FC<UnitModuleProps> = ({
                   </span>
                 </div>
               )}
+
+              {/* Pergunta sobre Plantão (Patrimonial ou Operacional) */}
+              <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold text-cyan-200 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>
+                        Esta {getUnitOrgTypeLabel(unitModalType)} possui plantão?
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Somente unidades com plantão ficam disponíveis no módulo Relatório de Plantão e no Gerenciamento de Plantão.
+                    </p>
+                  </div>
+                  <select
+                    value={unitPossuiPlantao ? 'sim' : 'nao'}
+                    onChange={(e) => {
+                      const has = e.target.value === 'sim';
+                      setUnitPossuiPlantao(has);
+                      if (!has) setUnitTipoPlantao('');
+                      else if (!unitTipoPlantao) setUnitTipoPlantao('OPERACIONAL');
+                    }}
+                    className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-cyan-200 shrink-0"
+                  >
+                    <option value="nao">Não</option>
+                    <option value="sim">Sim</option>
+                  </select>
+                </div>
+                {unitPossuiPlantao && (
+                  <div className="pt-2 border-t border-cyan-500/20 flex items-center justify-between gap-3">
+                    <label className="text-xs font-semibold text-cyan-200">
+                      Tipo de Plantão *
+                    </label>
+                    <select
+                      value={unitTipoPlantao}
+                      onChange={(e) => setUnitTipoPlantao(e.target.value as TipoPlantao | '')}
+                      className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-cyan-200 shrink-0"
+                      required
+                    >
+                      <option value="">Selecione...</option>
+                      <option value="PATRIMONIAL">Patrimonial</option>
+                      <option value="OPERACIONAL">Operacional</option>
+                    </select>
+                  </div>
+                )}
+              </div>
 
               {/* Chefia e Ocupações Estratégicas da Unidade / Coordenação */}
               {(() => {

@@ -33,6 +33,7 @@ interface SidebarProps {
   currentUser: UserType | null;
   departments?: Department[];
   units?: Unit[];
+  externalUnitIds?: Set<string>;
   activeModule: ModuleType;
   onSelectModule: (module: ModuleType) => void;
   pendingMovementsCount?: number;
@@ -50,6 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentUser,
   departments = [],
   units = [],
+  externalUnitIds,
   activeModule,
   onSelectModule,
   pendingMovementsCount = 0,
@@ -62,7 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile = false,
   onCloseMobile
 }) => {
-  const allowedModules = getAllowedModulesForUser(currentUser, units, departments);
+  const allowedModules = getAllowedModulesForUser(currentUser, units, departments, externalUnitIds);
 
   // Lista dos módulos do sistema na ordem exata solicitada
   const navItems: { 

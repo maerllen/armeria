@@ -705,6 +705,16 @@ function sanitizeDeptStructureServer(
   return 'PADRAO';
 }
 
+function sanitizeTipoPlantaoServer(
+  possuiPlantao: boolean,
+  raw?: any
+): 'PATRIMONIAL' | 'OPERACIONAL' | null {
+  if (!possuiPlantao) return null;
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'PATRIMONIAL' || s === 'OPERACIONAL') return s;
+  return null;
+}
+
 function sanitizeUnitOrgTypeServer(
   raw?: any
 ): 'UNIDADE' | 'REGIONAL' | 'DIVISAO' | 'SEDE_COORDENADORIA' | 'COORDENACAO' | 'DEPARTAMENTO' {
@@ -1155,6 +1165,8 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
         TIPO_ESTRUTURA_DEPARTAMENTOS as tipoEstrutura,
         POSSUI_AERONAVES_DEPARTAMENTOS as possuiAeronaves,
         POSSUI_CANIL_DEPARTAMENTOS as possuiCanil,
+        POSSUI_PLANTAO_DEPARTAMENTOS as possuiPlantao,
+        TIPO_PLANTAO_DEPARTAMENTOS as tipoPlantao,
         CHEFE_DEPARTAMENTO_ID as chefeDepartamentoId,
         CHEFE_DEPARTAMENTO_NOME as chefeDepartamentoNome,
         COORDENADOR_ID as coordenadorId,
@@ -1181,6 +1193,8 @@ apiRouter.get('/departments', async (req: Request, res: Response) => {
       tipoEstrutura: sanitizeDeptStructureServer(r.tipoEstrutura, r.name, r.code, r.id),
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
+      possuiPlantao: Boolean(r.possuiPlantao),
+      tipoPlantao: sanitizeTipoPlantaoServer(Boolean(r.possuiPlantao), r.tipoPlantao),
       chefeDepartamentoId: r.chefeDepartamentoId || null,
       chefeDepartamentoNome: r.chefeDepartamentoNome || '',
       coordenadorId: r.coordenadorId || null,
@@ -1206,6 +1220,7 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
   try {
     const {
       name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil,
+      possuiPlantao, tipoPlantao,
       chefeDepartamentoId, coordenadorId, subcoordenadorId, coordenadorOperacionalId, coordenadorAdministrativoId, inspetorId,
       actor
     } = req.body || {};
@@ -1229,6 +1244,12 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
     const cleanTipoEstrutura = sanitizeDeptStructureServer(tipoEstrutura, cleanName, cleanCode, null);
     const cleanPossuiAeronaves = possuiAeronaves ? 1 : 0;
     const cleanPossuiCanil = possuiCanil ? 1 : 0;
+    const cleanPossuiPlantaoBool = Boolean(possuiPlantao);
+    const cleanTipoPlantao = sanitizeTipoPlantaoServer(cleanPossuiPlantaoBool, tipoPlantao);
+    if (cleanPossuiPlantaoBool && !cleanTipoPlantao) {
+      return res.status(400).json({ error: 'Selecione o tipo de plantão (Patrimonial ou Operacional).' });
+    }
+    const cleanPossuiPlantao = cleanPossuiPlantaoBool ? 1 : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
 
     const chefeDept = await resolveUserNameByIdServer(pool, chefeDepartamentoId);
@@ -1244,6 +1265,7 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
         ID_DEPARTAMENTOS, NOME_DEPARTAMENTOS, CODIGO_DEPARTAMENTOS,
         CIDADE_DEPARTAMENTOS, ESTADO_DEPARTAMENTOS, TIPO_ESTRUTURA_DEPARTAMENTOS,
         POSSUI_AERONAVES_DEPARTAMENTOS, POSSUI_CANIL_DEPARTAMENTOS,
+        POSSUI_PLANTAO_DEPARTAMENTOS, TIPO_PLANTAO_DEPARTAMENTOS,
         CHEFE_DEPARTAMENTO_ID, CHEFE_DEPARTAMENTO_NOME,
         COORDENADOR_ID, COORDENADOR_NOME,
         SUBCOORDENADOR_ID, SUBCOORDENADOR_NOME,
@@ -1251,10 +1273,11 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
         COORDENADOR_ADMINISTRATIVO_ID, COORDENADOR_ADMINISTRATIVO_NOME,
         INSPETOR_ID, INSPETOR_NOME,
         LOGO_URL_DEPARTAMENTOS, DATA_CRIACAO_DEPARTAMENTOS
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id, cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura,
         cleanPossuiAeronaves, cleanPossuiCanil,
+        cleanPossuiPlantao, cleanTipoPlantao,
         chefeDept.id, chefeDept.name,
         coord.id, coord.name,
         subcoord.id, subcoord.name,
@@ -1281,6 +1304,8 @@ apiRouter.post('/departments', async (req: Request, res: Response) => {
       tipoEstrutura: cleanTipoEstrutura,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      possuiPlantao: cleanPossuiPlantaoBool,
+      tipoPlantao: cleanTipoPlantao,
       chefeDepartamentoId: chefeDept.id,
       chefeDepartamentoNome: chefeDept.name || '',
       coordenadorId: coord.id,
@@ -1306,6 +1331,7 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
     const { id } = req.params;
     const {
       name, code, logoUrl, cidade, estado, tipoEstrutura, possuiAeronaves, possuiCanil,
+      possuiPlantao, tipoPlantao,
       chefeDepartamentoId, coordenadorId, subcoordenadorId, coordenadorOperacionalId, coordenadorAdministrativoId, inspetorId,
       actor
     } = req.body || {};
@@ -1361,6 +1387,18 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
         : existing.POSSUI_CANIL_DEPARTAMENTOS
           ? 1
           : 0;
+    const cleanPossuiPlantaoBool =
+      possuiPlantao !== undefined
+        ? Boolean(possuiPlantao)
+        : Boolean(existing.POSSUI_PLANTAO_DEPARTAMENTOS);
+    const cleanTipoPlantao = sanitizeTipoPlantaoServer(
+      cleanPossuiPlantaoBool,
+      tipoPlantao !== undefined ? tipoPlantao : existing.TIPO_PLANTAO_DEPARTAMENTOS
+    );
+    if (cleanPossuiPlantaoBool && !cleanTipoPlantao) {
+      return res.status(400).json({ error: 'Selecione o tipo de plantão (Patrimonial ou Operacional).' });
+    }
+    const cleanPossuiPlantao = cleanPossuiPlantaoBool ? 1 : 0;
     const cleanLogo =
       logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_DEPARTAMENTOS || null;
 
@@ -1398,6 +1436,8 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
            TIPO_ESTRUTURA_DEPARTAMENTOS = ?,
            POSSUI_AERONAVES_DEPARTAMENTOS = ?,
            POSSUI_CANIL_DEPARTAMENTOS = ?,
+           POSSUI_PLANTAO_DEPARTAMENTOS = ?,
+           TIPO_PLANTAO_DEPARTAMENTOS = ?,
            CHEFE_DEPARTAMENTO_ID = ?,
            CHEFE_DEPARTAMENTO_NOME = ?,
            COORDENADOR_ID = ?,
@@ -1415,6 +1455,7 @@ apiRouter.put('/departments/:id', async (req: Request, res: Response) => {
       [
         cleanName, cleanCode, cleanCidade, cleanEstado, cleanTipoEstrutura,
         cleanPossuiAeronaves, cleanPossuiCanil,
+        cleanPossuiPlantao, cleanTipoPlantao,
         chefeDept.id, chefeDept.name,
         coord.id, coord.name,
         subcoord.id, subcoord.name,
@@ -1679,6 +1720,8 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
         LNG_UNIDADES as lng,
         POSSUI_AERONAVES_UNIDADES as possuiAeronaves,
         POSSUI_CANIL_UNIDADES as possuiCanil,
+        POSSUI_PLANTAO_UNIDADES as possuiPlantao,
+        TIPO_PLANTAO_UNIDADES as tipoPlantao,
         COALESCE(ORDEM_EXIBICAO_UNIDADES, 0) as ordemExibicao,
         DELEGADO_TITULAR_ID as delegadoTitularId,
         DELEGADO_TITULAR_NOME as delegadoTitularNome,
@@ -1707,6 +1750,8 @@ apiRouter.get('/units', async (req: Request, res: Response) => {
       lng: r.lng != null ? Number(r.lng) : null,
       possuiAeronaves: Boolean(r.possuiAeronaves),
       possuiCanil: Boolean(r.possuiCanil),
+      possuiPlantao: Boolean(r.possuiPlantao),
+      tipoPlantao: sanitizeTipoPlantaoServer(Boolean(r.possuiPlantao), r.tipoPlantao),
       ordemExibicao: Number(r.ordemExibicao ?? 0),
       delegadoTitularId: r.delegadoTitularId || null,
       delegadoTitularNome: r.delegadoTitularNome || '',
@@ -1740,6 +1785,8 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       lng,
       possuiAeronaves,
       possuiCanil,
+      possuiPlantao,
+      tipoPlantao,
       ordemExibicao,
       delegadoTitularId,
       subinspetorId,
@@ -1862,6 +1909,12 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         : deptHasCanil && Boolean(possuiCanil)
           ? 1
           : 0;
+    const cleanPossuiPlantaoBool = Boolean(possuiPlantao);
+    const cleanTipoPlantao = sanitizeTipoPlantaoServer(cleanPossuiPlantaoBool, tipoPlantao);
+    if (cleanPossuiPlantaoBool && !cleanTipoPlantao) {
+      return res.status(400).json({ error: 'Selecione o tipo de plantão (Patrimonial ou Operacional).' });
+    }
+    const cleanPossuiPlantao = cleanPossuiPlantaoBool ? 1 : 0;
     const cleanLogo = sanitizeLogoUrlServer(logoUrl);
     let cleanOrdemExibicao = 0;
     if (ordemExibicao !== undefined && ordemExibicao !== null && String(ordemExibicao).trim() !== '') {
@@ -1886,13 +1939,15 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, PARENT_UNIDADE_ID, TIPO_UNIDADE,
         NOME_UNIDADES, SIGLA_UNIDADES, ENDERECO_UNIDADES, CIDADE_UNIDADES, ESTADO_UNIDADES,
         LAT_UNIDADES, LNG_UNIDADES,
-        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES, ORDEM_EXIBICAO_UNIDADES,
+        POSSUI_AERONAVES_UNIDADES, POSSUI_CANIL_UNIDADES,
+        POSSUI_PLANTAO_UNIDADES, TIPO_PLANTAO_UNIDADES,
+        ORDEM_EXIBICAO_UNIDADES,
         DELEGADO_TITULAR_ID, DELEGADO_TITULAR_NOME,
         SUBINSPETOR_ID, SUBINSPETOR_NOME,
         COORDENADOR_ID, COORDENADOR_NOME,
         SUBCOORDENADOR_ID, SUBCOORDENADOR_NOME,
         LOGO_URL_UNIDADES, DATA_CRIACAO_UNIDADES
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         cleanDeptId,
@@ -1907,6 +1962,8 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
         cleanLng,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
+        cleanPossuiPlantao,
+        cleanTipoPlantao,
         cleanOrdemExibicao,
         unitDelegadoTitular.id,
         unitDelegadoTitular.name,
@@ -1951,6 +2008,8 @@ apiRouter.post('/units', async (req: Request, res: Response) => {
       lng: cleanLng,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      possuiPlantao: cleanPossuiPlantaoBool,
+      tipoPlantao: cleanTipoPlantao,
       ordemExibicao: cleanOrdemExibicao,
       delegadoTitularId: unitDelegadoTitular.id,
       delegadoTitularNome: unitDelegadoTitular.name || '',
@@ -2066,6 +2125,8 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       lng,
       possuiAeronaves,
       possuiCanil,
+      possuiPlantao,
+      tipoPlantao,
       ordemExibicao,
       delegadoTitularId,
       subinspetorId,
@@ -2215,6 +2276,18 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         : deptHasCanil && requestedHasCanil
           ? 1
           : 0;
+    const cleanPossuiPlantaoBool =
+      possuiPlantao !== undefined
+        ? Boolean(possuiPlantao)
+        : Boolean(existing.POSSUI_PLANTAO_UNIDADES);
+    const cleanTipoPlantao = sanitizeTipoPlantaoServer(
+      cleanPossuiPlantaoBool,
+      tipoPlantao !== undefined ? tipoPlantao : existing.TIPO_PLANTAO_UNIDADES
+    );
+    if (cleanPossuiPlantaoBool && !cleanTipoPlantao) {
+      return res.status(400).json({ error: 'Selecione o tipo de plantão (Patrimonial ou Operacional).' });
+    }
+    const cleanPossuiPlantao = cleanPossuiPlantaoBool ? 1 : 0;
     const cleanLogo =
       logoUrl !== undefined ? sanitizeLogoUrlServer(logoUrl) : existing.LOGO_URL_UNIDADES || null;
     const cleanOrdemExibicao =
@@ -2253,6 +2326,8 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
            LNG_UNIDADES = ?,
            POSSUI_AERONAVES_UNIDADES = ?,
            POSSUI_CANIL_UNIDADES = ?,
+           POSSUI_PLANTAO_UNIDADES = ?,
+           TIPO_PLANTAO_UNIDADES = ?,
            ORDEM_EXIBICAO_UNIDADES = ?,
            DELEGADO_TITULAR_ID = ?,
            DELEGADO_TITULAR_NOME = ?,
@@ -2277,6 +2352,8 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
         cleanLng,
         cleanPossuiAeronaves,
         cleanPossuiCanil,
+        cleanPossuiPlantao,
+        cleanTipoPlantao,
         cleanOrdemExibicao,
         unitDelegadoTitular.id,
         unitDelegadoTitular.name,
@@ -2322,6 +2399,8 @@ apiRouter.put('/units/:id', async (req: Request, res: Response) => {
       lng: cleanLng,
       possuiAeronaves: Boolean(cleanPossuiAeronaves),
       possuiCanil: Boolean(cleanPossuiCanil),
+      possuiPlantao: cleanPossuiPlantaoBool,
+      tipoPlantao: cleanTipoPlantao,
       ordemExibicao: cleanOrdemExibicao,
       delegadoTitularId: unitDelegadoTitular.id,
       delegadoTitularNome: unitDelegadoTitular.name || '',
