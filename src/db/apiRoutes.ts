@@ -36124,47 +36124,65 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
         );
 
         const htmlStr = String(htmlResult?.value || '');
-        const normHtml = htmlStr
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase();
+        const normalizePlain = (raw: string) =>
+          raw
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+
+        const hasSeiFooterMarker = (normStr: string) =>
+          normStr.includes('documento assinado eletronicamente') ||
+          normStr.includes('autenticidade deste documento') ||
+          normStr.includes('codigo verificador') ||
+          normStr.includes('codigo crc') ||
+          normStr.includes('sei.mg.gov.br') ||
+          normStr.includes('acao=documento_conferir') ||
+          normStr.includes('referencia: processo') ||
+          (normStr.includes('decreto') && normStr.includes('47.222')) ||
+          /\bqr[\s\-_]*code\b/.test(normStr);
 
         // Find position of the first salutation / body start to identify header logo images before it
-        const bodyAnchorMatch = normHtml.match(
-          /senhor(?:a)?\s+(?:inspetor|coordenador|delegad|sub\s*coordenador|sub\s*inspetor)|viaturas?|alterac(?:ao|oes)|sinopse|comunicacao\s+pcmg/i
+        const bodyAnchorMatch = htmlStr.match(
+          /senhor(?:a)?\s+(?:inspetor|coordenador|delegad|sub\s*coordenador|sub\s*inspetor)|viaturas?|altera[çc](?:[ãa]o|[õo]es)|sinopse|comunica[çc][ãa]o\s+pcmg/i
         );
         const bodyAnchorPos = bodyAnchorMatch && bodyAnchorMatch.index !== undefined ? bodyAnchorMatch.index : -1;
 
         for (let idx = 0; idx < rawImages.length && extractedImages.length < 15; idx++) {
           const img = rawImages[idx];
           const markerPos = htmlStr.indexOf(img.marker);
-          const beforeText = markerPos >= 0
-            ? htmlStr
-                .slice(0, markerPos)
-                .replace(/<[^>]+>/g, ' ')
-                .replace(/\s+/g, ' ')
-                .trim()
-            : '';
-          const aroundText = markerPos >= 0
-            ? htmlStr
-                .slice(Math.max(0, markerPos - 350), Math.min(htmlStr.length, markerPos + 350))
-                .replace(/<[^>]+>/g, ' ')
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '')
-                .toLowerCase()
-            : '';
+          const beforeText = markerPos >= 0 ? htmlStr.slice(0, markerPos).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+          const beforeNorm = markerPos >= 0 ? normalizePlain(htmlStr.slice(0, markerPos)) : '';
+          const afterNorm = markerPos >= 0 ? normalizePlain(htmlStr.slice(markerPos)) : '';
+          const aroundNorm =
+            markerPos >= 0
+              ? normalizePlain(htmlStr.slice(Math.max(0, markerPos - 700), Math.min(htmlStr.length, markerPos + 700)))
+              : '';
+          const tagSnippet =
+            markerPos >= 0
+              ? htmlStr.slice(Math.max(0, markerPos - 200), Math.min(htmlStr.length, markerPos + 200)).toLowerCase()
+              : '';
 
           // Skip institutional/unit logo appearing in the opening header block
           const isHeaderLogo =
             (beforeText.length < 280 &&
-              (aroundText.includes('governo do estado') ||
-                aroundText.includes('policia civil') ||
-                aroundText.includes('patrulha unificada') ||
-                aroundText.includes('/coe/') ||
-                aroundText.includes('pcmg'))) ||
+              (aroundNorm.includes('governo do estado') ||
+                aroundNorm.includes('policia civil') ||
+                aroundNorm.includes('patrulha unificada') ||
+                aroundNorm.includes('/coe/') ||
+                aroundNorm.includes('pcmg'))) ||
             (idx === 0 && beforeText.length < 120 && (bodyAnchorPos < 0 || markerPos < bodyAnchorPos));
 
-          if (isHeaderLogo) continue;
+          // Skip SEI electronic signature QR Code (appears next to or after SEI authenticity/signature block)
+          const isSeiQrCode =
+            hasSeiFooterMarker(aroundNorm) ||
+            hasSeiFooterMarker(beforeNorm) ||
+            (afterNorm.length < 900 && hasSeiFooterMarker(afterNorm)) ||
+            /\b(?:qrcode|qr[-_ ]?code|verificador|autenticidade|sei)\b/.test(tagSnippet);
+
+          if (isHeaderLogo || isSeiQrCode) continue;
 
           const ext = img.contentType === 'image/png' ? 'png' : img.contentType === 'image/webp' ? 'webp' : img.contentType === 'image/gif' ? 'gif' : 'jpg';
           extractedImages.push({

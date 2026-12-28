@@ -12,6 +12,7 @@ import {
   RelatorioPlantaoTurno,
   RelatorioPlantaoViaturaItem,
   User,
+  UsuarioFerias,
   ViaturaUnidade,
   compareTeamUsersByHierarchyAndMasp,
   parseMaspNumeric
@@ -192,9 +193,23 @@ function compressImageDataUrl(dataUrl: string, maxDim = 1600, quality = 0.82): P
   });
 }
 
+function hasSeiFooterOrQrMarker(normStr: string): boolean {
+  return (
+    normStr.includes('documento assinado eletronicamente') ||
+    normStr.includes('autenticidade deste documento') ||
+    normStr.includes('codigo verificador') ||
+    normStr.includes('codigo crc') ||
+    normStr.includes('sei.mg.gov.br') ||
+    normStr.includes('acao=documento_conferir') ||
+    normStr.includes('referencia: processo') ||
+    (normStr.includes('decreto') && normStr.includes('47.222')) ||
+    /\bqr[\s\-_]*code\b/.test(normStr)
+  );
+}
+
 /**
  * Extrai imagens data:image/... eventualmente coladas em HTML rico (ex.: Ctrl+V do Word/SEI),
- * descartando imagens que estejam no cabeçalho institucional / logo da unidade.
+ * descartando imagens do cabeçalho institucional / logo da unidade e o QR Code do SEI.
  */
 export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImagem[] {
   if (!html || !html.includes('<img')) return [];
@@ -205,6 +220,7 @@ export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImage
   let idx = 0;
 
   while ((match = imgTagRe.exec(html)) !== null && results.length < MAX_RELATORIO_PLANTAO_IMAGES) {
+    const fullTag = String(match[0] || '').toLowerCase();
     const src = String(match[1] || '').trim();
     if (!safeDataUrlRe.test(src) || src.length > 3_400_000) {
       idx++;
@@ -217,9 +233,11 @@ export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImage
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+    const beforeNorm = normalizeStr(beforePlain);
+    const afterNorm = normalizeStr(html.slice(pos).replace(/<[^>]+>/g, ' '));
     const aroundNorm = normalizeStr(
       html
-        .slice(Math.max(0, pos - 350), Math.min(html.length, pos + 350))
+        .slice(Math.max(0, pos - 700), Math.min(html.length, pos + 700))
         .replace(/<[^>]+>/g, ' ')
     );
 
@@ -231,7 +249,13 @@ export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImage
         aroundNorm.includes('/coe/') ||
         aroundNorm.includes('pcmg'));
 
-    if (!isHeaderLogo) {
+    const isSeiQrCode =
+      hasSeiFooterOrQrMarker(aroundNorm) ||
+      hasSeiFooterOrQrMarker(beforeNorm) ||
+      (afterNorm.length < 900 && hasSeiFooterOrQrMarker(afterNorm)) ||
+      /\b(?:qrcode|qr[-_ ]?code|verificador|autenticidade|sei)\b/.test(fullTag);
+
+    if (!isHeaderLogo && !isSeiQrCode) {
       results.push({
         id: `img-paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         nome: `Imagem colada ${results.length + 1}`,
@@ -248,8 +272,12 @@ export function extractImagesFromPastedHtml(html: string): RelatorioPlantaoImage
 /**
  * Remove cabeçalhos institucionais PCMG/MG/Unidade, datas por extenso de cidade
  * ("Belo Horizonte, 19 de dezembro de 2026."), e blocos de assinatura/autenticidade SEI.
+ * (Preserva delimitadores de múltiplos plantões quando chamado com preserveMultiShiftHeaders=true.)
  */
-function stripInstitutionalNoiseAndSeiFooter(rawText: string): string {
+function stripInstitutionalNoiseAndSeiFooter(
+  rawText: string,
+  options?: { preserveMultiShiftHeaders?: boolean }
+): string {
   let text = String(rawText || '').replace(/\r\n/g, '\n');
 
   // 1. Remove blocos de assinatura eletrônica SEI / autenticidade / referência de processo
@@ -294,8 +322,234 @@ function stripInstitutionalNoiseAndSeiFooter(rawText: string): string {
     ''
   );
 
+  // 4. Desconsidera o bloco de título da comunicação:
+  //    "Comunicação PCMG/COE/CAP/PUMA nº. 539/2026"
+  //    "RELATÓRIO DE PLANTÃO"
+  //    "EQUIPE ECHO."
+  if (!options?.preserveMultiShiftHeaders) {
+    text = text.replace(
+      /^\s*Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\d+\s*\/\s*\d{4}[^\n]*$/gim,
+      ''
+    );
+    text = text.replace(
+      /Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\d+\s*\/\s*\d{4}\.?/gi,
+      ''
+    );
+    text = text.replace(/^\s*RELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O\s*[:.\-–—]?\s*$/gim, '');
+    text = text.replace(/\bRELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O\b\.?/gi, '');
+    // Linha de subtítulo "EQUIPE ECHO." ou "EQUIPE ALFA" isolada (sem lista de integrantes após dois-pontos)
+    text = text.replace(/^\s*EQUIPE\s+[A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40}\.\s*$/gim, '');
+    text = text.replace(
+      /^\s*EQUIPE\s+(?:ALFA|ALPHA|BRAVO|CHARLIE|DELTA|ECHO|FOXTROT|GOLF|HOTEL|INDIA|JULIET|KILO|LIMA|MIKE|NOVEMBER|OSCAR|PAPA|QUEBEC|ROMEO|SIERRA|TANGO|UNIFORM|VICTOR|WHISKEY|XRAY|YANKEE|ZULU|[A-Z0-9]{1,20})\.?\s*$/gim,
+      ''
+    );
+  }
+
   // Limpa linhas em branco excessivas
   return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function formatIsoToBrShort(iso: string): string {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/**
+ * Localiza o período de férias cadastrado para o usuário na data do plantão (ou mais próximo no mesmo ano)
+ * e retorna o texto padronizado "Férias — Período: DD/MM/AAAA a DD/MM/AAAA".
+ */
+export function formatFeriasPeriodoForUser(
+  userId: string,
+  dataPlantao: string,
+  feriasList?: UsuarioFerias[]
+): string | null {
+  if (!userId || !Array.isArray(feriasList) || feriasList.length === 0) return null;
+  const userFerias = feriasList.filter((f) => f.userId === userId && f.dataInicio && f.dataRetorno);
+  if (userFerias.length === 0) return null;
+
+  const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(dataPlantao) ? dataPlantao : '';
+  let chosen: UsuarioFerias | null = null;
+
+  if (targetIso) {
+    // 1. Férias ativas exatamente na data do plantão (dataInicio <= target < dataRetorno)
+    chosen =
+      userFerias.find((f) => f.dataInicio <= targetIso && targetIso < f.dataRetorno) ||
+      // 2. Inclusivo no dia de retorno caso o relatório cite o dia de transição
+      userFerias.find((f) => f.dataInicio <= targetIso && targetIso <= f.dataRetorno) ||
+      null;
+
+    // 3. Férias no mesmo ano de referência mais próximas da data do plantão
+    if (!chosen) {
+      const targetMs = new Date(`${targetIso}T12:00:00Z`).getTime();
+      const targetYear = Number(targetIso.slice(0, 4));
+      const sameYear = userFerias.filter(
+        (f) => f.anoReferencia === targetYear || f.dataInicio.startsWith(`${targetYear}-`)
+      );
+      const pool = sameYear.length > 0 ? sameYear : userFerias;
+      let bestDist = Infinity;
+      for (const f of pool) {
+        const startMs = new Date(`${f.dataInicio}T12:00:00Z`).getTime();
+        const dist = Math.abs(startMs - targetMs);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = f;
+        }
+      }
+    }
+  } else {
+    chosen = [...userFerias].sort((a, b) => b.dataInicio.localeCompare(a.dataInicio))[0];
+  }
+
+  if (!chosen) return null;
+  return `Férias — Período: ${formatIsoToBrShort(chosen.dataInicio)} a ${formatIsoToBrShort(chosen.dataRetorno)}`;
+}
+
+function extractExplicitFeriasPeriodoFromSnippet(snippet: string, referenceDateIso: string): string | null {
+  const refYear = /^\d{4}/.test(referenceDateIso)
+    ? referenceDateIso.slice(0, 4)
+    : String(new Date().getFullYear());
+  const rangeM = snippet.match(
+    /(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](20\d{2}|\d{2}))?\s*(?:a|ate|até|-|–|—)\s*(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](20\d{2}|\d{2}))?/i
+  );
+  if (!rangeM) return null;
+  const d1 = rangeM[1].padStart(2, '0');
+  const m1 = rangeM[2].padStart(2, '0');
+  const y2Raw = rangeM[6];
+  const y2 = y2Raw ? (y2Raw.length === 2 ? `20${y2Raw}` : y2Raw) : refYear;
+  const y1Raw = rangeM[3];
+  const y1 = y1Raw ? (y1Raw.length === 2 ? `20${y1Raw}` : y1Raw) : y2;
+  const d2 = rangeM[4].padStart(2, '0');
+  const m2 = rangeM[5].padStart(2, '0');
+  if (
+    Number(m1) < 1 ||
+    Number(m1) > 12 ||
+    Number(d1) < 1 ||
+    Number(d1) > 31 ||
+    Number(m2) < 1 ||
+    Number(m2) > 12 ||
+    Number(d2) < 1 ||
+    Number(d2) > 31
+  ) {
+    return null;
+  }
+  return `Férias — Período: ${d1}/${m1}/${y1} a ${d2}/${m2}/${y2}`;
+}
+
+/**
+ * Detecta se o texto contém "(férias)" / "(ferias)" / "férias" escrito na frente ou após o nome do usuário
+ * (mesmo em linhas com múltiplos nomes), retornando o texto formatado "Férias — Período: DD/MM/AAAA a DD/MM/AAAA".
+ */
+function detectFeriasInfoForUserInLines(params: {
+  user: User;
+  lines: string[];
+  allCandidateUsers: User[];
+  dataPlantao: string;
+  feriasList?: UsuarioFerias[];
+}): { isFerias: boolean; observacao: string; missingPeriod: boolean; matchedLine?: string } {
+  const { user, lines, allCandidateUsers, dataPlantao, feriasList } = params;
+  const uNorm = normalizeStr(user.name || '');
+  const uParts = uNorm.split(' ').filter((p) => p.length >= 2);
+  const uFirst = uParts[0] || '';
+  const uFirstLast = uParts.length >= 2 ? `${uParts[0]} ${uParts[uParts.length - 1]}` : '';
+  const uMasp = onlyDigits(user.masp || '');
+
+  for (const rawLine of lines) {
+    const lineNorm = normalizeStr(rawLine);
+    if (!lineNorm) continue;
+
+    let matchStart = -1;
+    let matchEnd = -1;
+
+    if (uNorm.length >= 4) {
+      const idx = lineNorm.indexOf(uNorm);
+      if (idx >= 0) {
+        matchStart = idx;
+        matchEnd = idx + uNorm.length;
+      }
+    }
+    if (matchStart < 0 && uFirstLast.length >= 5) {
+      const idx = lineNorm.indexOf(uFirstLast);
+      if (idx >= 0) {
+        matchStart = idx;
+        matchEnd = idx + uFirstLast.length;
+      }
+    }
+    if (matchStart < 0 && uMasp.length >= 6 && onlyDigits(rawLine).includes(uMasp)) {
+      const maspRe = new RegExp(uMasp.split('').join('[^\\d]*'));
+      const m = rawLine.match(maspRe);
+      if (m && m.index !== undefined) {
+        matchStart = m.index;
+        matchEnd = m.index + m[0].length;
+      } else {
+        matchStart = 0;
+        matchEnd = lineNorm.length;
+      }
+    }
+    if (matchStart < 0 && uFirst.length >= 4) {
+      const firstRe = new RegExp(`\\b${uFirst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+      const m = lineNorm.match(firstRe);
+      if (m && m.index !== undefined) {
+        matchStart = m.index;
+        matchEnd = m.index + m[0].length;
+      }
+    }
+
+    if (matchStart < 0) continue;
+
+    // Verifica se há "(férias)" / "férias" imediatamente antes ou após o nome do usuário
+    const prefix = lineNorm.slice(Math.max(0, matchStart - 45), matchStart);
+    const suffixRaw = lineNorm.slice(matchEnd, Math.min(lineNorm.length, matchEnd + 95));
+    // Limita sufixo antes de eventual separador de outro policial (, ; |), preservando parênteses
+    const suffixBounded = suffixRaw.replace(/^([^,;|\n]*\([^)]*\)|[^,;|\n]*).*$/, '$1');
+
+    const hasFeriasRightBefore = /(?:\(\s*ferias[^)]*\)|(?:\bem\s+)?ferias(?:\s*[:\-–—])?)\s*[\-–—:/|]*\s*$/.test(
+      prefix
+    );
+    const hasFeriasRightAfter =
+      /^[\s\-–—:/|]*(?:(?:masp|id)?\s*[\d.\-]{4,14}\s*[\-–—:/|]*\s*)?(?:\(\s*(?:em\s+)?ferias[^)]*\)|\b(?:em\s+)?ferias\b)/.test(
+        suffixBounded
+      );
+
+    // Se a linha contém apenas este usuário e menciona "férias", também vincula a ele
+    let lineHasOtherUser = false;
+    if (!hasFeriasRightBefore && !hasFeriasRightAfter && /\bferias\b/.test(lineNorm)) {
+      lineHasOtherUser = allCandidateUsers.some((other) => {
+        if (other.id === user.id) return false;
+        const oNorm = normalizeStr(other.name || '');
+        const oFirst = oNorm.split(' ')[0] || '';
+        const oMasp = onlyDigits(other.masp || '');
+        return (
+          (oNorm.length >= 5 && lineNorm.includes(oNorm)) ||
+          (oMasp.length >= 6 && onlyDigits(rawLine).includes(oMasp)) ||
+          (oFirst.length >= 4 && new RegExp(`\\b${oFirst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lineNorm))
+        );
+      });
+    }
+
+    if (hasFeriasRightBefore || hasFeriasRightAfter || (!lineHasOtherUser && /\bferias\b/.test(lineNorm))) {
+      const explicitSnippet = `${prefix} ${suffixBounded}`;
+      const fromText =
+        extractExplicitFeriasPeriodoFromSnippet(explicitSnippet, dataPlantao) ||
+        (!lineHasOtherUser ? extractExplicitFeriasPeriodoFromSnippet(rawLine, dataPlantao) : null);
+      const fromSchedule = formatFeriasPeriodoForUser(user.id, dataPlantao, feriasList);
+
+      if (fromText) {
+        return { isFerias: true, observacao: fromText, missingPeriod: false, matchedLine: rawLine };
+      }
+      if (fromSchedule) {
+        return { isFerias: true, observacao: fromSchedule, missingPeriod: false, matchedLine: rawLine };
+      }
+      return {
+        isFerias: true,
+        observacao: 'Férias — Período: (informar período)',
+        missingPeriod: true,
+        matchedLine: rawLine
+      };
+    }
+  }
+
+  return { isFerias: false, observacao: '', missingPeriod: false };
 }
 
 const PT_MONTHS: Record<string, string> = {
@@ -772,6 +1026,7 @@ function parseSingleBlockToShift(params: {
   unitViaturas: ViaturaUnidade[];
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
+  feriasList?: UsuarioFerias[];
   imagensSinopse?: RelatorioPlantaoImagem[];
   extraWarnings?: string[];
   explicitFields?: {
@@ -795,12 +1050,14 @@ function parseSingleBlockToShift(params: {
     unitViaturas,
     availableTopics,
     existingReports,
+    feriasList = [],
     imagensSinopse = [],
     extraWarnings = [],
     explicitFields
   } = params;
 
-  // Limpa cabeçalho institucional PCMG/MG/COE, datas de localidade ("Belo Horizonte, 19 de dezembro de 2026.")
+  // Limpa cabeçalho institucional PCMG/MG/COE, datas de localidade ("Belo Horizonte, 19 de dezembro de 2026."),
+  // bloco "Comunicação PCMG/... nº. .../AAAA / RELATÓRIO DE PLANTÃO / EQUIPE <NOME>."
   // e blocos de assinatura eletrônica SEI antes de extrair qualquer campo!
   const blockText = stripInstitutionalNoiseAndSeiFooter(rawBlockText);
 
@@ -979,11 +1236,28 @@ function parseSingleBlockToShift(params: {
 
       let status: RelatorioPlantaoIntegrante['status'] = 'PRESENTE';
       let observacao = '';
-      if (lineNorm) {
-        if (/\b(ferias)\b/.test(lineNorm)) {
-          status = 'FERIAS';
-          teveAlteracaoEquipe = true;
-        } else if (/\b(afastad[oa]|licenca|atestado|baixad[oa])\b/.test(lineNorm)) {
+
+      const feriasCheck = detectFeriasInfoForUserInLines({
+        user: u,
+        lines: blockLines,
+        allCandidateUsers: candidateUsers,
+        dataPlantao,
+        feriasList
+      });
+
+      if (feriasCheck.isFerias) {
+        status = 'FERIAS';
+        observacao = feriasCheck.observacao;
+        teveAlteracaoEquipe = true;
+        if (feriasCheck.missingPeriod) {
+          avisos.push({
+            campo: `Férias (${u.name})`,
+            nivel: 'AVISO',
+            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
+          });
+        }
+      } else if (lineNorm) {
+        if (/\b(afastad[oa]|licenca|atestado|baixad[oa])\b/.test(lineNorm)) {
           status = 'AFASTADO';
           teveAlteracaoEquipe = true;
         } else if (/\b(substitu|permuta|trocad[oa]|coberto por)\b/.test(lineNorm)) {
@@ -1014,6 +1288,20 @@ function parseSingleBlockToShift(params: {
     for (const u of mentionedUsers.values()) {
       if (!baseIds.has(u.id)) {
         teveAlteracaoEquipe = true;
+        const feriasCheck = detectFeriasInfoForUserInLines({
+          user: u,
+          lines: blockLines,
+          allCandidateUsers: candidateUsers,
+          dataPlantao,
+          feriasList
+        });
+        if (feriasCheck.isFerias && feriasCheck.missingPeriod) {
+          avisos.push({
+            campo: `Férias (${u.name})`,
+            nivel: 'AVISO',
+            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
+          });
+        }
         integrantes.push({
           userId: u.id,
           name: u.name,
@@ -1023,8 +1311,10 @@ function parseSingleBlockToShift(params: {
           isChefeOriginal: false,
           isSegundoChefeOriginal: false,
           isExtra: true,
-          status: 'PRESENTE',
-          observacao: 'Identificado no documento importado (fora da escala base da equipe).'
+          status: feriasCheck.isFerias ? 'FERIAS' : 'PRESENTE',
+          observacao: feriasCheck.isFerias
+            ? feriasCheck.observacao
+            : 'Identificado no documento importado (fora da escala base da equipe).'
         });
       }
     }
@@ -1032,18 +1322,37 @@ function parseSingleBlockToShift(params: {
     const orderedMentioned = Array.from(mentionedUsers.values()).sort((a, b) =>
       compareTeamUsersByHierarchyAndMasp(a, b)
     );
-    integrantes = orderedMentioned.map((u) => ({
-      userId: u.id,
-      name: u.name,
-      masp: u.masp || '',
-      cargo: u.cargo || '',
-      ocupacaoEstrategica: u.ocupacaoEstrategica || null,
-      isChefeOriginal: false,
-      isSegundoChefeOriginal: false,
-      isExtra: false,
-      status: 'PRESENTE',
-      observacao: ''
-    }));
+    integrantes = orderedMentioned.map((u) => {
+      const feriasCheck = detectFeriasInfoForUserInLines({
+        user: u,
+        lines: blockLines,
+        allCandidateUsers: candidateUsers,
+        dataPlantao,
+        feriasList
+      });
+      if (feriasCheck.isFerias) {
+        teveAlteracaoEquipe = true;
+        if (feriasCheck.missingPeriod) {
+          avisos.push({
+            campo: `Férias (${u.name})`,
+            nivel: 'AVISO',
+            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
+          });
+        }
+      }
+      return {
+        userId: u.id,
+        name: u.name,
+        masp: u.masp || '',
+        cargo: u.cargo || '',
+        ocupacaoEstrategica: u.ocupacaoEstrategica || null,
+        isChefeOriginal: false,
+        isSegundoChefeOriginal: false,
+        isExtra: false,
+        status: feriasCheck.isFerias ? 'FERIAS' : 'PRESENTE',
+        observacao: feriasCheck.isFerias ? feriasCheck.observacao : ''
+      };
+    });
   }
 
   if (integrantes.length === 0) {
@@ -1263,9 +1572,80 @@ function parseSingleBlockToShift(params: {
 }
 
 /**
- * Extrai imagens embutidas no corpo do PDF (desconsiderando a primeira imagem de cabeçalho/logo na página 1).
+ * Detecta visualmente se uma imagem renderizada em canvas corresponde a um QR Code
+ * (quadrada, porte pequeno/médio, quase puramente monocromática preto-e-branco com muitas transições de módulo).
  */
-async function extractPdfBodyImages(pdf: any, fileName: string): Promise<RelatorioPlantaoImagem[]> {
+function isLikelyQrCodeCanvas(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): boolean {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 40 || h < 40) return false;
+  const maxDim = Math.max(w, h);
+  if (maxDim > 560) return false;
+  const aspectDiff = Math.abs(w - h) / maxDim;
+  if (aspectDiff > 0.18) return false;
+
+  try {
+    const imgData = ctx.getImageData(0, 0, w, h).data;
+    const stepX = Math.max(1, Math.floor(w / 64));
+    const stepY = Math.max(1, Math.floor(h / 64));
+    let total = 0;
+    let lowSat = 0;
+    let dark = 0;
+    let light = 0;
+    let transitions = 0;
+
+    for (let y = 0; y < h; y += stepY) {
+      let prevBin = -1;
+      for (let x = 0; x < w; x += stepX) {
+        const idx = (y * w + x) * 4;
+        const r = imgData[idx];
+        const g = imgData[idx + 1];
+        const b = imgData[idx + 2];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        total++;
+        if (maxC - minC <= 28) lowSat++;
+        if (lum < 85) {
+          dark++;
+          if (prevBin === 1) transitions++;
+          prevBin = 0;
+        } else if (lum > 175) {
+          light++;
+          if (prevBin === 0) transitions++;
+          prevBin = 1;
+        }
+      }
+    }
+
+    if (total === 0) return false;
+    const lowSatRatio = lowSat / total;
+    const darkRatio = dark / total;
+    const lightRatio = light / total;
+    const binaryRatio = (dark + light) / total;
+
+    return (
+      lowSatRatio >= 0.9 &&
+      binaryRatio >= 0.82 &&
+      darkRatio >= 0.1 &&
+      darkRatio <= 0.78 &&
+      lightRatio >= 0.18 &&
+      lightRatio <= 0.88 &&
+      transitions >= 28
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extrai imagens embutidas no corpo do PDF (desconsiderando a logo no topo da página 1 e o QR Code do SEI).
+ */
+async function extractPdfBodyImages(
+  pdf: any,
+  fileName: string,
+  pageTexts: string[] = []
+): Promise<RelatorioPlantaoImagem[]> {
   if (typeof document === 'undefined') return [];
   const images: RelatorioPlantaoImagem[] = [];
   const seenKeys = new Set<string>();
@@ -1276,6 +1656,8 @@ async function extractPdfBodyImages(pdf: any, fileName: string): Promise<Relator
   try {
     for (let pageNum = 1; pageNum <= pdf.numPages && images.length < MAX_RELATORIO_PLANTAO_IMAGES; pageNum++) {
       const page = await pdf.getPage(pageNum);
+      const pageNorm = normalizeStr(pageTexts[pageNum - 1] || '');
+      const pageHasSeiFooter = hasSeiFooterOrQrMarker(pageNorm);
       // Warm up resources with tiny offscreen render if needed, or inspect operator list directly
       const opList = await page.getOperatorList();
       if (!opList || !Array.isArray(opList.fnArray)) continue;
@@ -1320,6 +1702,15 @@ async function extractPdfBodyImages(pdf: any, fileName: string): Promise<Relator
             continue;
           }
 
+          // Se a página contém assinatura/autenticidade SEI e a imagem é pequena e quase quadrada, trata-se do QR Code do SEI
+          if (
+            pageHasSeiFooter &&
+            Math.max(width, height) <= 480 &&
+            Math.abs(width - height) / Math.max(width, height) <= 0.25
+          ) {
+            continue;
+          }
+
           const canvas = document.createElement('canvas');
           const scale = Math.min(1, 1400 / Math.max(width, height));
           const targetW = Math.max(1, Math.round(width * scale));
@@ -1355,6 +1746,11 @@ async function extractPdfBodyImages(pdf: any, fileName: string): Promise<Relator
             tmpCtx.putImageData(imgData, 0, 0);
             ctx.drawImage(tmpCanvas, 0, 0, targetW, targetH);
           } else {
+            continue;
+          }
+
+          // Desconsidera qualquer imagem que apresente assinatura visual de QR Code (ex.: QR Code do SEI)
+          if (isLikelyQrCodeCanvas(canvas, ctx)) {
             continue;
           }
 
@@ -1505,7 +1901,7 @@ export async function extractDocumentForRelatorioPlantao(
       pageTexts.push(pageLines.join('\n'));
     }
 
-    const pdfImages = await extractPdfBodyImages(pdf, fileName);
+    const pdfImages = await extractPdfBodyImages(pdf, fileName, pageTexts);
     const fullText = pageTexts.join('\n').trim();
     if (!fullText && pdfImages.length === 0) {
       throw new Error(
@@ -1552,6 +1948,7 @@ export function parseRelatorioPlantaoContent(params: {
   unitViaturas: ViaturaUnidade[];
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
+  feriasList?: UsuarioFerias[];
   extraWarnings?: string[];
 }): RelatorioPlantaoParseResult {
   const {
@@ -1565,6 +1962,7 @@ export function parseRelatorioPlantaoContent(params: {
     unitViaturas,
     availableTopics,
     existingReports,
+    feriasList = [],
     extraWarnings = []
   } = params;
 
@@ -1605,6 +2003,7 @@ export function parseRelatorioPlantaoContent(params: {
           unitViaturas,
           availableTopics,
           existingReports,
+          feriasList,
           imagensSinopse: idx === 0 && tabularRows.length === 1 ? images : [],
           explicitFields: {
             dataPlantao: dataVal,
@@ -1623,8 +2022,10 @@ export function parseRelatorioPlantaoContent(params: {
 
   // 2. Parse free text blocks (Word, PDF, non-tabular Excel, Pasted Transcription, or direct image)
   if (text.trim() || (shifts.length === 0 && images.length > 0)) {
-    const cleanedFull = stripInstitutionalNoiseAndSeiFooter(text);
-    const blocks = cleanedFull ? splitMultiShiftText(cleanedFull) : [''];
+    // Preserva os marcadores de título apenas para dividir múltiplos plantões no mesmo arquivo;
+    // em seguida parseSingleBlockToShift desconsidera completamente "Comunicação PCMG/...", "RELATÓRIO DE PLANTÃO" e "EQUIPE <NOME>."
+    const baseForSplit = stripInstitutionalNoiseAndSeiFooter(text, { preserveMultiShiftHeaders: true });
+    const blocks = baseForSplit ? splitMultiShiftText(baseForSplit) : [''];
     blocks.forEach((block, idx) => {
       shifts.push(
         parseSingleBlockToShift({
@@ -1640,6 +2041,7 @@ export function parseRelatorioPlantaoContent(params: {
           unitViaturas,
           availableTopics,
           existingReports,
+          feriasList,
           imagensSinopse: idx === 0 ? images : [],
           extraWarnings: idx === 0 ? extraWarnings : []
         })

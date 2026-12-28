@@ -2764,7 +2764,6 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           onRefresh={handlePanelRefresh}
           dataVersion={dataVersion}
           defaultUnitId={activeUnitButton?.realUnitId}
-          sectionMode="RELATORIOS"
         />
       ) : isPolicialUnitReportView ? (
         <RelatorioPolicialUnidadePanel
@@ -2778,7 +2777,6 @@ export const ReportModule: React.FC<ReportModuleProps> = ({
           activeDeptName={activeDeptDisplayName}
           onRefresh={handlePanelRefresh}
           dataVersion={dataVersion}
-          sectionMode="RELATORIOS"
         />
       ) : activeTab === 'MEUS_INDICES' ? (
         <UsuarioDesempenhoDashboard

@@ -88,7 +88,6 @@ interface RelatorioTreinamentoCanilPanelProps {
   onRefresh?: () => void;
   dataVersion?: number;
   defaultUnitId?: string;
-  sectionMode?: 'OPERACOES' | 'RELATORIOS';
 }
 
 type CanilTrainingTab =
@@ -140,13 +139,9 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   allUsers,
   onRefresh,
   dataVersion = 0,
-  defaultUnitId,
-  sectionMode = 'RELATORIOS'
+  defaultUnitId
 }) => {
-  const isOperationsMode = sectionMode === 'OPERACOES';
-  const [activeTab, setActiveTab] = useState<CanilTrainingTab>(() =>
-    isOperationsMode ? 'pop' : 'relatorio-treinamento'
-  );
+  const [activeTab, setActiveTab] = useState<CanilTrainingTab>('relatorio-treinamento');
   const [popPrefillForOp, setPopPrefillForOp] = useState<PopOperacional | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [retornoBaseModal, setRetornoBaseModal] = useState<{
@@ -421,25 +416,10 @@ export const RelatorioTreinamentoCanilPanel: React.FC<RelatorioTreinamentoCanilP
   const [hasUserChangedMainDog, setHasUserChangedMainDog] = useState(false);
   const [editingTreinoReport, setEditingTreinoReport] = useState<RelatorioTreinamentoCanil | null>(null);
   const [participantSearch, setParticipantSearch] = useState('');
-  const [meusTipoFilter, setMeusTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>(() =>
-    isOperationsMode ? 'OPERACAO' : 'TREINAMENTO'
-  );
+  const [meusTipoFilter, setMeusTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>('TODOS');
   const [meusRelFilter, setMeusRelFilter] = useState<'TODOS' | 'CRIADOS' | 'CONJUNTOS_ASSINADOS' | 'PENDENTES'>('TODOS');
   const [meusYearFilter, setMeusYearFilter] = useState<string>('TODOS');
-  const [unidadeTipoFilter, setUnidadeTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>(() =>
-    isOperationsMode ? 'OPERACAO' : 'TREINAMENTO'
-  );
-
-  useEffect(() => {
-    const lockedType = isOperationsMode ? 'OPERACAO' : 'TREINAMENTO';
-    setMeusTipoFilter(lockedType);
-    setUnidadeTipoFilter(lockedType);
-    if (isOperationsMode && !['pop', 'relatorio-operacoes', 'meus-relatorios', 'relatorio-unidade'].includes(activeTab)) {
-      setActiveTab('pop');
-    } else if (!isOperationsMode && (activeTab === 'pop' || activeTab === 'relatorio-operacoes')) {
-      setActiveTab('relatorio-treinamento');
-    }
-  }, [isOperationsMode, activeTab]);
+  const [unidadeTipoFilter, setUnidadeTipoFilter] = useState<'TODOS' | 'TREINAMENTO' | 'OPERACAO'>('TODOS');
   const [unidadeFilterYear, setUnidadeFilterYear] = useState<string>('TODOS');
   const [unidadeFilterDataInicio, setUnidadeFilterDataInicio] = useState('');
   const [unidadeFilterDataFim, setUnidadeFilterDataFim] = useState('');
@@ -2424,142 +2404,108 @@ ${infoTableHtml}
 
       {/* Sub-Tabs Navigation */}
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 p-1.5 rounded-2xl print:hidden">
-        {isOperationsMode ? (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab('pop')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'pop'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <FileText className="w-4 h-4" />
-              <span>POP</span>
-            </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('relatorio-treinamento')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'relatorio-treinamento'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <PenTool className="w-4 h-4" />
+          <span>RELATÓRIO DE TREINAMENTO</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('relatorio-operacoes')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'relatorio-operacoes'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ShieldAlert className="w-4 h-4" />
-              <span>OPERAÇÕES</span>
-            </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('relatorio-operacoes')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'relatorio-operacoes'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <ShieldAlert className="w-4 h-4" />
+          <span>RELATÓRIO DE OPERAÇÕES</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('meus-relatorios')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+        <button
+          type="button"
+          onClick={() => setActiveTab('pop')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'pop'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>POP</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('meus-relatorios')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'meus-relatorios'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4" />
+          <span>MEUS RELATÓRIOS ({meusTreinamentosTotalCount + meusOperacoesList.length})</span>
+          {myPendingSignCount > 0 && (
+            <span
+              className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black ${
                 activeTab === 'meus-relatorios'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-slate-950 text-amber-400'
+                  : 'bg-amber-500 text-slate-950'
               }`}
             >
-              <ClipboardList className="w-4 h-4" />
-              <span>MEU HISTÓRICO DE OPERAÇÕES ({meusOperacoesList.length})</span>
-            </button>
+              {myPendingSignCount}
+            </span>
+          )}
+        </button>
 
-            {canVerRelatoriosTodasEquipes && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('relatorio-unidade')}
-                className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                  activeTab === 'relatorio-unidade'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Building className="w-4 h-4" />
-                <span>OPERAÇÕES DA UNIDADE ({unitScopedOperacoes.length})</span>
-              </button>
-            )}
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab('relatorio-treinamento')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'relatorio-treinamento'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <PenTool className="w-4 h-4" />
-              <span>RELATÓRIO DE TREINAMENTO</span>
-            </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('meus-indices')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'meus-indices'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span>MEUS ÍNDICES DE DESEMPENHO</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('meus-relatorios')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'meus-relatorios'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ClipboardList className="w-4 h-4" />
-              <span>MEUS RELATÓRIOS ({meusTreinamentosTotalCount})</span>
-              {myPendingSignCount > 0 && (
-                <span
-                  className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                    activeTab === 'meus-relatorios'
-                      ? 'bg-slate-950 text-amber-400'
-                      : 'bg-amber-500 text-slate-950'
-                  }`}
-                >
-                  {myPendingSignCount}
-                </span>
-              )}
-            </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('animais')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+            activeTab === 'animais'
+              ? 'bg-amber-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Dog className="w-4 h-4" />
+          <span>ANIMAIS</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('meus-indices')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'meus-indices'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>MEUS ÍNDICES DE DESEMPENHO</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('animais')}
-              className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                activeTab === 'animais'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Dog className="w-4 h-4" />
-              <span>ANIMAIS</span>
-            </button>
-
-            {canVerRelatoriosTodasEquipes && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('relatorio-unidade')}
-                className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
-                  activeTab === 'relatorio-unidade'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Building className="w-4 h-4" />
-                <span>RELATÓRIOS DA UNIDADE ({unitScopedReports.length})</span>
-              </button>
-            )}
-          </>
+        {canVerRelatoriosTodasEquipes && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('relatorio-unidade')}
+            className={`px-3.5 py-2 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 ${
+              activeTab === 'relatorio-unidade'
+                ? 'bg-amber-500 text-slate-950 shadow'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Building className="w-4 h-4" />
+            <span>RELATÓRIOS DA UNIDADE ({unitScopedReports.length + unitScopedOperacoes.length})</span>
+          </button>
         )}
       </div>
 
@@ -3458,13 +3404,31 @@ ${infoTableHtml}
               <div>
                 <h2 className="text-sm font-black text-slate-100 uppercase font-mono flex items-center space-x-2">
                   <ClipboardList className="w-4 h-4 text-amber-400" />
-                  <span>{isOperationsMode ? 'Meu Histórico de Operações' : 'Meus Relatórios'}</span>
+                  <span>Meus Relatórios</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {isOperationsMode
-                    ? 'Exibe exclusivamente os registros de operações em que você está citado.'
-                    : 'Visualize seus relatórios de treinamento.'}
+                  Visualize seus relatórios de treinamento e de operações em que você está citado.
                 </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {[
+                  { key: 'TODOS', label: `Todos (${meusTreinamentosTotalCount + meusOperacoesList.length})` },
+                  { key: 'TREINAMENTO', label: `Treinamentos (${meusTreinamentosTotalCount})` },
+                  { key: 'OPERACAO', label: `Operações (${meusOperacoesList.length})` }
+                ].map(opt => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setMeusTipoFilter(opt.key as any)}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition border text-[11px] ${
+                      meusTipoFilter === opt.key
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -4147,18 +4111,17 @@ ${infoTableHtml}
               <div>
                 <h2 className="text-sm font-black text-slate-100 uppercase font-mono flex items-center space-x-2">
                   <Building className="w-4 h-4 text-amber-400" />
-                  <span>{isOperationsMode ? 'Operações da Unidade' : 'Relatórios da Unidade (Treinamentos)'}</span>
+                  <span>Relatórios da Unidade</span>
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {isOperationsMode
-                    ? 'Consulte, filtre e imprima todo o histórico de operações da unidade.'
-                    : 'Consulte e filtre todos os relatórios de treinamento da unidade.'}
+                  Consulte, filtre e imprima todos os relatórios de treinamento e de operações da unidade.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    setUnidadeTipoFilter('TODOS');
                     setUnidadeFilterYear('TODOS');
                     setUnidadeFilterDataInicio('');
                     setUnidadeFilterDataFim('');
@@ -4213,6 +4176,18 @@ ${infoTableHtml}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-800">
+              <div>
+                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-1">Tipo</label>
+                <select
+                  value={unidadeTipoFilter}
+                  onChange={(e) => setUnidadeTipoFilter(e.target.value as any)}
+                  className="w-full bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-2.5 py-2 text-xs focus:outline-none focus:border-amber-500"
+                >
+                  <option value="TODOS">Todos (Treinamentos e Operações)</option>
+                  <option value="TREINAMENTO">Apenas Treinamentos</option>
+                  <option value="OPERACAO">Apenas Operações</option>
+                </select>
+              </div>
               <div>
                 <label className="block text-[10px] font-bold text-amber-300 uppercase mb-1">Ano</label>
                 <select

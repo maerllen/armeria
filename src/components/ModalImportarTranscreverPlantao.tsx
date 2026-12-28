@@ -29,6 +29,7 @@ import {
   RelatorioPlantaoRecord,
   RelatorioPlantaoTurno,
   User,
+  UsuarioFerias,
   ViaturaUnidade
 } from '../types';
 import { storage } from '../services/storage';
@@ -53,6 +54,7 @@ interface ModalImportarTranscreverPlantaoProps {
   unitViaturas: ViaturaUnidade[];
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
+  feriasList?: UsuarioFerias[];
   onClose: () => void;
   onLoadSingleIntoForm: (shift: ParsedRelatorioPlantaoShift, origem: 'IMPORTACAO' | 'TRANSCRICAO') => void;
   onSavedSuccessfully: (info: { count: number; isBatch: boolean; message: string }) => Promise<void> | void;
@@ -69,6 +71,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   unitViaturas,
   availableTopics,
   existingReports,
+  feriasList = [],
   onClose,
   onLoadSingleIntoForm,
   onSavedSuccessfully
@@ -124,6 +127,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         unitViaturas,
         availableTopics,
         existingReports,
+        feriasList,
         extraWarnings: extracted.warnings
       });
       if (parsed.shifts.length === 0) {
@@ -256,7 +260,8 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         allUsers,
         unitViaturas,
         availableTopics,
-        existingReports
+        existingReports,
+        feriasList
       });
       if (parsed.shifts.length === 0) {
         setErrorMsg('Não foi possível identificar informações estruturadas no texto colado.');
@@ -546,7 +551,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                     <p className="text-xs text-slate-400 max-w-xl mx-auto">
                       Aceita arquivos <strong>Word (.docx, .doc)</strong>, <strong>Excel (.xlsx, .xls, .csv)</strong>,{' '}
                       <strong>PDF (.pdf)</strong> ou <strong>Imagens (.png, .jpg)</strong> com um ou vários plantões.
-                      Cabeçalhos institucionais, logos da unidade e rodapés SEI são desconsiderados automaticamente, e
+                      Cabeçalhos institucionais, logos da unidade, rodapés e QR Code do SEI são desconsiderados automaticamente, e
                       imagens do corpo do relatório são vinculadas à sinopse.
                     </p>
                   </div>
@@ -826,9 +831,18 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                             {singleShift.integrantes.map((m) => (
                               <span
                                 key={m.userId}
-                                className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+                                className={`px-2 py-0.5 rounded-md border text-[11px] ${
+                                  m.status === 'FERIAS'
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                    : 'bg-slate-800 border-slate-700 text-slate-200'
+                                }`}
                               >
-                                {m.name} {m.status !== 'PRESENTE' ? `(${m.status})` : ''}
+                                {m.name}{' '}
+                                {m.status === 'FERIAS'
+                                  ? `(${m.observacao || 'Férias'})`
+                                  : m.status !== 'PRESENTE'
+                                  ? `(${m.status})`
+                                  : ''}
                               </span>
                             ))}
                           </div>

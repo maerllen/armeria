@@ -79,6 +79,7 @@ import {
   MAX_RELATORIO_PLANTAO_IMAGES,
   ParsedRelatorioPlantaoShift,
   extractImagesFromPastedHtml,
+  formatFeriasPeriodoForUser,
   readImageFilesToRelatorioPlantaoImagens
 } from '../utils/relatorioPlantaoParser';
 
@@ -696,6 +697,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               }
             }
 
+            const feriasObs =
+              st === 'FERIAS'
+                ? formatFeriasPeriodoForUser(m.userId, targetDate, feriasList) || 'Férias'
+                : '';
+
             return {
               userId: m.userId,
               name: m.name,
@@ -705,7 +711,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               isChefeOriginal: isChefeOrig,
               isSegundoChefeOriginal: isSegundoOrig,
               status: st,
-              observacao: '',
+              observacao: feriasObs,
               substitutoUserId: null,
               substitutoUserName: null,
               substitutoUserMasp: null
@@ -817,6 +823,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     const members: RelatorioPlantaoIntegrante[] = (eq.membros || [])
       .map((m) => {
         const u = allUsersById.get(m.userId);
+        const activeFerias = feriasList.find(
+          (f) => f.userId === m.userId && f.dataInicio <= dataPlantao && dataPlantao < f.dataRetorno
+        );
+        const feriasObs = activeFerias
+          ? formatFeriasPeriodoForUser(m.userId, dataPlantao, feriasList) || 'Férias'
+          : '';
         return {
           userId: m.userId,
           name: m.userName || u?.name || 'Policial',
@@ -829,8 +841,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           isSegundoChefeOriginal:
             Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId) ||
             u?.ocupacaoEstrategica === '2º Chefe de Equipe',
-          status: 'PRESENTE' as RelatorioPlantaoIntegranteStatus,
-          observacao: '',
+          status: (activeFerias ? 'FERIAS' : 'PRESENTE') as RelatorioPlantaoIntegranteStatus,
+          observacao: feriasObs,
           substitutoUserId: null,
           substitutoUserName: null,
           substitutoUserMasp: null
@@ -1124,7 +1136,20 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     patch: Partial<RelatorioPlantaoIntegrante>
   ) => {
     setIntegrantes((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const merged = { ...item, ...patch };
+        if (patch.status === 'FERIAS' && patch.observacao === undefined) {
+          const currentObs = String(item.observacao || '').trim();
+          if (!currentObs || !currentObs.toLowerCase().includes('período')) {
+            merged.observacao =
+              formatFeriasPeriodoForUser(item.userId, dataPlantao, feriasList) ||
+              currentObs ||
+              'Férias — Período: ';
+          }
+        }
+        return merged;
+      })
     );
   };
 
@@ -2420,7 +2445,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                               </div>
                             ) : (
                               m.observacao && (
-                                <div className="text-[11px] text-slate-400">{m.observacao}</div>
+                                <div
+                                  className={`text-[11px] ${
+                                    m.status === 'FERIAS' ? 'text-amber-300 font-semibold' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {m.observacao}
+                                </div>
                               )
                             )}
                           </td>
@@ -3291,7 +3322,27 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                             {formatMasp(m.masp || '')}
                           </td>
                           <td className="py-2 px-3">
-                            <span className="font-bold">{m.status}</span>
+                            <span
+                              className={`font-bold ${
+                                m.status === 'FERIAS'
+                                  ? 'text-amber-300'
+                                  : m.status === 'PRESENTE'
+                                  ? 'text-emerald-300'
+                                  : m.status === 'SUBSTITUIDO'
+                                  ? 'text-sky-300'
+                                  : 'text-rose-300'
+                              }`}
+                            >
+                              {m.status === 'PRESENTE'
+                                ? 'Presente'
+                                : m.status === 'FERIAS'
+                                ? 'Férias'
+                                : m.status === 'SUBSTITUIDO'
+                                ? 'Substituído'
+                                : m.status === 'AFASTADO'
+                                ? 'Afastado'
+                                : 'Ausente'}
+                            </span>
                           </td>
                           <td className="py-2 px-3 text-slate-300">
                             {m.status === 'SUBSTITUIDO' && m.substitutoUserName && (
@@ -3300,7 +3351,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                 {m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : ''}
                               </div>
                             )}
-                            {m.observacao && <div className="text-slate-400">{m.observacao}</div>}
+                            {m.observacao && (
+                              <div className={m.status === 'FERIAS' ? 'text-amber-200 font-medium' : 'text-slate-400'}>
+                                {m.observacao}
+                              </div>
+                            )}
                             {!m.observacao && !(m.status === 'SUBSTITUIDO' && m.substitutoUserName) && '—'}
                           </td>
                         </tr>
@@ -3509,6 +3564,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           unitViaturas={unitViaturas}
           availableTopics={availableTopicTitles}
           existingReports={relatoriosList}
+          feriasList={feriasList}
           onClose={() => setImportModalMode(null)}
           onLoadSingleIntoForm={handleLoadImportedShiftIntoForm}
           onSavedSuccessfully={async (info) => {

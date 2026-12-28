@@ -13,7 +13,6 @@ export type ModuleType =
   | 'explosivos'
   | 'materiais'
   | 'movimentacoes' 
-  | 'operacoes'
   | 'relatorio'
   | 'manual'
   | 'cursos'
@@ -4142,7 +4141,6 @@ export const getAllowedModulesForUser = (
       'permutas-aulas',
       'certificados',
       'veterinario',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'whatsapp',
@@ -4167,7 +4165,6 @@ export const getAllowedModulesForUser = (
       'movimentacoes',
       'materiais',
       'permutas-aulas',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4196,7 +4193,6 @@ export const getAllowedModulesForUser = (
       'iniciar-aula-mobile',
       'calendario',
       'certificados',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'whatsapp',
@@ -4217,7 +4213,6 @@ export const getAllowedModulesForUser = (
       'materiais',
       'unidade',
       'cofre',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4229,7 +4224,6 @@ export const getAllowedModulesForUser = (
     return appendCoordinatorModules([
       'meu-perfil',
       'veterinario',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'manual'
@@ -4243,7 +4237,6 @@ export const getAllowedModulesForUser = (
       'cautela-armas',
       'cautela-municoes',
       'cautela-materiais',
-      'operacoes',
       'relatorio-plantao',
       'relatorio',
       'manual'
