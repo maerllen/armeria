@@ -1346,17 +1346,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   // Live acting chief calculation
   const actingChief = useMemo(() => resolveActingChief(integrantes), [integrantes]);
 
-  // Candidate officers for substitution or extra duty (prioritize same unit, then department/system)
+  // Candidate officers for substitution or extra duty (strictly restricted to the active unit; only Escala Especial may pick users from the whole system)
   const substituteCandidates = useMemo(() => {
-    const unitId = activeUnitButton?.id;
-    const deptId = selectedUnitObj?.departmentId;
-    return [...allUsersList].sort((a, b) => {
-      const aUnit = a.unitId === unitId ? 0 : a.departmentId === deptId ? 1 : 2;
-      const bUnit = b.unitId === unitId ? 0 : b.departmentId === deptId ? 1 : 2;
-      if (aUnit !== bUnit) return aUnit - bUnit;
-      return a.name.localeCompare(b.name, 'pt-BR');
-    });
-  }, [allUsersList, activeUnitButton?.id, selectedUnitObj?.departmentId]);
+    const unitId =
+      !isGeral && !isDeptScoped && currentUser.unitId
+        ? currentUser.unitId
+        : activeUnitButton?.id || currentUser.unitId || '';
+    const unitOnly = unitId
+      ? allUsersList.filter((u) => u.unitId === unitId)
+      : [...allUsersList];
+    return [...unitOnly].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [allUsersList, activeUnitButton?.id, currentUser.unitId, isGeral, isDeptScoped]);
 
   const shiftTimingInfo = useMemo(() => {
     if (!dataPlantao) return null;
@@ -2104,22 +2104,38 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setExtraMemberSelectId('');
   };
 
-  // Equipes disponíveis para "Participação excepcional de outra equipe" (prioriza equipes da unidade atual)
+  // Equipes disponíveis para "Participação excepcional de outra equipe":
+  // Exclusivamente equipes da unidade que o usuário pertence (somente Escala Especial permite usuários de todo o sistema)
   const availableApoioEquipes = useMemo(() => {
     const addedIds = new Set(equipesApoio.map((eq) => eq.equipeId).filter(Boolean));
-    const unitPool = unitEquipes.filter((eq) => eq.id !== equipeId && !addedIds.has(eq.id));
-    const unitPoolIds = new Set(unitPool.map((e) => e.id));
-    const otherUnitsPool = allRegisteredEquipes.filter(
-      (eq) => eq.id !== equipeId && !addedIds.has(eq.id) && !unitPoolIds.has(eq.id)
+    const targetUnitId =
+      !isGeral && !isDeptScoped && currentUser.unitId
+        ? currentUser.unitId
+        : activeUnitButton?.id || currentUser.unitId || '';
+    const sourceEquipes = targetUnitId
+      ? allRegisteredEquipes.filter((eq) => eq.unitId === targetUnitId)
+      : unitEquipes;
+    const unitPool = sourceEquipes.filter(
+      (eq) =>
+        eq.id !== equipeId &&
+        !addedIds.has(eq.id) &&
+        (eq.tipoCadastro !== 'SETOR' || (eq.membros || []).length > 0)
     );
-    return { unitPool, otherUnitsPool };
-  }, [unitEquipes, allRegisteredEquipes, equipeId, equipesApoio]);
+    return { unitPool };
+  }, [
+    unitEquipes,
+    allRegisteredEquipes,
+    equipeId,
+    equipesApoio,
+    isGeral,
+    isDeptScoped,
+    currentUser.unitId,
+    activeUnitButton?.id
+  ]);
 
   const handleAddApoioEquipe = () => {
     if (!apoioEquipeSelectId) return;
-    const eq =
-      unitEquipes.find((e) => e.id === apoioEquipeSelectId) ||
-      allRegisteredEquipes.find((e) => e.id === apoioEquipeSelectId);
+    const eq = availableApoioEquipes.unitPool.find((e) => e.id === apoioEquipeSelectId);
     if (!eq) return;
     if (equipesApoio.some((a) => a.equipeId === eq.id)) {
       setApoioEquipeSelectId('');
@@ -3976,7 +3992,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     <span>Participação excepcional de outra equipe?</span>
                   </div>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Adicione uma ou mais equipes de apoio que atuaram neste plantão e registre presença, ausência, trocas ou férias dos integrantes.
+                    Adicione uma ou mais equipes de apoio desta unidade que atuaram neste plantão e registre presença, ausência, trocas ou férias dos integrantes.
                   </p>
                 </div>
                 <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
@@ -4016,30 +4032,17 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         onChange={(e) => setApoioEquipeSelectId(e.target.value)}
                         className="flex-1 min-w-[240px] bg-slate-950 border border-indigo-500/40 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
                       >
-                        <option value="">Selecione a equipe de apoio para incluir...</option>
-                        {availableApoioEquipes.unitPool.length > 0 && (
-                          <optgroup label="Equipes desta Unidade">
-                            {availableApoioEquipes.unitPool.map((eq) => (
-                              <option key={eq.id} value={eq.id}>
-                                {getEquipeCitationName(eq)}
-                                {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' ? ` (${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {availableApoioEquipes.otherUnitsPool.length > 0 && (
-                          <optgroup label="Outras Equipes Cadastradas">
-                            {availableApoioEquipes.otherUnitsPool.map((eq) => {
-                              const uName = allUnits.find((u) => u.id === eq.unitId)?.name || '';
-                              return (
-                                <option key={eq.id} value={eq.id}>
-                                  {getEquipeCitationName(eq)}
-                                  {uName ? ` [${uName}]` : ''} — {(eq.membros || []).length} integrante(s)
-                                </option>
-                              );
-                            })}
-                          </optgroup>
-                        )}
+                        <option value="">
+                          {availableApoioEquipes.unitPool.length > 0
+                            ? 'Selecione a equipe de apoio desta unidade...'
+                            : 'Nenhuma outra equipe disponível nesta unidade'}
+                        </option>
+                        {availableApoioEquipes.unitPool.map((eq) => (
+                          <option key={eq.id} value={eq.id}>
+                            {getEquipeCitationName(eq)}
+                            {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' ? ` (${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
+                          </option>
+                        ))}
                       </select>
                       <button
                         type="button"

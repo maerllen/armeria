@@ -48,7 +48,8 @@ import {
   isPolOpOperatorEffectivelySigned,
   formatMandadoPrisaoResumo,
   formatMandadoBuscaResumo,
-  formatGerenciamentoCriseResumo
+  formatGerenciamentoCriseResumo,
+  formatEquipeOuIntegranteResumo
 } from './RelatorioOperacoesPolicialForm';
 import {
   RelatorioOperacoesCatForm,
@@ -638,7 +639,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .map(v => `${v.placa} ${v.descricao} ${(v.operadores || []).map(o => `${o.name} ${o.masp}`).join(' ')}`)
           .join(' ');
         const deptApoio = (rel.departamentosApoio || []).join(' ');
-        const equipesTxt = (rel.equipesEmpregadas || []).map(eq => eq.nome).join(' ');
+        const equipesTxt = [
+          formatEquipeOuIntegranteResumo(rel.equipesEmpregadas, rel.integrantesEmpregados),
+          ...(rel.equipesEmpregadas || []).flatMap(eq => (eq.integrantes || []).map(m => `${m.name} ${m.masp || ''}`)),
+          ...(rel.integrantesEmpregados || []).map(m => `${m.name} ${m.masp || ''}`)
+        ].join(' ');
         const tipoAtendTxt = formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento);
         const detObj = rel.detalhesAdicionais || {};
         const detalhesTxt = [
@@ -1078,7 +1083,11 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
           .map(v => `${v.placa} ${v.descricao} ${(v.operadores || []).map(o => `${o.name} ${o.masp}`).join(' ')}`)
           .join(' ');
         const deptApoio = (rel.departamentosApoio || []).join(' ');
-        const equipesTxt = (rel.equipesEmpregadas || []).map(eq => eq.nome).join(' ');
+        const equipesTxt = [
+          formatEquipeOuIntegranteResumo(rel.equipesEmpregadas, rel.integrantesEmpregados),
+          ...(rel.equipesEmpregadas || []).flatMap(eq => (eq.integrantes || []).map(m => `${m.name} ${m.masp || ''}`)),
+          ...(rel.integrantesEmpregados || []).map(m => `${m.name} ${m.masp || ''}`)
+        ].join(' ');
         const tipoAtendTxt = formatTipoAtendimentoEstruturadoResumo(rel.tiposAtendimentoEstruturado, rel.tipoAtendimento);
         const detObj = rel.detalhesAdicionais || {};
         const detalhesTxt = [
@@ -1512,12 +1521,13 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
               const redsInlineHtml = rel.reds
                 ? `<div style="margin-top:3px;font-size:9px;font-family:monospace;color:#0f172a;"><strong>REDS:</strong> ${escapeHtmlText(rel.reds)}</div>`
                 : '';
-              const eqInlineHtml =
-                (rel.equipesEmpregadas || []).length > 0
-                  ? `<div style="margin-top:2px;font-size:9px;color:#334155;"><strong>Equipes:</strong> ${(rel.equipesEmpregadas || [])
-                      .map(eq => escapeHtmlText(eq.nome))
-                      .join(', ')}</div>`
-                  : '';
+              const eqOuIntResumo = formatEquipeOuIntegranteResumo(
+                rel.equipesEmpregadas,
+                rel.integrantesEmpregados
+              );
+              const eqInlineHtml = eqOuIntResumo
+                ? `<div style="margin-top:2px;font-size:9px;color:#334155;"><strong>Equipe ou Integrante:</strong> ${escapeHtmlText(eqOuIntResumo)}</div>`
+                : '';
               const vtrsPrintDetailed =
                 (rel.viaturas || []).length > 0
                   ? (rel.viaturas || [])
@@ -3995,16 +4005,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                 </div>
                                 <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    REDS / Equipes Empregadas
+                                    REDS / Equipe ou Integrante
                                   </span>
                                   <span className="block text-slate-200 text-[11px] font-mono">
                                     REDS: {rel.reds || '-'}
                                   </span>
                                   <span className="block text-cyan-200 text-[11px]">
-                                    Equipes:{' '}
-                                    {(rel.equipesEmpregadas || []).length > 0
-                                      ? (rel.equipesEmpregadas || []).map(eq => eq.nome).join(', ')
-                                      : '-'}
+                                    Equipe ou Integrante:{' '}
+                                    {formatEquipeOuIntegranteResumo(rel.equipesEmpregadas, rel.integrantesEmpregados) || '-'}
                                   </span>
                                   {(rel.departamentosApoio || []).length > 0 && (
                                     <span className="block text-slate-400 text-[10px]">
@@ -5127,16 +5135,14 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                                 </div>
                                 <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-2.5 space-y-1">
                                   <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                    REDS / Equipes Empregadas
+                                    REDS / Equipe ou Integrante
                                   </span>
                                   <span className="block text-slate-200 text-[11px] font-mono">
                                     REDS: {rel.reds || '-'}
                                   </span>
                                   <span className="block text-cyan-200 text-[11px]">
-                                    Equipes:{' '}
-                                    {(rel.equipesEmpregadas || []).length > 0
-                                      ? (rel.equipesEmpregadas || []).map(eq => eq.nome).join(', ')
-                                      : '-'}
+                                    Equipe ou Integrante:{' '}
+                                    {formatEquipeOuIntegranteResumo(rel.equipesEmpregadas, rel.integrantesEmpregados) || '-'}
                                   </span>
                                   {(rel.departamentosApoio || []).length > 0 && (
                                     <span className="block text-slate-400 text-[10px]">
@@ -5618,20 +5624,29 @@ export const RelatorioPolicialUnidadePanel: React.FC<RelatorioPolicialUnidadePan
                       </div>
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5">
                         <span className="block text-[10px] font-bold uppercase text-slate-400">
-                          REDS e Equipes Empregadas
+                          REDS e Equipe ou Integrante
                         </span>
                         <div className="text-[11px] text-slate-200 font-mono">
                           <span className="text-slate-400">REDS: </span>
                           <span className="font-bold text-amber-200">{viewModalOpReport.reds || '-'}</span>
                         </div>
                         <div className="text-[11px] text-slate-200">
-                          <span className="text-slate-400">Equipes: </span>
+                          <span className="text-slate-400">Equipe ou Integrante: </span>
                           <span className="font-semibold text-cyan-200">
-                            {(viewModalOpReport.equipesEmpregadas || []).length > 0
-                              ? (viewModalOpReport.equipesEmpregadas || []).map(eq => eq.nome).join(' • ')
-                              : '-'}
+                            {formatEquipeOuIntegranteResumo(
+                              viewModalOpReport.equipesEmpregadas,
+                              viewModalOpReport.integrantesEmpregados
+                            ) || '-'}
                           </span>
                         </div>
+                        {(viewModalOpReport.equipesEmpregadas || [])
+                          .filter(eq => Array.isArray(eq.integrantes) && eq.integrantes.length > 0)
+                          .map(eq => (
+                            <div key={eq.id} className="text-[10px] text-slate-300 pl-2 border-l border-cyan-500/40">
+                              <strong className="text-cyan-300">{eq.nome}:</strong>{' '}
+                              {(eq.integrantes || []).map(m => m.name).join(', ')}
+                            </div>
+                          ))}
                         {(viewModalOpReport.origemImportacao ||
                           viewModalOpReport.houveFlagrante !== null && viewModalOpReport.houveFlagrante !== undefined ||
                           viewModalOpReport.utilizouDrone !== null && viewModalOpReport.utilizouDrone !== undefined) && (

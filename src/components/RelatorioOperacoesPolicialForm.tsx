@@ -10,6 +10,7 @@ import {
   MunicipioOperacaoPolicial,
   ViaturaOperacaoPolicial,
   ViaturaOperacaoPolicialOperador,
+  EquipeEmpregadaIntegranteOperacao,
   EquipeEmpregadaOperacao,
   OperadorOperacaoPolicial,
   AcionamentoViaOperacao,
@@ -81,8 +82,26 @@ import {
   Zap,
   FileText,
   Radio,
-  Skull
+  Skull,
+  ChevronDown,
+  ChevronRight,
+  UserCheck,
+  RotateCcw
 } from 'lucide-react';
+
+export function formatEquipeOuIntegranteResumo(
+  equipes?: EquipeEmpregadaOperacao[],
+  integrantes?: EquipeEmpregadaIntegranteOperacao[]
+): string {
+  const teamParts = (equipes || []).map(eq => eq.nome).filter(Boolean);
+  const memberParts = (integrantes || []).map(m => `Integrante ${m.name}`).filter(Boolean);
+  if (teamParts.length > 0 && memberParts.length > 0) {
+    return `${teamParts.join(', ')} e ${memberParts.join(', ')}`;
+  }
+  if (teamParts.length > 0) return teamParts.join(', ');
+  if (memberParts.length > 0) return memberParts.join(', ');
+  return '';
+}
 
 interface RelatorioOperacoesPolicialFormProps {
   currentUser: User;
@@ -353,17 +372,51 @@ export function printRelatorioOperacaoPolicial(
     rel.tipoAtendimento
   );
 
-  const equipesEmpregadasHtml =
-    (rel.equipesEmpregadas || []).length > 0
-      ? `
+  const equipeOuIntegranteResumo = formatEquipeOuIntegranteResumo(
+    rel.equipesEmpregadas,
+    rel.integrantesEmpregados
+  );
+  const equipesDetalhesHtml = (rel.equipesEmpregadas || [])
+    .map(eq => {
+      const members = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+      const removed = Array.isArray(eq.integrantesRemovidos) ? eq.integrantesRemovidos : [];
+      if (members.length === 0 && removed.length === 0) return '';
+      const activeNames = members
+        .map(m => {
+          const maspTxt = m.masp ? ` (MASP ${escapeHtmlText(formatMasp(m.masp))})` : '';
+          const subTxt = m.substituidoDeNome
+            ? ` [em substituição a ${escapeHtmlText(m.substituidoDeNome)}]`
+            : m.adicionadoManual
+            ? ' [incluído]'
+            : '';
+          return `${escapeHtmlText(m.name)}${maspTxt}${subTxt}`;
+        })
+        .join(', ');
+      const removedTxt =
+        removed.length > 0
+          ? ` — Retirado(s): ${removed.map(r => escapeHtmlText(r.name)).join(', ')}`
+          : '';
+      return `<div style="margin-top:3px;font-size:10.5px;color:#334155;"><strong>${escapeHtmlText(eq.nome)}:</strong> ${activeNames || 'Sem integrantes ativos'}${removedTxt}</div>`;
+    })
+    .filter(Boolean)
+    .join('');
+  const integrantesAvulsosDetalhesHtml =
+    (rel.integrantesEmpregados || []).length > 0
+      ? `<div style="margin-top:3px;font-size:10.5px;color:#334155;"><strong>Integrante(s) avulso(s):</strong> ${(rel.integrantesEmpregados || [])
+          .map(m => `${escapeHtmlText(m.name)}${m.masp ? ` (MASP ${escapeHtmlText(formatMasp(m.masp))})` : ''}`)
+          .join(', ')}</div>`
+      : '';
+
+  const equipesEmpregadasHtml = equipeOuIntegranteResumo
+    ? `
         <div class="info-box full">
-          <div class="info-label">Equipe(s) Empregada(s)</div>
-          <div class="info-value">${(rel.equipesEmpregadas || [])
-            .map(eq => escapeHtmlText(eq.nome))
-            .join(' • ')}</div>
+          <div class="info-label">Equipe ou Integrante</div>
+          <div class="info-value">${escapeHtmlText(equipeOuIntegranteResumo)}</div>
+          ${equipesDetalhesHtml}
+          ${integrantesAvulsosDetalhesHtml}
         </div>
       `
-      : '';
+    : '';
 
   const redsHtml = rel.reds
     ? `
@@ -826,10 +879,16 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
   const [descricaoApoio, setDescricaoApoio] = useState<string>('');
   const [descricaoEmergencia, setDescricaoEmergencia] = useState<string>('');
 
-  // 5. Sinopse, REDS e Equipes Empregadas
+  // 5. Sinopse, REDS e Equipe ou Integrante
   const [sinopse, setSinopse] = useState<string>('');
   const [reds, setReds] = useState<string>('');
   const [equipesEmpregadas, setEquipesEmpregadas] = useState<EquipeEmpregadaOperacao[]>([]);
+  const [integrantesEmpregados, setIntegrantesEmpregados] = useState<EquipeEmpregadaIntegranteOperacao[]>([]);
+  const [selecaoEquipeOuIntegranteModo, setSelecaoEquipeOuIntegranteModo] = useState<'EQUIPE' | 'INTEGRANTE'>('EQUIPE');
+  const [integranteSearchTerm, setIntegranteSearchTerm] = useState<string>('');
+  const [editingTeamMemberKey, setEditingTeamMemberKey] = useState<string | null>(null);
+  const [addMemberToTeamByTeamId, setAddMemberToTeamByTeamId] = useState<Record<string, string>>({});
+  const [expandedTeamIds, setExpandedTeamIds] = useState<Record<string, boolean>>({});
 
   // 6. Detalhe Adicional (múltiplo)
   const [hasMandadoPrisao, setHasMandadoPrisao] = useState<boolean>(false);
@@ -1186,71 +1245,217 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       });
   }, [effectiveUnitId, equivalentUnitIds, dataVersion]);
 
-  // Na unidade CORE, omitir as equipes "PLANTÃO" e "ADM" da seleção de Equipes Empregadas
-  // Quando vinculado a um POP e o REDS estiver preenchido, restringe à(s) equipe(s) do próprio usuário no POP
-  const isPopRedsTeamFilterActive = Boolean(linkedPopObj && reds.trim().length > 0);
+  // Todas as equipes cadastradas na unidade do usuário (excluindo apenas cabeçalhos de setor sem integrantes)
   const selectableUnitEquipes = useMemo(() => {
-    const base = !isCoreUnit
-      ? unitEquipes
-      : unitEquipes.filter(eq => {
-          const norm = normalizeText(eq.nome).toUpperCase();
-          return norm !== 'PLANTAO' && norm !== 'ADM';
-        });
+    return unitEquipes.filter(eq => eq.tipoCadastro !== 'SETOR' || (eq.membros || []).length > 0);
+  }, [unitEquipes]);
 
-    if (!isPopRedsTeamFilterActive || !linkedPopObj) {
-      return base;
-    }
-
-    const userTeamIds = new Set<string>();
-    const userTeamNames = new Set<string>();
-
-    for (const eq of linkedPopObj.equipesUnidade || []) {
-      const hasUser = (eq.membros || []).some(m => m.userId === currentUser.id);
-      if (hasUser) {
-        if (eq.id) userTeamIds.add(eq.id);
-        if (eq.nome) userTeamNames.add(normalizeText(eq.nome).toUpperCase());
+  // Todos os usuários pertencentes exclusivamente à unidade do usuário (para seleção em "Equipe ou integrante")
+  const strictUnitUsers = useMemo(() => {
+    const allUnfiltered = storage.getAllUsersUnfiltered();
+    const basePool = allUnfiltered.length > 0 ? allUnfiltered : allUsers;
+    const byId = new Map<string, User>();
+    for (const u of basePool) {
+      if (!u?.id) continue;
+      if (!effectiveUnitId || equivalentUnitIds.has(u.unitId || '')) {
+        byId.set(u.id, u);
       }
     }
+    return Array.from(byId.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+  }, [allUsers, effectiveUnitId, equivalentUnitIds, dataVersion]);
 
-    for (const alvo of linkedPopObj.alvos || []) {
-      for (const eq of alvo.equipes || []) {
-        const hasUser = (eq.membros || []).some(m => m.userId === currentUser.id);
-        if (hasUser) {
-          if (eq.equipeId) userTeamIds.add(eq.equipeId);
-          if (eq.equipeNome) userTeamNames.add(normalizeText(eq.equipeNome).toUpperCase());
-        }
-      }
-    }
-
-    const matchedFromPop = base.filter(
-      eq =>
-        userTeamIds.has(eq.id) ||
-        userTeamNames.has(normalizeText(eq.nome).toUpperCase())
-    );
-    if (matchedFromPop.length > 0) {
-      return matchedFromPop;
-    }
-
-    // Fallback: equipe(s) cadastradas na unidade em que o próprio usuário é membro
-    const matchedByMembership = base.filter(eq =>
-      (eq.membros || []).some(m => m.userId === currentUser.id)
-    );
-    if (matchedByMembership.length > 0) {
-      return matchedByMembership;
-    }
-
-    return base;
-  }, [isCoreUnit, unitEquipes, isPopRedsTeamFilterActive, linkedPopObj, currentUser.id]);
-
-  // Quando o filtro POP + REDS é ativado, mantém selecionadas apenas equipes válidas do próprio usuário
-  useEffect(() => {
-    if (!isPopRedsTeamFilterActive) return;
-    const allowedIds = new Set(selectableUnitEquipes.map(eq => eq.id));
-    setEquipesEmpregadas(prev => {
-      const filtered = prev.filter(eq => allowedIds.has(eq.id));
-      return filtered.length === prev.length ? prev : filtered;
+  const filteredStrictUnitUsers = useMemo(() => {
+    const q = normalizeText(integranteSearchTerm);
+    if (!q) return strictUnitUsers;
+    const qDigits = integranteSearchTerm.replace(/\D/g, '');
+    return strictUnitUsers.filter(u => {
+      const hay = normalizeText(`${u.name || ''} ${u.masp || ''} ${u.cargo || ''} ${u.numeroOperador || ''}`);
+      if (hay.includes(q)) return true;
+      if (qDigits && String(u.masp || '').replace(/\D/g, '').includes(qDigits)) return true;
+      return false;
     });
-  }, [isPopRedsTeamFilterActive, selectableUnitEquipes]);
+  }, [strictUnitUsers, integranteSearchTerm]);
+
+  const handleAddEquipeEmpregada = (eqId: string) => {
+    if (!eqId) return;
+    const found = selectableUnitEquipes.find(eq => eq.id === eqId);
+    if (!found || equipesEmpregadas.some(x => x.id === found.id)) return;
+    const userById = new Map<string, User>(strictUnitUsers.map(u => [u.id, u]));
+    const allUnfiltered = storage.getAllUsersUnfiltered();
+    for (const u of allUnfiltered.length > 0 ? allUnfiltered : allUsers) {
+      if (u?.id && !userById.has(u.id)) userById.set(u.id, u);
+    }
+    const members: EquipeEmpregadaIntegranteOperacao[] = (found.membros || []).map(m => {
+      const u = userById.get(m.userId);
+      return {
+        userId: m.userId,
+        name: m.userName || u?.name || 'Policial',
+        masp: m.userMasp || u?.masp || '',
+        cargo: m.userCargo || u?.cargo || '',
+        numeroOperador: m.numeroOperador || u?.numeroOperador || undefined
+      };
+    });
+    setEquipesEmpregadas(prev => [
+      ...prev,
+      {
+        id: found.id,
+        nome: found.nome,
+        unitId: found.unitId,
+        abreviacao: found.abreviacao || undefined,
+        integrantes: members,
+        integrantesRemovidos: [],
+        alteradaNaOperacao: false
+      }
+    ]);
+    setExpandedTeamIds(prev => ({ ...prev, [found.id]: true }));
+  };
+
+  const handleRemoveEquipeEmpregada = (eqId: string) => {
+    setEquipesEmpregadas(prev => prev.filter(x => x.id !== eqId));
+    setExpandedTeamIds(prev => {
+      const next = { ...prev };
+      delete next[eqId];
+      return next;
+    });
+  };
+
+  const handleRemoveMemberFromEquipeOp = (teamId: string, userId: string) => {
+    setEquipesEmpregadas(prev =>
+      prev.map(eq => {
+        if (eq.id !== teamId) return eq;
+        const currentMembers = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+        const target = currentMembers.find(m => m.userId === userId);
+        if (!target) return eq;
+        const nextMembers = currentMembers.filter(m => m.userId !== userId);
+        const existingRemoved = Array.isArray(eq.integrantesRemovidos) ? eq.integrantesRemovidos : [];
+        const nextRemoved =
+          !target.adicionadoManual && !existingRemoved.some(r => r.userId === target.userId)
+            ? [...existingRemoved, { userId: target.userId, name: target.name, masp: target.masp }]
+            : existingRemoved;
+        return {
+          ...eq,
+          integrantes: nextMembers,
+          integrantesRemovidos: nextRemoved,
+          alteradaNaOperacao: true
+        };
+      })
+    );
+    if (editingTeamMemberKey === `${teamId}::${userId}`) {
+      setEditingTeamMemberKey(null);
+    }
+  };
+
+  const handleRestoreRemovedMemberInEquipeOp = (teamId: string, userId: string) => {
+    setEquipesEmpregadas(prev =>
+      prev.map(eq => {
+        if (eq.id !== teamId) return eq;
+        const existingRemoved = Array.isArray(eq.integrantesRemovidos) ? eq.integrantesRemovidos : [];
+        const removedItem = existingRemoved.find(r => r.userId === userId);
+        if (!removedItem) return eq;
+        const u = strictUnitUsers.find(usr => usr.id === userId);
+        const currentMembers = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+        if (currentMembers.some(m => m.userId === userId)) return eq;
+        return {
+          ...eq,
+          integrantes: [
+            ...currentMembers,
+            {
+              userId: removedItem.userId,
+              name: u?.name || removedItem.name,
+              masp: u?.masp || removedItem.masp || '',
+              cargo: u?.cargo || '',
+              numeroOperador: u?.numeroOperador || undefined
+            }
+          ],
+          integrantesRemovidos: existingRemoved.filter(r => r.userId !== userId),
+          alteradaNaOperacao: true
+        };
+      })
+    );
+  };
+
+  const handleReplaceMemberInEquipeOp = (teamId: string, oldUserId: string, newUserId: string) => {
+    if (!newUserId || newUserId === oldUserId) {
+      setEditingTeamMemberKey(null);
+      return;
+    }
+    const replacement = strictUnitUsers.find(u => u.id === newUserId);
+    if (!replacement) return;
+    setEquipesEmpregadas(prev =>
+      prev.map(eq => {
+        if (eq.id !== teamId) return eq;
+        const currentMembers = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+        if (currentMembers.some(m => m.userId === newUserId)) return eq;
+        return {
+          ...eq,
+          integrantes: currentMembers.map(m =>
+            m.userId === oldUserId
+              ? {
+                  userId: replacement.id,
+                  name: replacement.name,
+                  masp: replacement.masp || '',
+                  cargo: replacement.cargo || '',
+                  numeroOperador: replacement.numeroOperador || undefined,
+                  substituidoDeUserId: m.substituidoDeUserId || m.userId,
+                  substituidoDeNome: m.substituidoDeNome || m.name
+                }
+              : m
+          ),
+          alteradaNaOperacao: true
+        };
+      })
+    );
+    setEditingTeamMemberKey(null);
+  };
+
+  const handleAddExtraMemberToEquipeOp = (teamId: string) => {
+    const newUserId = addMemberToTeamByTeamId[teamId] || '';
+    if (!newUserId) return;
+    const foundUser = strictUnitUsers.find(u => u.id === newUserId);
+    if (!foundUser) return;
+    setEquipesEmpregadas(prev =>
+      prev.map(eq => {
+        if (eq.id !== teamId) return eq;
+        const currentMembers = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+        if (currentMembers.some(m => m.userId === foundUser.id)) return eq;
+        return {
+          ...eq,
+          integrantes: [
+            ...currentMembers,
+            {
+              userId: foundUser.id,
+              name: foundUser.name,
+              masp: foundUser.masp || '',
+              cargo: foundUser.cargo || '',
+              numeroOperador: foundUser.numeroOperador || undefined,
+              adicionadoManual: true
+            }
+          ],
+          integrantesRemovidos: (eq.integrantesRemovidos || []).filter(r => r.userId !== foundUser.id),
+          alteradaNaOperacao: true
+        };
+      })
+    );
+    setAddMemberToTeamByTeamId(prev => ({ ...prev, [teamId]: '' }));
+  };
+
+  const handleToggleIntegranteAvulso = (u: User) => {
+    setIntegrantesEmpregados(prev => {
+      if (prev.some(m => m.userId === u.id)) {
+        return prev.filter(m => m.userId !== u.id);
+      }
+      return [
+        ...prev,
+        {
+          userId: u.id,
+          name: u.name,
+          masp: u.masp || '',
+          cargo: u.cargo || '',
+          numeroOperador: u.numeroOperador || undefined
+        }
+      ];
+    });
+  };
 
   // Aeronaves não tripuladas cadastradas no cofre (MATERIAIS) relacionados à unidade
   const unitDroneMaterials = useMemo(() => {
@@ -1485,15 +1690,26 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         addOfficer(vo.userId, vo.name, vo.masp);
       }
     }
-    // 3. Integrantes das Equipes Empregadas selecionadas
+    // 3. Integrantes das Equipes / Integrantes Empregados selecionados
     if (equipesEmpregadas.length > 0) {
-      const selectedTeamIds = new Set(equipesEmpregadas.map(eq => eq.id));
-      for (const eq of unitEquipes) {
-        if (!selectedTeamIds.has(eq.id)) continue;
-        for (const m of eq.membros || []) {
-          addOfficer(m.userId, m.userName, m.userMasp);
+      const unitEqById = new Map<string, (typeof unitEquipes)[number]>(unitEquipes.map(eq => [eq.id, eq]));
+      for (const eq of equipesEmpregadas) {
+        if (Array.isArray(eq.integrantes)) {
+          for (const m of eq.integrantes) {
+            addOfficer(m.userId, m.name, m.masp);
+          }
+        } else {
+          const orig = unitEqById.get(eq.id);
+          if (orig) {
+            for (const m of orig.membros || []) {
+              addOfficer(m.userId, m.userName, m.userMasp);
+            }
+          }
         }
       }
+    }
+    for (const m of integrantesEmpregados) {
+      addOfficer(m.userId, m.name, m.masp);
     }
 
     const teamCount = Math.max(teamUserIds.size, teamUserNames.size);
@@ -1569,7 +1785,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     }
 
     return { holderByWeaponId, teamCount, matchesOfficer, userDisplayNameById };
-  }, [operadoresSelecionados, viaturasSelecionadas, equipesEmpregadas, unitEquipes, allUsers, dataVersion]);
+  }, [operadoresSelecionados, viaturasSelecionadas, equipesEmpregadas, integrantesEmpregados, unitEquipes, allUsers, dataVersion]);
 
   // Limpa seleção de arma se o policial portador for removido da equipe/operação
   useEffect(() => {
@@ -1737,6 +1953,12 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setSinopse('');
     setReds('');
     setEquipesEmpregadas([]);
+    setIntegrantesEmpregados([]);
+    setSelecaoEquipeOuIntegranteModo('EQUIPE');
+    setIntegranteSearchTerm('');
+    setEditingTeamMemberKey(null);
+    setAddMemberToTeamByTeamId({});
+    setExpandedTeamIds({});
     setHasMandadoPrisao(false);
     setQuantidadeAlvosStr('1');
     setQuantidadePresosStr('1');
@@ -1877,7 +2099,37 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     setDescricaoEmergencia(rel.descricaoEmergencia || '');
     setSinopse(rel.sinopse || '');
     setReds(rel.reds || '');
-    setEquipesEmpregadas(Array.isArray(rel.equipesEmpregadas) ? rel.equipesEmpregadas : []);
+    const loadedEquipes = Array.isArray(rel.equipesEmpregadas)
+      ? rel.equipesEmpregadas.map(eq => {
+          if (Array.isArray(eq.integrantes)) return eq;
+          const orig = unitEquipes.find(uEq => uEq.id === eq.id);
+          return {
+            ...eq,
+            integrantes: orig
+              ? (orig.membros || []).map(m => ({
+                  userId: m.userId,
+                  name: m.userName || 'Policial',
+                  masp: m.userMasp || '',
+                  cargo: m.userCargo || '',
+                  numeroOperador: m.numeroOperador || undefined
+                }))
+              : []
+          };
+        })
+      : [];
+    setEquipesEmpregadas(loadedEquipes);
+    setIntegrantesEmpregados(Array.isArray(rel.integrantesEmpregados) ? rel.integrantesEmpregados : []);
+    setSelecaoEquipeOuIntegranteModo(
+      loadedEquipes.length === 0 && Array.isArray(rel.integrantesEmpregados) && rel.integrantesEmpregados.length > 0
+        ? 'INTEGRANTE'
+        : 'EQUIPE'
+    );
+    setExpandedTeamIds(
+      loadedEquipes.reduce<Record<string, boolean>>((acc, eq) => {
+        acc[eq.id] = Boolean(eq.alteradaNaOperacao);
+        return acc;
+      }, {})
+    );
 
     const det = rel.detalhesAdicionais || {};
     setHasMandadoPrisao(Boolean(det.mandadoPrisao?.ativo));
@@ -2413,6 +2665,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
       sinopse: sinopse.trim(),
       reds: reds.replace(/[^0-9-]/g, '').slice(0, 25),
       equipesEmpregadas,
+      integrantesEmpregados,
       detalhesAdicionais: {
         ...(hasMandadoPrisao
           ? {
@@ -2891,229 +3144,238 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
             setTempoViagemIntegralMin(mins);
             setHorasDisponiveisOperacao(hrs);
           }}
-        />
+          beforeEncerramentoSlot={
+            /* DADOS GERAIS DA OPERAÇÃO (Data/Hora Saída da Base, Data da Operação, Horário do Briefing e Local da Operação) */
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4 text-xs">
+              <h4 className="font-extrabold uppercase tracking-wider text-amber-400 flex items-center gap-2">
+                <FileText className="w-4 h-4" />
+                <span>Dados gerais da operação</span>
+              </h4>
 
-        {/* 1. Data e Horários (ordem: Data da Saída da Base, Hora da Saída da Base, Data da Operação, Horário do Briefing) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
-              <Calendar className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Data da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
-            </label>
-            <input
-              type="date"
-              value={dataSaidaBase}
-              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
-              onChange={e => setDataSaidaBase(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
-            />
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
-              <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Hora da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
-            </label>
-            <input
-              type="time"
-              value={horaSaidaBase}
-              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
-              onChange={e => setHoraSaidaBase(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
-            />
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
-              <Calendar className="w-3.5 h-3.5 text-amber-400" />
-              <span>Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
-            </label>
-            <input
-              type="date"
-              value={dataOperacao}
-              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
-              onChange={e => setDataOperacao(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
-            />
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-            <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
-              <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>Horário do Briefing *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
-            </label>
-            <input
-              type="time"
-              value={horaOperacao}
-              disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
-              onChange={e => setHoraOperacao(e.target.value)}
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
-            />
-          </div>
-        </div>
-
-        {/* 2. Localização (Estado + Município + Outros municípios) */}
-        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
-          <div className="flex items-center space-x-2 text-amber-400 font-bold uppercase text-[11px] tracking-wider">
-            <MapPin className="w-4 h-4" />
-            <span>Local da Operação</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                Estado da Operação *
-              </label>
-              <select
-                value={estadoOperacao}
-                onChange={e => {
-                  setEstadoOperacao(e.target.value);
-                  setMunicipioOperacao('');
-                }}
-                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
-              >
-                {ESTADOS_BR.map(uf => (
-                  <option key={uf.sigla} value={uf.sigla}>
-                    {uf.sigla} — {uf.nome}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                Município ({estadoOperacao}) *
-              </label>
-              <select
-                value={municipioOperacao}
-                disabled={loadingMunPrimario}
-                onChange={e => setMunicipioOperacao(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-50"
-              >
-                <option value="">
-                  {loadingMunPrimario ? 'Carregando municípios...' : 'Selecione o município...'}
-                </option>
-                {municipiosPrimarios.map(city => {
-                  const alreadyInExtras = outrosMunicipios.some(
-                    m => m.uf === estadoOperacao && m.municipio.toLowerCase() === city.toLowerCase()
-                  );
-                  return (
-                    <option key={city} value={city} disabled={alreadyInExtras}>
-                      {city}{alreadyInExtras ? ' (já selecionado)' : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                Operação apenas em um município? *
-              </label>
-              <select
-                value={apenasUmMunicipio ? 'SIM' : 'NAO'}
-                onChange={e => {
-                  const isOne = e.target.value === 'SIM';
-                  setApenasUmMunicipio(isOne);
-                  if (isOne) setOutrosMunicipios([]);
-                }}
-                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
-              >
-                <option value="SIM">
-                  Sim, somente {municipioOperacao || 'o município selecionado'}
-                </option>
-                <option value="NAO">Não, teve outro(s) município(s)</option>
-              </select>
-            </div>
-          </div>
-
-          {!apenasUmMunicipio && (
-            <div className="pt-3 border-t border-slate-800 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                <div className="sm:col-span-4">
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                    Outro Estado
+              {/* Data da Saída da Base, Hora da Saída da Base, Data da Operação e Horário do Briefing */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                  <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+                    <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Data da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
                   </label>
-                  <select
-                    value={extraUf}
-                    onChange={e => {
-                      setExtraUf(e.target.value);
-                      setExtraMunicipio('');
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
-                  >
-                    {ESTADOS_BR.map(uf => (
-                      <option key={uf.sigla} value={uf.sigla}>
-                        {uf.sigla} — {uf.nome}
-                      </option>
-                    ))}
-                  </select>
+                  <input
+                    type="date"
+                    value={dataSaidaBase}
+                    disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
+                    onChange={e => setDataSaidaBase(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
                 </div>
 
-                <div className="sm:col-span-5">
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
-                    Outro Município ({extraUf})
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                  <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+                    <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Hora da Saída da Base *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
                   </label>
-                  <select
-                    value={extraMunicipio}
-                    disabled={loadingMunExtra}
-                    onChange={e => setExtraMunicipio(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-50"
-                  >
-                    <option value="">
-                      {loadingMunExtra ? 'Carregando municípios...' : 'Selecione o município...'}
-                    </option>
-                    {municipiosExtra.map(city => {
-                      const used = selectedMunicipioKeys.has(`${extraUf}|${city.toLowerCase()}`);
-                      return (
-                        <option key={city} value={city} disabled={used}>
-                          {city}{used ? ' (já selecionado)' : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  <input
+                    type="time"
+                    value={horaSaidaBase}
+                    disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
+                    onChange={e => setHoraSaidaBase(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
                 </div>
 
-                <div className="sm:col-span-3">
-                  <button
-                    type="button"
-                    disabled={!extraMunicipio}
-                    onClick={handleAddOutroMunicipio}
-                    className="w-full py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-xs flex items-center justify-center space-x-1.5 transition disabled:opacity-40"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Adicionar</span>
-                  </button>
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                  <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+                    <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Data da Operação *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={dataOperacao}
+                    disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
+                    onChange={e => setDataOperacao(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                  <label className="flex items-center space-x-1.5 text-[10px] font-bold text-slate-400 uppercase">
+                    <Clock className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Horário do Briefing *{linkedPopObj && !horariosDiferentesPop ? ' (POP)' : ''}</span>
+                  </label>
+                  <input
+                    type="time"
+                    value={horaOperacao}
+                    disabled={Boolean(linkedPopObj && !horariosDiferentesPop)}
+                    onChange={e => setHoraOperacao(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 font-mono text-xs focus:outline-none focus:border-amber-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
                 </div>
               </div>
 
-              {outrosMunicipios.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {outrosMunicipios.map(m => (
-                    <span
-                      key={`${m.uf}|${m.municipio}`}
-                      className="inline-flex items-center space-x-1.5 bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
-                    >
-                      <MapPin className="w-3 h-3 text-cyan-400" />
-                      <span>{m.municipio} / {m.uf}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOutrosMunicipios(prev =>
-                            prev.filter(x => !(x.uf === m.uf && x.municipio === m.municipio))
-                          )
-                        }
-                        className="hover:text-red-400"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
+              {/* Local da Operação (Estado + Município + Outros municípios) */}
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
+                <div className="flex items-center space-x-2 text-amber-400 font-bold uppercase text-[11px] tracking-wider">
+                  <MapPin className="w-4 h-4" />
+                  <span>Local da Operação</span>
                 </div>
-              )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Estado da Operação *
+                    </label>
+                    <select
+                      value={estadoOperacao}
+                      onChange={e => {
+                        setEstadoOperacao(e.target.value);
+                        setMunicipioOperacao('');
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
+                    >
+                      {ESTADOS_BR.map(uf => (
+                        <option key={uf.sigla} value={uf.sigla}>
+                          {uf.sigla} — {uf.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Município ({estadoOperacao}) *
+                    </label>
+                    <select
+                      value={municipioOperacao}
+                      disabled={loadingMunPrimario}
+                      onChange={e => setMunicipioOperacao(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-50"
+                    >
+                      <option value="">
+                        {loadingMunPrimario ? 'Carregando municípios...' : 'Selecione o município...'}
+                      </option>
+                      {municipiosPrimarios.map(city => {
+                        const alreadyInExtras = outrosMunicipios.some(
+                          m => m.uf === estadoOperacao && m.municipio.toLowerCase() === city.toLowerCase()
+                        );
+                        return (
+                          <option key={city} value={city} disabled={alreadyInExtras}>
+                            {city}{alreadyInExtras ? ' (já selecionado)' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                      Operação apenas em um município? *
+                    </label>
+                    <select
+                      value={apenasUmMunicipio ? 'SIM' : 'NAO'}
+                      onChange={e => {
+                        const isOne = e.target.value === 'SIM';
+                        setApenasUmMunicipio(isOne);
+                        if (isOne) setOutrosMunicipios([]);
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2.5 text-xs focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="SIM">
+                        Sim, somente {municipioOperacao || 'o município selecionado'}
+                      </option>
+                      <option value="NAO">Não, teve outro(s) município(s)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {!apenasUmMunicipio && (
+                  <div className="pt-3 border-t border-slate-800 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                          Outro Estado
+                        </label>
+                        <select
+                          value={extraUf}
+                          onChange={e => {
+                            setExtraUf(e.target.value);
+                            setExtraMunicipio('');
+                          }}
+                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
+                        >
+                          {ESTADOS_BR.map(uf => (
+                            <option key={uf.sigla} value={uf.sigla}>
+                              {uf.sigla} — {uf.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                          Outro Município ({extraUf})
+                        </label>
+                        <select
+                          value={extraMunicipio}
+                          disabled={loadingMunExtra}
+                          onChange={e => setExtraMunicipio(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                        >
+                          <option value="">
+                            {loadingMunExtra ? 'Carregando municípios...' : 'Selecione o município...'}
+                          </option>
+                          {municipiosExtra.map(city => {
+                            const used = selectedMunicipioKeys.has(`${extraUf}|${city.toLowerCase()}`);
+                            return (
+                              <option key={city} value={city} disabled={used}>
+                                {city}{used ? ' (já selecionado)' : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <button
+                          type="button"
+                          disabled={!extraMunicipio}
+                          onClick={handleAddOutroMunicipio}
+                          className="w-full py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-xs flex items-center justify-center space-x-1.5 transition disabled:opacity-40"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Adicionar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {outrosMunicipios.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {outrosMunicipios.map(m => (
+                          <span
+                            key={`${m.uf}|${m.municipio}`}
+                            className="inline-flex items-center space-x-1.5 bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <MapPin className="w-3 h-3 text-cyan-400" />
+                            <span>{m.municipio} / {m.uf}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOutrosMunicipios(prev =>
+                                  prev.filter(x => !(x.uf === m.uf && x.municipio === m.municipio))
+                                )
+                              }
+                              className="hover:text-red-400"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          )}
-        </div>
+          }
+        />
 
         {/* 3. Viaturas Associadas a Operadores da Unidade */}
         <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
@@ -3799,7 +4061,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
             />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-4">
             {/* REDS */}
             <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
               <div className="flex items-center justify-between">
@@ -3824,68 +4086,392 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
               </p>
             </div>
 
-            {/* Equipes Empregadas */}
-            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[10px] font-bold text-slate-300 uppercase">
-                  Equipes Empregadas
-                </label>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {equipesEmpregadas.length} selecionada(s)
-                </span>
+            {/* Equipe ou integrante */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-200 uppercase tracking-wider">
+                    <Users className="w-4 h-4 text-cyan-400" />
+                    <span>Equipe ou integrante</span>
+                  </label>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    Escolha por <strong>Equipe</strong> (todas da unidade, podendo ajustar integrantes apenas para esta operação) e/ou por <strong>Integrante</strong> (policiais da unidade), combinando livremente.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl bg-slate-900 border border-slate-700 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelecaoEquipeOuIntegranteModo('EQUIPE')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5 ${
+                      selecaoEquipeOuIntegranteModo === 'EQUIPE'
+                        ? 'bg-cyan-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Equipe ({equipesEmpregadas.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelecaoEquipeOuIntegranteModo('INTEGRANTE')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5 ${
+                      selecaoEquipeOuIntegranteModo === 'INTEGRANTE'
+                        ? 'bg-amber-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>Integrante ({integrantesEmpregados.length})</span>
+                  </button>
+                </div>
               </div>
-              {isPopRedsTeamFilterActive && (
-                <p className="text-[10px] text-cyan-300 bg-cyan-950/40 border border-cyan-500/30 rounded-lg px-2 py-1">
-                  REDS vinculado a POP: exibindo apenas sua equipe vinculada no POP.
-                </p>
-              )}
-              <select
-                value=""
-                onChange={e => {
-                  const eqId = e.target.value;
-                  if (!eqId) return;
-                  const found = selectableUnitEquipes.find(eq => eq.id === eqId);
-                  if (found && !equipesEmpregadas.some(x => x.id === found.id)) {
-                    setEquipesEmpregadas(prev => [
-                      ...prev,
-                      { id: found.id, nome: found.nome, unitId: found.unitId }
-                    ]);
-                  }
-                }}
-                className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
-              >
-                <option value="">
-                  {selectableUnitEquipes.length > 0
-                    ? '+ Selecionar equipe empregada...'
-                    : 'Nenhuma equipe operacional cadastrada na unidade (módulo Usuários)'}
-                </option>
-                {selectableUnitEquipes
-                  .filter(eq => !equipesEmpregadas.some(sel => sel.id === eq.id))
-                  .map(eq => (
-                    <option key={eq.id} value={eq.id}>
-                      {eq.nome} ({(eq.membros || []).length} integrante(s))
-                    </option>
-                  ))}
-              </select>
 
-              {equipesEmpregadas.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {equipesEmpregadas.map(eq => (
-                    <span
-                      key={eq.id}
-                      className="inline-flex items-center space-x-1.5 bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+              {/* Modo EQUIPE */}
+              {selecaoEquipeOuIntegranteModo === 'EQUIPE' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value=""
+                      onChange={e => {
+                        const eqId = e.target.value;
+                        if (eqId) handleAddEquipeEmpregada(eqId);
+                      }}
+                      className="flex-1 min-w-[240px] bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
                     >
-                      <Users className="w-3 h-3 text-cyan-400" />
-                      <span>{eq.nome}</span>
-                      <button
-                        type="button"
-                        onClick={() => setEquipesEmpregadas(prev => prev.filter(x => x.id !== eq.id))}
-                        className="hover:text-red-400"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                      <option value="">
+                        {selectableUnitEquipes.length > 0
+                          ? '+ Selecionar equipe da unidade (pode adicionar mais de uma)...'
+                          : 'Nenhuma equipe cadastrada nesta unidade (módulo Usuários)'}
+                      </option>
+                      {selectableUnitEquipes
+                        .filter(eq => !equipesEmpregadas.some(sel => sel.id === eq.id))
+                        .map(eq => (
+                          <option key={eq.id} value={eq.id}>
+                            {eq.nome}
+                            {eq.abreviacao ? ` (${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  {selectableUnitEquipes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectableUnitEquipes.map(eq => {
+                        const isSelected = equipesEmpregadas.some(sel => sel.id === eq.id);
+                        return (
+                          <button
+                            key={eq.id}
+                            type="button"
+                            onClick={() =>
+                              isSelected ? handleRemoveEquipeEmpregada(eq.id) : handleAddEquipeEmpregada(eq.id)
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition inline-flex items-center gap-1.5 ${
+                              isSelected
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-white'
+                            }`}
+                          >
+                            <Users className="w-3 h-3" />
+                            <span>{eq.nome}</span>
+                            <span className="text-[10px] opacity-75">({(eq.membros || []).length})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Modo INTEGRANTE */}
+              {selecaoEquipeOuIntegranteModo === 'INTEGRANTE' && (
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={integranteSearchTerm}
+                      onChange={e => setIntegranteSearchTerm(e.target.value)}
+                      placeholder="Filtrar policiais desta unidade por nome, MASP ou cargo..."
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl pl-8 pr-3 py-2 text-xs focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  {filteredStrictUnitUsers.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 italic">
+                      Nenhum policial encontrado nesta unidade para o filtro informado.
+                    </p>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pr-1">
+                      {filteredStrictUnitUsers.map(u => {
+                        const isSelected = integrantesEmpregados.some(m => m.userId === u.id);
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => handleToggleIntegranteAvulso(u)}
+                            className={`text-left px-2.5 py-2 rounded-lg border transition flex items-center justify-between gap-2 ${
+                              isSelected
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                                : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:border-amber-500/40 hover:text-white'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold truncate">{u.name}</div>
+                              <div className="text-[10px] text-slate-400 font-mono truncate">
+                                MASP {formatMasp(u.masp)} {u.cargo ? `• ${u.cargo}` : ''}
+                              </div>
+                            </div>
+                            {isSelected && <CheckCircle2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Resumo combinado + edição de integrantes por equipe selecionada */}
+              {(equipesEmpregadas.length > 0 || integrantesEmpregados.length > 0) && (
+                <div className="pt-3 border-t border-slate-800 space-y-3">
+                  <div className="bg-slate-900/90 border border-cyan-500/30 rounded-xl px-3 py-2 text-[11px] text-slate-200">
+                    <span className="font-extrabold uppercase text-[10px] text-cyan-300 mr-2">
+                      Composição selecionada:
                     </span>
-                  ))}
+                    <span className="font-semibold text-white">
+                      {formatEquipeOuIntegranteResumo(equipesEmpregadas, integrantesEmpregados)}
+                    </span>
+                  </div>
+
+                  {/* Cartões editáveis de cada equipe selecionada */}
+                  {equipesEmpregadas.length > 0 && (
+                    <div className="space-y-2">
+                      {equipesEmpregadas.map(eq => {
+                        const members = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+                        const removed = Array.isArray(eq.integrantesRemovidos) ? eq.integrantesRemovidos : [];
+                        const isExpanded = expandedTeamIds[eq.id] !== false;
+                        const activeIds = new Set(members.map(m => m.userId));
+                        const availableToAdd = strictUnitUsers.filter(u => !activeIds.has(u.id));
+
+                        return (
+                          <div
+                            key={eq.id}
+                            className="rounded-xl border border-cyan-500/35 bg-slate-900/80 overflow-hidden"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-950/70">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTeamIds(prev => ({ ...prev, [eq.id]: !isExpanded }))
+                                }
+                                className="flex items-center gap-2 text-left flex-1 min-w-0"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                )}
+                                <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                <span className="font-bold text-cyan-200 text-xs truncate">{eq.nome}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
+                                  {members.length} integrante(s)
+                                </span>
+                                {eq.alteradaNaOperacao && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-200">
+                                    Ajustada p/ operação
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveEquipeEmpregada(eq.id)}
+                                className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                                title="Remover equipe"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {isExpanded && (
+                              <div className="p-3 space-y-2 border-t border-slate-800">
+                                {members.length === 0 ? (
+                                  <p className="text-[11px] text-slate-500 italic">
+                                    Nenhum integrante mantido nesta equipe para a operação.
+                                  </p>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    {members.map(m => {
+                                      const rowKey = `${eq.id}::${m.userId}`;
+                                      const isReplacing = editingTeamMemberKey === rowKey;
+                                      return (
+                                        <div
+                                          key={m.userId}
+                                          className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                        >
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="font-semibold text-slate-100 text-[11px]">
+                                                {m.name}
+                                              </span>
+                                              {m.masp && (
+                                                <span className="text-[10px] font-mono text-slate-400">
+                                                  MASP {formatMasp(m.masp)}
+                                                </span>
+                                              )}
+                                              {m.substituidoDeNome && (
+                                                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-200 text-[9px] font-bold">
+                                                  Subst. {m.substituidoDeNome}
+                                                </span>
+                                              )}
+                                              {m.adicionadoManual && (
+                                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[9px] font-bold">
+                                                  Incluído
+                                                </span>
+                                              )}
+                                            </div>
+                                          </div>
+
+                                          {isReplacing ? (
+                                            <div className="flex items-center gap-1.5">
+                                              <select
+                                                defaultValue=""
+                                                onChange={e =>
+                                                  handleReplaceMemberInEquipeOp(eq.id, m.userId, e.target.value)
+                                                }
+                                                className="bg-slate-900 border border-sky-500/60 text-slate-100 rounded-lg px-2 py-1 text-[11px] focus:outline-none"
+                                              >
+                                                <option value="">Trocar por policial da unidade...</option>
+                                                {availableToAdd.map(u => (
+                                                  <option key={u.id} value={u.id}>
+                                                    {u.name} — MASP {formatMasp(u.masp)}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingTeamMemberKey(null)}
+                                                className="p-1 text-slate-400 hover:text-white"
+                                                title="Cancelar alteração"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <div className="flex items-center gap-1">
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingTeamMemberKey(rowKey)}
+                                                className="px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                                                title="Alterar / substituir este integrante apenas nesta operação"
+                                              >
+                                                <Edit className="w-3 h-3" />
+                                                <span>Alterar</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleRemoveMemberFromEquipeOp(eq.id, m.userId)}
+                                                className="px-2 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                                                title="Retirar / excluir este integrante desta operação"
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                                <span>Retirar</span>
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {removed.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    <span className="text-[10px] font-bold text-rose-300 uppercase">
+                                      Retirados nesta operação:
+                                    </span>
+                                    {removed.map(r => (
+                                      <button
+                                        key={r.userId}
+                                        type="button"
+                                        onClick={() => handleRestoreRemovedMemberInEquipeOp(eq.id, r.userId)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-200 hover:bg-rose-500/20 text-[10px] transition"
+                                        title="Clique para restaurar integrante na equipe"
+                                      >
+                                        <span className="line-through">{r.name}</span>
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {availableToAdd.length > 0 && (
+                                  <div className="flex items-center gap-2 pt-1">
+                                    <select
+                                      value={addMemberToTeamByTeamId[eq.id] || ''}
+                                      onChange={e =>
+                                        setAddMemberToTeamByTeamId(prev => ({
+                                          ...prev,
+                                          [eq.id]: e.target.value
+                                        }))
+                                      }
+                                      className="flex-1 bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] focus:outline-none focus:border-cyan-400"
+                                    >
+                                      <option value="">+ Incluir outro policial da unidade nesta equipe...</option>
+                                      {availableToAdd.map(u => (
+                                        <option key={u.id} value={u.id}>
+                                          {u.name} — MASP {formatMasp(u.masp)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={!addMemberToTeamByTeamId[eq.id]}
+                                      onClick={() => handleAddExtraMemberToEquipeOp(eq.id)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] inline-flex items-center gap-1 disabled:opacity-40"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>Incluir</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Integrantes individuais selecionados */}
+                  {integrantesEmpregados.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase text-amber-300">
+                        Integrantes individuais selecionados ({integrantesEmpregados.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {integrantesEmpregados.map(m => (
+                          <span
+                            key={m.userId}
+                            className="inline-flex items-center space-x-1.5 bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                          >
+                            <UserCheck className="w-3 h-3 text-amber-400" />
+                            <span>
+                              Integrante {m.name}
+                              {m.masp ? ` (${formatMasp(m.masp)})` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setIntegrantesEmpregados(prev => prev.filter(x => x.userId !== m.userId))
+                              }
+                              className="hover:text-red-400"
+                              title="Remover integrante"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -5066,7 +5652,7 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                     {unitElectricOptions.length === 0 ? (
                       <div className="p-4 text-center text-slate-400 text-xs">
                         {teamDepositedWeaponsInfo.teamCount === 0
-                          ? 'Selecione ao menos um policial em Operadores, Viaturas ou Equipes Empregadas para listar as armas de incapacitação elétrica depositadas para a equipe.'
+                          ? 'Selecione ao menos um policial em Operadores, Viaturas ou Equipe ou Integrante para listar as armas de incapacitação elétrica depositadas para a equipe.'
                           : 'Nenhuma arma de incapacitação elétrica (Eletrochoque, Taser, Spark ou similar) depositada/acautelada para os policiais da equipe.'}
                       </div>
                     ) : (

@@ -31837,6 +31837,7 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
         \`SINOPSE\` TEXT NOT NULL,
         \`REDS\` VARCHAR(25) DEFAULT NULL,
         \`EQUIPES_EMPREGADAS_JSON\` LONGTEXT DEFAULT NULL,
+        \`INTEGRANTES_EMPREGADOS_JSON\` LONGTEXT DEFAULT NULL,
         \`DETALHES_ADICIONAIS_JSON\` LONGTEXT DEFAULT NULL,
         \`UTILIZOU_ARMA\` TINYINT(1) NOT NULL DEFAULT 0,
         \`UTILIZOU_ARMA_FOGO\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -31902,6 +31903,10 @@ async function ensureRelatoriosOperacoesPolicialTable(pool: any): Promise<void> 
       {
         name: 'EQUIPES_EMPREGADAS_JSON',
         ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `EQUIPES_EMPREGADAS_JSON` LONGTEXT DEFAULT NULL AFTER `REDS`'
+      },
+      {
+        name: 'INTEGRANTES_EMPREGADOS_JSON',
+        ddl: 'ALTER TABLE `RELATORIOS_OPERACOES_POLICIAL` ADD COLUMN `INTEGRANTES_EMPREGADOS_JSON` LONGTEXT DEFAULT NULL AFTER `EQUIPES_EMPREGADAS_JSON`'
       },
       {
         name: 'QUANTIDADE_OBITOS',
@@ -32246,19 +32251,94 @@ function formatPolOpTipoAtendimentoSummaryServer(est: ReturnType<typeof sanitize
   return parts.join(' | ').slice(0, 255);
 }
 
-function sanitizePolOpEquipesEmpregadas(raw: any): Array<{ id: string; nome: string; unitId?: string }> {
+function sanitizePolOpIntegrantesEmpregados(raw: any): Array<{
+  userId: string;
+  name: string;
+  masp?: string;
+  cargo?: string;
+  numeroOperador?: string;
+  substituidoDeUserId?: string;
+  substituidoDeNome?: string;
+  adicionadoManual?: boolean;
+}> {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
-  const out: Array<{ id: string; nome: string; unitId?: string }> = [];
+  const out: Array<{
+    userId: string;
+    name: string;
+    masp?: string;
+    cargo?: string;
+    numeroOperador?: string;
+    substituidoDeUserId?: string;
+    substituidoDeNome?: string;
+    adicionadoManual?: boolean;
+  }> = [];
+  for (const m of raw) {
+    const userId = String(m?.userId || '').trim().slice(0, 64);
+    const name = String(m?.name || '').trim().slice(0, 160);
+    if (!userId || !name || seen.has(userId)) continue;
+    seen.add(userId);
+    out.push({
+      userId,
+      name,
+      masp: String(m?.masp || '').trim().slice(0, 32) || undefined,
+      cargo: String(m?.cargo || '').trim().slice(0, 120) || undefined,
+      numeroOperador: String(m?.numeroOperador || '').trim().slice(0, 32) || undefined,
+      substituidoDeUserId: String(m?.substituidoDeUserId || '').trim().slice(0, 64) || undefined,
+      substituidoDeNome: String(m?.substituidoDeNome || '').trim().slice(0, 160) || undefined,
+      adicionadoManual: m?.adicionadoManual ? true : undefined
+    });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function sanitizePolOpEquipesEmpregadas(raw: any): Array<{
+  id: string;
+  nome: string;
+  unitId?: string;
+  abreviacao?: string;
+  integrantes?: ReturnType<typeof sanitizePolOpIntegrantesEmpregados>;
+  integrantesRemovidos?: Array<{ userId: string; name: string; masp?: string }>;
+  alteradaNaOperacao?: boolean;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: Array<{
+    id: string;
+    nome: string;
+    unitId?: string;
+    abreviacao?: string;
+    integrantes?: ReturnType<typeof sanitizePolOpIntegrantesEmpregados>;
+    integrantesRemovidos?: Array<{ userId: string; name: string; masp?: string }>;
+    alteradaNaOperacao?: boolean;
+  }> = [];
   for (const eq of raw) {
     const id = String(eq?.id || '').trim().slice(0, 64);
     const nome = String(eq?.nome || '').trim().slice(0, 120);
     if (!id || !nome || seen.has(id)) continue;
     seen.add(id);
+    const integrantes = Array.isArray(eq?.integrantes)
+      ? sanitizePolOpIntegrantesEmpregados(eq.integrantes)
+      : undefined;
+    const integrantesRemovidos = Array.isArray(eq?.integrantesRemovidos)
+      ? eq.integrantesRemovidos
+          .map((r: any) => ({
+            userId: String(r?.userId || '').trim().slice(0, 64),
+            name: String(r?.name || '').trim().slice(0, 160),
+            masp: String(r?.masp || '').trim().slice(0, 32) || undefined
+          }))
+          .filter((r: any) => r.userId && r.name)
+          .slice(0, 100)
+      : undefined;
     out.push({
       id,
       nome,
-      unitId: String(eq?.unitId || '').trim().slice(0, 64) || undefined
+      unitId: String(eq?.unitId || '').trim().slice(0, 64) || undefined,
+      abreviacao: String(eq?.abreviacao || '').trim().slice(0, 32) || undefined,
+      ...(integrantes !== undefined ? { integrantes } : {}),
+      ...(integrantesRemovidos && integrantesRemovidos.length > 0 ? { integrantesRemovidos } : {}),
+      ...(eq?.alteradaNaOperacao ? { alteradaNaOperacao: true } : {})
     });
     if (out.length >= 50) break;
   }
@@ -32871,6 +32951,7 @@ function mapPolOpRow(r: any) {
     sinopse: String(r.sinopse || ''),
     reds: r.reds ? String(r.reds) : '',
     equipesEmpregadas: Array.isArray(safeParse(r.equipesEmpregadasJson, [])) ? safeParse(r.equipesEmpregadasJson, []) : [],
+    integrantesEmpregados: Array.isArray(safeParse(r.integrantesEmpregadosJson, [])) ? safeParse(r.integrantesEmpregadosJson, []) : [],
     detalhesAdicionais: safeParse(r.detalhesAdicionaisJson, {}),
     utilizouArmaFogoOuEletrica: Boolean(r.utilizouArma),
     utilizouArmaFogo: Boolean(r.utilizouArmaFogo),
@@ -32962,6 +33043,7 @@ const POL_OP_SELECT_COLS = `
   SINOPSE as sinopse,
   REDS as reds,
   EQUIPES_EMPREGADAS_JSON as equipesEmpregadasJson,
+  INTEGRANTES_EMPREGADOS_JSON as integrantesEmpregadosJson,
   DETALHES_ADICIONAIS_JSON as detalhesAdicionaisJson,
   HOUVE_FLAGRANTE as houveFlagrante,
   UTILIZOU_DRONE as utilizouDrone,
@@ -33309,6 +33391,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     }
     const reds = sanitizeRedsServer(body.reds);
     const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
+    const integrantesEmpregados = sanitizePolOpIntegrantesEmpregados(body.integrantesEmpregados);
 
     const houveObito = Boolean(body.houveObito);
     const quantidadeObitos = houveObito
@@ -33468,6 +33551,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         SINOPSE,
         REDS,
         EQUIPES_EMPREGADAS_JSON,
+        INTEGRANTES_EMPREGADOS_JSON,
         DETALHES_ADICIONAIS_JSON,
         UTILIZOU_DRONE,
         UTILIZOU_ARMA,
@@ -33505,7 +33589,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         TEMPO_VIAGEM_INTEGRAL_MIN,
         HORAS_DISPONIVEIS_OPERACAO,
         DATA_CRIACAO
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         id,
         dataSaidaBase,
@@ -33529,6 +33613,7 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
         sinopse,
         reds || null,
         equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
+        integrantesEmpregados.length > 0 ? JSON.stringify(integrantesEmpregados) : null,
         JSON.stringify(detalhesAdicionais),
         droneCheck.utilizouDrone,
         utilizouArma ? 1 : 0,
@@ -33758,6 +33843,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     }
     const reds = sanitizeRedsServer(body.reds);
     const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
+    const integrantesEmpregados = sanitizePolOpIntegrantesEmpregados(body.integrantesEmpregados);
 
     const houveObito = Boolean(body.houveObito);
     const quantidadeObitos = houveObito
@@ -33894,6 +33980,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
            SINOPSE = ?,
            REDS = ?,
            EQUIPES_EMPREGADAS_JSON = ?,
+           INTEGRANTES_EMPREGADOS_JSON = ?,
            DETALHES_ADICIONAIS_JSON = ?,
            UTILIZOU_DRONE = ?,
            UTILIZOU_ARMA = ?,
@@ -33944,6 +34031,7 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
         sinopse,
         reds || null,
         equipesEmpregadas.length > 0 ? JSON.stringify(equipesEmpregadas) : null,
+        integrantesEmpregados.length > 0 ? JSON.stringify(integrantesEmpregados) : null,
         JSON.stringify(detalhesAdicionais),
         droneCheck.utilizouDrone,
         utilizouArma ? 1 : 0,

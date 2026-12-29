@@ -3477,10 +3477,25 @@ export interface ViaturaOperacaoPolicial {
   operadores?: ViaturaOperacaoPolicialOperador[];
 }
 
+export interface EquipeEmpregadaIntegranteOperacao {
+  userId: string;
+  name: string;
+  masp?: string;
+  cargo?: string;
+  numeroOperador?: string;
+  substituidoDeUserId?: string;
+  substituidoDeNome?: string;
+  adicionadoManual?: boolean;
+}
+
 export interface EquipeEmpregadaOperacao {
   id: string;
   nome: string;
   unitId?: string;
+  abreviacao?: string;
+  integrantes?: EquipeEmpregadaIntegranteOperacao[];
+  integrantesRemovidos?: Array<{ userId: string; name: string; masp?: string }>;
+  alteradaNaOperacao?: boolean;
 }
 
 export interface OperadorOperacaoPolicial {
@@ -3757,6 +3772,7 @@ export interface RelatorioOperacaoPolicial {
   sinopse: string; // Máx 1000 caracteres
   reds?: string; // Até 25 caracteres (apenas números e traço -)
   equipesEmpregadas?: EquipeEmpregadaOperacao[];
+  integrantesEmpregados?: EquipeEmpregadaIntegranteOperacao[];
   detalhesAdicionais: DetalheAdicionalOperacao;
   utilizouArmaFogoOuEletrica: boolean;
   utilizouArmaFogo: boolean;
