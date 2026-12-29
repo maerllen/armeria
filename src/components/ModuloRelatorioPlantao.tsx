@@ -42,6 +42,7 @@ import {
   PlantaoEscalaConfig,
   RelatorioPlantaoChefeMotivo,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoEquipeApoio,
   RelatorioPlantaoEscalaEspecial,
   RelatorioPlantaoEscalaEspecialEquipe,
   RelatorioPlantaoEscalaEspecialIntegrante,
@@ -98,6 +99,7 @@ import {
   ParsedRelatorioPlantaoShift,
   extractImagesFromPastedHtml,
   formatFeriasPeriodoForUser,
+  getActiveFeriasForUserOnDate,
   readImageFilesToRelatorioPlantaoImagens
 } from '../utils/relatorioPlantaoParser';
 
@@ -438,6 +440,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
 
   // Unit-scoped server data
   const [unitEquipes, setUnitEquipes] = useState<EquipeUnidade[]>([]);
+  const [allRegisteredEquipes, setAllRegisteredEquipes] = useState<EquipeUnidade[]>([]);
   const [unitViaturas, setUnitViaturas] = useState<ViaturaUnidade[]>([]);
   const [allFleetViaturas, setAllFleetViaturas] = useState<ViaturaUnidade[]>([]);
   const [unitEscalas, setUnitEscalas] = useState<PlantaoEscalaConfig[]>([]);
@@ -509,6 +512,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [integrantes, setIntegrantes] = useState<RelatorioPlantaoIntegrante[]>([]);
   const [extraMemberSelectId, setExtraMemberSelectId] = useState<string>('');
 
+  // Participação excepcional de outra(s) equipe(s) de apoio
+  const [participacaoExcepcionalEquipe, setParticipacaoExcepcionalEquipe] = useState<boolean>(false);
+  const [equipesApoio, setEquipesApoio] = useState<RelatorioPlantaoEquipeApoio[]>([]);
+  const [apoioEquipeSelectId, setApoioEquipeSelectId] = useState<string>('');
+  const [expandedApoioIds, setExpandedApoioIds] = useState<Record<string, boolean>>({});
+  const [apoioExtraMemberByTeamId, setApoioExtraMemberByTeamId] = useState<Record<string, string>>({});
+
   // Escala Especial (Reforço de Carnaval / Outros)
   const [escalaEspecialAtivo, setEscalaEspecialAtivo] = useState<boolean>(false);
   const [escalaEspecialTipo, setEscalaEspecialTipo] = useState<RelatorioPlantaoEscalaEspecialTipo>('REFORCO_CARNAVAL');
@@ -523,6 +533,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [replacingSpecialQuery, setReplacingSpecialQuery] = useState<string>('');
   const [specialTeamError, setSpecialTeamError] = useState<string>('');
 
+  const [viaturasEmpregadasOuAlteracoes, setViaturasEmpregadasOuAlteracoes] = useState<boolean>(false);
   const [viaturas, setViaturas] = useState<RelatorioPlantaoViaturaItem[]>([]);
   const [operacionalIntegrantesExpanded, setOperacionalIntegrantesExpanded] = useState<boolean>(false);
   const [operacionalViaturasCaracExpanded, setOperacionalViaturasCaracExpanded] = useState<boolean>(false);
@@ -841,7 +852,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       const [relData, escalasRes, feriasRes, afastRes, eqRes, viatRes] = await Promise.all([
         storage.getRelatoriosPlantao({ unitId: uId, ano: yr }),
         storage.getPlantaoEscalas(uId),
-        storage.getUsuariosFerias({ unitId: uId }),
+        storage.getUsuariosFerias(),
         storage.getUsuariosAfastamentos({ unitId: uId }),
         fetch('/api/equipes-unidade')
           .then((r) => (r.ok ? r.json() : null))
@@ -863,6 +874,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       setAfastamentosList(afastRes);
 
       const allEqs: EquipeUnidade[] = Array.isArray(eqRes) ? eqRes : storage.getEquipesUnidade();
+      setAllRegisteredEquipes(
+        [...allEqs].sort((a, b) => {
+          const oa = Number(a.ordemExibicao ?? 0);
+          const ob = Number(b.ordemExibicao ?? 0);
+          if (oa !== ob) return oa - ob;
+          return a.nome.localeCompare(b.nome, 'pt-BR');
+        })
+      );
       setUnitEquipes(
         allEqs
           .filter((eq) => eq.unitId === uId)
@@ -913,6 +932,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         placa: v.placa,
         descricao: v.descricao,
         perfil: normalizePerfilViatura(v.perfil || prev?.perfil),
+        empregada: prev ? Boolean(prev.empregada) : false,
         teveAlteracao: prev ? Boolean(prev.teveAlteracao) : false,
         alteracaoDescricao: prev && prev.teveAlteracao ? prev.alteracaoDescricao || '' : ''
       };
@@ -925,6 +945,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       if (!found) {
         merged.push({
           ...item,
+          empregada: Boolean(item.empregada),
           perfil: normalizePerfilViatura(item.perfil)
         });
       }
@@ -1045,8 +1066,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               }
             }
 
+            const activeFeriasInfo = getActiveFeriasForUserOnDate(m.userId, targetDate, feriasList);
+            if (activeFeriasInfo && st === 'PRESENTE') {
+              st = 'FERIAS';
+            }
             const feriasObs =
-              st === 'FERIAS'
+              activeFeriasInfo
+                ? activeFeriasInfo.label
+                : st === 'FERIAS'
                 ? formatFeriasPeriodoForUser(m.userId, targetDate, feriasList) || 'Férias'
                 : '';
 
@@ -1063,7 +1090,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               observacao: feriasObs,
               substitutoUserId: null,
               substitutoUserName: null,
-              substitutoUserMasp: null
+              substitutoUserMasp: null,
+              feriasTipo: activeFeriasInfo?.tipo || null,
+              feriasPeriodo: activeFeriasInfo?.periodo || null
             };
           })
           .sort((a, b) =>
@@ -1144,6 +1173,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setEquipeAbreviacao(rep.equipeAbreviacao || '');
     setTeveAlteracaoEquipe(Boolean(rep.teveAlteracaoEquipe));
     setIntegrantes(rep.integrantes || []);
+    const loadedApoio = Array.isArray(rep.equipesApoio) ? rep.equipesApoio : [];
+    setParticipacaoExcepcionalEquipe(Boolean(rep.participacaoExcepcionalEquipe) || loadedApoio.length > 0);
+    setEquipesApoio(loadedApoio);
+    setExpandedApoioIds({});
+    setApoioEquipeSelectId('');
+    setApoioExtraMemberByTeamId({});
     if (rep.escalaEspecial && (rep.escalaEspecial.ativo || (rep.escalaEspecial.equipes || []).length > 0)) {
       setEscalaEspecialAtivo(Boolean(rep.escalaEspecial.ativo));
       setEscalaEspecialTipo(rep.escalaEspecial.tipo === 'OUTROS' ? 'OUTROS' : 'REFORCO_CARNAVAL');
@@ -1164,6 +1199,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setReplacingSpecialQuery('');
     setSpecialTeamError('');
     setViaturas(buildDefaultViaturasList(rep.viaturas || []));
+    const hasOperationalViaturas =
+      Boolean(rep.viaturasEmpregadasOuAlteracoes) ||
+      (rep.viaturas || []).some((v) => Boolean(v.empregada) || Boolean(v.teveAlteracao));
+    setViaturasEmpregadasOuAlteracoes(hasOperationalViaturas);
     if (isPatrimonialUnit) {
       syncGuardaViaturasFromItems(rep.viaturas || [], rep.unitId || activeUnitButton?.id);
       const parsedAlt = extractPatrimonialAlteracaoFromReport(rep);
@@ -1210,6 +1249,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           setEquipeNome(resolved.equipeNome);
           setEquipeAbreviacao(resolved.equipeAbreviacao);
           setIntegrantes(resolved.integrantes);
+          setParticipacaoExcepcionalEquipe(false);
+          setEquipesApoio([]);
+          setExpandedApoioIds({});
+          setApoioEquipeSelectId('');
+          setApoioExtraMemberByTeamId({});
           setEscalaEspecialAtivo(false);
           setEscalaEspecialTipo('REFORCO_CARNAVAL');
           setEscalaEspecialOutrosDescricao('');
@@ -1227,6 +1271,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               (m) => m.status === 'SUBSTITUIDO' || m.status === 'AUSENTE' || m.status === 'AFASTADO'
             )
           );
+          setViaturasEmpregadasOuAlteracoes(false);
           setViaturas(buildDefaultViaturasList());
           if (isPatrimonialUnit) {
             setGuardaViaturas(false);
@@ -1254,7 +1299,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeUnitButton?.id, dataPlantao, turno, unitEscalas, unitEquipes, unitViaturas, feriasList, afastamentosList]);
 
-  // Manual team switch handler (if unit has no active schedule or user needs to override)
+  // Manual team switch handler (only enabled when "Alteração nos integrantes ou equipe?" is active)
   const handleSelectManualEquipe = (selectedEqId: string) => {
     setEquipeId(selectedEqId);
     const eq = unitEquipes.find((e) => e.id === selectedEqId);
@@ -1264,12 +1309,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     const members: RelatorioPlantaoIntegrante[] = (eq.membros || [])
       .map((m) => {
         const u = allUsersById.get(m.userId);
-        const activeFerias = feriasList.find(
-          (f) => f.userId === m.userId && f.dataInicio <= dataPlantao && dataPlantao < f.dataRetorno
-        );
-        const feriasObs = activeFerias
-          ? formatFeriasPeriodoForUser(m.userId, dataPlantao, feriasList) || 'Férias'
-          : '';
+        const activeFeriasInfo = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
+        const feriasObs = activeFeriasInfo ? activeFeriasInfo.label : '';
         return {
           userId: m.userId,
           name: m.userName || u?.name || 'Policial',
@@ -1283,11 +1324,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           isSegundoChefeOriginal:
             Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId) ||
             u?.ocupacaoEstrategica === '2º Chefe de Equipe',
-          status: (activeFerias ? 'FERIAS' : 'PRESENTE') as RelatorioPlantaoIntegranteStatus,
+          status: (activeFeriasInfo ? 'FERIAS' : 'PRESENTE') as RelatorioPlantaoIntegranteStatus,
           observacao: feriasObs,
           substitutoUserId: null,
           substitutoUserName: null,
-          substitutoUserMasp: null
+          substitutoUserMasp: null,
+          feriasTipo: activeFeriasInfo?.tipo || null,
+          feriasPeriodo: activeFeriasInfo?.periodo || null
         };
       })
       .sort((a, b) =>
@@ -2037,6 +2080,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     }
     const u = allUsersById.get(extraMemberSelectId);
     if (!u) return;
+    const activeFeriasInfo = getActiveFeriasForUserOnDate(u.id, dataPlantao, feriasList);
     setIntegrantes((prev) => [
       ...prev,
       {
@@ -2048,14 +2092,176 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         isChefeOriginal: false,
         isSegundoChefeOriginal: false,
         isExtra: true,
-        status: 'PRESENTE',
-        observacao: 'Incluído no plantão (permuta / reforço)',
+        status: activeFeriasInfo ? 'FERIAS' : 'PRESENTE',
+        observacao: activeFeriasInfo ? activeFeriasInfo.label : 'Incluído no plantão (permuta / reforço)',
         substitutoUserId: null,
         substitutoUserName: null,
-        substitutoUserMasp: null
+        substitutoUserMasp: null,
+        feriasTipo: activeFeriasInfo?.tipo || null,
+        feriasPeriodo: activeFeriasInfo?.periodo || null
       }
     ]);
     setExtraMemberSelectId('');
+  };
+
+  // Equipes disponíveis para "Participação excepcional de outra equipe" (prioriza equipes da unidade atual)
+  const availableApoioEquipes = useMemo(() => {
+    const addedIds = new Set(equipesApoio.map((eq) => eq.equipeId).filter(Boolean));
+    const unitPool = unitEquipes.filter((eq) => eq.id !== equipeId && !addedIds.has(eq.id));
+    const unitPoolIds = new Set(unitPool.map((e) => e.id));
+    const otherUnitsPool = allRegisteredEquipes.filter(
+      (eq) => eq.id !== equipeId && !addedIds.has(eq.id) && !unitPoolIds.has(eq.id)
+    );
+    return { unitPool, otherUnitsPool };
+  }, [unitEquipes, allRegisteredEquipes, equipeId, equipesApoio]);
+
+  const handleAddApoioEquipe = () => {
+    if (!apoioEquipeSelectId) return;
+    const eq =
+      unitEquipes.find((e) => e.id === apoioEquipeSelectId) ||
+      allRegisteredEquipes.find((e) => e.id === apoioEquipeSelectId);
+    if (!eq) return;
+    if (equipesApoio.some((a) => a.equipeId === eq.id)) {
+      setApoioEquipeSelectId('');
+      return;
+    }
+    const members: RelatorioPlantaoIntegrante[] = (eq.membros || [])
+      .map((m) => {
+        const u = allUsersById.get(m.userId);
+        const activeFeriasInfo = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
+        return {
+          userId: m.userId,
+          name: m.userName || u?.name || 'Policial',
+          scaleDisplayName: scaleDisplayNamesByUserId[m.userId] || null,
+          masp: m.userMasp || u?.masp || '',
+          cargo: m.userCargo || u?.cargo || '',
+          ocupacaoEstrategica: u?.ocupacaoEstrategica || null,
+          isChefeOriginal:
+            Boolean(eq.chefeEquipeId && eq.chefeEquipeId === m.userId) ||
+            u?.ocupacaoEstrategica === 'Chefe de Equipe',
+          isSegundoChefeOriginal:
+            Boolean(eq.segundoChefeEquipeId && eq.segundoChefeEquipeId === m.userId) ||
+            u?.ocupacaoEstrategica === '2º Chefe de Equipe',
+          status: (activeFeriasInfo ? 'FERIAS' : 'PRESENTE') as RelatorioPlantaoIntegranteStatus,
+          observacao: activeFeriasInfo ? activeFeriasInfo.label : '',
+          substitutoUserId: null,
+          substitutoUserName: null,
+          substitutoUserMasp: null,
+          feriasTipo: activeFeriasInfo?.tipo || null,
+          feriasPeriodo: activeFeriasInfo?.periodo || null
+        };
+      })
+      .sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(
+          { id: a.userId, name: a.name, masp: a.masp, ocupacaoEstrategica: a.ocupacaoEstrategica as any },
+          { id: b.userId, name: b.name, masp: b.masp, ocupacaoEstrategica: b.ocupacaoEstrategica as any },
+          { equipe: eq, unit: selectedUnitObj, department: selectedDeptObj }
+        )
+      );
+
+    const newApoioId = `apoio-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const newEntry: RelatorioPlantaoEquipeApoio = {
+      id: newApoioId,
+      equipeId: eq.id,
+      equipeNome: getEquipeCitationName(eq),
+      equipeAbreviacao: eq.abreviacao || undefined,
+      integrantes: members
+    };
+    setEquipesApoio((prev) => [...prev, newEntry]);
+    setExpandedApoioIds((prev) => ({ ...prev, [newApoioId]: false }));
+    setApoioEquipeSelectId('');
+  };
+
+  const handleRemoveApoioEquipe = (apoioId: string) => {
+    setEquipesApoio((prev) => prev.filter((eq) => eq.id !== apoioId));
+    setExpandedApoioIds((prev) => {
+      const next = { ...prev };
+      delete next[apoioId];
+      return next;
+    });
+  };
+
+  const handleUpdateApoioIntegrante = (
+    apoioId: string,
+    memberIdx: number,
+    patch: Partial<RelatorioPlantaoIntegrante>
+  ) => {
+    setEquipesApoio((prev) =>
+      prev.map((eq) => {
+        if (eq.id !== apoioId) return eq;
+        return {
+          ...eq,
+          integrantes: eq.integrantes.map((item, idx) => {
+            if (idx !== memberIdx) return item;
+            const merged: RelatorioPlantaoIntegrante = { ...item, ...patch };
+            if (patch.status === 'FERIAS') {
+              const activeFeriasInfo = getActiveFeriasForUserOnDate(item.userId, dataPlantao, feriasList);
+              if (activeFeriasInfo) {
+                merged.feriasTipo = activeFeriasInfo.tipo;
+                merged.feriasPeriodo = activeFeriasInfo.periodo;
+              }
+              const currentObs = String(item.observacao || '').trim();
+              if (!currentObs) {
+                merged.observacao =
+                  activeFeriasInfo?.label ||
+                  formatFeriasPeriodoForUser(item.userId, dataPlantao, feriasList) ||
+                  'Férias';
+              }
+            }
+            return merged;
+          })
+        };
+      })
+    );
+  };
+
+  const handleRemoveApoioIntegrante = (apoioId: string, memberIdx: number) => {
+    setEquipesApoio((prev) =>
+      prev.map((eq) =>
+        eq.id === apoioId
+          ? { ...eq, integrantes: eq.integrantes.filter((_, i) => i !== memberIdx) }
+          : eq
+      )
+    );
+  };
+
+  const handleAddExtraApoioMember = (apoioId: string) => {
+    const selectedUserId = apoioExtraMemberByTeamId[apoioId] || '';
+    if (!selectedUserId) return;
+    const u = allUsersById.get(selectedUserId);
+    if (!u) return;
+    const activeFeriasInfo = getActiveFeriasForUserOnDate(u.id, dataPlantao, feriasList);
+    setEquipesApoio((prev) =>
+      prev.map((eq) => {
+        if (eq.id !== apoioId) return eq;
+        if (eq.integrantes.some((m) => m.userId === u.id)) return eq;
+        return {
+          ...eq,
+          integrantes: [
+            ...eq.integrantes,
+            {
+              userId: u.id,
+              name: u.name,
+              scaleDisplayName: scaleDisplayNamesByUserId[u.id] || null,
+              masp: u.masp || '',
+              cargo: u.cargo || '',
+              ocupacaoEstrategica: u.ocupacaoEstrategica || null,
+              isChefeOriginal: false,
+              isSegundoChefeOriginal: false,
+              isExtra: true,
+              status: activeFeriasInfo ? 'FERIAS' : 'PRESENTE',
+              observacao: activeFeriasInfo ? activeFeriasInfo.label : 'Incluído no apoio',
+              substitutoUserId: null,
+              substitutoUserName: null,
+              substitutoUserMasp: null,
+              feriasTipo: activeFeriasInfo?.tipo || null,
+              feriasPeriodo: activeFeriasInfo?.periodo || null
+            }
+          ]
+        };
+      })
+    );
+    setApoioExtraMemberByTeamId((prev) => ({ ...prev, [apoioId]: '' }));
   };
 
   const handleToggleTopico = (topic: string) => {
@@ -2120,9 +2326,32 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       return;
     }
 
+    if (participacaoExcepcionalEquipe) {
+      for (const eqApoio of equipesApoio) {
+        const invalidApoioSub = (eqApoio.integrantes || []).find(
+          (m) => m.status === 'SUBSTITUIDO' && !m.substitutoUserId
+        );
+        if (invalidApoioSub) {
+          setFeedbackError(
+            `Na equipe de apoio ${eqApoio.equipeNome}, selecione o policial substituto para ${invalidApoioSub.name} ou altere a situação.`
+          );
+          return;
+        }
+      }
+    }
+
     const viaturasPayload: RelatorioPlantaoViaturaItem[] = isPatrimonialUnit
       ? patrimonialViaturasPayload
-      : viaturas;
+      : viaturasEmpregadasOuAlteracoes
+      ? viaturas.filter((v) => Boolean(v.empregada) || Boolean(v.teveAlteracao))
+      : [];
+
+    if (!isPatrimonialUnit && viaturasEmpregadasOuAlteracoes && viaturasPayload.length === 0) {
+      setFeedbackError(
+        'Selecione ao menos uma viatura empregada ou com alteração (caracterizada ou descaracterizada), ou marque "Não" em Empregada ou alterações.'
+      );
+      return;
+    }
 
     const invalidViatura = viaturasPayload.find(
       (v) => v.teveAlteracao && !v.alteracaoDescricao.trim()
@@ -2160,6 +2389,24 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       }
     }
 
+    const enrichIntegranteWithFerias = (m: RelatorioPlantaoIntegrante): RelatorioPlantaoIntegrante => {
+      const liveFerias = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
+      if (!liveFerias) return m;
+      return {
+        ...m,
+        feriasTipo: liveFerias.tipo,
+        feriasPeriodo: liveFerias.periodo
+      };
+    };
+
+    const enrichedIntegrantes = integrantes.map(enrichIntegranteWithFerias);
+    const enrichedEquipesApoio: RelatorioPlantaoEquipeApoio[] = participacaoExcepcionalEquipe
+      ? equipesApoio.map((eq) => ({
+          ...eq,
+          integrantes: (eq.integrantes || []).map(enrichIntegranteWithFerias)
+        }))
+      : [];
+
     const finalTopicos = isPatrimonialUnit ? [] : topicos;
     const finalSinopseModo: RelatorioPlantaoSinopseModo = isPatrimonialUnit ? 'UNICA' : sinopseModo;
     const finalSinopseGeral = isPatrimonialUnit
@@ -2195,8 +2442,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         chefeEfetivoNome: actingChief.name,
         chefeEfetivoMasp: actingChief.masp,
         chefeEfetivoMotivo: actingChief.motivo,
-        integrantes,
+        integrantes: enrichedIntegrantes,
+        participacaoExcepcionalEquipe,
+        equipesApoio: enrichedEquipesApoio,
         escalaEspecial: currentEscalaEspecialPayload,
+        viaturasEmpregadasOuAlteracoes: isPatrimonialUnit
+          ? guardaViaturas
+          : viaturasEmpregadasOuAlteracoes,
         viaturas: viaturasPayload,
         topicos: finalTopicos,
         sinopseModo: finalSinopseModo,
@@ -2246,7 +2498,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       (r) =>
         r.criadoPorId === uid ||
         r.chefeEfetivoId === uid ||
-        (r.integrantes || []).some((m) => m.userId === uid || m.substitutoUserId === uid)
+        (r.integrantes || []).some((m) => m.userId === uid || m.substitutoUserId === uid) ||
+        (r.equipesApoio || []).some((eq) =>
+          (eq.integrantes || []).some((m) => m.userId === uid || m.substitutoUserId === uid)
+        )
     );
   }, [relatoriosList, currentUser.id]);
 
@@ -2319,7 +2574,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       regionalNome: selectedRegionalObj ? formatCoeLabelForReports(selectedRegionalObj.name) : undefined,
       geradoPorNome: currentUser.name,
       isPatrimonial: repIsPatrimonial,
-      scaleDisplayNamesByUserId
+      scaleDisplayNamesByUserId,
+      feriasList
     });
   };
 
@@ -3231,7 +3487,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
 
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-slate-400 font-semibold">
-                  Alteração nos integrantes?
+                  Alteração nos integrantes ou equipe?
                 </span>
                 <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
                   <button
@@ -3269,14 +3525,15 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {visibleEquipesNoPlantao.length > 0 && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 uppercase mb-1">
-                    Equipe Escalada na Unidade
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase mb-1">
+                    <span>Equipe Escalada na Unidade</span>
+                    {!teveAlteracaoEquipe && <Lock className="w-3 h-3 text-slate-500" />}
                   </label>
                   <select
                     value={equipeId}
-                    disabled={isEditingLocked}
+                    disabled={isEditingLocked || !teveAlteracaoEquipe}
                     onChange={(e) => handleSelectManualEquipe(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="">Selecione ou confirme a equipe...</option>
                     {visibleEquipesNoPlantao.map((eq) => {
@@ -3290,21 +3547,30 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                       );
                     })}
                   </select>
+                  {!teveAlteracaoEquipe && !isEditingLocked && (
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Ative &quot;Alteração nos integrantes ou equipe?&quot; para modificar a equipe escalada.
+                    </p>
+                  )}
                 </div>
               )}
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-400 uppercase mb-1">
-                  Nome da Equipe no Relatório
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase mb-1">
+                  <span>Nome da Equipe no Relatório</span>
+                  <Lock className="w-3 h-3 text-slate-500" />
                 </label>
                 <input
                   type="text"
                   value={equipeNome}
-                  disabled={isEditingLocked}
-                  onChange={(e) => setEquipeNome(e.target.value)}
-                  placeholder="Ex.: ALFA, BRAVO, Equipe Plantão..."
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                  readOnly
+                  disabled
+                  placeholder="Definido automaticamente pela escala vigente"
+                  className="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs font-semibold text-slate-300 cursor-not-allowed opacity-80"
                 />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Preenchido automaticamente conforme a equipe vigente (não editável).
+                </p>
               </div>
             </div>
 
@@ -3490,6 +3756,21 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                               )}
                             </div>
                             <div className="text-[10px] text-slate-400">{m.cargo || 'Policial'}</div>
+                            {(() => {
+                              const liveFerias = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
+                              const feriasText = liveFerias
+                                ? liveFerias.label
+                                : m.feriasPeriodo
+                                ? `${m.feriasTipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'} (${m.feriasPeriodo})`
+                                : null;
+                              if (!feriasText) return null;
+                              return (
+                                <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                                  <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
+                                  <span>{feriasText}</span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-2.5 px-3 align-top font-mono text-slate-300">
                             {formatMasp(m.masp || '')}
@@ -3685,6 +3966,406 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Participação excepcional de outra equipe (dentro do mesmo Bloco 1) */}
+            <div className="pt-4 border-t border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
+                    <Users className="w-4 h-4 text-indigo-400" />
+                    <span>Participação excepcional de outra equipe?</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Adicione uma ou mais equipes de apoio que atuaram neste plantão e registre presença, ausência, trocas ou férias dos integrantes.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setParticipacaoExcepcionalEquipe(false)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      !participacaoExcepcionalEquipe
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Não
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setParticipacaoExcepcionalEquipe(true)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      participacaoExcepcionalEquipe
+                        ? 'bg-indigo-500 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Sim
+                  </button>
+                </div>
+              </div>
+
+              {participacaoExcepcionalEquipe && (
+                <div className="space-y-3">
+                  {!isEditingLocked && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={apoioEquipeSelectId}
+                        onChange={(e) => setApoioEquipeSelectId(e.target.value)}
+                        className="flex-1 min-w-[240px] bg-slate-950 border border-indigo-500/40 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
+                      >
+                        <option value="">Selecione a equipe de apoio para incluir...</option>
+                        {availableApoioEquipes.unitPool.length > 0 && (
+                          <optgroup label="Equipes desta Unidade">
+                            {availableApoioEquipes.unitPool.map((eq) => (
+                              <option key={eq.id} value={eq.id}>
+                                {getEquipeCitationName(eq)}
+                                {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' ? ` (${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {availableApoioEquipes.otherUnitsPool.length > 0 && (
+                          <optgroup label="Outras Equipes Cadastradas">
+                            {availableApoioEquipes.otherUnitsPool.map((eq) => {
+                              const uName = allUnits.find((u) => u.id === eq.unitId)?.name || '';
+                              return (
+                                <option key={eq.id} value={eq.id}>
+                                  {getEquipeCitationName(eq)}
+                                  {uName ? ` [${uName}]` : ''} — {(eq.membros || []).length} integrante(s)
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleAddApoioEquipe}
+                        disabled={!apoioEquipeSelectId}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Equipe de Apoio</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {equipesApoio.length === 0 ? (
+                    <div className="text-xs text-slate-500 italic bg-slate-950/60 border border-slate-800 rounded-xl px-3.5 py-3">
+                      Nenhuma equipe de apoio adicionada ainda. Selecione uma equipe acima para incluir no plantão.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {equipesApoio.map((eqApoio) => {
+                        const isExpanded = Boolean(expandedApoioIds[eqApoio.id]);
+                        const presentesCount = (eqApoio.integrantes || []).filter((m) => m.status === 'PRESENTE').length;
+                        const ausentesCount = (eqApoio.integrantes || []).filter((m) => m.status !== 'PRESENTE').length;
+                        return (
+                          <div
+                            key={eqApoio.id}
+                            className="rounded-xl border border-indigo-500/35 bg-slate-950/50 overflow-hidden"
+                          >
+                            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-950/80 hover:bg-slate-950 transition">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedApoioIds((prev) => ({
+                                    ...prev,
+                                    [eqApoio.id]: !prev[eqApoio.id]
+                                  }))
+                                }
+                                className="flex-1 flex flex-wrap items-center justify-between gap-2 text-left"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-4 h-4 text-indigo-400 shrink-0" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4 text-indigo-400 shrink-0" />
+                                  )}
+                                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                                    POLICIAIS / FUNÇÃO
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/25 border border-indigo-400/50 text-[10px] font-black uppercase tracking-wider text-indigo-200">
+                                    APOIO
+                                  </span>
+                                  <span className="text-xs font-bold text-white">
+                                    {eqApoio.equipeNome}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-bold text-cyan-300">
+                                    {(eqApoio.integrantes || []).length} integrante(s)
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                                    {presentesCount} presente(s)
+                                  </span>
+                                  {ausentesCount > 0 && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-200">
+                                      {ausentesCount} ausente(s)/férias/troca
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[11px] font-bold text-indigo-300">
+                                  {isExpanded ? 'Minimizar' : 'Expandir'}
+                                </span>
+                              </button>
+                              {!isEditingLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveApoioEquipe(eqApoio.id)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                                  title="Remover equipe de apoio"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+
+                            {isExpanded && (
+                              <div className="p-3 border-t border-indigo-500/25 space-y-3">
+                                <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                                  <table className="w-full text-left text-xs text-slate-300">
+                                    <thead className="bg-slate-950/80 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                                      <tr>
+                                        <th className="py-2.5 px-3">Policiais / Função — APOIO</th>
+                                        <th className="py-2.5 px-3 w-32">MASP</th>
+                                        <th className="py-2.5 px-3 w-44">Situação no Plantão</th>
+                                        <th className="py-2.5 px-3">Substituição / Observação</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/70">
+                                      {(eqApoio.integrantes || []).length === 0 ? (
+                                        <tr>
+                                          <td colSpan={4} className="py-5 text-center text-slate-500 italic">
+                                            Nenhum integrante nesta equipe de apoio. Adicione policiais abaixo.
+                                          </td>
+                                        </tr>
+                                      ) : (
+                                        (eqApoio.integrantes || []).map((m, mIdx) => {
+                                          const liveFerias = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
+                                          const feriasText = liveFerias
+                                            ? liveFerias.label
+                                            : m.feriasPeriodo
+                                            ? `${m.feriasTipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'} (${m.feriasPeriodo})`
+                                            : null;
+                                          return (
+                                            <tr key={`${eqApoio.id}-${m.userId}-${mIdx}`} className="hover:bg-slate-800/25">
+                                              <td className="py-2.5 px-3 align-top">
+                                                <div className="text-slate-100 flex flex-wrap items-center gap-1.5">
+                                                  {(() => {
+                                                    const chosen = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
+                                                    if (isCustomScaleDisplayName(m.name, chosen)) {
+                                                      return (
+                                                        <span className="font-normal text-slate-200">
+                                                          {splitFullNameForBoldScaleName(m.name, chosen).map((seg, i) =>
+                                                            seg.bold ? (
+                                                              <strong key={i} className="font-black text-white">
+                                                                {seg.text}
+                                                              </strong>
+                                                            ) : (
+                                                              <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                                            )
+                                                          )}
+                                                        </span>
+                                                      );
+                                                    }
+                                                    return <span className="font-bold">{m.name}</span>;
+                                                  })()}
+                                                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-[9px] font-black uppercase">
+                                                    APOIO
+                                                  </span>
+                                                  {m.isExtra && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-200 text-[9px] font-bold uppercase">
+                                                      Extra
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <div className="text-[10px] text-slate-400">{m.cargo || 'Policial'}</div>
+                                                {feriasText && (
+                                                  <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                                                    <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
+                                                    <span>{feriasText}</span>
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="py-2.5 px-3 align-top font-mono text-slate-300">
+                                                {formatMasp(m.masp || '')}
+                                              </td>
+                                              <td className="py-2.5 px-3 align-top">
+                                                {!isEditingLocked ? (
+                                                  <select
+                                                    value={m.status}
+                                                    onChange={(e) => {
+                                                      const nextSt = e.target.value as RelatorioPlantaoIntegranteStatus;
+                                                      handleUpdateApoioIntegrante(eqApoio.id, mIdx, {
+                                                        status: nextSt,
+                                                        ...(nextSt !== 'SUBSTITUIDO'
+                                                          ? {
+                                                              substitutoUserId: null,
+                                                              substitutoUserName: null,
+                                                              substitutoUserMasp: null
+                                                            }
+                                                          : {})
+                                                      });
+                                                    }}
+                                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
+                                                  >
+                                                    <option value="PRESENTE">Presente</option>
+                                                    <option value="AUSENTE">Ausente</option>
+                                                    <option value="FERIAS">Férias</option>
+                                                    <option value="SUBSTITUIDO">Substituído (Troca)</option>
+                                                    <option value="AFASTADO">Afastado</option>
+                                                  </select>
+                                                ) : (
+                                                  <span
+                                                    className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                                                      m.status === 'PRESENTE'
+                                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                                        : m.status === 'FERIAS'
+                                                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                                        : m.status === 'SUBSTITUIDO'
+                                                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                                        : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                                                    }`}
+                                                  >
+                                                    {m.status === 'PRESENTE'
+                                                      ? 'Presente'
+                                                      : m.status === 'FERIAS'
+                                                      ? 'Férias'
+                                                      : m.status === 'SUBSTITUIDO'
+                                                      ? 'Substituído'
+                                                      : m.status === 'AFASTADO'
+                                                      ? 'Afastado'
+                                                      : 'Ausente'}
+                                                  </span>
+                                                )}
+                                              </td>
+                                              <td className="py-2.5 px-3 align-top space-y-1.5">
+                                                {m.status === 'SUBSTITUIDO' && (
+                                                  <div>
+                                                    {!isEditingLocked ? (
+                                                      <select
+                                                        value={m.substitutoUserId || ''}
+                                                        onChange={(e) => {
+                                                          const subId = e.target.value;
+                                                          const subUser = subId ? allUsersById.get(subId) || null : null;
+                                                          handleUpdateApoioIntegrante(eqApoio.id, mIdx, {
+                                                            substitutoUserId: subUser?.id || null,
+                                                            substitutoUserName: subUser?.name || null,
+                                                            substitutoUserMasp: subUser?.masp || null
+                                                          });
+                                                        }}
+                                                        className="w-full bg-slate-950 border border-sky-500/50 rounded-lg px-2 py-1.5 text-xs text-sky-100 focus:outline-none focus:border-sky-400"
+                                                      >
+                                                        <option value="">Selecione quem assumiu no apoio...</option>
+                                                        {substituteCandidates
+                                                          .filter((u) => u.id !== m.userId)
+                                                          .map((u) => (
+                                                            <option key={u.id} value={u.id}>
+                                                              {u.name} — MASP {formatMasp(u.masp)}
+                                                            </option>
+                                                          ))}
+                                                      </select>
+                                                    ) : (
+                                                      <div className="text-[11px] text-sky-200">
+                                                        Substituído por:{' '}
+                                                        <strong>
+                                                          {m.substitutoUserName || 'Não informado'}
+                                                          {m.substitutoUserMasp
+                                                            ? ` (MASP ${formatMasp(m.substitutoUserMasp)})`
+                                                            : ''}
+                                                        </strong>
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                )}
+
+                                                {!isEditingLocked ? (
+                                                  <div className="flex items-center gap-1.5">
+                                                    <input
+                                                      type="text"
+                                                      maxLength={200}
+                                                      value={m.observacao || ''}
+                                                      onChange={(e) =>
+                                                        handleUpdateApoioIntegrante(eqApoio.id, mIdx, {
+                                                          observacao: e.target.value
+                                                        })
+                                                      }
+                                                      placeholder="Observação opcional (ex.: motivo ausência/troca)..."
+                                                      className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-indigo-400"
+                                                    />
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleRemoveApoioIntegrante(eqApoio.id, mIdx)}
+                                                      className="p-1 text-slate-400 hover:text-rose-400"
+                                                      title="Remover integrante desta equipe de apoio"
+                                                    >
+                                                      <Trash2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  m.observacao && (
+                                                    <div
+                                                      className={`text-[11px] ${
+                                                        m.status === 'FERIAS' ? 'text-amber-300 font-semibold' : 'text-slate-400'
+                                                      }`}
+                                                    >
+                                                      {m.observacao}
+                                                    </div>
+                                                  )
+                                                )}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+
+                                {!isEditingLocked && (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                      value={apoioExtraMemberByTeamId[eqApoio.id] || ''}
+                                      onChange={(e) =>
+                                        setApoioExtraMemberByTeamId((prev) => ({
+                                          ...prev,
+                                          [eqApoio.id]: e.target.value
+                                        }))
+                                      }
+                                      className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-400"
+                                    >
+                                      <option value="">+ Incluir policial nesta equipe de apoio...</option>
+                                      {substituteCandidates
+                                        .filter((u) => !(eqApoio.integrantes || []).some((m) => m.userId === u.id))
+                                        .map((u) => (
+                                          <option key={u.id} value={u.id}>
+                                            {u.name} — MASP {formatMasp(u.masp)} ({u.cargo})
+                                          </option>
+                                        ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddExtraApoioMember(eqApoio.id)}
+                                      disabled={!apoioExtraMemberByTeamId[eqApoio.id]}
+                                      className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>Adicionar</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Escala Especial (abaixo da div de integrantes da escala) */}
@@ -4484,19 +5165,60 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             </div>
           ) : (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Car className="w-4 h-4 text-amber-400" />
-                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                  2. Viaturas da Unidade ({viaturas.length})
-                </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Car className="w-4 h-4 text-amber-400" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                    2. Viaturas da Unidade ({viaturas.length})
+                  </h2>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Informe se alguma viatura caracterizada ou descaracterizada foi empregada ou apresentou alterações no plantão.
+                </p>
               </div>
-              <span className="text-[11px] text-slate-400">
-                Informe se houve alteração de qualquer natureza em cada viatura (máx. 200 caracteres)
-              </span>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-300 font-semibold">
+                  Empregada ou alterações?
+                </span>
+                <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setViaturasEmpregadasOuAlteracoes(false)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      !viaturasEmpregadasOuAlteracoes
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Não
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEditingLocked}
+                    onClick={() => setViaturasEmpregadasOuAlteracoes(true)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                      viaturasEmpregadasOuAlteracoes
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Sim
+                  </button>
+                </div>
+              </div>
             </div>
 
-            {viaturas.length === 0 ? (
+            {!viaturasEmpregadasOuAlteracoes ? (
+              <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-3 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Nenhuma viatura empregada ou com alteração registrada neste plantão. Marque <strong>Sim</strong> acima caso alguma viatura caracterizada ou descaracterizada tenha sido utilizada ou apresentado alteração.
+                </span>
+              </div>
+            ) : viaturas.length === 0 ? (
               <div className="text-xs text-slate-500 italic bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-4">
                 Nenhuma viatura cadastrada nesta unidade. Cadastre viaturas no módulo Unidades para listá-las automaticamente aqui.
               </div>
@@ -4526,7 +5248,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                       .filter(({ v }) => normalizePerfilViatura(v.perfil) === 'Descaracterizada')
                   }
                 ].map((group) => {
-                  const alteredCount = group.items.filter(({ v }) => v.teveAlteracao).length;
+                  const empregadasCount = group.items.filter(({ v }) => Boolean(v.empregada)).length;
+                  const alteredCount = group.items.filter(({ v }) => Boolean(v.teveAlteracao)).length;
                   return (
                     <div
                       key={group.key}
@@ -4551,6 +5274,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                           <span className="text-[11px] text-slate-400 font-semibold">
                             {group.items.length} viatura(s)
                           </span>
+                          {empregadasCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold">
+                              {empregadasCount} empregada(s)
+                            </span>
+                          )}
                           {alteredCount > 0 && (
                             <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
                               {alteredCount} com alteração
@@ -4578,10 +5306,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                   className={`rounded-xl border p-3.5 space-y-2.5 transition ${
                                     v.teveAlteracao
                                       ? 'bg-amber-500/10 border-amber-500/45'
+                                      : v.empregada
+                                      ? 'bg-cyan-500/10 border-cyan-500/40'
                                       : 'bg-slate-950/70 border-slate-800'
                                   }`}
                                 >
-                                  <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
                                     <div className="min-w-0">
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
@@ -4598,49 +5328,95 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                       </div>
                                     </div>
 
-                                    <div className="shrink-0 flex flex-col items-end gap-1">
-                                      <span className="text-[10px] font-bold uppercase text-slate-400">
-                                        Teve alteração?
-                                      </span>
-                                      <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-                                        <button
-                                          type="button"
-                                          disabled={isEditingLocked}
-                                          onClick={() =>
-                                            setViaturas((prev) =>
-                                              prev.map((item, idx) =>
-                                                idx === vIdx
-                                                  ? { ...item, teveAlteracao: false, alteracaoDescricao: '' }
-                                                  : item
+                                    <div className="flex items-center gap-3 shrink-0">
+                                      <div className="flex flex-col items-end gap-1">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                                          Empregada?
+                                        </span>
+                                        <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={isEditingLocked}
+                                            onClick={() =>
+                                              setViaturas((prev) =>
+                                                prev.map((item, idx) =>
+                                                  idx === vIdx ? { ...item, empregada: false } : item
+                                                )
                                               )
-                                            )
-                                          }
-                                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                                            !v.teveAlteracao
-                                              ? 'bg-emerald-500 text-slate-950'
-                                              : 'text-slate-400 hover:text-white'
-                                          }`}
-                                        >
-                                          Não
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={isEditingLocked}
-                                          onClick={() =>
-                                            setViaturas((prev) =>
-                                              prev.map((item, idx) =>
-                                                idx === vIdx ? { ...item, teveAlteracao: true } : item
+                                            }
+                                            className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                              !v.empregada
+                                                ? 'bg-slate-700 text-white'
+                                                : 'text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            Não
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isEditingLocked}
+                                            onClick={() =>
+                                              setViaturas((prev) =>
+                                                prev.map((item, idx) =>
+                                                  idx === vIdx ? { ...item, empregada: true } : item
+                                                )
                                               )
-                                            )
-                                          }
-                                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                                            v.teveAlteracao
-                                              ? 'bg-amber-500 text-slate-950'
-                                              : 'text-slate-400 hover:text-white'
-                                          }`}
-                                        >
-                                          Sim
-                                        </button>
+                                            }
+                                            className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                              v.empregada
+                                                ? 'bg-cyan-500 text-slate-950'
+                                                : 'text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            Sim
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-col items-end gap-1">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                                          Teve alteração?
+                                        </span>
+                                        <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={isEditingLocked}
+                                            onClick={() =>
+                                              setViaturas((prev) =>
+                                                prev.map((item, idx) =>
+                                                  idx === vIdx
+                                                    ? { ...item, teveAlteracao: false, alteracaoDescricao: '' }
+                                                    : item
+                                                )
+                                              )
+                                            }
+                                            className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                              !v.teveAlteracao
+                                                ? 'bg-emerald-500 text-slate-950'
+                                                : 'text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            Não
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isEditingLocked}
+                                            onClick={() =>
+                                              setViaturas((prev) =>
+                                                prev.map((item, idx) =>
+                                                  idx === vIdx ? { ...item, teveAlteracao: true } : item
+                                                )
+                                              )
+                                            }
+                                            className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                              v.teveAlteracao
+                                                ? 'bg-amber-500 text-slate-950'
+                                                : 'text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            Sim
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
                                   </div>
@@ -4669,9 +5445,15 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                       </div>
                                     </div>
                                   ) : (
-                                    <div className="text-[11px] text-emerald-400/80 flex items-center gap-1">
-                                      <Check className="w-3.5 h-3.5" />
-                                      <span>Sem alterações</span>
+                                    <div className="text-[11px] flex items-center gap-2">
+                                      {v.empregada ? (
+                                        <span className="text-cyan-300 font-semibold flex items-center gap-1">
+                                          <Check className="w-3.5 h-3.5" />
+                                          <span>Empregada no plantão • Sem alterações</span>
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-500">Não empregada • Sem alterações</span>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -5499,6 +6281,21 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                 Chefe
                               </span>
                             )}
+                            {(() => {
+                              const liveF = getActiveFeriasForUserOnDate(m.userId, viewingReport.dataPlantao, feriasList);
+                              const fText = liveF
+                                ? liveF.label
+                                : m.feriasPeriodo
+                                ? `${m.feriasTipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'} (${m.feriasPeriodo})`
+                                : null;
+                              if (!fText) return null;
+                              return (
+                                <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                                  <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
+                                  <span>{fText}</span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-2 px-3 font-mono text-slate-300">
                             {formatMasp(m.masp || '')}
@@ -5547,6 +6344,98 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </div>
               </div>
 
+              {/* Equipes de Apoio (Participação Excepcional) */}
+              {Array.isArray(viewingReport.equipesApoio) && viewingReport.equipesApoio.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
+                    Participação Excepcional de Outra Equipe (APOIO)
+                  </h4>
+                  {viewingReport.equipesApoio.map((eqApoio) => (
+                    <div key={eqApoio.id} className="border border-indigo-500/35 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-indigo-500/15 border-b border-indigo-500/30 flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-200">
+                          POLICIAIS / FUNÇÃO — APOIO
+                        </span>
+                        <strong className="text-xs text-white">{eqApoio.equipeNome}</strong>
+                      </div>
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-2 px-3">Policial — APOIO</th>
+                            <th className="py-2 px-3">MASP</th>
+                            <th className="py-2 px-3">Situação</th>
+                            <th className="py-2 px-3">Detalhes</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {(eqApoio.integrantes || []).map((m, i) => {
+                            const liveF = getActiveFeriasForUserOnDate(m.userId, viewingReport.dataPlantao, feriasList);
+                            const fText = liveF
+                              ? liveF.label
+                              : m.feriasPeriodo
+                              ? `${m.feriasTipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares'} (${m.feriasPeriodo})`
+                              : null;
+                            return (
+                              <tr key={`${eqApoio.id}-${m.userId}-${i}`}>
+                                <td className="py-2 px-3 text-slate-100">
+                                  <span className="font-semibold">{m.name}</span>
+                                  {fText && (
+                                    <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                                      <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
+                                      <span>{fText}</span>
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 font-mono text-slate-300">
+                                  {formatMasp(m.masp || '')}
+                                </td>
+                                <td className="py-2 px-3">
+                                  <span
+                                    className={`font-bold ${
+                                      m.status === 'FERIAS'
+                                        ? 'text-amber-300'
+                                        : m.status === 'PRESENTE'
+                                        ? 'text-emerald-300'
+                                        : m.status === 'SUBSTITUIDO'
+                                        ? 'text-sky-300'
+                                        : 'text-rose-300'
+                                    }`}
+                                  >
+                                    {m.status === 'PRESENTE'
+                                      ? 'Presente'
+                                      : m.status === 'FERIAS'
+                                      ? 'Férias'
+                                      : m.status === 'SUBSTITUIDO'
+                                      ? 'Substituído'
+                                      : m.status === 'AFASTADO'
+                                      ? 'Afastado'
+                                      : 'Ausente'}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-slate-300">
+                                  {m.status === 'SUBSTITUIDO' && m.substitutoUserName && (
+                                    <div className="text-sky-300">
+                                      Substituído por: <strong>{m.substitutoUserName}</strong>
+                                      {m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : ''}
+                                    </div>
+                                  )}
+                                  {m.observacao && (
+                                    <div className={m.status === 'FERIAS' ? 'text-amber-200 font-medium' : 'text-slate-400'}>
+                                      {m.observacao}
+                                    </div>
+                                  )}
+                                  {!m.observacao && !(m.status === 'SUBSTITUIDO' && m.substitutoUserName) && '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Viaturas */}
               <div className="space-y-2.5">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
@@ -5556,7 +6445,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   <div className="text-slate-500 italic">
                     {isPatrimonialUnit
                       ? 'Nenhuma viatura sob guarda neste plantão.'
-                      : 'Nenhuma viatura registrada.'}
+                      : 'Nenhuma viatura empregada ou com alteração registrada neste plantão.'}
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -5595,6 +6484,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                 className={`p-3 rounded-xl border ${
                                   v.teveAlteracao
                                     ? 'bg-amber-500/10 border-amber-500/40'
+                                    : v.empregada
+                                    ? 'bg-cyan-500/10 border-cyan-500/35'
                                     : 'bg-slate-950/70 border-slate-800'
                                 }`}
                               >
@@ -5610,6 +6501,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                                     >
                                       {normalizePerfilViatura(v.perfil)}
                                     </span>
+                                    {!isPatrimonialUnit && v.empregada && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border bg-cyan-500/20 border-cyan-400/50 text-cyan-200">
+                                        Empregada
+                                      </span>
+                                    )}
                                   </div>
                                   <span
                                     className={`text-[10px] font-bold uppercase ${

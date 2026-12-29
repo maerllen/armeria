@@ -5931,6 +5931,16 @@ export interface RelatorioPlantaoIntegrante {
   substitutoUserName?: string | null;
   substitutoUserMasp?: string | null;
   substitutoScaleDisplayName?: string | null;
+  feriasTipo?: FeriasTipo | null;
+  feriasPeriodo?: string | null;
+}
+
+export interface RelatorioPlantaoEquipeApoio {
+  id: string;
+  equipeId?: string | null;
+  equipeNome: string;
+  equipeAbreviacao?: string;
+  integrantes: RelatorioPlantaoIntegrante[];
 }
 
 export interface RelatorioPlantaoViaturaItem {
@@ -5938,6 +5948,7 @@ export interface RelatorioPlantaoViaturaItem {
   placa: string;
   descricao: string;
   perfil?: PerfilViatura;
+  empregada?: boolean;
   teveAlteracao: boolean;
   alteracaoDescricao: string;
   unitId?: string;
@@ -6085,7 +6096,10 @@ export interface RelatorioPlantaoRecord {
   chefeEfetivoMasp?: string | null;
   chefeEfetivoMotivo?: RelatorioPlantaoChefeMotivo | string | null;
   integrantes: RelatorioPlantaoIntegrante[];
+  participacaoExcepcionalEquipe?: boolean;
+  equipesApoio?: RelatorioPlantaoEquipeApoio[];
   escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
+  viaturasEmpregadasOuAlteracoes?: boolean;
   viaturas: RelatorioPlantaoViaturaItem[];
   topicos: string[];
   sinopseModo: RelatorioPlantaoSinopseModo;

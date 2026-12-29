@@ -355,9 +355,52 @@ function formatIsoToBrShort(iso: string): string {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
+export interface ActiveFeriasInfo {
+  tipo: 'REGULAMENTAR' | 'PREMIO';
+  tipoLabel: string;
+  dataInicio: string;
+  dataRetorno: string;
+  periodo: string;
+  label: string;
+}
+
+/**
+ * Retorna informações da férias vigente (Férias Regulamentares ou Férias-Prêmio)
+ * exatamente ativa na data informada (dataInicio <= dataPlantao < dataRetorno).
+ */
+export function getActiveFeriasForUserOnDate(
+  userId: string,
+  dataPlantao: string,
+  feriasList?: UsuarioFerias[]
+): ActiveFeriasInfo | null {
+  if (!userId || !Array.isArray(feriasList) || feriasList.length === 0) return null;
+  const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(dataPlantao) ? dataPlantao : '';
+  if (!targetIso) return null;
+  const active = feriasList.find(
+    (f) =>
+      f.userId === userId &&
+      f.dataInicio &&
+      f.dataRetorno &&
+      f.dataInicio <= targetIso &&
+      targetIso < f.dataRetorno
+  );
+  if (!active) return null;
+  const tipo: 'REGULAMENTAR' | 'PREMIO' = active.tipo === 'PREMIO' ? 'PREMIO' : 'REGULAMENTAR';
+  const tipoLabel = tipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares';
+  const periodo = `${formatIsoToBrShort(active.dataInicio)} a ${formatIsoToBrShort(active.dataRetorno)}`;
+  return {
+    tipo,
+    tipoLabel,
+    dataInicio: active.dataInicio,
+    dataRetorno: active.dataRetorno,
+    periodo,
+    label: `${tipoLabel} (${periodo})`
+  };
+}
+
 /**
  * Localiza o período de férias cadastrado para o usuário na data do plantão (ou mais próximo no mesmo ano)
- * e retorna o texto padronizado "Férias — Período: DD/MM/AAAA a DD/MM/AAAA".
+ * e retorna o texto padronizado "Férias Regulamentares / Férias-Prêmio — Período: DD/MM/AAAA a DD/MM/AAAA".
  */
 export function formatFeriasPeriodoForUser(
   userId: string,
@@ -365,7 +408,9 @@ export function formatFeriasPeriodoForUser(
   feriasList?: UsuarioFerias[]
 ): string | null {
   if (!userId || !Array.isArray(feriasList) || feriasList.length === 0) return null;
-  const userFerias = feriasList.filter((f) => f.userId === userId && f.dataInicio && f.dataRetorno);
+  const userFerias = feriasList.filter(
+    (f) => f.userId === userId && f.dataInicio && f.dataRetorno
+  );
   if (userFerias.length === 0) return null;
 
   const targetIso = /^\d{4}-\d{2}-\d{2}$/.test(dataPlantao) ? dataPlantao : '';
@@ -402,7 +447,8 @@ export function formatFeriasPeriodoForUser(
   }
 
   if (!chosen) return null;
-  return `Férias — Período: ${formatIsoToBrShort(chosen.dataInicio)} a ${formatIsoToBrShort(chosen.dataRetorno)}`;
+  const tipoLabel = chosen.tipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares';
+  return `${tipoLabel} (${formatIsoToBrShort(chosen.dataInicio)} a ${formatIsoToBrShort(chosen.dataRetorno)})`;
 }
 
 function extractExplicitFeriasPeriodoFromSnippet(snippet: string, referenceDateIso: string): string | null {

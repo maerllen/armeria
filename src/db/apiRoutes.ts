@@ -36750,6 +36750,10 @@ async function ensureRelatorioPlantaoTables(pool: any) {
         \`CHEFE_EFETIVO_MASP\` VARCHAR(32) DEFAULT NULL,
         \`CHEFE_EFETIVO_MOTIVO\` VARCHAR(32) DEFAULT NULL,
         \`INTEGRANTES_JSON\` LONGTEXT NOT NULL,
+        \`PARTICIPACAO_EXCEPCIONAL_EQUIPE\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`EQUIPES_APOIO_JSON\` LONGTEXT DEFAULT NULL,
+        \`ESCALA_ESPECIAL_JSON\` LONGTEXT DEFAULT NULL,
+        \`VIATURAS_EMPREGADAS_OU_ALTERACOES\` TINYINT(1) NOT NULL DEFAULT 0,
         \`VIATURAS_JSON\` LONGTEXT NOT NULL,
         \`TOPICOS_JSON\` LONGTEXT NOT NULL,
         \`SINOPSE_MODO\` VARCHAR(20) NOT NULL DEFAULT 'UNICA',
@@ -36795,7 +36799,10 @@ async function ensureRelatorioPlantaoTables(pool: any) {
       { name: 'CIENTE_POR_MASP', ddl: 'VARCHAR(32) DEFAULT NULL' },
       { name: 'CIENTE_EQUIPE_NOME', ddl: 'VARCHAR(140) DEFAULT NULL' },
       { name: 'CIENTE_EM', ddl: 'DATETIME DEFAULT NULL' },
-      { name: 'ESCALA_ESPECIAL_JSON', ddl: 'LONGTEXT DEFAULT NULL' }
+      { name: 'ESCALA_ESPECIAL_JSON', ddl: 'LONGTEXT DEFAULT NULL' },
+      { name: 'PARTICIPACAO_EXCEPCIONAL_EQUIPE', ddl: 'TINYINT(1) NOT NULL DEFAULT 0' },
+      { name: 'EQUIPES_APOIO_JSON', ddl: 'LONGTEXT DEFAULT NULL' },
+      { name: 'VIATURAS_EMPREGADAS_OU_ALTERACOES', ddl: 'TINYINT(1) NOT NULL DEFAULT 0' }
     ];
     const [existingColRows]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -37077,7 +37084,10 @@ function mapRelatorioPlantaoRow(r: any) {
     chefeEfetivoMasp: r.CHEFE_EFETIVO_MASP ? String(r.CHEFE_EFETIVO_MASP) : null,
     chefeEfetivoMotivo: r.CHEFE_EFETIVO_MOTIVO ? String(r.CHEFE_EFETIVO_MOTIVO) : null,
     integrantes: safeParseJsonField<any[]>(r.INTEGRANTES_JSON, []),
+    participacaoExcepcionalEquipe: Boolean(Number(r.PARTICIPACAO_EXCEPCIONAL_EQUIPE || 0)),
+    equipesApoio: safeParseJsonField<any[]>(r.EQUIPES_APOIO_JSON, []),
     escalaEspecial: safeParseJsonField<any>(r.ESCALA_ESPECIAL_JSON, null),
+    viaturasEmpregadasOuAlteracoes: Boolean(Number(r.VIATURAS_EMPREGADAS_OU_ALTERACOES || 0)),
     viaturas: safeParseJsonField<any[]>(r.VIATURAS_JSON, []),
     topicos: safeParseJsonField<string[]>(r.TOPICOS_JSON, []),
     sinopseModo: String(r.SINOPSE_MODO || 'UNICA').toUpperCase() === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA',
@@ -37892,27 +37902,61 @@ apiRouter.put('/relatorios-plantao/config', async (req: Request, res: Response) 
   }
 });
 
+function sanitizeRelatorioPlantaoIntegrante(m: any) {
+  const rawFeriasTipo = String(m?.feriasTipo || '').trim().toUpperCase();
+  const feriasTipo =
+    rawFeriasTipo === 'REGULAMENTAR' || rawFeriasTipo === 'PREMIO' ? rawFeriasTipo : null;
+  const feriasPeriodo = m?.feriasPeriodo ? String(m.feriasPeriodo).trim().slice(0, 120) : null;
+  return {
+    userId: String(m?.userId || '').trim().slice(0, 64),
+    name: String(m?.name || '').trim().slice(0, 160),
+    ...(m?.scaleDisplayName ? { scaleDisplayName: String(m.scaleDisplayName).trim().slice(0, 80) } : {}),
+    masp: String(m?.masp || '').trim().slice(0, 32),
+    cargo: String(m?.cargo || '').trim().slice(0, 80),
+    ocupacaoEstrategica: m?.ocupacaoEstrategica ? String(m.ocupacaoEstrategica).trim().slice(0, 80) : null,
+    isChefeOriginal: Boolean(m?.isChefeOriginal),
+    isSegundoChefeOriginal: Boolean(m?.isSegundoChefeOriginal),
+    isExtra: Boolean(m?.isExtra),
+    status: ['PRESENTE', 'FERIAS', 'AUSENTE', 'SUBSTITUIDO', 'AFASTADO'].includes(String(m?.status || '').toUpperCase())
+      ? String(m.status).toUpperCase()
+      : 'PRESENTE',
+    observacao: String(m?.observacao || '').trim().slice(0, 200),
+    substitutoUserId: m?.substitutoUserId ? String(m.substitutoUserId).trim().slice(0, 64) : null,
+    substitutoUserName: m?.substitutoUserName ? String(m.substitutoUserName).trim().slice(0, 160) : null,
+    substitutoUserMasp: m?.substitutoUserMasp ? String(m.substitutoUserMasp).trim().slice(0, 32) : null,
+    ...(m?.substitutoScaleDisplayName
+      ? { substitutoScaleDisplayName: String(m.substitutoScaleDisplayName).trim().slice(0, 80) }
+      : {}),
+    ...(feriasTipo ? { feriasTipo } : {}),
+    ...(feriasPeriodo ? { feriasPeriodo } : {})
+  };
+}
+
 // Sanitize integrantes & viaturas payloads
 function sanitizeRelatorioPlantaoPayload(b: any) {
   const integrantes = Array.isArray(b.integrantes)
-    ? b.integrantes.slice(0, 100).map((m: any) => ({
-        userId: String(m?.userId || '').trim().slice(0, 64),
-        name: String(m?.name || '').trim().slice(0, 160),
-        masp: String(m?.masp || '').trim().slice(0, 32),
-        cargo: String(m?.cargo || '').trim().slice(0, 80),
-        ocupacaoEstrategica: m?.ocupacaoEstrategica ? String(m.ocupacaoEstrategica).trim().slice(0, 80) : null,
-        isChefeOriginal: Boolean(m?.isChefeOriginal),
-        isSegundoChefeOriginal: Boolean(m?.isSegundoChefeOriginal),
-        isExtra: Boolean(m?.isExtra),
-        status: ['PRESENTE', 'FERIAS', 'AUSENTE', 'SUBSTITUIDO', 'AFASTADO'].includes(String(m?.status || '').toUpperCase())
-          ? String(m.status).toUpperCase()
-          : 'PRESENTE',
-        observacao: String(m?.observacao || '').trim().slice(0, 200),
-        substitutoUserId: m?.substitutoUserId ? String(m.substitutoUserId).trim().slice(0, 64) : null,
-        substitutoUserName: m?.substitutoUserName ? String(m.substitutoUserName).trim().slice(0, 160) : null,
-        substitutoUserMasp: m?.substitutoUserMasp ? String(m.substitutoUserMasp).trim().slice(0, 32) : null
-      }))
+    ? b.integrantes.slice(0, 100).map((m: any) => sanitizeRelatorioPlantaoIntegrante(m))
     : [];
+
+  const participacaoExcepcionalEquipe = Boolean(b.participacaoExcepcionalEquipe);
+  const equipesApoio = Array.isArray(b.equipesApoio)
+    ? b.equipesApoio
+        .slice(0, 20)
+        .map((eq: any, idx: number) => ({
+          id: String(eq?.id || `apoio-eq-${Date.now()}-${idx}`).trim().slice(0, 64),
+          equipeId: eq?.equipeId ? String(eq.equipeId).trim().slice(0, 64) : null,
+          equipeNome: String(eq?.equipeNome || '').trim().slice(0, 140),
+          ...(eq?.equipeAbreviacao
+            ? { equipeAbreviacao: String(eq.equipeAbreviacao).trim().slice(0, 32) }
+            : {}),
+          integrantes: Array.isArray(eq?.integrantes)
+            ? eq.integrantes.slice(0, 100).map((m: any) => sanitizeRelatorioPlantaoIntegrante(m))
+            : []
+        }))
+        .filter((eq: any) => Boolean(eq.equipeNome))
+    : [];
+
+  const viaturasEmpregadasOuAlteracoes = Boolean(b.viaturasEmpregadasOuAlteracoes);
 
   const viaturas = Array.isArray(b.viaturas)
     ? b.viaturas.slice(0, 100).map((v: any) => {
@@ -37931,6 +37975,7 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
           placa: String(v?.placa || '').trim().slice(0, 24),
           descricao: String(v?.descricao || '').trim().slice(0, 140),
           ...(perfilVal ? { perfil: perfilVal } : {}),
+          ...(v?.empregada !== undefined ? { empregada: Boolean(v.empregada) } : {}),
           teveAlteracao,
           alteracaoDescricao: teveAlteracao ? String(v?.alteracaoDescricao || '').trim().slice(0, 200) : '',
           ...(unitIdVal ? { unitId: unitIdVal } : {}),
@@ -38026,7 +38071,10 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
 
   return {
     integrantes,
+    participacaoExcepcionalEquipe,
+    equipesApoio,
     escalaEspecial,
+    viaturasEmpregadasOuAlteracoes,
     viaturas,
     topicos,
     sinopseModo,
@@ -38155,12 +38203,13 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM,
         EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
         CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
-        INTEGRANTES_JSON, ESCALA_ESPECIAL_JSON, VIATURAS_JSON, TOPICOS_JSON,
+        INTEGRANTES_JSON, PARTICIPACAO_EXCEPCIONAL_EQUIPE, EQUIPES_APOIO_JSON, ESCALA_ESPECIAL_JSON,
+        VIATURAS_EMPREGADAS_OU_ALTERACOES, VIATURAS_JSON, TOPICOS_JSON,
         SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON, IMAGENS_SINOPSE_JSON,
         STATUS, ENCERRADO_EM, EDITAVEL_ATE,
         ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
         CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         relId,
         unitId,
@@ -38182,7 +38231,10 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
         b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
         JSON.stringify(sanitized.integrantes),
+        sanitized.participacaoExcepcionalEquipe ? 1 : 0,
+        sanitized.equipesApoio.length > 0 ? JSON.stringify(sanitized.equipesApoio) : null,
         sanitized.escalaEspecial ? JSON.stringify(sanitized.escalaEspecial) : null,
+        sanitized.viaturasEmpregadasOuAlteracoes ? 1 : 0,
         JSON.stringify(sanitized.viaturas),
         JSON.stringify(sanitized.topicos),
         sanitized.sinopseModo,
@@ -38609,7 +38661,10 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
            CHEFE_EFETIVO_MASP = ?,
            CHEFE_EFETIVO_MOTIVO = ?,
            INTEGRANTES_JSON = ?,
+           PARTICIPACAO_EXCEPCIONAL_EQUIPE = ?,
+           EQUIPES_APOIO_JSON = ?,
            ESCALA_ESPECIAL_JSON = ?,
+           VIATURAS_EMPREGADAS_OU_ALTERACOES = ?,
            VIATURAS_JSON = ?,
            TOPICOS_JSON = ?,
            SINOPSE_MODO = ?,
@@ -38638,7 +38693,10 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
         b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
         b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
         JSON.stringify(sanitized.integrantes),
+        sanitized.participacaoExcepcionalEquipe ? 1 : 0,
+        sanitized.equipesApoio.length > 0 ? JSON.stringify(sanitized.equipesApoio) : null,
         sanitized.escalaEspecial ? JSON.stringify(sanitized.escalaEspecial) : null,
+        sanitized.viaturasEmpregadasOuAlteracoes ? 1 : 0,
         JSON.stringify(sanitized.viaturas),
         JSON.stringify(sanitized.topicos),
         sanitized.sinopseModo,

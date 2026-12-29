@@ -1,10 +1,11 @@
-import { RelatorioPlantaoRecord, formatEscalaEspecialSinopseText } from '../types';
+import { RelatorioPlantaoIntegrante, RelatorioPlantaoRecord, UsuarioFerias, formatEscalaEspecialSinopseText } from '../types';
 import { formatMasp } from './masks';
 import {
   formatDateBr,
   formatFullNameWithBoldScaleNameHtml,
   isCustomScaleDisplayName
 } from './plantaoSchedule';
+import { getActiveFeriasForUserOnDate } from './relatorioPlantaoParser';
 
 function escapeHtml(val: string | number | null | undefined): string {
   return String(val ?? '')
@@ -37,6 +38,7 @@ export function printRelatorioPlantao(params: {
   geradoPorNome?: string;
   isPatrimonial?: boolean;
   scaleDisplayNamesByUserId?: Record<string, string>;
+  feriasList?: UsuarioFerias[];
 }): void {
   const {
     relatorio,
@@ -45,56 +47,76 @@ export function printRelatorioPlantao(params: {
     regionalNome,
     geradoPorNome,
     isPatrimonial,
-    scaleDisplayNamesByUserId = {}
+    scaleDisplayNamesByUserId = {},
+    feriasList = []
   } = params;
 
-  const integrantesRows = (relatorio.integrantes || [])
-    .map((m) => {
-      const isEfetivo = Boolean(relatorio.chefeEfetivoId && relatorio.chefeEfetivoId === m.userId);
-      let statusLabel = 'Presente';
-      let statusClass = 'badge-ok';
-      if (m.status === 'FERIAS') {
-        statusLabel = 'Férias';
-        statusClass = 'badge-warn';
-      } else if (m.status === 'AFASTADO') {
-        statusLabel = 'Afastado';
-        statusClass = 'badge-danger';
-      } else if (m.status === 'AUSENTE') {
-        statusLabel = 'Ausente';
-        statusClass = 'badge-danger';
-      } else if (m.status === 'SUBSTITUIDO') {
-        statusLabel = 'Substituído';
-        statusClass = 'badge-info';
-      }
+  const resolveMemberFeriasLabel = (m: RelatorioPlantaoIntegrante): string | null => {
+    const live = getActiveFeriasForUserOnDate(m.userId, relatorio.dataPlantao, feriasList);
+    if (live) return live.label;
+    if (m.feriasPeriodo) {
+      const tipoLabel = m.feriasTipo === 'PREMIO' ? 'Férias-Prêmio' : 'Férias Regulamentares';
+      return `${tipoLabel} (${m.feriasPeriodo})`;
+    }
+    return null;
+  };
 
-      const roleTags: string[] = [];
-      if (isEfetivo) roleTags.push('<strong>[CHEFE DE EQUIPE NO PLANTÃO]</strong>');
-      else if (m.isChefeOriginal) roleTags.push('[Chefe Titular]');
-      else if (m.isSegundoChefeOriginal) roleTags.push('[2º Chefe]');
-      if (m.isExtra) roleTags.push('[Permuta / Extra]');
+  const renderIntegranteRow = (m: RelatorioPlantaoIntegrante, isSupportTeam = false) => {
+    const isEfetivo =
+      !isSupportTeam && Boolean(relatorio.chefeEfetivoId && relatorio.chefeEfetivoId === m.userId);
+    let statusLabel = 'Presente';
+    let statusClass = 'badge-ok';
+    if (m.status === 'FERIAS') {
+      statusLabel = 'Férias';
+      statusClass = 'badge-warn';
+    } else if (m.status === 'AFASTADO') {
+      statusLabel = 'Afastado';
+      statusClass = 'badge-danger';
+    } else if (m.status === 'AUSENTE') {
+      statusLabel = 'Ausente';
+      statusClass = 'badge-danger';
+    } else if (m.status === 'SUBSTITUIDO') {
+      statusLabel = 'Substituído';
+      statusClass = 'badge-info';
+    }
 
-      const chosenScaleName = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
-      const memberNameHtml = isCustomScaleDisplayName(m.name, chosenScaleName)
-        ? formatFullNameWithBoldScaleNameHtml(m.name, chosenScaleName)
-        : `<strong>${escapeHtml(m.name)}</strong>`;
+    const roleTags: string[] = [];
+    if (isSupportTeam) roleTags.push('<strong>[APOIO]</strong>');
+    if (isEfetivo) roleTags.push('<strong>[CHEFE DE EQUIPE NO PLANTÃO]</strong>');
+    else if (!isSupportTeam && m.isChefeOriginal) roleTags.push('[Chefe Titular]');
+    else if (!isSupportTeam && m.isSegundoChefeOriginal) roleTags.push('[2º Chefe]');
+    if (m.isExtra) roleTags.push('[Permuta / Extra]');
 
-      const detailParts: string[] = [];
-      if (m.status === 'SUBSTITUIDO' && m.substitutoUserName) {
-        const subMasp = m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : '';
-        const subScaleName =
-          m.substitutoScaleDisplayName ||
-          (m.substitutoUserId ? scaleDisplayNamesByUserId[m.substitutoUserId] : null) ||
-          null;
-        const subNameHtml = isCustomScaleDisplayName(m.substitutoUserName, subScaleName)
-          ? formatFullNameWithBoldScaleNameHtml(m.substitutoUserName, subScaleName)
-          : `<strong>${escapeHtml(m.substitutoUserName)}</strong>`;
-        detailParts.push(`Substituído por: ${subNameHtml}${escapeHtml(subMasp)}`);
-      }
-      if (m.observacao) {
-        detailParts.push(escapeHtml(m.observacao));
-      }
+    const feriasLabel = resolveMemberFeriasLabel(m);
+    if (feriasLabel) {
+      roleTags.push(`<span style="color:#92400e;font-weight:700;">[${escapeHtml(feriasLabel)}]</span>`);
+    }
 
-      return `
+    const chosenScaleName = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
+    const memberNameHtml = isCustomScaleDisplayName(m.name, chosenScaleName)
+      ? formatFullNameWithBoldScaleNameHtml(m.name, chosenScaleName)
+      : `<strong>${escapeHtml(m.name)}</strong>`;
+
+    const detailParts: string[] = [];
+    if (m.status === 'SUBSTITUIDO' && m.substitutoUserName) {
+      const subMasp = m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : '';
+      const subScaleName =
+        m.substitutoScaleDisplayName ||
+        (m.substitutoUserId ? scaleDisplayNamesByUserId[m.substitutoUserId] : null) ||
+        null;
+      const subNameHtml = isCustomScaleDisplayName(m.substitutoUserName, subScaleName)
+        ? formatFullNameWithBoldScaleNameHtml(m.substitutoUserName, subScaleName)
+        : `<strong>${escapeHtml(m.substitutoUserName)}</strong>`;
+      detailParts.push(`Substituído por: ${subNameHtml}${escapeHtml(subMasp)}`);
+    }
+    if (feriasLabel && (!m.observacao || !m.observacao.includes(feriasLabel))) {
+      detailParts.push(`<strong style="color:#92400e;">${escapeHtml(feriasLabel)}</strong>`);
+    }
+    if (m.observacao) {
+      detailParts.push(escapeHtml(m.observacao));
+    }
+
+    return `
         <tr>
           <td>
             ${memberNameHtml}
@@ -106,15 +128,56 @@ export function printRelatorioPlantao(params: {
           <td>${detailParts.length > 0 ? detailParts.join('<br/>') : '<span class="muted">—</span>'}</td>
         </tr>
       `;
-    })
+  };
+
+  const integrantesRows = (relatorio.integrantes || [])
+    .map((m) => renderIntegranteRow(m, false))
     .join('');
+
+  const equipesApoioList = Array.isArray(relatorio.equipesApoio) ? relatorio.equipesApoio : [];
+  const equipesApoioHtml =
+    equipesApoioList.length > 0
+      ? equipesApoioList
+          .map(
+            (eq) => `
+          <div class="sub-line" style="font-weight:800;margin:10px 0 4px 0;color:#4338ca;text-transform:uppercase;">
+            POLICIAIS / FUNÇÃO — APOIO • ${escapeHtml(eq.equipeNome)}${eq.equipeAbreviacao ? ` (${escapeHtml(eq.equipeAbreviacao)})` : ''}
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:32%;">Policiais / Função — APOIO</th>
+                <th style="width:14%;text-align:center;">MASP</th>
+                <th style="width:18%;">Cargo</th>
+                <th style="width:12%;text-align:center;">Situação</th>
+                <th style="width:24%;">Substituição / Observação</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                (eq.integrantes || []).length > 0
+                  ? (eq.integrantes || []).map((m) => renderIntegranteRow(m, true)).join('')
+                  : '<tr><td colspan="5" class="muted">Nenhum integrante registrado nesta equipe de apoio.</td></tr>'
+              }
+            </tbody>
+          </table>
+        `
+          )
+          .join('')
+      : '';
 
   const renderViaturaRow = (v: RelatorioPlantaoRecord['viaturas'][number]) => {
     const isAlt = Boolean(v.teveAlteracao);
+    const isEmpregada = Boolean(v.empregada);
     return `
         <tr${isAlt ? ' class="viatura-alterada"' : ''}>
           <td style="font-family:monospace;font-weight:700;text-align:center;">${escapeHtml(v.placa || '—')}</td>
           <td>${isAlt ? `<strong>${escapeHtml(v.descricao || '—')}</strong>` : escapeHtml(v.descricao || '—')}${v.perfil ? `<div class="sub-line">${isAlt ? `<strong>${escapeHtml(v.perfil)}</strong>` : escapeHtml(v.perfil)}</div>` : ''}</td>
+          ${
+            !isPatrimonial
+              ? `<td style="text-align:center;"><span class="badge ${isEmpregada ? 'badge-info' : 'badge-ok'}">${isEmpregada ? 'SIM' : 'NÃO'}</span></td>`
+              : ''
+          }
           <td style="text-align:center;">
             <span class="badge ${isAlt ? 'badge-warn' : 'badge-ok'}">
               ${isAlt ? 'SIM' : 'NÃO'}
@@ -137,22 +200,31 @@ export function printRelatorioPlantao(params: {
     (v) => String(v.perfil || '').toLowerCase() === 'descaracterizada'
   );
 
+  const viaturaHeaderCols = isPatrimonial
+    ? `
+                     <th style="width:16%;text-align:center;">Placa</th>
+                     <th style="width:30%;">Viatura / Modelo</th>
+                     <th style="width:12%;text-align:center;">Alteração?</th>
+                     <th style="width:42%;">Descrição da Alteração</th>`
+    : `
+                     <th style="width:15%;text-align:center;">Placa</th>
+                     <th style="width:27%;">Viatura / Modelo</th>
+                     <th style="width:12%;text-align:center;">Empregada?</th>
+                     <th style="width:12%;text-align:center;">Alteração?</th>
+                     <th style="width:34%;">Descrição da Alteração</th>`;
+
   const viaturasSectionHtml =
     viaturasList.length === 0
       ? isPatrimonial
         ? '<p class="muted">Não há viaturas sob guarda neste plantão patrimonial.</p>'
-        : '<p class="muted">Nenhuma viatura cadastrada nesta unidade.</p>'
+        : '<p class="muted">Nenhuma viatura empregada ou com alteração registrada neste plantão.</p>'
       : `
         ${
           viaturasCaracterizadas.length > 0
             ? `<div class="sub-line" style="font-weight:800;margin:4px 0;">Viaturas Caracterizadas (${viaturasCaracterizadas.length})</div>
                <table>
                  <thead>
-                   <tr>
-                     <th style="width:16%;text-align:center;">Placa</th>
-                     <th style="width:30%;">Viatura / Modelo</th>
-                     <th style="width:12%;text-align:center;">Alteração?</th>
-                     <th style="width:42%;">Descrição da Alteração</th>
+                   <tr>${viaturaHeaderCols}
                    </tr>
                  </thead>
                  <tbody>${viaturasCaracterizadas.map(renderViaturaRow).join('')}</tbody>
@@ -164,11 +236,7 @@ export function printRelatorioPlantao(params: {
             ? `<div class="sub-line" style="font-weight:800;margin:6px 0 4px 0;">Viaturas Descaracterizadas (${viaturasDescaracterizadas.length})</div>
                <table>
                  <thead>
-                   <tr>
-                     <th style="width:16%;text-align:center;">Placa</th>
-                     <th style="width:30%;">Viatura / Modelo</th>
-                     <th style="width:12%;text-align:center;">Alteração?</th>
-                     <th style="width:42%;">Descrição da Alteração</th>
+                   <tr>${viaturaHeaderCols}
                    </tr>
                  </thead>
                  <tbody>${viaturasDescaracterizadas.map(renderViaturaRow).join('')}</tbody>
@@ -501,6 +569,7 @@ export function printRelatorioPlantao(params: {
       ${integrantesRows || '<tr><td colspan="5" class="muted">Nenhum integrante registrado.</td></tr>'}
     </tbody>
   </table>
+  ${equipesApoioHtml}
 
   <div class="section-title">${isPatrimonial ? '2. Guarda de Viaturas' : '2. Viaturas da Unidade'}</div>
   ${viaturasSectionHtml}

@@ -16,6 +16,7 @@ import {
   PlantaoRemanejamentoFerias,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoEquipeApoio,
   RelatorioPlantaoEscalaEspecial,
   RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
@@ -6376,7 +6377,10 @@ class StorageService {
     chefeEfetivoMasp?: string | null;
     chefeEfetivoMotivo?: string | null;
     integrantes: RelatorioPlantaoIntegrante[];
+    participacaoExcepcionalEquipe?: boolean;
+    equipesApoio?: RelatorioPlantaoEquipeApoio[];
     escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
+    viaturasEmpregadasOuAlteracoes?: boolean;
     viaturas: RelatorioPlantaoViaturaItem[];
     topicos: string[];
     sinopseModo: RelatorioPlantaoSinopseModo;
@@ -6489,7 +6493,10 @@ class StorageService {
       chefeEfetivoMasp?: string | null;
       chefeEfetivoMotivo?: string | null;
       integrantes: RelatorioPlantaoIntegrante[];
+      participacaoExcepcionalEquipe?: boolean;
+      equipesApoio?: RelatorioPlantaoEquipeApoio[];
       escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
+      viaturasEmpregadasOuAlteracoes?: boolean;
       viaturas: RelatorioPlantaoViaturaItem[];
       topicos: string[];
       sinopseModo: RelatorioPlantaoSinopseModo;
