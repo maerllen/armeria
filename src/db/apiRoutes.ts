@@ -84,6 +84,80 @@ async function canActorModifyGerenciarPopsServer(pool: any, actor: any): Promise
   return isInspetorOcupacao(actor.ocupacaoEstrategica);
 }
 
+async function canActorModifyGerenciarPlantaoEscalaServer(pool: any, actor: any): Promise<boolean> {
+  if (!actor) return true;
+  const actorId = String(actor.id || '').trim();
+  if (actorId) {
+    try {
+      const [rows]: any = await pool.query(
+        'SELECT PERFIL_USUARIOS, ROLES_USUARIOS FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1',
+        [actorId]
+      );
+      if (rows && rows[0]) {
+        const dbRole = String(rows[0].PERFIL_USUARIOS || '');
+        const dbRoles = parseUserRoles(rows[0].ROLES_USUARIOS, dbRole);
+        const all = new Set([dbRole, ...dbRoles].filter(Boolean));
+        return all.has('Geral') || all.has('Administrador') || all.has('Armeiro');
+      }
+    } catch {}
+  }
+  const actorRoles = parseUserRoles(actor.roles, actor.role);
+  const all = new Set([actor.role, ...actorRoles].filter(Boolean));
+  return all.has('Geral') || all.has('Administrador') || all.has('Armeiro');
+}
+
+async function isUserInUnitPlantaoEquipesServer(pool: any, unitId: string, targetUserId: string): Promise<boolean> {
+  if (!unitId || !targetUserId) return false;
+  try {
+    const { idCol } = await ensureEquipesUnidadeTables(pool);
+    const [eqRows]: any = await pool.query(
+      `SELECT ${idCol} AS id, COALESCE(TIPO_CADASTRO, 'EQUIPE') AS tipo, SETOR_PAI_ID AS setorPaiId,
+              CONCORRE_ESCALA AS concorreEscala, CHEFE_EQUIPE_ID AS chefeId,
+              SEGUNDO_CHEFE_EQUIPE_ID AS segundoChefeId, SUBSTITUTO_USER_ID AS substitutoId
+       FROM EQUIPES_UNIDADE
+       WHERE UNIDADE_ID = ?`,
+      [unitId]
+    );
+    const allEq = eqRows || [];
+    if (allEq.length === 0) return false;
+
+    const plantaoSetorIds = new Set<string>();
+    for (const eq of allEq) {
+      if (Number(eq.concorreEscala || 0) === 1 && eq.setorPaiId) {
+        plantaoSetorIds.add(String(eq.setorPaiId));
+      }
+    }
+
+    const plantaoEquipeIds = new Set<string>();
+    for (const eq of allEq) {
+      const eqId = String(eq.id || '');
+      const isPlantaoEq =
+        Number(eq.concorreEscala || 0) === 1 ||
+        (String(eq.tipo || '').toUpperCase() === 'SETOR' && plantaoSetorIds.has(eqId));
+      if (!isPlantaoEq) continue;
+      plantaoEquipeIds.add(eqId);
+      if (
+        String(eq.chefeId || '') === targetUserId ||
+        String(eq.segundoChefeId || '') === targetUserId ||
+        String(eq.substitutoId || '') === targetUserId
+      ) {
+        return true;
+      }
+    }
+
+    if (plantaoEquipeIds.size === 0) return false;
+    const eqIdsArr = Array.from(plantaoEquipeIds);
+    const placeholders = eqIdsArr.map(() => '?').join(',');
+    const [memRows]: any = await pool.query(
+      `SELECT 1 FROM EQUIPES_UNIDADE_MEMBROS WHERE USUARIO_ID = ? AND EQUIPE_ID IN (${placeholders}) LIMIT 1`,
+      [targetUserId, ...eqIdsArr]
+    );
+    return Array.isArray(memRows) && memRows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function validateAndCheckOcupacaoEstrategicaServer(
   pool: any,
   opts: {
@@ -475,6 +549,11 @@ async function ensureUsuariosCatColumns(pool: any): Promise<void> {
           console.warn('Aviso ao migrar habilitações CAT legadas:', migErr);
         }
       }
+      await safeAddColumn(
+        existing,
+        'GERENCIAR_PLANTAO_ESCALA',
+        'ALTER TABLE `USUARIOS` ADD COLUMN `GERENCIAR_PLANTAO_ESCALA` TINYINT(1) NOT NULL DEFAULT 0'
+      );
       usuariosCatColumnsEnsured = true;
     } catch (err) {
       console.warn('Aviso ao verificar colunas CAT/FOTO/NIVEL/PROFESSOR em USUARIOS:', err);
@@ -929,6 +1008,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             NUMERO_OPERADOR_USUARIOS as numero_operador,
             OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
             GERENCIAR_POPS as gerenciar_pops,
+            GERENCIAR_PLANTAO_ESCALA as gerenciar_plantao_escala,
             DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
             DATA_CRIACAO_USUARIOS as created_at
           FROM USUARIOS WHERE MASP_USUARIOS = ?
@@ -1043,6 +1123,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       numeroOperador: sanitizeNumeroOperadorServer(dbUser.numero_operador) || undefined,
       ocupacaoEstrategica: sanitizeOcupacaoEstrategica(dbUser.ocupacao_estrategica),
       gerenciarPops: Boolean(dbUser.gerenciar_pops),
+      gerenciarPlantaoEscala: Boolean(dbUser.gerenciar_plantao_escala),
       role: dbUser.role,
       roles: userRoles,
       activeRole: activeRole,
@@ -2521,6 +2602,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
           NUMERO_OPERADOR_USUARIOS as numero_operador,
           OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
           GERENCIAR_POPS as gerenciar_pops,
+          GERENCIAR_PLANTAO_ESCALA as gerenciar_plantao_escala,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
           DATA_CRIACAO_USUARIOS as created_at
         FROM USUARIOS ORDER BY DATA_CRIACAO_USUARIOS ASC
@@ -2595,6 +2677,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
         numeroOperador: sanitizeNumeroOperadorServer(u.numero_operador) || undefined,
         ocupacaoEstrategica: sanitizeOcupacaoEstrategica(u.ocupacao_estrategica),
         gerenciarPops: Boolean(u.gerenciar_pops),
+        gerenciarPlantaoEscala: Boolean(u.gerenciar_plantao_escala),
         role: u.role,
         roles: parseUserRoles(u.roles_json, u.role),
         departmentId: u.department_id || '',
@@ -2657,7 +2740,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
 apiRouter.post('/users', async (req: Request, res: Response) => {
   try {
     const {
-      masp, name, phone, cargo, numeroOperador, ocupacaoEstrategica, gerenciarPops,
+      masp, name, phone, cargo, numeroOperador, ocupacaoEstrategica, gerenciarPops, gerenciarPlantaoEscala,
       role, roles, departmentId, unitId, nivelVinculo, managementScope,
       canMoveAmmunition, canMoveWeapons, hasSystemAccess, isTeacher, teacherSubject, teacherLevel,
       professorSigla, professor_sigla, professorLotacao,
@@ -2691,13 +2774,23 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     // Validação estrita: O usuário cadastrador só pode liberar acesso aos perfis e permissões que possui
     // (exceto Operador Canino, que Administrador/Armeiro pode conceder para policiais de unidades com Canil)
     if (actor) {
-      const actorRoles = parseUserRoles(actor.roles, actor.role);
-      const isActorGeral = actorRoles.includes('Geral') || actor.role === 'Geral';
+      const dbPostActor = await resolveDbActorForPolTreino(pool, String(actor.id || '').trim());
+      const actorRoles = dbPostActor
+        ? parseUserRoles(dbPostActor.roles, dbPostActor.role)
+        : parseUserRoles(actor.roles, actor.role);
+      const isActorGeral = actorRoles.includes('Geral') || (dbPostActor?.role || actor.role) === 'Geral';
       const isActorAdminOrArmeiro =
         actorRoles.includes('Administrador') ||
         actorRoles.includes('Armeiro') ||
-        actor.role === 'Administrador' ||
-        actor.role === 'Armeiro';
+        (dbPostActor?.role || actor.role) === 'Administrador' ||
+        (dbPostActor?.role || actor.role) === 'Armeiro';
+      const isActorExplosivista =
+        actorRoles.includes('Explosivista') || (dbPostActor?.role || actor.role) === 'Explosivista';
+      if (!isActorGeral && !isActorAdminOrArmeiro && !isActorExplosivista) {
+        return res.status(403).json({
+          error: 'Você não tem permissão para cadastrar novos policiais no sistema.'
+        });
+      }
       if (!isActorGeral) {
         const targetUnitHasCanilForCreate = unitId ? await canUnitIdHaveCanilServer(pool, unitId) : false;
         for (const r of userRoles) {
@@ -2814,13 +2907,24 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       }
     }
 
+    // Validação de permissão Gerenciar Equipes de Plantão e Escala de Plantão
+    let finalGerenciarPlantaoEscala = Boolean(gerenciarPlantaoEscala);
+    if (finalGerenciarPlantaoEscala && actor) {
+      const canGrantPlantao = await canActorModifyGerenciarPlantaoEscalaServer(pool, actor);
+      if (!canGrantPlantao) {
+        return res.status(403).json({
+          error: 'Apenas perfis Geral, Administrador ou Armeiro podem habilitar a permissão "Gerenciar equipes de plantão e escala de plantão".'
+        });
+      }
+    }
+
     const id = `usr-${Date.now()}`;
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
       await pool.query(
         `INSERT INTO USUARIOS (
           ID_USUARIOS, MASP_USUARIOS, SENHA_USUARIOS, NOME_USUARIOS, TELEFONE_USUARIOS, CARGO_USUARIOS,
-          OCUPACAO_ESTRATEGICA, GERENCIAR_POPS,
+          OCUPACAO_ESTRATEGICA, GERENCIAR_POPS, GERENCIAR_PLANTAO_ESCALA,
           PERFIL_USUARIOS, ROLES_USUARIOS, DEPARTAMENTO_ID_USUARIOS, UNIDADE_ID_USUARIOS, NIVEL_VINCULO_USUARIOS, ABRANGENCIA_GESTAO_USUARIOS,
           PODE_MOVER_MUNICAO_USUARIOS, PODE_MOVER_ARMAS_USUARIOS, TEM_ACESSO_SISTEMA_USUARIOS,
           EH_PROFESSOR_USUARIOS, DISCIPLINA_PROFESSOR_USUARIOS, PROFESSOR_MATERIAS_JSON, NIVEL_PROFESSOR_USUARIOS, SIGLA_PROFESSOR_USUARIOS, PROFESSOR_LOTACAO,
@@ -2830,7 +2934,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           PODE_MINISTRAR_MED_CANIL_USUARIOS, PODE_VER_RELATORIOS_EQUIPES_CANIL_USUARIOS,
           CAT_FUNCAO_USUARIOS, CAT_AERONAVES_JSON, CAT_HABILITACOES_JSON, NUMERO_OPERADOR_USUARIOS,
           DEVE_ALTERAR_SENHA_USUARIOS, DATA_CRIACAO_USUARIOS
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
           cleanMasp,
@@ -2840,6 +2944,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
           cargo,
           finalOcupacaoEstrategica,
           finalGerenciarPops ? 1 : 0,
+          finalGerenciarPlantaoEscala ? 1 : 0,
           role,
           rolesJson,
           departmentId || null,
@@ -2919,6 +3024,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       numeroOperador: finalNumeroOperador || undefined,
       ocupacaoEstrategica: finalOcupacaoEstrategica,
       gerenciarPops: finalGerenciarPops,
+      gerenciarPlantaoEscala: finalGerenciarPlantaoEscala,
       role,
       roles: userRoles,
       departmentId,
@@ -3229,6 +3335,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           NUMERO_OPERADOR_USUARIOS as numero_operador,
           OCUPACAO_ESTRATEGICA as ocupacao_estrategica,
           GERENCIAR_POPS as gerenciar_pops,
+          GERENCIAR_PLANTAO_ESCALA as gerenciar_plantao_escala,
           DEVE_ALTERAR_SENHA_USUARIOS as must_change_password
         FROM USUARIOS WHERE ID_USUARIOS = ?
       `, [id]);
@@ -3276,7 +3383,42 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
 
     const userMasp = rows[0].masp;
 
+    // Verificação autoritativa no banco para editores com permissão restrita de "Gerenciar equipes de plantão e escala de plantão"
+    let isPlantaoOnlyEditor = false;
+    if (actor && actor.id) {
+      const dbEditActor = await resolveDbActorForPolTreino(pool, String(actor.id).trim());
+      if (!dbEditActor) {
+        return res.status(403).json({ error: 'Usuário editor não autorizado.' });
+      }
+      const dbActorRolesSet = new Set<string>([dbEditActor.role, ...(dbEditActor.roles || [])].filter(Boolean));
+      const isDbFullManager =
+        dbActorRolesSet.has('Geral') ||
+        dbActorRolesSet.has('Administrador') ||
+        dbActorRolesSet.has('Armeiro') ||
+        dbActorRolesSet.has('Explosivista');
+      if (!isDbFullManager && String(dbEditActor.id) !== String(id)) {
+        if (!dbEditActor.gerenciarPlantaoEscala) {
+          return res.status(403).json({ error: 'Você não possui permissão para alterar dados de outros usuários.' });
+        }
+        const targetRoles = parseUserRoles(rows[0].roles_json, rows[0].role);
+        if (rows[0].role === 'Geral' || targetRoles.includes('Geral')) {
+          return res.status(403).json({ error: 'Você não tem permissão para editar este usuário.' });
+        }
+        const actorUnitId = String(dbEditActor.unitId || '').trim();
+        const inPlantaoTeam = await isUserInUnitPlantaoEquipesServer(pool, actorUnitId, id);
+        if (!actorUnitId || String(rows[0].unit_id || '') !== actorUnitId || !inPlantaoTeam) {
+          return res.status(403).json({
+            error: 'Você só pode editar dados de usuários pertencentes às equipes ou setores da sua unidade que concorrem à escala de plantão.'
+          });
+        }
+        isPlantaoOnlyEditor = true;
+      }
+    }
+
     if (updates.resetPassword) {
+      if (isPlantaoOnlyEditor) {
+        return res.status(403).json({ error: 'Você não possui permissão para resetar senhas de usuários.' });
+      }
       const hashedMasp = hashPassword(userMasp);
       await pool.query(
         'UPDATE USUARIOS SET SENHA_USUARIOS = ?, DEVE_ALTERAR_SENHA_USUARIOS = 1 WHERE ID_USUARIOS = ?',
@@ -3290,6 +3432,34 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
         req.ip
       );
       return res.json({ success: true, message: 'Senha resetada para o MASP com sucesso.' });
+    }
+
+    // Impede escalonamento de privilégios ou troca de unidade/departamento por editores restritos de plantão
+    if (isPlantaoOnlyEditor) {
+      delete updates.role;
+      delete updates.roles;
+      delete updates.departmentId;
+      delete updates.unitId;
+      delete updates.nivelVinculo;
+      delete updates.managementScope;
+      delete updates.canMoveAmmunition;
+      delete updates.canMoveWeapons;
+      delete updates.hasSystemAccess;
+      delete updates.gerenciarPops;
+      delete updates.gerenciarPlantaoEscala;
+      delete updates.isTeacher;
+      delete updates.teacherSubject;
+      delete updates.teacherSubjects;
+      delete updates.teacherLevel;
+      delete updates.isCourseCoordinator;
+      delete updates.coordinatorSubject;
+      delete updates.canManageFormacaoCourses;
+      delete updates.canManageContinuadoCourses;
+      delete updates.canCreateAcademyCourses;
+      delete updates.canManageCanilAndAnimals;
+      delete updates.canRegisterCanilMeds;
+      delete updates.canAdministerCanilMeds;
+      delete updates.canViewAllCanilReports;
     }
 
     const currentCleanMasp = String(userMasp || '').replace(/\D/g, '').trim();
@@ -3526,6 +3696,21 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       nextGerenciarPops = Boolean(updates.gerenciarPops);
     }
 
+    const currentGerenciarPlantaoEscala = Boolean(rows[0].gerenciar_plantao_escala);
+    let nextGerenciarPlantaoEscala = currentGerenciarPlantaoEscala;
+    if (
+      updates.gerenciarPlantaoEscala !== undefined &&
+      Boolean(updates.gerenciarPlantaoEscala) !== currentGerenciarPlantaoEscala
+    ) {
+      const canGrantPlantao = await canActorModifyGerenciarPlantaoEscalaServer(pool, actor);
+      if (!canGrantPlantao) {
+        return res.status(403).json({
+          error: 'Apenas perfis Geral, Administrador ou Armeiro podem alterar a permissão "Gerenciar equipes de plantão e escala de plantão".'
+        });
+      }
+      nextGerenciarPlantaoEscala = Boolean(updates.gerenciarPlantaoEscala);
+    }
+
     try {
       await pool.query(
         `UPDATE USUARIOS SET
@@ -3535,6 +3720,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           CARGO_USUARIOS = COALESCE(?, CARGO_USUARIOS),
           OCUPACAO_ESTRATEGICA = ?,
           GERENCIAR_POPS = ?,
+          GERENCIAR_PLANTAO_ESCALA = ?,
           NUMERO_OPERADOR_USUARIOS = ?,
           PERFIL_USUARIOS = COALESCE(?, PERFIL_USUARIOS),
           ROLES_USUARIOS = COALESCE(?, ROLES_USUARIOS),
@@ -3571,6 +3757,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           updates.cargo ?? null,
           nextOcupacaoEstrategica,
           nextGerenciarPops ? 1 : 0,
+          nextGerenciarPlantaoEscala ? 1 : 0,
           nextNumeroOperador,
           updates.role ?? null,
           rolesJson,
@@ -22675,8 +22862,9 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem criar equipes na unidade.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou usuários com permissão de gestão de plantão podem criar equipes na unidade.' });
     }
 
     const nome = String(b.nome || '').trim().slice(0, 120);
@@ -22686,19 +22874,30 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     if (!unitId) return res.status(400).json({ error: 'Selecione a unidade da equipe.' });
 
     const [uRows]: any = await pool.query(
-      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES, TIPO_PLANTAO FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES, POSSUI_PLANTAO_UNIDADES, TIPO_PLANTAO_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
       [unitId]
     );
     if (!uRows || uRows.length === 0) {
       return res.status(404).json({ error: 'Unidade selecionada não encontrada.' });
     }
     const targetDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES || b.departmentId || dbActor.departmentId || '').trim() || null;
-    const isPatrimonialUnit = String(uRows[0].TIPO_PLANTAO || '').trim().toUpperCase() === 'PATRIMONIAL';
+    const rawTipoPlantao = String(uRows[0].TIPO_PLANTAO_UNIDADES || '').trim().toUpperCase();
+    const unitHasPlantao =
+      Number(uRows[0].POSSUI_PLANTAO_UNIDADES || 0) === 1 &&
+      (rawTipoPlantao === 'PATRIMONIAL' || rawTipoPlantao === 'OPERACIONAL');
+    const isPatrimonialUnit = unitHasPlantao && rawTipoPlantao === 'PATRIMONIAL';
 
     if (!isGeral) {
       const sameUnit = unitId === String(dbActor.unitId || '');
       const sameDept = Boolean(dbActor.departmentId) && Boolean(targetDeptId) && targetDeptId === String(dbActor.departmentId);
-      if (!sameUnit && !sameDept) {
+      if (isPlantaoManagerOnly) {
+        if (!sameUnit) {
+          return res.status(403).json({ error: 'Você só pode gerenciar equipes de plantão da sua própria unidade.' });
+        }
+        if (!unitHasPlantao) {
+          return res.status(403).json({ error: 'Sua unidade não possui plantão ativo configurado.' });
+        }
+      } else if (!sameUnit && !sameDept) {
         return res.status(403).json({ error: 'Você só pode gerenciar equipes de unidades vinculadas ao seu departamento.' });
       }
     }
@@ -22749,7 +22948,7 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       nomeRaw: nome,
       tipoNomeRaw: b.tipoNome,
       abreviacaoRaw: b.abreviacao,
-      concorreEscalaRaw: b.concorreEscala,
+      concorreEscalaRaw: unitHasPlantao ? b.concorreEscala : false,
       escalaTipoRaw: b.escalaTipo,
       subequipesRaw: b.subequipes,
       substitutoUserIdRaw: b.substitutoUserId,
@@ -22861,8 +23060,9 @@ apiRouter.put('/equipes-unidade/reordenar', async (req: Request, res: Response) 
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem reordenar equipes.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem reordenar equipes.' });
     }
 
     const unitId = String(b.unitId || '').trim();
@@ -22876,7 +23076,7 @@ apiRouter.put('/equipes-unidade/reordenar', async (req: Request, res: Response) 
 
     if (!isGeral) {
       let allowed = unitId === String(dbActor.unitId || '');
-      if (!allowed && dbActor.departmentId) {
+      if (!allowed && !isPlantaoManagerOnly && dbActor.departmentId) {
         const [uRows]: any = await pool.query(
           'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
           [unitId]
@@ -22930,8 +23130,9 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem editar equipes da unidade.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem editar equipes da unidade.' });
     }
 
     const [existingRows]: any = await pool.query(
@@ -22945,13 +23146,16 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     const unitId = String(existing.UNIDADE_ID || '');
 
     if (!isGeral) {
-      let allowed = unitId === String(dbActor.unitId || '') || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
-      if (!allowed && dbActor.departmentId) {
-        const [uRows]: any = await pool.query(
-          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
-          [unitId]
-        );
-        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      let allowed = unitId === String(dbActor.unitId || '');
+      if (!isPlantaoManagerOnly) {
+        allowed = allowed || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+        if (!allowed && dbActor.departmentId) {
+          const [uRows]: any = await pool.query(
+            'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+            [unitId]
+          );
+          if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+        }
       }
       if (!allowed) {
         return res.status(403).json({ error: 'Você não tem permissão para editar equipes desta unidade.' });
@@ -23018,16 +23222,22 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     }
 
     const [unitTipoRows]: any = await pool.query(
-      'SELECT TIPO_PLANTAO FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      'SELECT POSSUI_PLANTAO_UNIDADES, TIPO_PLANTAO_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
       [unitId]
     );
-    const isPatrimonialUnit = String(unitTipoRows?.[0]?.TIPO_PLANTAO || '').trim().toUpperCase() === 'PATRIMONIAL';
+    const rawUnitTipoPlantao = String(unitTipoRows?.[0]?.TIPO_PLANTAO_UNIDADES || '').trim().toUpperCase();
+    const unitHasPlantao =
+      Number(unitTipoRows?.[0]?.POSSUI_PLANTAO_UNIDADES || 0) === 1 &&
+      (rawUnitTipoPlantao === 'PATRIMONIAL' || rawUnitTipoPlantao === 'OPERACIONAL');
+    const isPatrimonialUnit = unitHasPlantao && rawUnitTipoPlantao === 'PATRIMONIAL';
 
     const escalaCheck = validateAndNormalizeEquipeEscalaServer({
       nomeRaw: nome,
       tipoNomeRaw: b.tipoNome !== undefined ? b.tipoNome : existing.TIPO_NOME,
       abreviacaoRaw: b.abreviacao !== undefined ? b.abreviacao : existing.ABREVIACAO_EQUIPE,
-      concorreEscalaRaw: b.concorreEscala !== undefined ? b.concorreEscala : Number(existing.CONCORRE_ESCALA || 0) === 1,
+      concorreEscalaRaw: unitHasPlantao
+        ? (b.concorreEscala !== undefined ? b.concorreEscala : Number(existing.CONCORRE_ESCALA || 0) === 1)
+        : false,
       escalaTipoRaw: b.escalaTipo !== undefined ? b.escalaTipo : existing.TIPO_ESCALA,
       subequipesRaw: b.subequipes !== undefined ? b.subequipes : existing.SUBEQUIPES_JSON,
       substitutoUserIdRaw: b.substitutoUserId !== undefined ? b.substitutoUserId : existing.SUBSTITUTO_USER_ID,
@@ -23164,8 +23374,9 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem excluir equipes.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem excluir equipes.' });
     }
 
     const [existingRows]: any = await pool.query(
@@ -23179,13 +23390,16 @@ apiRouter.delete('/equipes-unidade/:id', async (req: Request, res: Response) => 
     const unitId = String(existing.UNIDADE_ID || '');
 
     if (!isGeral) {
-      let allowed = unitId === String(dbActor.unitId || '') || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
-      if (!allowed && dbActor.departmentId) {
-        const [uRows]: any = await pool.query(
-          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
-          [unitId]
-        );
-        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      let allowed = unitId === String(dbActor.unitId || '');
+      if (!isPlantaoManagerOnly) {
+        allowed = allowed || (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+        if (!allowed && dbActor.departmentId) {
+          const [uRows]: any = await pool.query(
+            'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+            [unitId]
+          );
+          if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+        }
       }
       if (!allowed) {
         return res.status(403).json({ error: 'Você não tem permissão para excluir equipes desta unidade.' });
@@ -23549,8 +23763,9 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem gerenciar escalas de plantão.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem gerenciar escalas de plantão.' });
     }
 
     const unitId = String(b.unitId || dbActor.unitId || '').trim().slice(0, 64);
@@ -23568,8 +23783,8 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
     if (!isGeral) {
       const sameUnit = unitId === String(dbActor.unitId || '');
       const sameDept = Boolean(dbActor.departmentId) && Boolean(targetDeptId) && targetDeptId === String(dbActor.departmentId);
-      if (!sameUnit && !sameDept) {
-        return res.status(403).json({ error: 'Você só pode gerenciar escalas de unidades vinculadas ao seu departamento.' });
+      if (isPlantaoManagerOnly ? !sameUnit : (!sameUnit && !sameDept)) {
+        return res.status(403).json({ error: 'Você não tem permissão para gerenciar escalas desta unidade.' });
       }
     }
 
@@ -23688,8 +23903,9 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem editar escalas de plantão.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem editar escalas de plantão.' });
     }
 
     const [existingRows]: any = await pool.query(
@@ -23703,15 +23919,18 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
     const unitId = String(existing.UNIDADE_ID || '');
 
     if (!isGeral) {
-      let allowed =
-        unitId === String(dbActor.unitId || '') ||
-        (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
-      if (!allowed && dbActor.departmentId) {
-        const [uRows]: any = await pool.query(
-          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
-          [unitId]
-        );
-        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      let allowed = unitId === String(dbActor.unitId || '');
+      if (!isPlantaoManagerOnly) {
+        allowed =
+          allowed ||
+          (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+        if (!allowed && dbActor.departmentId) {
+          const [uRows]: any = await pool.query(
+            'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+            [unitId]
+          );
+          if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+        }
       }
       if (!allowed) {
         return res.status(403).json({ error: 'Você não tem permissão para editar escalas desta unidade.' });
@@ -23857,8 +24076,9 @@ apiRouter.delete('/plantao-escalas/:id', async (req: Request, res: Response) => 
     const isGeral = roles.has('Geral');
     const isAdmin = roles.has('Administrador');
     const isArmeiro = roles.has('Armeiro');
-    if (!isGeral && !isAdmin && !isArmeiro) {
-      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador ou Armeiro podem excluir escalas de plantão.' });
+    const isPlantaoManagerOnly = !isGeral && !isAdmin && !isArmeiro && Boolean(dbActor.gerenciarPlantaoEscala);
+    if (!isGeral && !isAdmin && !isArmeiro && !isPlantaoManagerOnly) {
+      return res.status(403).json({ error: 'Apenas perfis Geral, Administrador, Armeiro ou gestores de plantão podem excluir escalas de plantão.' });
     }
 
     const [existingRows]: any = await pool.query(
@@ -23872,15 +24092,18 @@ apiRouter.delete('/plantao-escalas/:id', async (req: Request, res: Response) => 
     const unitId = String(existing.UNIDADE_ID || '');
 
     if (!isGeral) {
-      let allowed =
-        unitId === String(dbActor.unitId || '') ||
-        (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
-      if (!allowed && dbActor.departmentId) {
-        const [uRows]: any = await pool.query(
-          'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
-          [unitId]
-        );
-        if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+      let allowed = unitId === String(dbActor.unitId || '');
+      if (!isPlantaoManagerOnly) {
+        allowed =
+          allowed ||
+          (Boolean(dbActor.departmentId) && String(existing.DEPARTAMENTO_ID || '') === String(dbActor.departmentId));
+        if (!allowed && dbActor.departmentId) {
+          const [uRows]: any = await pool.query(
+            'SELECT DEPARTAMENTO_ID_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+            [unitId]
+          );
+          if (String(uRows?.[0]?.DEPARTAMENTO_ID_UNIDADES || '') === String(dbActor.departmentId)) allowed = true;
+        }
       }
       if (!allowed) {
         return res.status(403).json({ error: 'Você não tem permissão para excluir escalas desta unidade.' });
@@ -24149,7 +24372,12 @@ async function canActorManageTargetUserSchedule(
   if (allowSelf && String(dbActor.id) === String(targetUser.id)) return true;
   const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
   if (roles.has('Geral')) return true;
-  if (!roles.has('Administrador') && !roles.has('Armeiro')) return false;
+  if (!roles.has('Administrador') && !roles.has('Armeiro')) {
+    if (Boolean(dbActor.gerenciarPlantaoEscala) && targetUser.unitId && targetUser.unitId === String(dbActor.unitId || '')) {
+      return isUserInUnitPlantaoEquipesServer(pool, targetUser.unitId, targetUser.id);
+    }
+    return false;
+  }
   if (targetUser.unitId && targetUser.unitId === String(dbActor.unitId || '')) return true;
   if (targetUser.departmentId && dbActor.departmentId && targetUser.departmentId === String(dbActor.departmentId)) {
     return true;
@@ -30998,7 +31226,8 @@ async function resolveDbActorForPolTreino(pool: any, actorId: string) {
         PERFIL_USUARIOS as role,
         ROLES_USUARIOS as rolesJson,
         UNIDADE_ID_USUARIOS as unitId,
-        DEPARTAMENTO_ID_USUARIOS as departmentId
+        DEPARTAMENTO_ID_USUARIOS as departmentId,
+        GERENCIAR_PLANTAO_ESCALA as gerenciarPlantaoEscala
       FROM USUARIOS
       WHERE ID_USUARIOS = ?
       LIMIT 1`,
@@ -31006,7 +31235,11 @@ async function resolveDbActorForPolTreino(pool: any, actorId: string) {
     );
     rows = resRows || [];
   } catch (err: any) {
-    if (err?.code === 'ER_BAD_FIELD_ERROR' || String(err?.message || '').includes('ROLES_USUARIOS')) {
+    if (
+      err?.code === 'ER_BAD_FIELD_ERROR' ||
+      String(err?.message || '').includes('ROLES_USUARIOS') ||
+      String(err?.message || '').includes('GERENCIAR_PLANTAO_ESCALA')
+    ) {
       const [fallbackRows]: any = await pool.query(
         `SELECT
           ID_USUARIOS as id,
@@ -31043,7 +31276,8 @@ async function resolveDbActorForPolTreino(pool: any, actorId: string) {
     role: String(u.role || ''),
     roles: rolesList,
     unitId: u.unitId ? String(u.unitId) : null,
-    departmentId: u.departmentId ? String(u.departmentId) : null
+    departmentId: u.departmentId ? String(u.departmentId) : null,
+    gerenciarPlantaoEscala: Boolean(u.gerenciarPlantaoEscala)
   };
 }
 
@@ -32345,6 +32579,28 @@ function sanitizePolOpEquipesEmpregadas(raw: any): Array<{
   return out;
 }
 
+function findDuplicateUsersAcrossPolOpEquipes(
+  equipes: ReturnType<typeof sanitizePolOpEquipesEmpregadas>
+): Array<{ userId: string; name: string; teams: string[] }> {
+  const byUserId = new Map<string, { userId: string; name: string; teams: string[] }>();
+  for (const eq of equipes) {
+    const members = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+    const seenInTeam = new Set<string>();
+    for (const m of members) {
+      const uid = String(m?.userId || '').trim();
+      if (!uid || seenInTeam.has(uid)) continue;
+      seenInTeam.add(uid);
+      const existing = byUserId.get(uid);
+      if (existing) {
+        existing.teams.push(eq.nome);
+      } else {
+        byUserId.set(uid, { userId: uid, name: m.name || 'Policial', teams: [eq.nome] });
+      }
+    }
+  }
+  return Array.from(byUserId.values()).filter(entry => entry.teams.length >= 2);
+}
+
 function sanitizeRedsServer(v: unknown): string {
   return String(v || '').replace(/[^0-9-]/g, '').slice(0, 25);
 }
@@ -33391,6 +33647,15 @@ apiRouter.post('/relatorios-operacoes-policial', async (req: Request, res: Respo
     }
     const reds = sanitizeRedsServer(body.reds);
     const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
+    const duplicateEquipeUsers = findDuplicateUsersAcrossPolOpEquipes(equipesEmpregadas);
+    if (duplicateEquipeUsers.length > 0) {
+      const detail = duplicateEquipeUsers
+        .map(d => `${d.name} (${d.teams.join(' e ')})`)
+        .join('; ');
+      return res.status(400).json({
+        error: `Não é permitido salvar o relatório com o mesmo policial em duas ou mais equipes ao mesmo tempo. Retire obrigatoriamente de uma das equipes: ${detail}.`
+      });
+    }
     const integrantesEmpregados = sanitizePolOpIntegrantesEmpregados(body.integrantesEmpregados);
 
     const houveObito = Boolean(body.houveObito);
@@ -33843,6 +34108,15 @@ apiRouter.put('/relatorios-operacoes-policial/:id', async (req: Request, res: Re
     }
     const reds = sanitizeRedsServer(body.reds);
     const equipesEmpregadas = sanitizePolOpEquipesEmpregadas(body.equipesEmpregadas);
+    const duplicateEquipeUsers = findDuplicateUsersAcrossPolOpEquipes(equipesEmpregadas);
+    if (duplicateEquipeUsers.length > 0) {
+      const detail = duplicateEquipeUsers
+        .map(d => `${d.name} (${d.teams.join(' e ')})`)
+        .join('; ');
+      return res.status(400).json({
+        error: `Não é permitido salvar o relatório com o mesmo policial em duas ou mais equipes ao mesmo tempo. Retire obrigatoriamente de uma das equipes: ${detail}.`
+      });
+    }
     const integrantesEmpregados = sanitizePolOpIntegrantesEmpregados(body.integrantesEmpregados);
 
     const houveObito = Boolean(body.houveObito);

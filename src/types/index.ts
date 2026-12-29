@@ -284,6 +284,23 @@ export function canUserManagePops(
   return Boolean(user.gerenciarPops);
 }
 
+export function canUserGrantGerenciarPlantaoEscala(
+  user?: Pick<User, 'role' | 'roles' | 'activeRole'> | null
+): boolean {
+  if (!user) return false;
+  const eff = user.activeRole || user.role;
+  const allRoles = [eff, user.role, ...(user.roles || [])].filter(Boolean);
+  return allRoles.includes('Geral') || allRoles.includes('Administrador') || allRoles.includes('Armeiro');
+}
+
+export function canUserManagePlantaoEscala(
+  user?: Pick<User, 'role' | 'roles' | 'activeRole' | 'gerenciarPlantaoEscala'> | null
+): boolean {
+  if (!user) return false;
+  if (canUserGrantGerenciarPlantaoEscala(user)) return true;
+  return Boolean(user.gerenciarPlantaoEscala);
+}
+
 export interface TeamUserSortContext {
   equipe?: Pick<EquipeUnidade, 'chefeEquipeId' | 'segundoChefeEquipeId'> | null;
   unit?: Pick<Unit, 'coordenadorId' | 'subcoordenadorId' | 'delegadoTitularId' | 'subinspetorId'> | null;
@@ -611,6 +628,7 @@ export interface User {
   numeroOperador?: string; // 2 dígitos numéricos (Unidade COE)
   ocupacaoEstrategica?: OcupacaoEstrategica | null;
   gerenciarPops?: boolean;
+  gerenciarPlantaoEscala?: boolean;
   createdAt: string;
 }
 
@@ -4279,6 +4297,27 @@ export const getAllowedModulesForUser = (
       if (vetIdx >= 0) merged.splice(vetIdx, 1);
     }
     const hasPlantaoAccess = canUserAccessRelatorioPlantao(user, units, departments, externalUnitIds);
+    if (user.gerenciarPlantaoEscala && !merged.includes('usuarios')) {
+      const insertIdx = merged.indexOf('pop');
+      if (insertIdx >= 0) {
+        merged.splice(insertIdx, 0, 'usuarios');
+      } else {
+        const manualIdx = merged.indexOf('manual');
+        if (manualIdx >= 0) {
+          merged.splice(manualIdx, 0, 'usuarios');
+        } else {
+          merged.push('usuarios');
+        }
+      }
+    }
+    if (user.gerenciarPlantaoEscala && hasPlantaoAccess && !merged.includes('relatorio-plantao')) {
+      const relIdx = merged.indexOf('relatorio');
+      if (relIdx >= 0) {
+        merged.splice(relIdx, 0, 'relatorio-plantao');
+      } else {
+        merged.push('relatorio-plantao');
+      }
+    }
     if (!hasPlantaoAccess) {
       const plantaoIdx = merged.indexOf('relatorio-plantao');
       if (plantaoIdx >= 0) merged.splice(plantaoIdx, 1);

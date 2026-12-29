@@ -683,7 +683,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     return allUnits.filter((u) => allowedIds.has(u.id));
   }, [allUnits, unitButtons]);
 
-  const canManagePlantao = isGeral || isAdministradorRole || isArmeiroRole;
+  const canManagePlantao = isGeral || isAdministradorRole || isArmeiroRole || Boolean(currentUser.gerenciarPlantaoEscala);
 
   const activeUnitButton = useMemo(() => {
     if (unitButtons.length === 0) return undefined;

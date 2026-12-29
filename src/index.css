@@ -817,10 +817,16 @@ input, select, textarea, button {
 .theme-light .text-red-100,
 .theme-light .text-rose-400,
 .theme-light .text-rose-300,
+.theme-light .text-rose-300\/90,
 .theme-light .text-rose-200,
+.theme-light .text-rose-200\/95,
 .theme-light .text-rose-200\/90,
-.theme-light .text-rose-200\/80 {
-  color: #991b1b !important;
+.theme-light .text-rose-200\/80,
+.theme-light .text-rose-100,
+.theme-light .text-rose-100\/95,
+.theme-light .text-rose-100\/90,
+.theme-light .text-rose-100\/80 {
+  color: #881337 !important;
 }
 
 .theme-light .text-purple-600,

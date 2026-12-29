@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeTipoCadastro, EquipeTipoNome, EquipeSubequipe, getEquipeCitationName, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeTipoCadastro, EquipeTipoNome, EquipeSubequipe, getEquipeCitationName, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, canOrgNodeHavePlantao, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, canUserGrantGerenciarPlantaoEscala, compareTeamUsersByHierarchyAndMasp } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -180,6 +180,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     setAccessFilter('todos');
     setEquipeFilter('');
     setShowUnitFeriasTab(false);
+    setShowGerenciaPlantoes(false);
   };
   const [maspRaw, setMaspRaw] = useState('');
   const [name, setName] = useState('');
@@ -198,6 +199,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [managementScope, setManagementScope] = useState<'department' | 'unit'>('unit');
   const [ocupacaoEstrategica, setOcupacaoEstrategica] = useState<OcupacaoEstrategica | ''>('');
   const [gerenciarPops, setGerenciarPops] = useState(false);
+  const [gerenciarPlantaoEscala, setGerenciarPlantaoEscala] = useState(false);
   const [userCourses, setUserCourses] = useState<UserCourse[]>([]);
 
   // Teacher & Academy Coordinator states
@@ -280,9 +282,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const isExplosivista = currentUserRoles.includes('Explosivista') || currentUser.role === 'Explosivista';
   const isAdministrador = currentUserRoles.includes('Administrador') || currentUser.role === 'Administrador';
   const isArmeiro = currentUserRoles.includes('Armeiro') || currentUser.role === 'Armeiro';
+  const hasGerenciarPlantaoEscalaPerm = Boolean(currentUser.gerenciarPlantaoEscala);
+  const isPlantaoEscalaOnlyManager =
+    !isGeral && !isAdministrador && !isArmeiro && !isExplosivista && hasGerenciarPlantaoEscalaPerm;
   const isRestrictedRegistrar = (isExplosivista || isAdministrador) && !isGeral && !isArmeiro;
   const isAdminOrArmeiro = isAdministrador || isArmeiro;
   const isPolicial = currentUserRoles.length === 1 && currentUserRoles[0] === 'Policial';
+  const canEditUsersInUnit = !isPolicial || hasGerenciarPlantaoEscalaPerm;
+  const canCreateOrImportUsers = !isPolicial && !isPlantaoEscalaOnlyManager;
 
   const allTeacherGroupUnits = useMemo(() => storage.getAllUnits(), [units, users]);
   const allTeacherGroupDepts = useMemo(() => storage.getAllDepartments(), [departments, users]);
@@ -758,7 +765,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     const raw = storage.getAllUnits();
     return raw && raw.length > 0 ? raw : units;
   }, [units]);
-  const canManageUnitTeams = isGeral || isAdministrador || isArmeiro;
+  const canManageUnitTeams = isGeral || isAdministrador || isArmeiro || hasGerenciarPlantaoEscalaPerm;
   const catUnitAeronaves = isFormUnitCat && formEffectiveUnitId
     ? allAeronaves.filter(a => a.unitId === formEffectiveUnitId)
     : [];
@@ -921,6 +928,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setManagementScope(usr.managementScope || 'unit');
       setOcupacaoEstrategica(usr.ocupacaoEstrategica || '');
       setGerenciarPops(Boolean(usr.gerenciarPops));
+      setGerenciarPlantaoEscala(Boolean(usr.gerenciarPlantaoEscala));
       setUserCourses(usr.courses || []);
       setIsTeacher(Boolean(usr.isTeacher));
       const existingSubjs = getUserTeacherSubjects(usr);
@@ -1038,6 +1046,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setManagementScope('unit');
       setOcupacaoEstrategica('');
       setGerenciarPops(false);
+      setGerenciarPlantaoEscala(false);
       setUserCourses([]);
       setIsTeacher(false);
       setTeacherSubject('MEAF');
@@ -1240,6 +1249,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
           : null;
       const canGrantPopPerm = canUserGrantGerenciarPops(currentUser);
       const finalGerenciarPops = canGrantPopPerm ? gerenciarPops : Boolean(editingUser?.gerenciarPops);
+      const canGrantPlantaoPerm = canUserGrantGerenciarPlantaoEscala(currentUser);
+      const finalGerenciarPlantaoEscala = canGrantPlantaoPerm
+        ? gerenciarPlantaoEscala
+        : Boolean(editingUser?.gerenciarPlantaoEscala);
 
       if (userModalAfastado && !userModalAfastMotivo.trim()) {
         setErrorMsg('Informe o motivo do afastamento das funções (até 200 caracteres).');
@@ -1254,17 +1267,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
           phone: cleanPhone(phone),
           cargo,
           numeroOperador: cleanNumOp || undefined,
-          role: primaryRole,
-          roles: selectedRoles,
-          departmentId: targetDeptId,
-          unitId: targetUnitId,
-          nivelVinculo: targetNivelVinculo,
+          role: isPlantaoEscalaOnlyManager ? editingUser.role : primaryRole,
+          roles: isPlantaoEscalaOnlyManager ? editingUser.roles : selectedRoles,
+          departmentId: isPlantaoEscalaOnlyManager ? editingUser.departmentId : targetDeptId,
+          unitId: isPlantaoEscalaOnlyManager ? editingUser.unitId : targetUnitId,
+          nivelVinculo: isPlantaoEscalaOnlyManager ? editingUser.nivelVinculo : targetNivelVinculo,
           ocupacaoEstrategica: finalOcupacaoEstrategica,
           gerenciarPops: finalGerenciarPops,
-          canMoveAmmunition: finalCanMoveAmmo,
-          canMoveWeapons: finalCanMoveWeapons,
-          hasSystemAccess,
-          managementScope: finalManagementScope,
+          gerenciarPlantaoEscala: finalGerenciarPlantaoEscala,
+          canMoveAmmunition: isPlantaoEscalaOnlyManager ? editingUser.canMoveAmmunition : finalCanMoveAmmo,
+          canMoveWeapons: isPlantaoEscalaOnlyManager ? editingUser.canMoveWeapons : finalCanMoveWeapons,
+          hasSystemAccess: isPlantaoEscalaOnlyManager ? editingUser.hasSystemAccess : hasSystemAccess,
+          managementScope: isPlantaoEscalaOnlyManager ? editingUser.managementScope : finalManagementScope,
           courses: userCourses,
           isTeacher: canManageTeachers ? isTeacher : editingUser.isTeacher,
           teacherSubject: canManageTeachers ? (isTeacher ? (teacherSubjects[0] || teacherSubject) : undefined) : editingUser.teacherSubject,
@@ -1300,6 +1314,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           nivelVinculo: targetNivelVinculo,
           ocupacaoEstrategica: finalOcupacaoEstrategica,
           gerenciarPops: finalGerenciarPops,
+          gerenciarPlantaoEscala: finalGerenciarPlantaoEscala,
           canMoveAmmunition: finalCanMoveAmmo,
           canMoveWeapons: finalCanMoveWeapons,
           hasSystemAccess,
@@ -1329,7 +1344,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       }
 
       // Sincroniza status de afastamento das funções se alterado no modal do usuário
-      if (savedUserId && !isPolicial) {
+      if (savedUserId && canEditUsersInUnit) {
         const todayIsoSave = new Date().toISOString().slice(0, 10);
         if (userModalAfastado) {
           if (userModalAfastActiveId) {
@@ -1749,10 +1764,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
   );
 
   const visibleUnits = useMemo(() => {
+    if (isPlantaoEscalaOnlyManager) {
+      return units.filter(u => u.id === currentUser.unitId);
+    }
     const allowedDeptIds = new Set(visibleDepts.map(d => d.id));
     const list = units.filter(u => isGeral || allowedDeptIds.has(u.departmentId) || u.id === currentUser.unitId);
     return [...list].sort((a, b) => compareUnitsByDisplayOrder(a, b, departments));
-  }, [units, visibleDepts, isGeral, currentUser.unitId, departments]);
+  }, [units, visibleDepts, isGeral, isPlantaoEscalaOnlyManager, currentUser.unitId, departments]);
 
   const visibleUnitIdsSet = useMemo(() => new Set(visibleUnits.map(u => u.id)), [visibleUnits]);
 
@@ -1837,12 +1855,67 @@ export const UserModule: React.FC<UserModuleProps> = ({
     [selectedUnitId, visibleUnits]
   );
 
+  const selectedUnitHasPlantao = useMemo(
+    () => canOrgNodeHavePlantao(selectedUnitObj),
+    [selectedUnitObj]
+  );
+
+  useEffect(() => {
+    if (isPlantaoEscalaOnlyManager && !selectedUnitId && currentUser.unitId) {
+      setSelectedUnitId(currentUser.unitId);
+    }
+  }, [isPlantaoEscalaOnlyManager, selectedUnitId, currentUser.unitId]);
+
+  useEffect(() => {
+    if (showGerenciaPlantoes && selectedUnitObj && !selectedUnitHasPlantao) {
+      setShowGerenciaPlantoes(false);
+    }
+  }, [showGerenciaPlantoes, selectedUnitObj, selectedUnitHasPlantao]);
+
   const selectedUnitDeptObj = useMemo(
     () => (selectedDeptDirectObj || (selectedUnitObj ? departments.find(d => d.id === selectedUnitObj.departmentId) || null : null)),
     [selectedDeptDirectObj, selectedUnitObj, departments]
   );
 
-  const usersInSelectedUnit = useMemo(() => {
+  const unitEquipes = useMemo(() => {
+    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__' || selectedUnitId.startsWith('__DEPT__:')) return [];
+    const baseUnitEquipes = allEquipesUnidade
+      .filter(eq => eq.unitId === selectedUnitId)
+      .sort((a, b) => {
+        const ordA = Number(a.ordemExibicao ?? 0);
+        const ordB = Number(b.ordemExibicao ?? 0);
+        if (ordA !== ordB) return ordA - ordB;
+        return a.nome.localeCompare(b.nome, 'pt-BR');
+      });
+
+    if (!isPlantaoEscalaOnlyManager) return baseUnitEquipes;
+
+    const plantaoSetorIds = new Set<string>();
+    for (const eq of baseUnitEquipes) {
+      if (Boolean(eq.concorreEscala) && eq.setorPaiId) {
+        plantaoSetorIds.add(eq.setorPaiId);
+      }
+    }
+    return baseUnitEquipes.filter(
+      eq => Boolean(eq.concorreEscala) || (eq.tipo === 'SETOR' && plantaoSetorIds.has(eq.id))
+    );
+  }, [allEquipesUnidade, selectedUnitId, isPlantaoEscalaOnlyManager]);
+
+  const plantaoScopedUserIdsSet = useMemo(() => {
+    if (!isPlantaoEscalaOnlyManager) return null;
+    const ids = new Set<string>();
+    for (const eq of unitEquipes) {
+      if (eq.chefeEquipeId) ids.add(eq.chefeEquipeId);
+      if (eq.segundoChefeEquipeId) ids.add(eq.segundoChefeEquipeId);
+      if (eq.substitutoUserId) ids.add(eq.substitutoUserId);
+      for (const m of eq.membros || []) {
+        if (m.userId) ids.add(m.userId);
+      }
+    }
+    return ids;
+  }, [isPlantaoEscalaOnlyManager, unitEquipes]);
+
+  const allUsersInSelectedUnitRaw = useMemo(() => {
     if (!selectedUnitId) return [];
     if (selectedUnitId === '__SEM_UNIDADE__') {
       return users.filter(u => {
@@ -1874,6 +1947,13 @@ export const UserModule: React.FC<UserModuleProps> = ({
     });
   }, [selectedUnitId, users, visibleUnitIdsSet, visibleDeptIdsSet, visibleUnits, sedeCoordByDeptId]);
 
+  const usersInSelectedUnit = useMemo(() => {
+    if (!isPlantaoEscalaOnlyManager || !plantaoScopedUserIdsSet) return allUsersInSelectedUnitRaw;
+    return allUsersInSelectedUnitRaw.filter(
+      u => u.role !== 'Geral' && !(u.roles || []).includes('Geral') && plantaoScopedUserIdsSet.has(u.id)
+    );
+  }, [allUsersInSelectedUnitRaw, isPlantaoEscalaOnlyManager, plantaoScopedUserIdsSet]);
+
   const availableCargoFilterOptions = useMemo(() => {
     const set = new Set<string>(cargosList);
     for (const u of usersInSelectedUnit) {
@@ -1883,18 +1963,6 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [usersInSelectedUnit]);
-
-  const unitEquipes = useMemo(() => {
-    if (!selectedUnitId || selectedUnitId === '__SEM_UNIDADE__' || selectedUnitId === '__PROFESSORES_MATERIA__' || selectedUnitId.startsWith('__DEPT__:')) return [];
-    return allEquipesUnidade
-      .filter(eq => eq.unitId === selectedUnitId)
-      .sort((a, b) => {
-        const ordA = Number(a.ordemExibicao ?? 0);
-        const ordB = Number(b.ordemExibicao ?? 0);
-        if (ordA !== ordB) return ordA - ordB;
-        return a.nome.localeCompare(b.nome, 'pt-BR');
-      });
-  }, [allEquipesUnidade, selectedUnitId]);
 
   const userMatchesUnitFilters = (u: User) => {
     const term = searchTerm.toLowerCase().trim();
@@ -1978,7 +2046,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeTipoNomeInput(inferredTipoNome);
       setEquipeSetorPaiId(equipe.tipo === 'SETOR' ? '' : (equipe.setorPaiId || ''));
       setEquipeAbreviacaoInput(equipe.abreviacao || '');
-      setEquipeConcorreEscala(Boolean(equipe.concorreEscala));
+      setEquipeConcorreEscala(selectedUnitHasPlantao ? Boolean(equipe.concorreEscala) : false);
       setEquipeEscalaTipo(equipe.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES');
       setEquipeSubequipes(
         Array.isArray(equipe.subequipes)
@@ -2017,7 +2085,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       } else {
         setEquipeAbreviacaoInput('');
       }
-      setEquipeConcorreEscala(false);
+      setEquipeConcorreEscala(selectedUnitHasPlantao && isPlantaoEscalaOnlyManager ? true : false);
       setEquipeEscalaTipo('ESCALA_EQUIPES');
       setEquipeSubequipes([]);
       setEquipeSubstitutoUserId('');
@@ -2158,16 +2226,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
       return;
     }
 
+    const effectiveConcorreEscala = selectedUnitHasPlantao ? equipeConcorreEscala : false;
+
     const cleanAbreviacao = (
       equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'FONETICO'
         ? (equipeAbreviacaoInput.trim() || cleanNome).toUpperCase().slice(0, 16)
-        : (equipeAbreviacaoInput.trim() || (equipeConcorreEscala ? suggestEquipeAbreviacao(cleanNome) : '')).toUpperCase().slice(0, 20)
+        : (equipeAbreviacaoInput.trim() || (effectiveConcorreEscala ? suggestEquipeAbreviacao(cleanNome) : '')).toUpperCase().slice(0, 20)
     );
     if (equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'COMPLETO_ABREVIACAO' && !equipeAbreviacaoInput.trim()) {
       setEquipeModalError('Informe a abreviação da equipe quando escolher "Nome completo com abreviação".');
       return;
     }
-    if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' && !cleanAbreviacao) {
+    if (effectiveConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' && !cleanAbreviacao) {
       setEquipeModalError('Informe a abreviação da equipe (1 ou mais letras) para exibição na escala de plantão.');
       return;
     }
@@ -2197,7 +2267,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     const mergedMembros = getMergedEquipeModalMembers();
     const validMemberSet = new Set(mergedMembros);
     const cleanedSubequipes =
-      equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL'
+      effectiveConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL'
         ? equipeSubequipes
             .map((sub) => ({
               id: sub.id,
@@ -2210,7 +2280,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
     const isPatrimonialSelectedUnit = selectedUnitObj?.tipoPlantao === 'PATRIMONIAL';
 
-    if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL') {
+    if (effectiveConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL') {
       if (mergedMembros.length === 0) {
         setEquipeModalError('Selecione ao menos 1 integrante na equipe para gerar a escala interna.');
         return;
@@ -2242,7 +2312,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
     const effectiveSubstitutoId =
       !isPatrimonialSelectedUnit &&
-      equipeConcorreEscala &&
+      effectiveConcorreEscala &&
       equipeEscalaTipo === 'ESCALA_INDIVIDUAL' &&
       mergedMembros.length === 6 &&
       cleanedSubequipes.length === 0 &&
@@ -2263,7 +2333,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             tipoNome: effectiveTipoNome,
             setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
-            concorreEscala: equipeConcorreEscala,
+            concorreEscala: effectiveConcorreEscala,
             escalaTipo: equipeEscalaTipo,
             subequipes: cleanedSubequipes,
             substitutoUserId: effectiveSubstitutoId,
@@ -2277,7 +2347,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             tipoNome: effectiveTipoNome,
             setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
-            concorreEscala: equipeConcorreEscala,
+            concorreEscala: effectiveConcorreEscala,
             escalaTipo: equipeEscalaTipo,
             subequipes: cleanedSubequipes,
             substitutoUserId: effectiveSubstitutoId,
@@ -2309,7 +2379,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             tipoNome: draft.tipoNome,
             setorPaiId: savedSetorId,
             abreviacao: childAbrev,
-            concorreEscala: draft.concorreEscala,
+            concorreEscala: selectedUnitHasPlantao ? draft.concorreEscala : false,
             escalaTipo: draft.escalaTipo,
             subequipes: [],
             substitutoUserId: null,
@@ -2425,7 +2495,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
           )}
 
           {/* Attach Excel Users Button & New User Button */}
-          {!isPolicial && !showGerenciaPlantoes && (
+          {canCreateOrImportUsers && !showGerenciaPlantoes && (
             <>
               <button
                 type="button"
@@ -3277,15 +3347,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowGerenciaPlantoes(true)}
-                    className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center space-x-1.5"
-                    title="Abrir Gerência de Plantões (12x24 / 12x72) desta unidade"
-                  >
-                    <Calendar className="w-3.5 h-3.5" />
-                    <span>Gerência de Plantões</span>
-                  </button>
+                  {selectedUnitHasPlantao && (
+                    <button
+                      type="button"
+                      onClick={() => setShowGerenciaPlantoes(true)}
+                      className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center space-x-1.5"
+                      title="Abrir Gerência de Plantões (12x24 / 12x72) desta unidade"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Gerência de Plantões</span>
+                    </button>
+                  )}
                   {canManageUnitTeams && (
                     <button
                       type="button"
@@ -3457,7 +3529,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
               equipes={unitEquipes}
               feriasList={unitFeriasList}
               afastamentosList={unitAfastamentosList}
-              canManage={!isPolicial}
+              canManage={canEditUsersInUnit}
               onOpenUserModal={(u, tab = 'FERIAS') => {
                 setFeriasAfastInitialTab(tab);
                 setFeriasAfastModalUser(u);
@@ -3589,7 +3661,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
             const todayIsoRow = new Date().toISOString().slice(0, 10);
             const renderUserTableRow = (usr: User, isExternalMember = false, keyPrefix = '') => {
               const u = allSystemUnitsUnfiltered.find(un => un.id === usr.unitId) || units.find(un => un.id === usr.unitId);
-              const canEditThisUser = !isPolicial && (!isExternalMember || isGeral);
+              const canEditThisUser = canEditUsersInUnit && (!isExternalMember || isGeral);
               const activeFeriasToday = unitFeriasList.find(
                 (f) => f.userId === usr.id && f.dataInicio <= todayIsoRow && todayIsoRow < f.dataRetorno
               );
@@ -3750,6 +3822,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         Gerenciar POPs: Sim
                       </div>
                     )}
+                    {usr.gerenciarPlantaoEscala && (
+                      <div className="text-[10px] text-amber-300 font-semibold">
+                        Gerenciar Plantão e Escala: Sim
+                      </div>
+                    )}
                     {canAssignCourseCoordinator && usr.isCourseCoordinator && (
                       <div className="text-[10px] text-amber-300 font-semibold">
                         Coord. Curso: {usr.coordinatorSubject || 'MEAF'}
@@ -3838,7 +3915,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </td>
 
                   {/* Actions */}
-                  {!isPolicial && (
+                  {canEditUsersInUnit && (
                     <td className="py-3 px-4 text-right">
                       <div className="flex items-center justify-end space-x-1.5">
                         {canEditThisUser ? (
@@ -3892,7 +3969,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <th className="py-3 px-4 text-center">Acesso</th>
                   <th className="py-3 px-4">Permissões Especiais</th>
                   <th className="py-3 px-4">Cursos Habilitados</th>
-                  {!isPolicial && <th className="py-3 px-4 text-right">Ações</th>}
+                  {canEditUsersInUnit && <th className="py-3 px-4 text-right">Ações</th>}
                 </tr>
               </thead>
             );
@@ -3907,8 +3984,10 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       <tbody className="divide-y divide-slate-800/60">
                         {filteredUnitUsers.length === 0 ? (
                           <tr>
-                            <td colSpan={isPolicial ? 7 : 8} className="py-8 text-center text-slate-500 italic">
-                              {usersInSelectedUnit.length === 0
+                            <td colSpan={canEditUsersInUnit ? 8 : 7} className="py-8 text-center text-slate-500 italic">
+                              {isPlantaoEscalaOnlyManager
+                                ? 'Nenhuma equipe ou setor concorrendo à escala de plantão foi encontrado nesta unidade.'
+                                : usersInSelectedUnit.length === 0
                                 ? 'Nenhum policial cadastrado nesta unidade.'
                                 : 'Nenhum policial encontrado com os filtros selecionados (cargo, perfil ou acesso).'}
                             </td>
@@ -3929,7 +4008,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 ? []
                 : unitEquipes.filter(eq => eq.id === equipeFilter)
               : unitEquipes;
-            const showUnassignedSection = !equipeFilter || equipeFilter === '__SEM_EQUIPE__';
+            const showUnassignedSection = !isPlantaoEscalaOnlyManager && (!equipeFilter || equipeFilter === '__SEM_EQUIPE__');
 
             return (
               <div className="space-y-5">
@@ -4099,7 +4178,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <tbody className="divide-y divide-slate-800/60">
                             {memberUsers.length === 0 ? (
                               <tr>
-                                <td colSpan={isPolicial ? 7 : 8} className="py-6 text-center text-slate-500 italic">
+                                <td colSpan={canEditUsersInUnit ? 8 : 7} className="py-6 text-center text-slate-500 italic">
                                   {(eq.membros || []).length === 0
                                     ? 'Nenhum integrante vinculado a esta equipe ainda.'
                                     : 'Nenhum integrante desta equipe corresponde aos filtros aplicados.'}
@@ -4135,7 +4214,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         <tbody className="divide-y divide-slate-800/60">
                           {usersWithoutEquipeFiltered.length === 0 ? (
                             <tr>
-                              <td colSpan={isPolicial ? 7 : 8} className="py-6 text-center text-slate-500 italic">
+                              <td colSpan={canEditUsersInUnit ? 8 : 7} className="py-6 text-center text-slate-500 italic">
                                 Todos os policiais exibidos desta unidade já pertencem a uma equipe.
                               </td>
                             </tr>
@@ -4161,7 +4240,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
               <h3 className="text-lg font-bold text-slate-100">
                 {editingUser ? 'Editar Policial' : 'Novo Policial'}
               </h3>
-              {!editingUser && !isPolicial && (
+              {!editingUser && canCreateOrImportUsers && (
                 <button
                   type="button"
                   onClick={handleOpenExcelImportModal}
@@ -4309,7 +4388,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
                     {rolesList.map((r) => {
                       const isChecked = selectedRoles.includes(r);
-                      const isAllowed = canGrantRole(r);
+                      const isAllowed = !isPlantaoEscalaOnlyManager && canGrantRole(r);
                       const roleLabel = r === 'operador_canino' ? 'Operador Canino' : r;
                       return (
                         <label
@@ -4431,15 +4510,16 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <select
                     value={hasSystemAccess ? 'sim' : 'nao'}
                     onChange={(e) => setHasSystemAccess(e.target.value === 'sim')}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100"
+                    disabled={isPlantaoEscalaOnlyManager}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <option value="sim">Sim (Ativo)</option>
                     <option value="nao">Não (Bloqueado)</option>
                   </select>
                 </div>
 
-                {/* Lotação: Departamento e Unidade (Oculto para Explosivista e Administrativo, herança automática) */}
-                {isRestrictedRegistrar ? (
+                {/* Lotação: Departamento e Unidade (Oculto para Explosivista, Administrativo e Gestor de Plantão) */}
+                {isRestrictedRegistrar || isPlantaoEscalaOnlyManager ? (
                   <div className="md:col-span-2 p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-1">
                     <span className="text-xs font-semibold text-slate-300 uppercase tracking-wider block">
                       Lotação do Policial (Departamento e Unidade)
@@ -5186,7 +5266,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <select
                     value={managementScope}
                     onChange={(e) => setManagementScope(e.target.value as 'department' | 'unit')}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-medium focus:border-amber-500 focus:outline-none"
+                    disabled={isPlantaoEscalaOnlyManager}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 font-medium focus:border-amber-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <option value="department">Departamento e todas as unidades do departamento vinculado</option>
                     <option value="unit">Apenas a unidade específica que está vinculado</option>
@@ -5222,6 +5303,37 @@ export const UserModule: React.FC<UserModuleProps> = ({
                       >
                         <option value="nao">Não</option>
                         <option value="sim">Sim (Gerenciar POPs)</option>
+                      </select>
+                    </div>
+                  );
+                })()}
+
+                {/* Permissão: Gerenciar equipes de plantão e escala de plantão */}
+                {(() => {
+                  const canTogglePlantaoPerm = canUserGrantGerenciarPlantaoEscala(currentUser);
+                  return (
+                    <div className="md:col-span-2 bg-amber-950/20 border border-amber-700/40 p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider">
+                          Gerenciar equipes de plantão e escala de plantão
+                        </label>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Autoriza acessar o módulo Usuários com as equipes ou setores que concorrem à escala de plantão da unidade (podendo editar dados dos integrantes), acessar a Gerência de Plantões e visualizar o Relatório de Plantão de todas as equipes.
+                        </p>
+                        {!canTogglePlantaoPerm && (
+                          <p className="text-[10px] text-amber-300/90 mt-1">
+                            Somente perfis Geral, Administrador ou Armeiro podem alterar esta permissão.
+                          </p>
+                        )}
+                      </div>
+                      <select
+                        value={gerenciarPlantaoEscala ? 'sim' : 'nao'}
+                        onChange={(e) => setGerenciarPlantaoEscala(e.target.value === 'sim')}
+                        disabled={!canTogglePlantaoPerm}
+                        className="bg-slate-950 border border-amber-500/40 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-100 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <option value="nao">Não</option>
+                        <option value="sim">Sim (Gerenciar Plantão e Escala)</option>
                       </select>
                     </div>
                   );
@@ -5322,7 +5434,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
               </div>
 
               {/* Afastamento das Funções (direto no cadastro do usuário) */}
-              {!isPolicial && (
+              {canEditUsersInUnit && (
                 <div className="bg-slate-950/70 border border-rose-500/30 rounded-xl p-4 space-y-3">
                   <label className="flex items-center gap-2.5 cursor-pointer select-none">
                     <input
@@ -6496,53 +6608,55 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                     ))}
                                   </select>
                                 </div>
-                                <div>
-                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
-                                    Concorre a Plantão?
-                                  </label>
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSetorChildEquipesDraft((prev) =>
-                                          prev.map((item) =>
-                                            item.tempId === draft.tempId
-                                              ? { ...item, concorreEscala: !item.concorreEscala }
-                                              : item
-                                          )
-                                        )
-                                      }
-                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border transition ${
-                                        draft.concorreEscala
-                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                                          : 'bg-slate-900 border-slate-700 text-slate-400'
-                                      }`}
-                                    >
-                                      {draft.concorreEscala ? 'Sim (Concorre)' : 'Não concorre'}
-                                    </button>
-                                    {draft.concorreEscala && (
-                                      <select
-                                        value={draft.escalaTipo}
-                                        onChange={(e) =>
+                                {selectedUnitHasPlantao && (
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                      Concorre a Plantão?
+                                    </label>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
                                           setSetorChildEquipesDraft((prev) =>
                                             prev.map((item) =>
                                               item.tempId === draft.tempId
-                                                ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                ? { ...item, concorreEscala: !item.concorreEscala }
                                                 : item
                                             )
                                           )
                                         }
-                                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[10px] text-slate-100"
+                                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                          draft.concorreEscala
+                                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                                        }`}
                                       >
-                                        <option value="ESCALA_EQUIPES">Escala de Equipes</option>
-                                        <option value="ESCALA_INDIVIDUAL">Escala Própria</option>
-                                      </select>
-                                    )}
+                                        {draft.concorreEscala ? 'Sim (Concorre)' : 'Não concorre'}
+                                      </button>
+                                      {draft.concorreEscala && (
+                                        <select
+                                          value={draft.escalaTipo}
+                                          onChange={(e) =>
+                                            setSetorChildEquipesDraft((prev) =>
+                                              prev.map((item) =>
+                                                item.tempId === draft.tempId
+                                                  ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                  : item
+                                              )
+                                            )
+                                          }
+                                          className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[10px] text-slate-100"
+                                        >
+                                          <option value="ESCALA_EQUIPES">Escala de Equipes</option>
+                                          <option value="ESCALA_INDIVIDUAL">Escala Própria</option>
+                                        </select>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
+                                )}
                               </div>
                             ) : (
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div className={`grid grid-cols-1 ${selectedUnitHasPlantao ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2`}>
                                 <div>
                                   <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
                                     Nome Completo *
@@ -6581,50 +6695,52 @@ export const UserModule: React.FC<UserModuleProps> = ({
                                     className="w-full bg-slate-900 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold uppercase text-amber-300 focus:outline-none focus:border-amber-400"
                                   />
                                 </div>
-                                <div>
-                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
-                                    Concorre a Plantão?
-                                  </label>
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSetorChildEquipesDraft((prev) =>
-                                          prev.map((item) =>
-                                            item.tempId === draft.tempId
-                                              ? { ...item, concorreEscala: !item.concorreEscala }
-                                              : item
-                                          )
-                                        )
-                                      }
-                                      className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition ${
-                                        draft.concorreEscala
-                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                                          : 'bg-slate-900 border-slate-700 text-slate-400'
-                                      }`}
-                                    >
-                                      {draft.concorreEscala ? 'Sim' : 'Não'}
-                                    </button>
-                                    {draft.concorreEscala && (
-                                      <select
-                                        value={draft.escalaTipo}
-                                        onChange={(e) =>
+                                {selectedUnitHasPlantao && (
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                      Concorre a Plantão?
+                                    </label>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
                                           setSetorChildEquipesDraft((prev) =>
                                             prev.map((item) =>
                                               item.tempId === draft.tempId
-                                                ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                ? { ...item, concorreEscala: !item.concorreEscala }
                                                 : item
                                             )
                                           )
                                         }
-                                        className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-slate-100"
+                                        className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                          draft.concorreEscala
+                                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                                        }`}
                                       >
-                                        <option value="ESCALA_EQUIPES">Equipes</option>
-                                        <option value="ESCALA_INDIVIDUAL">Própria</option>
-                                      </select>
-                                    )}
+                                        {draft.concorreEscala ? 'Sim' : 'Não'}
+                                      </button>
+                                      {draft.concorreEscala && (
+                                        <select
+                                          value={draft.escalaTipo}
+                                          onChange={(e) =>
+                                            setSetorChildEquipesDraft((prev) =>
+                                              prev.map((item) =>
+                                                item.tempId === draft.tempId
+                                                  ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                  : item
+                                              )
+                                            )
+                                          }
+                                          className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-slate-100"
+                                        >
+                                          <option value="ESCALA_EQUIPES">Equipes</option>
+                                          <option value="ESCALA_INDIVIDUAL">Própria</option>
+                                        </select>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
+                                )}
                               </div>
                             )}
                             {draft.tipoNome === 'COMPLETO_ABREVIACAO' && draft.abreviacao.trim() && (
@@ -6711,7 +6827,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
               </div>
 
-              {/* Configuração de Escala de Plantão (12x24 / 12x72) */}
+              {/* Configuração de Escala de Plantão (12x24 / 12x72) — exibida apenas se a unidade possui plantão */}
+              {selectedUnitHasPlantao && (
               <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -7035,11 +7152,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   </div>
                 )}
               </div>
+              )}
 
               {/* Chefia da Equipe (Chefe de Equipe e 2º Chefe de Equipe) */}
               {(() => {
                 const candidateMap = new Map<string, User>();
-                for (const u of usersInSelectedUnit) candidateMap.set(u.id, u);
+                for (const u of allUsersInSelectedUnitRaw) candidateMap.set(u.id, u);
                 for (const uid of equipeMembroIds) {
                   const found = allUsersByIdMap.get(uid);
                   if (found) candidateMap.set(found.id, found);
@@ -7097,7 +7215,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
-                    Policiais de {selectedUnitObj.name} ({usersInSelectedUnit.length})
+                    Policiais de {selectedUnitObj.name} ({allUsersInSelectedUnitRaw.length})
                   </label>
                   <input
                     type="text"
@@ -7108,7 +7226,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   />
                 </div>
                 <div className="max-h-48 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
-                  {usersInSelectedUnit
+                  {allUsersInSelectedUnitRaw
                     .filter(u => {
                       const t = equipeInternalSearch.trim().toLowerCase();
                       if (!t) return true;
@@ -7154,7 +7272,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         </label>
                       );
                     })}
-                  {usersInSelectedUnit.length === 0 && (
+                  {allUsersInSelectedUnitRaw.length === 0 && (
                     <p className="p-3 text-xs text-slate-500 italic text-center">
                       Nenhum policial vinculado diretamente a esta unidade.
                     </p>
@@ -7297,7 +7415,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         <ModalFeriasAfastamentoUsuario
           targetUser={feriasAfastModalUser}
           currentUser={currentUser}
-          canManageAfastamento={!isPolicial}
+          canManageAfastamento={canEditUsersInUnit}
           initialTab={feriasAfastInitialTab}
           location={{
             estado:

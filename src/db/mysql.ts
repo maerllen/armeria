@@ -3771,6 +3771,11 @@ export async function ensureOrgHierarchySchema(
         'GERENCIAR_POPS',
         'ALTER TABLE `USUARIOS` ADD COLUMN `GERENCIAR_POPS` TINYINT(1) NOT NULL DEFAULT 0 AFTER `OCUPACAO_ESTRATEGICA`'
       );
+      await addColIfMissing(
+        'USUARIOS',
+        'GERENCIAR_PLANTAO_ESCALA',
+        'ALTER TABLE `USUARIOS` ADD COLUMN `GERENCIAR_PLANTAO_ESCALA` TINYINT(1) NOT NULL DEFAULT 0 AFTER `GERENCIAR_POPS`'
+      );
 
       // 4. Migração especial para COE (Coordenadoria de Operações Estratégicas) e
       //    unificação da Sede do Departamento -> Sede da Coordenadoria em todos os

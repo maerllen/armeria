@@ -827,3 +827,18 @@ SET @sql := (
 );
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
+-- ============================================================================
+-- 9. USUARIOS — Permissão "Gerenciar equipes de plantão e escala de plantão"
+-- ============================================================================
+
+SET @sql := (
+  SELECT IF(
+    EXISTS(SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @db_name AND TABLE_NAME = 'USUARIOS')
+    AND NOT EXISTS(SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = @db_name AND TABLE_NAME = 'USUARIOS' AND COLUMN_NAME = 'GERENCIAR_PLANTAO_ESCALA'),
+    'ALTER TABLE `USUARIOS` ADD COLUMN `GERENCIAR_PLANTAO_ESCALA` TINYINT(1) NOT NULL DEFAULT 0 AFTER `GERENCIAR_POPS`',
+    'SELECT 1'
+  )
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+

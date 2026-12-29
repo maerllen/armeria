@@ -2567,7 +2567,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                     <div className="font-black uppercase tracking-wider text-rose-200">
                       Aviso Obrigatório: Dia(s) Sem Nenhum Plantonista na Escala (Vazio Persistente)
                     </div>
-                    <p className="text-[11px] text-rose-100/95 leading-relaxed">
+                    <p className="text-[11px] font-medium text-rose-100 leading-relaxed">
                       {revertWarningMsg ||
                         'Não poderá existir um dia sem nenhum plantonista na escala. Enquanto não for selecionado um policial substituto, o vazio persistirá no calendário e a escala não poderá ser salva. Escolha obrigatoriamente um substituto abaixo.'}
                     </p>
@@ -2582,7 +2582,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                       className="bg-slate-950/90 border border-rose-500/50 rounded-xl p-3 space-y-2.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs font-bold text-rose-100">
+                        <div className="text-xs font-bold text-slate-200">
                           {vac.wasReverted ? (
                             <span className="inline-block mr-2 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
                               Revertido • Vazio Ativo
@@ -2592,8 +2592,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                               Substituição Obrigatória
                             </span>
                           )}
-                          Plantão <span className="text-white">{vac.targetCompetitorLabel}</span> ({vac.vacationUserName}) —{' '}
-                          <span className="font-mono text-rose-200">
+                          Plantão <span className="text-slate-100 font-extrabold">{vac.targetCompetitorLabel}</span>{' '}
+                          <span className="text-slate-300 font-semibold">({vac.vacationUserName})</span> —{' '}
+                          <span className="font-mono font-bold text-rose-200">
                             {formatDateBr(vac.dataInicio)} a {formatDateBr(vac.dataRetorno)}
                           </span>
                         </div>
@@ -2939,8 +2940,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
             <div className="font-black uppercase tracking-wider text-rose-200">
               Vazio na Escala Detectado — Substituição Obrigatória ({rebalancingPlan.mandatoryVacancies.length} pendência{rebalancingPlan.mandatoryVacancies.length === 1 ? '' : 's'})
             </div>
-            <p className="text-[11px] text-rose-100/90 mt-0.5">
-              Não pode existir um dia sem nenhum plantonista. O(s) turno(s) vago(s) destacado(s) em vermelho abaixo persistirão até que um policial substituto seja obrigatoriamente escolhido na seção <strong>Substituição e Remanejamento Inteligente de Férias</strong> acima.
+            <p className="text-[11px] font-medium text-rose-100 mt-0.5 leading-relaxed">
+              Não pode existir um dia sem nenhum plantonista. O(s) turno(s) vago(s) destacado(s) em vermelho abaixo persistirão até que um policial substituto seja obrigatoriamente escolhido na seção <strong className="font-extrabold">Substituição e Remanejamento Inteligente de Férias</strong> acima.
             </p>
           </div>
         </div>

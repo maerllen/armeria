@@ -1276,6 +1276,91 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     });
   }, [strictUnitUsers, integranteSearchTerm]);
 
+  // Detecta integrantes que aparecem simultaneamente em duas ou mais equipes selecionadas
+  const duplicateTeamMembersInfo = useMemo(() => {
+    const userTeamsMap = new Map<
+      string,
+      { userId: string; name: string; masp: string; teams: Array<{ id: string; nome: string }> }
+    >();
+    const teamNamesByUserId = new Map<string, string[]>();
+
+    for (const eq of equipesEmpregadas) {
+      const members = Array.isArray(eq.integrantes) ? eq.integrantes : [];
+      const seenInThisTeam = new Set<string>();
+      for (const m of members) {
+        const uid = String(m.userId || '').trim();
+        if (!uid || seenInThisTeam.has(uid)) continue;
+        seenInThisTeam.add(uid);
+        const existing = userTeamsMap.get(uid);
+        if (existing) {
+          existing.teams.push({ id: eq.id, nome: eq.nome });
+        } else {
+          userTeamsMap.set(uid, {
+            userId: uid,
+            name: m.name || 'Policial',
+            masp: m.masp || '',
+            teams: [{ id: eq.id, nome: eq.nome }]
+          });
+        }
+        const names = teamNamesByUserId.get(uid) || [];
+        names.push(eq.nome);
+        teamNamesByUserId.set(uid, names);
+      }
+    }
+
+    const conflicts: Array<{
+      userId: string;
+      name: string;
+      masp: string;
+      teams: Array<{ id: string; nome: string }>;
+    }> = [];
+    const conflictingUserIds = new Set<string>();
+    const conflictingTeamIds = new Set<string>();
+    const otherTeamsByTeamAndUser = new Map<string, string[]>();
+
+    for (const entry of userTeamsMap.values()) {
+      if (entry.teams.length >= 2) {
+        conflicts.push(entry);
+        conflictingUserIds.add(entry.userId);
+        for (const t of entry.teams) {
+          conflictingTeamIds.add(t.id);
+          const others = entry.teams.filter(o => o.id !== t.id).map(o => o.nome);
+          otherTeamsByTeamAndUser.set(`${t.id}::${entry.userId}`, others);
+        }
+      }
+    }
+
+    return {
+      conflicts,
+      conflictingUserIds,
+      conflictingTeamIds,
+      otherTeamsByTeamAndUser,
+      teamNamesByUserId
+    };
+  }, [equipesEmpregadas]);
+
+  const conflictingTeamIdsKey = useMemo(
+    () => Array.from(duplicateTeamMembersInfo.conflictingTeamIds).sort().join('|'),
+    [duplicateTeamMembersInfo.conflictingTeamIds]
+  );
+
+  // Equipes iniciam minimizadas por padrão; apenas equipes sinalizadas com duplicidade abrem automaticamente
+  useEffect(() => {
+    if (!conflictingTeamIdsKey) return;
+    const ids = conflictingTeamIdsKey.split('|').filter(Boolean);
+    setExpandedTeamIds(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        if (next[id] !== true) {
+          next[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [conflictingTeamIdsKey]);
+
   const handleAddEquipeEmpregada = (eqId: string) => {
     if (!eqId) return;
     const found = selectableUnitEquipes.find(eq => eq.id === eqId);
@@ -1307,7 +1392,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         alteradaNaOperacao: false
       }
     ]);
-    setExpandedTeamIds(prev => ({ ...prev, [found.id]: true }));
+    // Inicia minimizada por padrão (caso haja duplicidade com outra equipe já selecionada, será expandida automaticamente)
+    setExpandedTeamIds(prev => ({ ...prev, [found.id]: false }));
   };
 
   const handleRemoveEquipeEmpregada = (eqId: string) => {
@@ -2124,12 +2210,8 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
         ? 'INTEGRANTE'
         : 'EQUIPE'
     );
-    setExpandedTeamIds(
-      loadedEquipes.reduce<Record<string, boolean>>((acc, eq) => {
-        acc[eq.id] = Boolean(eq.alteradaNaOperacao);
-        return acc;
-      }, {})
-    );
+    // Por padrão, todas as equipes iniciam minimizadas (salvo se houver duplicidade, que expande automaticamente)
+    setExpandedTeamIds({});
 
     const det = rel.detalhesAdicionais || {};
     setHasMandadoPrisao(Boolean(det.mandadoPrisao?.ativo));
@@ -2508,6 +2590,23 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
     }
     if (reds && !/^[0-9-]{1,25}$/.test(reds)) {
       setFeedback({ type: 'error', message: 'O campo REDS aceita apenas números e traço (-), com até 25 caracteres.' });
+      return;
+    }
+    if (duplicateTeamMembersInfo.conflicts.length > 0) {
+      const conflictSummary = duplicateTeamMembersInfo.conflicts
+        .map(c => `${c.name} (${c.teams.map(t => t.nome).join(' e ')})`)
+        .join('; ');
+      setExpandedTeamIds(prev => {
+        const next = { ...prev };
+        for (const tid of duplicateTeamMembersInfo.conflictingTeamIds) {
+          next[tid] = true;
+        }
+        return next;
+      });
+      setFeedback({
+        type: 'error',
+        message: `Não é possível salvar o relatório com o mesmo policial em duas ou mais equipes ao mesmo tempo. Retire obrigatoriamente de uma das equipes: ${conflictSummary}.`
+      });
       return;
     }
     const alvosNum = Math.max(1, Math.min(99, parseInt(quantidadeAlvosStr || '0', 10) || 0));
@@ -4241,22 +4340,86 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                     </span>
                   </div>
 
+                  {/* Alerta obrigatório de integrante duplicado em mais de uma equipe */}
+                  {duplicateTeamMembersInfo.conflicts.length > 0 && (
+                    <div className="bg-rose-500/15 border-2 border-rose-500/75 rounded-xl p-3 space-y-2.5">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-black uppercase tracking-wider text-rose-200">
+                            Conflito Obrigatório: Policial em Mais de Uma Equipe ({duplicateTeamMembersInfo.conflicts.length})
+                          </div>
+                          <p className="text-[11px] font-medium text-rose-100 leading-relaxed">
+                            Não é permitido salvar o relatório com o mesmo usuário em duas equipes ao mesmo tempo. Remova obrigatoriamente o(s) integrante(s) sinalizado(s) de uma das equipes abaixo:
+                          </p>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        {duplicateTeamMembersInfo.conflicts.map(conflict => (
+                          <div
+                            key={conflict.userId}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/90 border border-rose-500/50 rounded-lg px-2.5 py-2"
+                          >
+                            <div className="text-[11px] text-slate-200">
+                              <span className="font-bold text-slate-100">{conflict.name}</span>
+                              {conflict.masp && (
+                                <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+                                  MASP {formatMasp(conflict.masp)}
+                                </span>
+                              )}
+                              <span className="block sm:inline sm:ml-2 text-[10px] font-semibold text-rose-200">
+                                Presente em: {conflict.teams.map(t => t.nome).join(' • ')}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {conflict.teams.map(team => (
+                                <button
+                                  key={`${conflict.userId}::${team.id}`}
+                                  type="button"
+                                  onClick={() => handleRemoveMemberFromEquipeOp(team.id, conflict.userId)}
+                                  className="px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition"
+                                  title={`Retirar ${conflict.name} da equipe ${team.nome}`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Retirar de {team.nome}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Cartões editáveis de cada equipe selecionada */}
                   {equipesEmpregadas.length > 0 && (
                     <div className="space-y-2">
                       {equipesEmpregadas.map(eq => {
                         const members = Array.isArray(eq.integrantes) ? eq.integrantes : [];
                         const removed = Array.isArray(eq.integrantesRemovidos) ? eq.integrantesRemovidos : [];
-                        const isExpanded = expandedTeamIds[eq.id] !== false;
+                        const hasTeamConflict = duplicateTeamMembersInfo.conflictingTeamIds.has(eq.id);
+                        const teamConflictCount = members.filter(m =>
+                          duplicateTeamMembersInfo.conflictingUserIds.has(String(m.userId || '').trim())
+                        ).length;
+                        // Por padrão as equipes iniciam minimizadas, exceto quando sinalizadas por duplicidade
+                        const isExpanded = expandedTeamIds[eq.id] === true;
                         const activeIds = new Set(members.map(m => m.userId));
                         const availableToAdd = strictUnitUsers.filter(u => !activeIds.has(u.id));
 
                         return (
                           <div
                             key={eq.id}
-                            className="rounded-xl border border-cyan-500/35 bg-slate-900/80 overflow-hidden"
+                            className={`rounded-xl border overflow-hidden ${
+                              hasTeamConflict
+                                ? 'border-2 border-rose-500/80 bg-rose-500/10'
+                                : 'border-cyan-500/35 bg-slate-900/80'
+                            }`}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-950/70">
+                            <div
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${
+                                hasTeamConflict ? 'bg-rose-500/15' : 'bg-slate-950/70'
+                              }`}
+                            >
                               <button
                                 type="button"
                                 onClick={() =>
@@ -4265,15 +4428,41 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                 className="flex items-center gap-2 text-left flex-1 min-w-0"
                               >
                                 {isExpanded ? (
-                                  <ChevronDown className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                  <ChevronDown
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      hasTeamConflict ? 'text-rose-400' : 'text-cyan-400'
+                                    }`}
+                                  />
                                 ) : (
-                                  <ChevronRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                  <ChevronRight
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      hasTeamConflict ? 'text-rose-400' : 'text-cyan-400'
+                                    }`}
+                                  />
                                 )}
-                                <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                <span className="font-bold text-cyan-200 text-xs truncate">{eq.nome}</span>
+                                <Users
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    hasTeamConflict ? 'text-rose-400' : 'text-cyan-400'
+                                  }`}
+                                />
+                                <span
+                                  className={`font-bold text-xs truncate ${
+                                    hasTeamConflict ? 'text-rose-200' : 'text-cyan-200'
+                                  }`}
+                                >
+                                  {eq.nome}
+                                </span>
                                 <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
                                   {members.length} integrante(s)
                                 </span>
+                                {hasTeamConflict && (
+                                  <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase inline-flex items-center gap-1">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    <span>
+                                      Duplicidade obrigatória ({teamConflictCount})
+                                    </span>
+                                  </span>
+                                )}
                                 {eq.alteradaNaOperacao && (
                                   <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-200">
                                     Ajustada p/ operação
@@ -4301,19 +4490,34 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                     {members.map(m => {
                                       const rowKey = `${eq.id}::${m.userId}`;
                                       const isReplacing = editingTeamMemberKey === rowKey;
+                                      const otherTeamsWithUser =
+                                        duplicateTeamMembersInfo.otherTeamsByTeamAndUser.get(rowKey) || [];
+                                      const isDuplicateMember = otherTeamsWithUser.length > 0;
                                       return (
                                         <div
                                           key={m.userId}
-                                          className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${
+                                            isDuplicateMember
+                                              ? 'bg-rose-500/15 border-rose-500/75'
+                                              : 'bg-slate-950/70 border-slate-800'
+                                          }`}
                                         >
                                           <div className="min-w-0 flex-1">
                                             <div className="flex flex-wrap items-center gap-1.5">
+                                              {isDuplicateMember && (
+                                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                              )}
                                               <span className="font-semibold text-slate-100 text-[11px]">
                                                 {m.name}
                                               </span>
                                               {m.masp && (
                                                 <span className="text-[10px] font-mono text-slate-400">
                                                   MASP {formatMasp(m.masp)}
+                                                </span>
+                                              )}
+                                              {isDuplicateMember && (
+                                                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
+                                                  Também em: {otherTeamsWithUser.join(', ')} — remover de uma equipe
                                                 </span>
                                               )}
                                               {m.substituidoDeNome && (
@@ -4339,11 +4543,23 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                                 className="bg-slate-900 border border-sky-500/60 text-slate-100 rounded-lg px-2 py-1 text-[11px] focus:outline-none"
                                               >
                                                 <option value="">Trocar por policial da unidade...</option>
-                                                {availableToAdd.map(u => (
-                                                  <option key={u.id} value={u.id}>
-                                                    {u.name} — MASP {formatMasp(u.masp)}
-                                                  </option>
-                                                ))}
+                                                {availableToAdd.map(u => {
+                                                  const teamsOfU =
+                                                    duplicateTeamMembersInfo.teamNamesByUserId.get(u.id) || [];
+                                                  const alreadyInOtherTeam = teamsOfU.length > 0;
+                                                  return (
+                                                    <option
+                                                      key={u.id}
+                                                      value={u.id}
+                                                      disabled={alreadyInOtherTeam}
+                                                    >
+                                                      {u.name} — MASP {formatMasp(u.masp)}
+                                                      {alreadyInOtherTeam
+                                                        ? ` (já em ${teamsOfU.join(', ')})`
+                                                        : ''}
+                                                    </option>
+                                                  );
+                                                })}
                                               </select>
                                               <button
                                                 type="button"
@@ -4368,11 +4584,15 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                               <button
                                                 type="button"
                                                 onClick={() => handleRemoveMemberFromEquipeOp(eq.id, m.userId)}
-                                                className="px-2 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold inline-flex items-center gap-1 transition"
+                                                className={`px-2 py-1 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 transition ${
+                                                  isDuplicateMember
+                                                    ? 'bg-rose-600 hover:bg-rose-500 border-rose-500 text-white shadow-sm'
+                                                    : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-200'
+                                                }`}
                                                 title="Retirar / excluir este integrante desta operação"
                                               >
                                                 <Trash2 className="w-3 h-3" />
-                                                <span>Retirar</span>
+                                                <span>{isDuplicateMember ? 'Retirar desta equipe' : 'Retirar'}</span>
                                               </button>
                                             </div>
                                           )}
@@ -4415,11 +4635,21 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
                                       className="flex-1 bg-slate-950 border border-slate-700 text-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] focus:outline-none focus:border-cyan-400"
                                     >
                                       <option value="">+ Incluir outro policial da unidade nesta equipe...</option>
-                                      {availableToAdd.map(u => (
-                                        <option key={u.id} value={u.id}>
-                                          {u.name} — MASP {formatMasp(u.masp)}
-                                        </option>
-                                      ))}
+                                      {availableToAdd.map(u => {
+                                        const teamsOfU =
+                                          duplicateTeamMembersInfo.teamNamesByUserId.get(u.id) || [];
+                                        const alreadyInOtherTeam = teamsOfU.length > 0;
+                                        return (
+                                          <option
+                                            key={u.id}
+                                            value={u.id}
+                                            disabled={alreadyInOtherTeam}
+                                          >
+                                            {u.name} — MASP {formatMasp(u.masp)}
+                                            {alreadyInOtherTeam ? ` (já em ${teamsOfU.join(', ')})` : ''}
+                                          </option>
+                                        );
+                                      })}
                                     </select>
                                     <button
                                       type="button"
@@ -5829,6 +6059,18 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
           )}
         </div>
 
+        {/* Aviso bloqueante junto aos botões de salvar caso haja policial duplicado em equipes */}
+        {duplicateTeamMembersInfo.conflicts.length > 0 && (
+          <div className="bg-rose-500/15 border-2 border-rose-500/75 rounded-xl px-3.5 py-2.5 flex items-start gap-2 text-xs">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="text-rose-100">
+              <strong className="font-black uppercase text-rose-200">Salvamento bloqueado: </strong>
+              há {duplicateTeamMembersInfo.conflicts.length} policial(is) em mais de uma equipe selecionada em{' '}
+              <strong>Equipe ou integrante</strong>. Remova-o(s) de uma das equipes para liberar o salvamento.
+            </div>
+          </div>
+        )}
+
         {/* Botões finais */}
         <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-slate-800">
           {editingReport && (
@@ -5844,9 +6086,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={isSubmitting || duplicateTeamMembersInfo.conflicts.length > 0}
             onClick={() => handleSave(false)}
-            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-bold text-xs rounded-xl transition flex items-center space-x-2 disabled:opacity-50"
+            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 font-bold text-xs rounded-xl transition flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save className="w-4 h-4" />
             <span>{editingReport ? 'Salvar Alterações' : 'Salvar Relatório'}</span>
@@ -5854,9 +6096,9 @@ export const RelatorioOperacoesPolicialForm: React.FC<RelatorioOperacoesPolicial
 
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={isSubmitting || duplicateTeamMembersInfo.conflicts.length > 0}
             onClick={() => handleSave(true)}
-            className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl shadow transition flex items-center space-x-2 disabled:opacity-50"
+            className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl shadow transition flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Printer className="w-4 h-4" />
             <span>{editingReport ? 'Salvar e Imprimir' : 'Salvar e Imprimir Relatório'}</span>
