@@ -42,6 +42,8 @@ import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
 import {
   PLANTAO_COLOR_PALETTE,
+  PlantaoActiveVacationTransfer,
+  PlantaoMandatoryVacancy,
   PlantaoShiftSlotInfo,
   PlantaoVacationRebalancingSuggestion,
   buildPlantaoCompetitorsWithSubstitute,
@@ -115,6 +117,19 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [nomesEscalaPorUsuario, setNomesEscalaPorUsuario] = useState<Record<string, string>>({});
   const [remanejamentosFerias, setRemanejamentosFerias] = useState<PlantaoRemanejamentoFerias[]>([]);
   const [selectedDonorByFeriasKey, setSelectedDonorByFeriasKey] = useState<Record<string, string>>({});
+  const [selectedMandatorySubByVacId, setSelectedMandatorySubByVacId] = useState<Record<string, string>>({});
+  const [revertWarningMsg, setRevertWarningMsg] = useState('');
+
+  // Formulário "Fazer Substituição de Férias / Distribuição nas Equipes" (disponível a qualquer momento)
+  const [showManualSubForm, setShowManualSubForm] = useState(false);
+  const [manualSubMode, setManualSubMode] = useState<'FERIAS' | 'DISTRIBUICAO'>('FERIAS');
+  const [manualSubFeriasKey, setManualSubFeriasKey] = useState('');
+  const [manualSubTargetCompId, setManualSubTargetCompId] = useState('');
+  const [manualSubDonorUserId, setManualSubDonorUserId] = useState('');
+  const [manualSubDataInicio, setManualSubDataInicio] = useState('');
+  const [manualSubDataRetorno, setManualSubDataRetorno] = useState('');
+  const [manualSubMotivo, setManualSubMotivo] = useState('');
+
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
   const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
   const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
@@ -276,6 +291,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     setNomesEscalaPorUsuario({});
     setRemanejamentosFerias([]);
     setSelectedDonorByFeriasKey({});
+    setSelectedMandatorySubByVacId({});
+    setRevertWarningMsg('');
+    setShowManualSubForm(false);
     setDataInicio(getTodayIso());
     setHoraInicioDiurno('07:00');
     setHoraInicioNoturno('19:00');
@@ -538,14 +556,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
       substitutoUserId: isSixUserSubstituteTeam
         ? substituteCompetitor?.id || null
-        : canConfigureFreeScale
-        ? substitutoUserId || null
-        : null,
+        : substitutoUserId || null,
       binomios: derivedBinomios,
       modoExibicao: canConfigureFreeScale ? modoExibicao : 'USUARIOS',
       gruposLivres: cleanGruposLivres,
       nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
-      remanejamentosFerias: canConfigureFreeScale ? remanejamentosFerias : [],
+      remanejamentosFerias: !isSixUserSubstituteTeam ? remanejamentosFerias : [],
       dataInicio,
       horaInicioDiurno,
       horaInicioNoturno,
@@ -615,12 +631,175 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const rebalancingPlan = schedule.rebalancingPlan || {
     activeTransfers: [],
     pendingSuggestions: [],
-    returnSuggestions: []
+    returnSuggestions: [],
+    mandatoryVacancies: []
   };
   const activeDisplayVersion = timelineResult.primaryVersion;
   const displayCompetitors =
     timelineResult.competitors.length > 0 ? timelineResult.competitors : competitors;
   const displaySubstitute = timelineResult.substituteCompetitor ?? substituteCompetitor;
+
+  const allScheduleMembersList = useMemo(() => {
+    const map = new Map<
+      string,
+      { userId: string; name: string; masp?: string; compId: string; compLabel: string; compSize: number }
+    >();
+    for (const c of displayCompetitors) {
+      for (const m of c.membros) {
+        if (!map.has(m.userId)) {
+          map.set(m.userId, {
+            userId: m.userId,
+            name: m.name,
+            masp: m.masp,
+            compId: c.id,
+            compLabel: c.abreviacao,
+            compSize: c.membros.length
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [displayCompetitors]);
+
+  const scheduleMemberFeriasOptions = useMemo(() => {
+    const memberById = new Map<string, (typeof allScheduleMembersList)[number]>(
+      allScheduleMembersList.map((m) => [m.userId, m])
+    );
+    return feriasList
+      .filter((f) => f.userId && f.dataInicio && f.dataRetorno && memberById.has(f.userId))
+      .map((f) => {
+        const mem = memberById.get(f.userId)!;
+        return {
+          key: `${f.id}::${f.userId}`,
+          feriasId: f.id,
+          userId: f.userId,
+          userName: mem.name,
+          masp: mem.masp,
+          compId: mem.compId,
+          compLabel: mem.compLabel,
+          dataInicio: f.dataInicio,
+          dataRetorno: f.dataRetorno
+        };
+      })
+      .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio));
+  }, [feriasList, allScheduleMembersList]);
+
+  const canUseVacationRebalancing = !isSixUserSubstituteTeam && displayCompetitors.length >= 2;
+
+  const handleOpenManualSubForm = () => {
+    if (showManualSubForm) {
+      setShowManualSubForm(false);
+      return;
+    }
+    const monthStart = formatDateStr(viewYear, viewMonth, 1);
+    const daysTotal = new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate();
+    const monthEnd = formatDateStr(viewYear, viewMonth, daysTotal);
+    const monthFerias =
+      scheduleMemberFeriasOptions.find((f) => f.dataInicio <= monthEnd && f.dataRetorno > monthStart) ||
+      scheduleMemberFeriasOptions[0] ||
+      null;
+    if (monthFerias) {
+      setManualSubMode('FERIAS');
+      setManualSubFeriasKey(monthFerias.key);
+      setManualSubTargetCompId(monthFerias.compId);
+      setManualSubDataInicio(monthFerias.dataInicio);
+      setManualSubDataRetorno(monthFerias.dataRetorno);
+      setManualSubMotivo('');
+    } else {
+      setManualSubMode('DISTRIBUICAO');
+      setManualSubFeriasKey('');
+      setManualSubTargetCompId(displayCompetitors[0]?.id || '');
+      setManualSubDataInicio(monthStart);
+      setManualSubDataRetorno(monthEnd);
+      setManualSubMotivo('Distribuição nas equipes');
+    }
+    setManualSubDonorUserId('');
+    setShowManualSubForm(true);
+  };
+
+  const handleSelectManualFerias = (fKey: string) => {
+    setManualSubFeriasKey(fKey);
+    const found = scheduleMemberFeriasOptions.find((f) => f.key === fKey);
+    if (found) {
+      setManualSubTargetCompId(found.compId);
+      setManualSubDataInicio(found.dataInicio);
+      setManualSubDataRetorno(found.dataRetorno);
+      if (manualSubDonorUserId === found.userId) setManualSubDonorUserId('');
+    }
+  };
+
+  const handleSubmitManualSubstitution = () => {
+    setErrorMsg('');
+    if (!manualSubTargetCompId) {
+      setErrorMsg('Selecione a equipe ou plantonista que receberá a substituição.');
+      return;
+    }
+    if (!manualSubDonorUserId) {
+      setErrorMsg('Escolha obrigatoriamente o policial substituto que será remanejado.');
+      return;
+    }
+    if (!manualSubDataInicio || !manualSubDataRetorno || manualSubDataRetorno <= manualSubDataInicio) {
+      setErrorMsg('Informe uma data de início e uma data de retorno válidas (retorno posterior ao início).');
+      return;
+    }
+    const donorComp = displayCompetitors.find(
+      (c) => c.id !== manualSubTargetCompId && c.membros.some((m) => m.userId === manualSubDonorUserId)
+    );
+    const targetComp = displayCompetitors.find((c) => c.id === manualSubTargetCompId);
+    if (!donorComp || !targetComp) {
+      setErrorMsg('O policial substituto deve pertencer a outra equipe/plantão diferente do destino.');
+      return;
+    }
+
+    const linkedFer =
+      manualSubMode === 'FERIAS'
+        ? scheduleMemberFeriasOptions.find((f) => f.key === manualSubFeriasKey) || null
+        : null;
+
+    if (manualSubMode === 'FERIAS' && linkedFer && linkedFer.userId === manualSubDonorUserId) {
+      setErrorMsg('O policial substituto não pode ser o mesmo policial que está em férias.');
+      return;
+    }
+
+    const feriasIdVal = linkedFer ? linkedFer.feriasId : `manual-dist-${Date.now()}`;
+    const vacationUserIdVal = linkedFer ? linkedFer.userId : '';
+    const motivoVal =
+      manualSubMode === 'DISTRIBUICAO'
+        ? manualSubMotivo.trim() || 'Distribuição nas equipes'
+        : undefined;
+
+    const nextItem: PlantaoRemanejamentoFerias = {
+      id: `rem-${feriasIdVal}-${manualSubDonorUserId}`,
+      feriasId: feriasIdVal,
+      vacationUserId: vacationUserIdVal,
+      targetCompetitorId: targetComp.id,
+      donorUserId: manualSubDonorUserId,
+      donorCompetitorId: donorComp.id,
+      dataInicio: manualSubDataInicio,
+      dataRetorno: manualSubDataRetorno,
+      origem: 'MANUAL',
+      retornoConfirmado: false,
+      revertidoSemSubstituto: false,
+      ...(motivoVal ? { motivo: motivoVal } : {})
+    };
+
+    setRemanejamentosFerias((prev) => [
+      ...prev.filter((r) =>
+        vacationUserIdVal
+          ? !(r.feriasId === feriasIdVal && r.vacationUserId === vacationUserIdVal)
+          : r.id !== nextItem.id
+      ),
+      nextItem
+    ]);
+    setRevertWarningMsg('');
+    setShowManualSubForm(false);
+    const donorName = allUsersById.get(manualSubDonorUserId)?.name || 'Policial';
+    setSuccessMsg(
+      linkedFer
+        ? `Substituição de férias aplicada: ${donorName} (de ${donorComp.abreviacao}) assumirá os plantões de ${linkedFer.userName} (${targetComp.abreviacao}) de ${formatDateBr(manualSubDataInicio)} a ${formatDateBr(manualSubDataRetorno)}. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+        : `Distribuição aplicada: ${donorName} (de ${donorComp.abreviacao}) remanejado para ${targetComp.abreviacao} de ${formatDateBr(manualSubDataInicio)} a ${formatDateBr(manualSubDataRetorno)}. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+    );
+  };
 
   const handleApplyVacationSuggestion = (
     sug: PlantaoVacationRebalancingSuggestion,
@@ -641,7 +820,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       dataInicio: sug.dataInicio,
       dataRetorno: sug.dataRetorno,
       origem: isDefault ? 'SUGERIDO_ACEITO' : 'MANUAL',
-      retornoConfirmado: false
+      retornoConfirmado: false,
+      revertidoSemSubstituto: false
     };
     setRemanejamentosFerias((prev) => [
       ...prev.filter(
@@ -649,60 +829,227 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       ),
       nextItem
     ]);
+    setRevertWarningMsg('');
     setSuccessMsg(
       `Substituição aplicada: ${donorOpt.userName} assumirá os plantões de ${sug.vacationUserName} (${formatDateBr(sug.dataInicio)} a ${formatDateBr(sug.dataRetorno)}) sem plantões extras. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
     );
   };
 
+  const handleApplyMandatorySubstitute = (vac: PlantaoMandatoryVacancy) => {
+    setErrorMsg('');
+    const chosenId = selectedMandatorySubByVacId[vac.id] || '';
+    if (!chosenId) {
+      setErrorMsg(
+        `Escolha obrigatoriamente um policial substituto para cobrir ${vac.targetCompetitorLabel} (${formatDateBr(vac.dataInicio)} a ${formatDateBr(vac.dataRetorno)}). Não pode existir um dia sem plantonista.`
+      );
+      return;
+    }
+    const donorComp = displayCompetitors.find(
+      (c) => c.id !== vac.targetCompetitorId && c.membros.some((m) => m.userId === chosenId)
+    );
+    if (!donorComp) {
+      setErrorMsg('O substituto selecionado precisa pertencer a outra equipe/plantão.');
+      return;
+    }
+    const nextItem: PlantaoRemanejamentoFerias = {
+      id: `rem-${vac.feriasId}-${chosenId}`,
+      feriasId: vac.feriasId,
+      vacationUserId: vac.vacationUserId,
+      targetCompetitorId: vac.targetCompetitorId,
+      donorUserId: chosenId,
+      donorCompetitorId: donorComp.id,
+      dataInicio: vac.dataInicio,
+      dataRetorno: vac.dataRetorno,
+      origem: 'MANUAL',
+      retornoConfirmado: false,
+      revertidoSemSubstituto: false
+    };
+    setRemanejamentosFerias((prev) => [
+      ...prev.filter((r) =>
+        vac.vacationUserId
+          ? !(r.feriasId === vac.feriasId && r.vacationUserId === vac.vacationUserId)
+          : r.feriasId !== vac.feriasId
+      ),
+      nextItem
+    ]);
+    setSelectedMandatorySubByVacId((prev) => {
+      const copy = { ...prev };
+      delete copy[vac.id];
+      return copy;
+    });
+    setRevertWarningMsg('');
+    const donorName = allUsersById.get(chosenId)?.name || 'Policial';
+    setSuccessMsg(
+      `Substituto obrigatório definido: ${donorName} (de ${donorComp.abreviacao}) assumirá ${vac.targetCompetitorLabel} (${formatDateBr(vac.dataInicio)} a ${formatDateBr(vac.dataRetorno)}). Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+    );
+  };
+
   const handleChangeActiveTransferDonor = (
-    feriasId: string,
-    vacationUserId: string,
-    targetCompetitorId: string,
-    dataInicioTr: string,
-    dataRetornoTr: string,
+    tr: PlantaoActiveVacationTransfer,
     newDonorUserId: string
   ) => {
     if (!newDonorUserId) return;
     const donorComp = displayCompetitors.find(
-      (c) => c.id !== targetCompetitorId && c.membros.some((m) => m.userId === newDonorUserId)
+      (c) => c.id !== tr.targetCompetitorId && c.membros.some((m) => m.userId === newDonorUserId)
     );
     if (!donorComp) return;
     const nextItem: PlantaoRemanejamentoFerias = {
-      id: `rem-${feriasId}-${newDonorUserId}`,
-      feriasId,
-      vacationUserId,
-      targetCompetitorId,
+      id: `rem-${tr.feriasId}-${newDonorUserId}`,
+      feriasId: tr.feriasId,
+      vacationUserId: tr.vacationUserId,
+      targetCompetitorId: tr.targetCompetitorId,
       donorUserId: newDonorUserId,
       donorCompetitorId: donorComp.id,
-      dataInicio: dataInicioTr,
-      dataRetorno: dataRetornoTr,
+      dataInicio: tr.dataInicio,
+      dataRetorno: tr.dataRetorno,
       origem: 'MANUAL',
-      retornoConfirmado: false
+      retornoConfirmado: false,
+      revertidoSemSubstituto: false,
+      ...(tr.motivo ? { motivo: tr.motivo } : {})
     };
     setRemanejamentosFerias((prev) => [
-      ...prev.filter(
-        (r) => !(r.feriasId === feriasId && r.vacationUserId === vacationUserId)
+      ...prev.filter((r) =>
+        tr.vacationUserId
+          ? !(r.feriasId === tr.feriasId && r.vacationUserId === tr.vacationUserId)
+          : r.id !== tr.id
       ),
       nextItem
     ]);
+    setRevertWarningMsg('');
     const donorName = allUsersById.get(newDonorUserId)?.name || 'Policial';
     setSuccessMsg(
       `Substituto alterado para ${donorName} (remanejado de ${donorComp.abreviacao}). Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
     );
   };
 
-  const handleRemoveSavedTransfer = (feriasId: string, vacationUserId: string) => {
-    setRemanejamentosFerias((prev) =>
-      prev.filter((r) => !(r.feriasId === feriasId && r.vacationUserId === vacationUserId))
+  const willRevertLeaveTargetEmpty = (tr: PlantaoActiveVacationTransfer): boolean => {
+    const targetComp = displayCompetitors.find((c) => c.id === tr.targetCompetitorId);
+    if (!targetComp) return false;
+    const todayIso = getTodayIso();
+    // Se a cobertura já terminou antes de hoje e fora do mês visualizado, não gera vazio pendente
+    const monthStart = formatDateStr(viewYear, viewMonth, 1);
+    const daysTotal = new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate();
+    const monthEndExcl = formatDateStr(viewYear, viewMonth, daysTotal) + 'Z';
+    const overlapsFutureOrViewed =
+      tr.dataRetorno > todayIso || (tr.dataInicio < monthEndExcl && tr.dataRetorno > monthStart);
+    if (!overlapsFutureOrViewed) return false;
+
+    const isAbsentInTrWindow = (uid: string) => {
+      const onFerias = feriasList.some(
+        (f) => f.userId === uid && f.dataInicio < tr.dataRetorno && f.dataRetorno > tr.dataInicio
+      );
+      if (onFerias) return true;
+      const onAfast = afastamentosList.some(
+        (a) =>
+          a.ativo &&
+          a.userId === uid &&
+          !(isPatrimonialUnit && a.podeParticiparPlantaoPatrimonial === true) &&
+          a.dataInicio < tr.dataRetorno &&
+          (!a.dataFim || a.dataFim >= tr.dataInicio)
+      );
+      return onAfast;
+    };
+
+    const naturalActive = targetComp.membros.filter((m) => !isAbsentInTrWindow(m.userId)).length;
+    const otherIncoming = rebalancingPlan.activeTransfers.filter(
+      (other) =>
+        other.id !== tr.id &&
+        other.targetCompetitorId === tr.targetCompetitorId &&
+        other.dataInicio < tr.dataRetorno &&
+        other.dataRetorno > tr.dataInicio
+    ).length;
+    const otherOutgoing = rebalancingPlan.activeTransfers.filter(
+      (other) =>
+        other.id !== tr.id &&
+        other.donorCompetitorId === tr.targetCompetitorId &&
+        other.dataInicio < tr.dataRetorno &&
+        other.dataRetorno > tr.dataInicio
+    ).length;
+
+    return Math.max(0, naturalActive + otherIncoming - otherOutgoing) === 0;
+  };
+
+  const handleRevertTransferToOriginal = (tr: PlantaoActiveVacationTransfer) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    const leavesEmpty = willRevertLeaveTargetEmpty(tr);
+
+    if (leavesEmpty) {
+      // Reverte para a escala original, mantendo o vazio persistente na escala e exigindo substituto obrigatório
+      const revertedRecord: PlantaoRemanejamentoFerias = {
+        id: tr.id,
+        feriasId: tr.feriasId,
+        vacationUserId: tr.vacationUserId,
+        targetCompetitorId: tr.targetCompetitorId,
+        donorUserId: tr.donorUserId,
+        donorCompetitorId: tr.donorCompetitorId,
+        dataInicio: tr.dataInicio,
+        dataRetorno: tr.dataRetorno,
+        origem: tr.origem,
+        retornoConfirmado: false,
+        revertidoSemSubstituto: true,
+        ...(tr.motivo ? { motivo: tr.motivo } : {})
+      };
+      setRemanejamentosFerias((prev) => [
+        ...prev.filter((r) =>
+          tr.vacationUserId
+            ? !(r.feriasId === tr.feriasId && r.vacationUserId === tr.vacationUserId)
+            : r.id !== tr.id
+        ),
+        revertedRecord
+      ]);
+      const warnText = `Atenção: escala revertida para a original, mas o plantão ${tr.targetCompetitorLabel} (${formatDateBr(tr.dataInicio)} a ${formatDateBr(tr.dataRetorno)}) ficou sem nenhum plantonista! Não pode existir um dia sem um plantonista — o vazio permanecerá na escala e a substituição é obrigatória. Escolha obrigatoriamente um substituto abaixo.`;
+      setRevertWarningMsg(warnText);
+      setErrorMsg(warnText);
+      return;
+    }
+
+    // Não deixa dia vazio: reverte normalmente para a escala original
+    if (tr.origem === 'AUTO_DESIGNADO') {
+      const confirmedReturn: PlantaoRemanejamentoFerias = {
+        id: tr.id,
+        feriasId: tr.feriasId,
+        vacationUserId: tr.vacationUserId,
+        targetCompetitorId: tr.targetCompetitorId,
+        donorUserId: tr.donorUserId,
+        donorCompetitorId: tr.donorCompetitorId,
+        dataInicio: tr.dataInicio,
+        dataRetorno: tr.dataRetorno,
+        origem: tr.origem,
+        retornoConfirmado: true,
+        revertidoSemSubstituto: false
+      };
+      setRemanejamentosFerias((prev) => [
+        ...prev.filter((r) => !(r.feriasId === tr.feriasId && r.vacationUserId === tr.vacationUserId)),
+        confirmedReturn
+      ]);
+    } else {
+      setRemanejamentosFerias((prev) =>
+        prev.filter((r) =>
+          tr.vacationUserId
+            ? !(r.feriasId === tr.feriasId && r.vacationUserId === tr.vacationUserId)
+            : r.id !== tr.id
+        )
+      );
+    }
+    setRevertWarningMsg('');
+    setSuccessMsg(
+      `Remanejamento de ${tr.donorUserName} revertido para a escala original. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
     );
-    setSuccessMsg('Remanejamento removido da escala em edição.');
   };
 
   const handleConfirmReturnToOriginal = (feriasId: string, vacationUserId: string) => {
+    const activeMatch = rebalancingPlan.activeTransfers.find(
+      (t) => t.feriasId === feriasId && t.vacationUserId === vacationUserId
+    );
+    if (activeMatch && !activeMatch.isEndedInPeriod && willRevertLeaveTargetEmpty(activeMatch)) {
+      handleRevertTransferToOriginal(activeMatch);
+      return;
+    }
     setRemanejamentosFerias((prev) =>
       prev.map((r) =>
         r.feriasId === feriasId && r.vacationUserId === vacationUserId
-          ? { ...r, retornoConfirmado: true }
+          ? { ...r, retornoConfirmado: true, revertidoSemSubstituto: false }
           : r
       )
     );
@@ -778,6 +1125,27 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return;
     }
 
+    // Validação obrigatória: não pode existir um dia/turno sem plantonista por férias ou reversão
+    const vacantVacationDaysInMonth = schedule.daysInMonth.filter(
+      (d) =>
+        !d.isBeforeStart &&
+        ((d.diurnoInfo.isVacationVacant && !d.diurnoInfo.competitor) ||
+          (d.noturnoInfo.isVacationVacant && !d.noturnoInfo.competitor))
+    );
+    const hasRevertedPending = remanejamentosFerias.some((r) => r.revertidoSemSubstituto);
+    if (
+      canUseVacationRebalancing &&
+      (rebalancingPlan.mandatoryVacancies.length > 0 ||
+        vacantVacationDaysInMonth.length > 0 ||
+        hasRevertedPending)
+    ) {
+      const msg =
+        'Não é possível salvar a escala: não pode existir um dia sem nenhum plantonista. O vazio persiste na escala e a substituição é obrigatória — escolha obrigatoriamente um substituto na seção "Substituição e Remanejamento Inteligente de Férias".';
+      setRevertWarningMsg(msg);
+      setErrorMsg(msg);
+      return;
+    }
+
     setSaving(true);
     try {
       const cleanGruposLivres = canConfigureFreeScale
@@ -796,14 +1164,14 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
         substitutoUserId: isSixUserSubstituteTeam
           ? substituteCompetitor?.id || null
-          : canConfigureFreeScale
-          ? substitutoUserId || null
-          : null,
+          : substitutoUserId || null,
         binomios: derivedBinomios,
         modoExibicao: canConfigureFreeScale ? modoExibicao : ('USUARIOS' as PlantaoEscalaModoExibicao),
         gruposLivres: cleanGruposLivres,
         nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
-        remanejamentosFerias: canConfigureFreeScale ? remanejamentosFerias : [],
+        remanejamentosFerias: !isSixUserSubstituteTeam
+          ? remanejamentosFerias.filter((r) => !r.revertidoSemSubstituto)
+          : [],
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -961,11 +1329,11 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return (
         <div
-          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} em Férias`}
-          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200"
+          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`}
+          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
         >
-          <span className="font-mono shrink-0">{prefix}</span>
-          <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Férias)</span>
+          <span className="font-mono shrink-0 font-black">{prefix}</span>
+          <span className="truncate font-bold">Vago • {slot.replacedCompetitor.abreviacao}</span>
         </div>
       );
     }
@@ -1950,22 +2318,26 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        )}
 
-            {/* Remanejamento Inteligente de Férias (Montagem Livre — sem plantões extras) */}
-            <div className="bg-slate-950/75 border border-sky-500/35 rounded-xl p-4 space-y-3.5">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                    <ArrowRightLeft className="w-4 h-4 text-sky-400" />
-                    <span>Substituição e Remanejamento Inteligente de Férias</span>
-                  </div>
-                  <p className="text-[11px] text-slate-300/90">
-                    Equilibra os plantões sem gerar horas extras: só remaneja quando existe outra dupla/trio com excedente suficiente (ex.: solo em férias puxa de dupla/trio; dupla em férias só puxa de trio com 3+ integrantes). Prioriza o maior efetivo e o <strong>maior MASP</strong>.
-                  </p>
+        {/* Substituição e Remanejamento Inteligente de Férias (disponível a qualquer momento para férias ou distribuição nas equipes) */}
+        {canUseVacationRebalancing && (
+          <div className="bg-slate-950/75 border border-sky-500/35 rounded-2xl p-4 space-y-3.5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <ArrowRightLeft className="w-4 h-4 text-sky-400" />
+                  <span>Substituição e Remanejamento Inteligente de Férias</span>
                 </div>
+                <p className="text-[11px] text-slate-300/90">
+                  Pode ser acionado <strong>a qualquer momento</strong> sempre que houver férias ou necessidade de distribuição nas equipes. Não pode existir um dia sem plantonista — em caso de reversão com período vago, a escolha de um substituto é obrigatória.
+                </p>
+              </div>
 
+              <div className="flex flex-col sm:flex-row sm:items-end gap-2.5 shrink-0">
                 {/* Responsável automático por substituir férias (opcional, editável a qualquer momento) */}
-                <div className="min-w-[270px] space-y-1">
+                <div className="min-w-[250px] space-y-1">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-sky-200">
                     Responsável Automático por Férias (Opcional)
                   </label>
@@ -1978,32 +2350,320 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                     <option value="">
                       Nenhum — solicitar sugestão (maior MASP da maior dupla/trio)
                     </option>
-                    {allIndividualCandidates.map((m) => {
-                      const compOfMember = displayCompetitors.find((c) =>
-                        c.membros.some((cm) => cm.userId === m.userId)
-                      );
-                      return (
-                        <option key={m.userId} value={m.userId}>
-                          {m.name}
-                          {m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
-                          {compOfMember ? ` (${compOfMember.abreviacao})` : ''}
-                        </option>
-                      );
-                    })}
+                    {allScheduleMembersList.map((m) => (
+                      <option key={m.userId} value={m.userId}>
+                        {m.name}
+                        {m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
+                        {m.compLabel ? ` (${m.compLabel})` : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
-              </div>
 
-              {/* A) Solicitações / Sugestões Pendentes */}
-              {rebalancingPlan.pendingSuggestions.length > 0 && (
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={handleOpenManualSubForm}
+                    className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs shadow transition flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>{showManualSubForm ? 'Fechar Substituição' : 'Fazer Substituição de Férias'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Formulário manual: Fazer Substituição de Férias / Distribuição nas Equipes (a qualquer momento) */}
+            {canManage && showManualSubForm && (
+              <div className="bg-sky-950/35 border border-sky-500/45 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-black uppercase tracking-wider text-sky-200 flex items-center gap-1.5">
+                    <UserCheck className="w-4 h-4 text-sky-400" />
+                    <span>Fazer Substituição de Férias ou Distribuição nas Equipes</span>
+                  </div>
+                  <div className="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualSubMode('FERIAS');
+                        if (!manualSubFeriasKey && scheduleMemberFeriasOptions.length > 0) {
+                          handleSelectManualFerias(scheduleMemberFeriasOptions[0].key);
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-bold transition ${
+                        manualSubMode === 'FERIAS'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Cobrir Férias ({scheduleMemberFeriasOptions.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManualSubMode('DISTRIBUICAO');
+                        setManualSubFeriasKey('');
+                        if (!manualSubMotivo) setManualSubMotivo('Distribuição nas equipes');
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-bold transition ${
+                        manualSubMode === 'DISTRIBUICAO'
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Distribuição Livre nas Equipes
+                    </button>
+                  </div>
+                </div>
+
+                {manualSubMode === 'FERIAS' ? (
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Policial em Férias na Escala *
+                    </label>
+                    {scheduleMemberFeriasOptions.length > 0 ? (
+                      <select
+                        value={manualSubFeriasKey}
+                        onChange={(e) => handleSelectManualFerias(e.target.value)}
+                        className="w-full bg-slate-950 border border-sky-500/40 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                      >
+                        <option value="">-- Selecione o policial em férias --</option>
+                        {scheduleMemberFeriasOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.userName}
+                            {opt.masp ? ` (MASP ${formatMasp(opt.masp)})` : ''} — {opt.compLabel} •{' '}
+                            {formatDateBr(opt.dataInicio)} a {formatDateBr(opt.dataRetorno)}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/35 rounded-lg px-3 py-2">
+                        Nenhuma férias cadastrada para os integrantes desta escala. Use a aba{' '}
+                        <strong>&ldquo;Distribuição Livre nas Equipes&rdquo;</strong> ao lado para remanejar qualquer policial no período desejado.
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        Equipe / Plantão de Destino *
+                      </label>
+                      <select
+                        value={manualSubTargetCompId}
+                        onChange={(e) => {
+                          setManualSubTargetCompId(e.target.value);
+                          setManualSubDonorUserId('');
+                        }}
+                        className="w-full bg-slate-950 border border-sky-500/40 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                      >
+                        <option value="">-- Selecione o plantão/equipe de destino --</option>
+                        {displayCompetitors.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.abreviacao} — {c.nome} ({c.membros.length} integrante{c.membros.length === 1 ? '' : 's'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        Motivo / Observação (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={manualSubMotivo}
+                        onChange={(e) => setManualSubMotivo(e.target.value.slice(0, 120))}
+                        placeholder="Ex.: Distribuição nas equipes, reforço operacional..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Policial Substituto (Remanejado) *
+                    </label>
+                    <select
+                      value={manualSubDonorUserId}
+                      onChange={(e) => setManualSubDonorUserId(e.target.value)}
+                      className="w-full bg-slate-950 border border-sky-500/40 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
+                    >
+                      <option value="">-- Escolha o policial substituto --</option>
+                      {displayCompetitors
+                        .filter((c) => c.id !== manualSubTargetCompId)
+                        .flatMap((c) =>
+                          c.membros.map((m) => ({
+                            userId: m.userId,
+                            name: m.name,
+                            masp: m.masp,
+                            compLabel: c.abreviacao,
+                            compSize: c.membros.length
+                          }))
+                        )
+                        .sort((a, b) => {
+                          if (b.compSize !== a.compSize) return b.compSize - a.compSize;
+                          return a.name.localeCompare(b.name, 'pt-BR');
+                        })
+                        .map((cand) => (
+                          <option key={cand.userId} value={cand.userId}>
+                            {cand.name}
+                            {cand.masp ? ` — MASP ${formatMasp(cand.masp)}` : ''} — de {cand.compLabel} ({cand.compSize} int.)
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Data Início da Substituição *
+                    </label>
+                    <input
+                      type="date"
+                      value={manualSubDataInicio}
+                      onChange={(e) => setManualSubDataInicio(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:border-sky-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                      Retorno à Escala Original *
+                    </label>
+                    <input
+                      type="date"
+                      value={manualSubDataRetorno}
+                      onChange={(e) => setManualSubDataRetorno(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:border-sky-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowManualSubForm(false)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitManualSubstitution}
+                    className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow transition flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Confirmar Substituição de Férias</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ALERTA OBRIGATÓRIO: Vazio na escala (dia sem plantonista — substituição obrigatória!) */}
+            {(rebalancingPlan.mandatoryVacancies.length > 0 || revertWarningMsg) && (
+              <div className="bg-rose-500/15 border-2 border-rose-500/70 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <div className="font-black uppercase tracking-wider text-rose-200">
+                      Aviso Obrigatório: Dia(s) Sem Nenhum Plantonista na Escala (Vazio Persistente)
+                    </div>
+                    <p className="text-[11px] text-rose-100/95 leading-relaxed">
+                      {revertWarningMsg ||
+                        'Não poderá existir um dia sem nenhum plantonista na escala. Enquanto não for selecionado um policial substituto, o vazio persistirá no calendário e a escala não poderá ser salva. Escolha obrigatoriamente um substituto abaixo.'}
+                    </p>
+                  </div>
+                </div>
+
+                {rebalancingPlan.mandatoryVacancies.map((vac) => {
+                  const chosenSubId = selectedMandatorySubByVacId[vac.id] || '';
+                  return (
+                    <div
+                      key={vac.id}
+                      className="bg-slate-950/90 border border-rose-500/50 rounded-xl p-3 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-rose-100">
+                          {vac.wasReverted ? (
+                            <span className="inline-block mr-2 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
+                              Revertido • Vazio Ativo
+                            </span>
+                          ) : (
+                            <span className="inline-block mr-2 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
+                              Substituição Obrigatória
+                            </span>
+                          )}
+                          Plantão <span className="text-white">{vac.targetCompetitorLabel}</span> ({vac.vacationUserName}) —{' '}
+                          <span className="font-mono text-rose-200">
+                            {formatDateBr(vac.dataInicio)} a {formatDateBr(vac.dataRetorno)}
+                          </span>
+                        </div>
+                        {vac.vacantDatesInMonth.length > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/50 text-[10px] font-bold text-rose-200">
+                            {vac.vacantDatesInMonth.length} dia(s) vago(s) em {schedule.monthLabel}:{' '}
+                            {vac.vacantDatesInMonth.slice(0, 6).map((d) => d.slice(8, 10)).join(', ')}
+                            {vac.vacantDatesInMonth.length > 6 ? '...' : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <select
+                          value={chosenSubId}
+                          disabled={!canManage}
+                          onChange={(e) =>
+                            setSelectedMandatorySubByVacId((prev) => ({
+                              ...prev,
+                              [vac.id]: e.target.value
+                            }))
+                          }
+                          className="flex-1 bg-slate-900 border border-rose-500/60 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-rose-400 disabled:opacity-60"
+                        >
+                          <option value="">
+                            -- Obrigatório: selecione o policial substituto --
+                          </option>
+                          {vac.eligibleSubstitutes.map((opt, idx) => (
+                            <option key={opt.userId} value={opt.userId}>
+                              {idx === 0 && opt.donorActiveCount >= 2 ? '★ Sugerido (Maior MASP): ' : ''}
+                              {opt.userName}
+                              {opt.masp ? ` — MASP ${formatMasp(opt.masp)}` : ''} — de {opt.donorCompetitorLabel} ({opt.donorActiveCount} ativo{opt.donorActiveCount === 1 ? '' : 's'})
+                            </option>
+                          ))}
+                        </select>
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyMandatorySubstitute(vac)}
+                            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-xs shadow transition shrink-0 flex items-center justify-center gap-1.5"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Definir Substituto Obrigatório</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* A) Solicitações / Sugestões Pendentes (sem duplicar vazios já listados no alerta obrigatório) */}
+            {(() => {
+              const mandatoryKeysSet = new Set(
+                rebalancingPlan.mandatoryVacancies.map((v) => `${v.feriasId}::${v.vacationUserId}`)
+              );
+              const extraSuggestions = rebalancingPlan.pendingSuggestions.filter(
+                (s) => !mandatoryKeysSet.has(`${s.feriasId}::${s.vacationUserId}`)
+              );
+              if (extraSuggestions.length === 0) return null;
+              return (
                 <div className="space-y-2.5">
                   <div className="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
                     <span>
-                      Solicitações de Remanejamento de Férias ({rebalancingPlan.pendingSuggestions.length})
+                      Solicitações de Remanejamento de Férias ({extraSuggestions.length})
                     </span>
                   </div>
-                  {rebalancingPlan.pendingSuggestions.map((sug) => {
+                  {extraSuggestions.map((sug) => {
                     const fKey = `${sug.feriasId}::${sug.vacationUserId}`;
                     const selectedDonorUid =
                       selectedDonorByFeriasKey[fKey] || sug.suggestedDonor.userId;
@@ -2071,165 +2731,165 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                     );
                   })}
                 </div>
-              )}
+              );
+            })()}
 
-              {/* B) Remanejamentos Ativos / Automáticos no Período */}
-              {rebalancingPlan.activeTransfers.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                    <UserCheck className="w-3.5 h-3.5 text-sky-400" />
-                    <span>
-                      Remanejamentos Ativos no Período ({rebalancingPlan.activeTransfers.length})
-                    </span>
-                  </div>
-                  {rebalancingPlan.activeTransfers.map((tr) => {
-                    const otherTeamCandidates = displayCompetitors
-                      .filter((c) => c.id !== tr.targetCompetitorId)
-                      .flatMap((c) =>
-                        c.membros.map((m) => ({
-                          userId: m.userId,
-                          name: m.name,
-                          masp: m.masp,
-                          compLabel: c.abreviacao
-                        }))
-                      );
-                    return (
-                      <div
-                        key={tr.id}
-                        className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
-                      >
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                                tr.origem === 'AUTO_DESIGNADO'
-                                  ? 'bg-sky-500 text-slate-950'
-                                  : 'bg-emerald-500 text-slate-950'
-                              }`}
-                            >
-                              {tr.origem === 'AUTO_DESIGNADO'
-                                ? 'Automático'
-                                : tr.origem === 'SUGERIDO_ACEITO'
-                                ? 'Sugestão Aplicada'
-                                : 'Manual'}
-                            </span>
-                            <span className="font-bold text-slate-100">
-                              {tr.donorUserName}
-                              {tr.donorMasp ? ` (MASP ${formatMasp(tr.donorMasp)})` : ''}
-                            </span>
-                            <span className="text-slate-400">
-                              sai temporariamente de <strong className="text-sky-200">{tr.donorCompetitorLabel}</strong> → cobre{' '}
-                              <strong className="text-amber-200">{tr.vacationUserName}</strong> ({tr.targetCompetitorLabel})
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-300">
-                            Período:{' '}
-                            <strong className="font-mono text-sky-200">
-                              {formatDateBr(tr.dataInicio)} a {formatDateBr(tr.dataRetorno)}
-                            </strong>{' '}
-                            • Sem plantões extras (trabalha somente nos dias do substituído; retorno original em{' '}
-                            <strong>{formatDateBr(tr.dataRetorno)}</strong>).
-                          </div>
-                        </div>
-
-                        {canManage && (
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <select
-                              value={tr.donorUserId}
-                              onChange={(e) =>
-                                handleChangeActiveTransferDonor(
-                                  tr.feriasId,
-                                  tr.vacationUserId,
-                                  tr.targetCompetitorId,
-                                  tr.dataInicio,
-                                  tr.dataRetorno,
-                                  e.target.value
-                                )
-                              }
-                              title="Alterar o policial substituto a qualquer momento"
-                              className="bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-sky-400 max-w-[230px]"
-                            >
-                              {otherTeamCandidates.map((cand) => (
-                                <option key={cand.userId} value={cand.userId}>
-                                  {cand.name} ({cand.compLabel})
-                                </option>
-                              ))}
-                            </select>
-                            {tr.origem !== 'AUTO_DESIGNADO' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleRemoveSavedTransfer(tr.feriasId, tr.vacationUserId)
-                                }
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/50 text-[11px] font-bold text-rose-300 transition"
-                                title="Desfazer remanejamento"
-                              >
-                                Desfazer
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+            {/* B) Remanejamentos Ativos / Automáticos no Período */}
+            {rebalancingPlan.activeTransfers.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-sky-400" />
+                  <span>
+                    Remanejamentos Ativos no Período ({rebalancingPlan.activeTransfers.length})
+                  </span>
                 </div>
-              )}
-
-              {/* C) Sugestões de Retorno à Escala Original */}
-              {rebalancingPlan.returnSuggestions.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-                    <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Sugestão de Retorno à Escala Original</span>
-                  </div>
-                  {rebalancingPlan.returnSuggestions.map((ret) => (
+                {rebalancingPlan.activeTransfers.map((tr) => {
+                  const otherTeamCandidates = displayCompetitors
+                    .filter((c) => c.id !== tr.targetCompetitorId)
+                    .flatMap((c) =>
+                      c.membros.map((m) => ({
+                        userId: m.userId,
+                        name: m.name,
+                        masp: m.masp,
+                        compLabel: c.abreviacao
+                      }))
+                    );
+                  return (
                     <div
-                      key={`ret-${ret.transferId}`}
-                      className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      key={tr.id}
+                      className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
                     >
-                      <div className="text-xs text-emerald-100 space-y-0.5">
-                        <div>
-                          <strong>{ret.donorUserName}</strong>{' '}
-                          {ret.alreadyEnded
-                            ? `já encerrou a cobertura das férias de ${ret.vacationUserName} em ${formatDateBr(ret.dataRetorno)} — sugerido retornar à escala original (${ret.donorCompetitorLabel}).`
-                            : `encerrará a cobertura das férias de ${ret.vacationUserName} em ${formatDateBr(ret.dataRetorno)}, retornando automaticamente à equipe original (${ret.donorCompetitorLabel}).`}
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                              tr.origem === 'AUTO_DESIGNADO'
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-emerald-500 text-slate-950'
+                            }`}
+                          >
+                            {tr.origem === 'AUTO_DESIGNADO'
+                              ? 'Automático'
+                              : tr.origem === 'SUGERIDO_ACEITO'
+                              ? 'Sugestão Aplicada'
+                              : 'Manual'}
+                          </span>
+                          <span className="font-bold text-slate-100">
+                            {tr.donorUserName}
+                            {tr.donorMasp ? ` (MASP ${formatMasp(tr.donorMasp)})` : ''}
+                          </span>
+                          <span className="text-slate-400">
+                            sai temporariamente de <strong className="text-sky-200">{tr.donorCompetitorLabel}</strong> →{' '}
+                            {tr.vacationUserId ? (
+                              <>
+                                cobre <strong className="text-amber-200">{tr.vacationUserName}</strong> ({tr.targetCompetitorLabel})
+                              </>
+                            ) : (
+                              <>
+                                remanejado para <strong className="text-amber-200">{tr.targetCompetitorLabel}</strong>
+                                {tr.motivo ? ` (${tr.motivo})` : ''}
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300">
+                          Período:{' '}
+                          <strong className="font-mono text-sky-200">
+                            {formatDateBr(tr.dataInicio)} a {formatDateBr(tr.dataRetorno)}
+                          </strong>{' '}
+                          • Retorno à escala original previsto em{' '}
+                          <strong>{formatDateBr(tr.dataRetorno)}</strong>.
                         </div>
                       </div>
-                      {canManage && ret.origem !== 'AUTO_DESIGNADO' && ret.alreadyEnded ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleConfirmReturnToOriginal(
-                              ret.feriasId,
-                              rebalancingPlan.activeTransfers.find((t) => t.id === ret.transferId)
-                                ?.vacationUserId || ''
-                            )
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0 flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Confirmar Retorno à Escala Original</span>
-                        </button>
-                      ) : (
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold shrink-0">
-                          Retorno em {formatDateBr(ret.dataRetorno)}
-                        </span>
+
+                      {canManage && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <select
+                            value={tr.donorUserId}
+                            onChange={(e) =>
+                              handleChangeActiveTransferDonor(tr, e.target.value)
+                            }
+                            title="Alterar o policial substituto a qualquer momento"
+                            className="bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-sky-400 max-w-[230px]"
+                          >
+                            {otherTeamCandidates.map((cand) => (
+                              <option key={cand.userId} value={cand.userId}>
+                                {cand.name} ({cand.compLabel})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => handleRevertTransferToOriginal(tr)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/50 text-[11px] font-bold text-rose-300 transition flex items-center gap-1"
+                            title="Reverter este remanejamento para a escala original"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reverter p/ Escala Original</span>
+                          </button>
+                        </div>
                       )}
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+
+            {/* C) Sugestões de Retorno à Escala Original */}
+            {rebalancingPlan.returnSuggestions.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Sugestão de Retorno à Escala Original</span>
+                </div>
+                {rebalancingPlan.returnSuggestions.map((ret) => (
+                  <div
+                    key={`ret-${ret.transferId}`}
+                    className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="text-xs text-emerald-100 space-y-0.5">
+                      <div>
+                        <strong>{ret.donorUserName}</strong>{' '}
+                        {ret.alreadyEnded
+                          ? `já encerrou a cobertura em ${ret.targetCompetitorLabel} (${ret.vacationUserName}) em ${formatDateBr(ret.dataRetorno)} — sugerido retornar à escala original (${ret.donorCompetitorLabel}).`
+                          : `encerrará a cobertura em ${ret.targetCompetitorLabel} (${ret.vacationUserName}) em ${formatDateBr(ret.dataRetorno)}, retornando automaticamente à equipe original (${ret.donorCompetitorLabel}).`}
+                      </div>
+                    </div>
+                    {canManage && ret.origem !== 'AUTO_DESIGNADO' && ret.alreadyEnded ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleConfirmReturnToOriginal(
+                            ret.feriasId,
+                            rebalancingPlan.activeTransfers.find((t) => t.id === ret.transferId)
+                              ?.vacationUserId || ''
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0 flex items-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Confirmar Retorno à Escala Original</span>
+                      </button>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold shrink-0">
+                        Retorno em {formatDateBr(ret.dataRetorno)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {rebalancingPlan.pendingSuggestions.length === 0 &&
+              rebalancingPlan.activeTransfers.length === 0 &&
+              rebalancingPlan.mandatoryVacancies.length === 0 && (
+                <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>
+                    Nenhum remanejamento pendente para <strong>{schedule.monthLabel}</strong>. Caso haja férias ou deseje redistribuir as equipes, clique em <strong>&ldquo;Fazer Substituição de Férias&rdquo;</strong> acima.
+                  </span>
                 </div>
               )}
-
-              {rebalancingPlan.pendingSuggestions.length === 0 &&
-                rebalancingPlan.activeTransfers.length === 0 && (
-                  <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      Nenhum remanejamento de férias pendente para <strong>{schedule.monthLabel}</strong> — equilíbrio mantido sem plantões extras.
-                    </span>
-                  </div>
-                )}
-            </div>
           </div>
         )}
       </div>
@@ -2268,6 +2928,21 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           <span className="text-[11px] font-mono opacity-80">
             Mês exibido: <strong>{schedule.monthLabel}</strong>
           </span>
+        </div>
+      )}
+
+      {/* Alerta Persistente acima do Calendário quando existe dia sem plantonista */}
+      {canUseVacationRebalancing && rebalancingPlan.mandatoryVacancies.length > 0 && (
+        <div className="bg-rose-500/15 border-2 border-rose-500/70 rounded-2xl px-4 py-3 flex items-start gap-2.5 text-xs text-rose-100">
+          <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-black uppercase tracking-wider text-rose-200">
+              Vazio na Escala Detectado — Substituição Obrigatória ({rebalancingPlan.mandatoryVacancies.length} pendência{rebalancingPlan.mandatoryVacancies.length === 1 ? '' : 's'})
+            </div>
+            <p className="text-[11px] text-rose-100/90 mt-0.5">
+              Não pode existir um dia sem nenhum plantonista. O(s) turno(s) vago(s) destacado(s) em vermelho abaixo persistirão até que um policial substituto seja obrigatoriamente escolhido na seção <strong>Substituição e Remanejamento Inteligente de Férias</strong> acima.
+            </p>
+          </div>
         </div>
       )}
 

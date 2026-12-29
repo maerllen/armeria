@@ -1178,6 +1178,8 @@ export interface PlantaoRemanejamentoFerias {
   dataRetorno: string; // YYYY-MM-DD
   origem: PlantaoRemanejamentoOrigem;
   retornoConfirmado?: boolean;
+  revertidoSemSubstituto?: boolean;
+  motivo?: string;
 }
 
 export interface PlantaoEscalaConfig {

@@ -23370,6 +23370,8 @@ function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
   dataRetorno: string;
   origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
   retornoConfirmado?: boolean;
+  revertidoSemSubstituto?: boolean;
+  motivo?: string;
 }> {
   if (!Array.isArray(raw)) return [];
   const result: Array<{
@@ -23383,6 +23385,8 @@ function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
     dataRetorno: string;
     origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
     retornoConfirmado?: boolean;
+    revertidoSemSubstituto?: boolean;
+    motivo?: string;
   }> = [];
   const seen = new Set<string>();
   for (let i = 0; i < raw.length && i < 200; i++) {
@@ -23394,10 +23398,12 @@ function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
     const donorCompetitorId = String(item?.donorCompetitorId || '').trim().slice(0, 80);
     const dataInicio = String(item?.dataInicio || '').trim().slice(0, 10);
     const dataRetorno = String(item?.dataRetorno || '').trim().slice(0, 10);
-    if (!feriasId || !vacationUserId || !targetCompetitorId || !donorUserId || !donorCompetitorId) continue;
+    if (!feriasId || !targetCompetitorId || !donorUserId || !donorCompetitorId) continue;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(dataRetorno)) continue;
-    if (vacationUserId === donorUserId) continue;
-    const dedupKey = `${feriasId}::${vacationUserId}`;
+    if (vacationUserId && vacationUserId === donorUserId) continue;
+    const dedupKey = vacationUserId
+      ? `${feriasId}::${vacationUserId}`
+      : `${feriasId}::${donorUserId}::${targetCompetitorId}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     const rawOrigem = String(item?.origem || 'MANUAL').trim().toUpperCase();
@@ -23408,6 +23414,7 @@ function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
         ? 'SUGERIDO_ACEITO'
         : 'MANUAL';
     const id = String(item?.id || `rem-${feriasId}-${donorUserId}`).trim().slice(0, 80);
+    const motivo = String(item?.motivo || '').trim().slice(0, 160);
     result.push({
       id,
       feriasId,
@@ -23418,7 +23425,9 @@ function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
       dataInicio,
       dataRetorno,
       origem,
-      retornoConfirmado: Boolean(item?.retornoConfirmado)
+      retornoConfirmado: Boolean(item?.retornoConfirmado),
+      ...(item?.revertidoSemSubstituto ? { revertidoSemSubstituto: true } : {}),
+      ...(motivo ? { motivo } : {})
     });
   }
   return result;
@@ -23466,6 +23475,8 @@ function mapPlantaoEscalaRow(r: any) {
     dataRetorno: string;
     origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
     retornoConfirmado?: boolean;
+    revertidoSemSubstituto?: boolean;
+    motivo?: string;
   }> = [];
   if (r.REMANEJAMENTOS_FERIAS_JSON) {
     try {
@@ -23573,9 +23584,7 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Selecione a equipe para gerar a escala interna da equipe atual.' });
     }
     const substitutoUserId =
-      tipoEscala === 'ESCALA_INDIVIDUAL' && b.substitutoUserId
-        ? String(b.substitutoUserId).trim().slice(0, 64) || null
-        : null;
+      b.substitutoUserId ? String(b.substitutoUserId).trim().slice(0, 64) || null : null;
     const binomios =
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoBinomios(b.binomios) : [];
     const modoExibicao =
@@ -23586,8 +23595,7 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoGruposLivres(b.gruposLivres) : [];
     const nomesEscalaPorUsuario =
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizeNomesEscalaPorUsuario(b.nomesEscalaPorUsuario) : {};
-    const remanejamentosFerias =
-      tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias) : [];
+    const remanejamentosFerias = sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias);
 
     const dataInicio = String(b.dataInicio || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23722,11 +23730,9 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
         ? String(b.equipeUnicaId ?? existing.EQUIPE_UNICA_ID ?? '').trim().slice(0, 64) || null
         : null;
     const substitutoUserId =
-      tipoEscala === 'ESCALA_INDIVIDUAL'
-        ? (b.substitutoUserId !== undefined
-            ? String(b.substitutoUserId || '').trim().slice(0, 64) || null
-            : existing.SUBSTITUTO_USER_ID || null)
-        : null;
+      b.substitutoUserId !== undefined
+        ? String(b.substitutoUserId || '').trim().slice(0, 64) || null
+        : existing.SUBSTITUTO_USER_ID || null;
     const binomios =
       tipoEscala === 'ESCALA_INDIVIDUAL'
         ? b.binomios !== undefined
@@ -23752,11 +23758,9 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
             : existingMapped.nomesEscalaPorUsuario)
         : {};
     const remanejamentosFerias =
-      tipoEscala === 'ESCALA_INDIVIDUAL'
-        ? (b.remanejamentosFerias !== undefined
-            ? sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias)
-            : existingMapped.remanejamentosFerias)
-        : [];
+      b.remanejamentosFerias !== undefined
+        ? sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias)
+        : existingMapped.remanejamentosFerias;
 
     const dataInicio = String(b.dataInicio || existing.DATA_INICIO || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
