@@ -7,6 +7,8 @@ import {
   Car,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   ClipboardPaste,
   Clock,
@@ -478,6 +480,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [extraMemberSelectId, setExtraMemberSelectId] = useState<string>('');
 
   const [viaturas, setViaturas] = useState<RelatorioPlantaoViaturaItem[]>([]);
+  const [operacionalIntegrantesExpanded, setOperacionalIntegrantesExpanded] = useState<boolean>(false);
+  const [operacionalViaturasCaracExpanded, setOperacionalViaturasCaracExpanded] = useState<boolean>(false);
+  const [operacionalViaturasDescaracExpanded, setOperacionalViaturasDescaracExpanded] = useState<boolean>(false);
   const [topicos, setTopicos] = useState<string[]>([]);
   const [sinopseModo, setSinopseModo] = useState<RelatorioPlantaoSinopseModo>('UNICA');
   const [sinopseGeral, setSinopseGeral] = useState<string>('');
@@ -813,6 +818,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setFeedbackError('');
     setFeedbackSuccess('');
     loadUnitWorkspace(activeUnitButton.id, historyYear);
+    setOperacionalIntegrantesExpanded(false);
+    setOperacionalViaturasCaracExpanded(false);
+    setOperacionalViaturasDescaracExpanded(false);
   }, [activeUnitButton?.id, historyYear]);
 
   // Build fresh vehicle checklist from unit's registered viaturas
@@ -839,7 +847,12 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       const found = merged.some(
         (m) => (item.viaturaId && m.viaturaId === item.viaturaId) || m.placa === item.placa
       );
-      if (!found) merged.push(item);
+      if (!found) {
+        merged.push({
+          ...item,
+          perfil: normalizePerfilViatura(item.perfil)
+        });
+      }
     }
     return merged;
   };
@@ -2901,7 +2914,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   <button
                     type="button"
                     disabled={isEditingLocked}
-                    onClick={() => setTeveAlteracaoEquipe(true)}
+                    onClick={() => {
+                      setTeveAlteracaoEquipe(true);
+                      if (!isPatrimonialUnit) setOperacionalIntegrantesExpanded(true);
+                    }}
                     className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
                       teveAlteracaoEquipe
                         ? 'bg-amber-500 text-slate-950'
@@ -3037,7 +3053,38 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               )}
             </div>
 
-            {/* Tabela de Integrantes */}
+            {/* Tabela de Integrantes (minimizada por padrão no Plantão Operacional) */}
+            {!isPatrimonialUnit && (
+              <button
+                type="button"
+                onClick={() => setOperacionalIntegrantesExpanded((prev) => !prev)}
+                className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-950 border border-slate-800 transition text-left"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {operacionalIntegrantesExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-cyan-400 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-cyan-400 shrink-0" />
+                  )}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                    Policiais / Função
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-bold text-cyan-300">
+                    {integrantes.length} integrante(s)
+                  </span>
+                  {integrantes.some((m) => m.status !== 'PRESENTE') && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-200">
+                      {integrantes.filter((m) => m.status !== 'PRESENTE').length} com ausência/troca
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] font-bold text-cyan-300">
+                  {operacionalIntegrantesExpanded ? 'Minimizar' : 'Expandir'}
+                </span>
+              </button>
+            )}
+
+            {(isPatrimonialUnit || operacionalIntegrantesExpanded) && (
             <div className="overflow-x-auto border border-slate-800 rounded-xl">
               <table className="w-full text-left text-xs text-slate-300">
                 <thead className="bg-slate-950/80 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
@@ -3250,9 +3297,10 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
 
             {/* Adicionar policial extra / reforço quando há alterações na equipe */}
-            {teveAlteracaoEquipe && !isEditingLocked && (
+            {teveAlteracaoEquipe && !isEditingLocked && (isPatrimonialUnit || operacionalIntegrantesExpanded) && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <select
                   value={extraMemberSelectId}
@@ -3680,104 +3728,188 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 Nenhuma viatura cadastrada nesta unidade. Cadastre viaturas no módulo Unidades para listá-las automaticamente aqui.
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {viaturas.map((v, vIdx) => (
-                  <div
-                    key={`${v.viaturaId || v.placa}-${vIdx}`}
-                    className={`rounded-xl border p-3.5 space-y-2.5 transition ${
-                      v.teveAlteracao
-                        ? 'bg-amber-500/10 border-amber-500/45'
-                        : 'bg-slate-950/70 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
-                          {v.placa || 'SEM PLACA'}
-                        </span>
-                        <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
-                          {v.descricao || 'Viatura da Unidade'}
+              <div className="space-y-3">
+                {[
+                  {
+                    key: 'CARACTERIZADA' as const,
+                    title: 'Viaturas Caracterizadas',
+                    accent: 'text-amber-300 border-amber-500/35 bg-amber-500/10',
+                    badgeClass: 'bg-amber-500/15 border-amber-500/40 text-amber-200',
+                    expanded: operacionalViaturasCaracExpanded,
+                    toggle: () => setOperacionalViaturasCaracExpanded((prev) => !prev),
+                    items: viaturas
+                      .map((v, vIdx) => ({ v, vIdx }))
+                      .filter(({ v }) => normalizePerfilViatura(v.perfil) === 'Caracterizada')
+                  },
+                  {
+                    key: 'DESCARACTERIZADA' as const,
+                    title: 'Viaturas Descaracterizadas',
+                    accent: 'text-cyan-300 border-cyan-500/35 bg-cyan-500/10',
+                    badgeClass: 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200',
+                    expanded: operacionalViaturasDescaracExpanded,
+                    toggle: () => setOperacionalViaturasDescaracExpanded((prev) => !prev),
+                    items: viaturas
+                      .map((v, vIdx) => ({ v, vIdx }))
+                      .filter(({ v }) => normalizePerfilViatura(v.perfil) === 'Descaracterizada')
+                  }
+                ].map((group) => {
+                  const alteredCount = group.items.filter(({ v }) => v.teveAlteracao).length;
+                  return (
+                    <div
+                      key={group.key}
+                      className="rounded-xl border border-slate-800 bg-slate-950/40 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={group.toggle}
+                        className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-950/70 hover:bg-slate-950 transition text-left"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          {group.expanded ? (
+                            <ChevronDown className="w-4 h-4 text-slate-300 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${group.accent}`}
+                          >
+                            {group.title}
+                          </span>
+                          <span className="text-[11px] text-slate-400 font-semibold">
+                            {group.items.length} viatura(s)
+                          </span>
+                          {alteredCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">
+                              {alteredCount} com alteração
+                            </span>
+                          )}
                         </div>
-                      </div>
+                        <span className="text-[11px] font-bold text-cyan-300">
+                          {group.expanded ? 'Minimizar' : 'Expandir'}
+                        </span>
+                      </button>
 
-                      <div className="shrink-0 flex flex-col items-end gap-1">
-                        <span className="text-[10px] font-bold uppercase text-slate-400">
-                          Teve alteração?
-                        </span>
-                        <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-                          <button
-                            type="button"
-                            disabled={isEditingLocked}
-                            onClick={() =>
-                              setViaturas((prev) =>
-                                prev.map((item, idx) =>
-                                  idx === vIdx
-                                    ? { ...item, teveAlteracao: false, alteracaoDescricao: '' }
-                                    : item
-                                )
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                              !v.teveAlteracao
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            Não
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isEditingLocked}
-                            onClick={() =>
-                              setViaturas((prev) =>
-                                prev.map((item, idx) =>
-                                  idx === vIdx ? { ...item, teveAlteracao: true } : item
-                                )
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
-                              v.teveAlteracao
-                                ? 'bg-amber-500 text-slate-950'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            Sim
-                          </button>
+                      {group.expanded && (
+                        <div className="p-3.5 border-t border-slate-800">
+                          {group.items.length === 0 ? (
+                            <p className="text-xs text-slate-500 italic">
+                              Nenhuma viatura{' '}
+                              {group.key === 'CARACTERIZADA' ? 'caracterizada' : 'descaracterizada'}{' '}
+                              cadastrada nesta unidade.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {group.items.map(({ v, vIdx }) => (
+                                <div
+                                  key={`${v.viaturaId || v.placa}-${vIdx}`}
+                                  className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                                    v.teveAlteracao
+                                      ? 'bg-amber-500/10 border-amber-500/45'
+                                      : 'bg-slate-950/70 border-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-block px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono font-black text-xs text-amber-300">
+                                          {v.placa || 'SEM PLACA'}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${group.badgeClass}`}
+                                        >
+                                          {normalizePerfilViatura(v.perfil)}
+                                        </span>
+                                      </div>
+                                      <div className="text-xs font-semibold text-slate-200 mt-1 truncate">
+                                        {v.descricao || 'Viatura da Unidade'}
+                                      </div>
+                                    </div>
+
+                                    <div className="shrink-0 flex flex-col items-end gap-1">
+                                      <span className="text-[10px] font-bold uppercase text-slate-400">
+                                        Teve alteração?
+                                      </span>
+                                      <div className="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+                                        <button
+                                          type="button"
+                                          disabled={isEditingLocked}
+                                          onClick={() =>
+                                            setViaturas((prev) =>
+                                              prev.map((item, idx) =>
+                                                idx === vIdx
+                                                  ? { ...item, teveAlteracao: false, alteracaoDescricao: '' }
+                                                  : item
+                                              )
+                                            )
+                                          }
+                                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                                            !v.teveAlteracao
+                                              ? 'bg-emerald-500 text-slate-950'
+                                              : 'text-slate-400 hover:text-white'
+                                          }`}
+                                        >
+                                          Não
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isEditingLocked}
+                                          onClick={() =>
+                                            setViaturas((prev) =>
+                                              prev.map((item, idx) =>
+                                                idx === vIdx ? { ...item, teveAlteracao: true } : item
+                                              )
+                                            )
+                                          }
+                                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                                            v.teveAlteracao
+                                              ? 'bg-amber-500 text-slate-950'
+                                              : 'text-slate-400 hover:text-white'
+                                          }`}
+                                        >
+                                          Sim
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {v.teveAlteracao ? (
+                                    <div className="space-y-1">
+                                      <textarea
+                                        rows={2}
+                                        maxLength={200}
+                                        disabled={isEditingLocked}
+                                        value={v.alteracaoDescricao}
+                                        onChange={(e) =>
+                                          setViaturas((prev) =>
+                                            prev.map((item, idx) =>
+                                              idx === vIdx
+                                                ? { ...item, alteracaoDescricao: e.target.value.slice(0, 200) }
+                                                : item
+                                            )
+                                          )
+                                        }
+                                        placeholder="Descreva a alteração verificada na viatura (avaria, manutenção, abastecimento, equipamento, etc.)..."
+                                        className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                                      />
+                                      <div className="text-right text-[10px] font-mono text-amber-300">
+                                        {v.alteracaoDescricao.length}/200 caracteres
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-emerald-400/80 flex items-center gap-1">
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Sem alterações</span>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </div>
+                      )}
                     </div>
-
-                    {v.teveAlteracao ? (
-                      <div className="space-y-1">
-                        <textarea
-                          rows={2}
-                          maxLength={200}
-                          disabled={isEditingLocked}
-                          value={v.alteracaoDescricao}
-                          onChange={(e) =>
-                            setViaturas((prev) =>
-                              prev.map((item, idx) =>
-                                idx === vIdx
-                                  ? { ...item, alteracaoDescricao: e.target.value.slice(0, 200) }
-                                  : item
-                              )
-                            )
-                          }
-                          placeholder="Descreva a alteração verificada na viatura (avaria, manutenção, abastecimento, equipamento, etc.)..."
-                          className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
-                        />
-                        <div className="text-right text-[10px] font-mono text-amber-300">
-                          {v.alteracaoDescricao.length}/200 caracteres
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-emerald-400/80 flex items-center gap-1">
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Sem alterações</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -4615,62 +4747,96 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               </div>
 
               {/* Viaturas */}
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
                   {isPatrimonialUnit ? 'Guarda de Viaturas' : 'Viaturas da Unidade'}
                 </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {(viewingReport.viaturas || []).length === 0 ? (
-                    <div className="text-slate-500 italic">
-                      {isPatrimonialUnit
-                        ? 'Nenhuma viatura sob guarda neste plantão.'
-                        : 'Nenhuma viatura registrada.'}
-                    </div>
-                  ) : (
-                    viewingReport.viaturas.map((v, i) => (
-                      <div
-                        key={`${v.viaturaId || v.placa}-${i}`}
-                        className={`p-3 rounded-xl border ${
-                          v.teveAlteracao
-                            ? 'bg-amber-500/10 border-amber-500/40'
-                            : 'bg-slate-950/70 border-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-bold text-amber-300">{v.placa}</span>
-                            {v.perfil && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
-                                  v.perfil === 'Descaracterizada'
-                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                                    : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                {(viewingReport.viaturas || []).length === 0 ? (
+                  <div className="text-slate-500 italic">
+                    {isPatrimonialUnit
+                      ? 'Nenhuma viatura sob guarda neste plantão.'
+                      : 'Nenhuma viatura registrada.'}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {[
+                      {
+                        key: 'CARACTERIZADA',
+                        title: 'Viaturas Caracterizadas',
+                        accent: 'text-amber-300 border-amber-500/35 bg-amber-500/10',
+                        items: (viewingReport.viaturas || []).filter(
+                          (v) => normalizePerfilViatura(v.perfil) === 'Caracterizada'
+                        )
+                      },
+                      {
+                        key: 'DESCARACTERIZADA',
+                        title: 'Viaturas Descaracterizadas',
+                        accent: 'text-cyan-300 border-cyan-500/35 bg-cyan-500/10',
+                        items: (viewingReport.viaturas || []).filter(
+                          (v) => normalizePerfilViatura(v.perfil) === 'Descaracterizada'
+                        )
+                      }
+                    ]
+                      .filter((g) => g.items.length > 0)
+                      .map((group) => (
+                        <div key={group.key} className="space-y-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider ${group.accent}`}
+                            >
+                              {group.title} ({group.items.length})
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {group.items.map((v, i) => (
+                              <div
+                                key={`${v.viaturaId || v.placa}-${i}`}
+                                className={`p-3 rounded-xl border ${
+                                  v.teveAlteracao
+                                    ? 'bg-amber-500/10 border-amber-500/40'
+                                    : 'bg-slate-950/70 border-slate-800'
                                 }`}
                               >
-                                {v.perfil}
-                              </span>
-                            )}
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono font-bold text-amber-300">{v.placa}</span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                                        normalizePerfilViatura(v.perfil) === 'Descaracterizada'
+                                          ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                                          : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                      }`}
+                                    >
+                                      {normalizePerfilViatura(v.perfil)}
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`text-[10px] font-bold uppercase ${
+                                      v.teveAlteracao ? 'text-amber-300' : 'text-emerald-400'
+                                    }`}
+                                  >
+                                    {v.teveAlteracao ? 'Com Alteração' : 'Sem Alteração'}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`text-[11px] mt-0.5 ${
+                                    v.teveAlteracao ? 'font-bold text-white' : 'text-slate-300'
+                                  }`}
+                                >
+                                  {v.descricao}
+                                </div>
+                                {v.teveAlteracao && (
+                                  <div className="text-xs font-bold text-amber-100 mt-1.5 pt-1.5 border-t border-amber-500/30">
+                                    {v.alteracaoDescricao}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
                           </div>
-                          <span
-                            className={`text-[10px] font-bold uppercase ${
-                              v.teveAlteracao ? 'text-amber-300' : 'text-emerald-400'
-                            }`}
-                          >
-                            {v.teveAlteracao ? 'Com Alteração' : 'Sem Alteração'}
-                          </span>
                         </div>
-                        <div className={`text-[11px] mt-0.5 ${v.teveAlteracao ? 'font-bold text-white' : 'text-slate-300'}`}>
-                          {v.descricao}
-                        </div>
-                        {v.teveAlteracao && (
-                          <div className="text-xs font-bold text-amber-100 mt-1.5 pt-1.5 border-t border-amber-500/30">
-                            {v.alteracaoDescricao}
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
+                      ))}
+                  </div>
+                )}
               </div>
 
               {/* Tópicos (somente Plantão Operacional) */}

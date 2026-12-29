@@ -107,7 +107,6 @@ export function printRelatorioPlantao(params: {
   };
 
   const viaturasList = relatorio.viaturas || [];
-  const viaturasRows = viaturasList.map(renderViaturaRow).join('');
   const viaturasCaracterizadas = viaturasList.filter(
     (v) => String(v.perfil || 'Caracterizada').toLowerCase() !== 'descaracterizada'
   );
@@ -115,9 +114,11 @@ export function printRelatorioPlantao(params: {
     (v) => String(v.perfil || '').toLowerCase() === 'descaracterizada'
   );
 
-  const viaturasSectionHtml = isPatrimonial
-    ? viaturasList.length === 0
-      ? '<p class="muted">Não há viaturas sob guarda neste plantão patrimonial.</p>'
+  const viaturasSectionHtml =
+    viaturasList.length === 0
+      ? isPatrimonial
+        ? '<p class="muted">Não há viaturas sob guarda neste plantão patrimonial.</p>'
+        : '<p class="muted">Nenhuma viatura cadastrada nesta unidade.</p>'
       : `
         ${
           viaturasCaracterizadas.length > 0
@@ -151,20 +152,7 @@ export function printRelatorioPlantao(params: {
                </table>`
             : ''
         }
-      `
-    : `<table>
-        <thead>
-          <tr>
-            <th style="width:16%;text-align:center;">Placa</th>
-            <th style="width:30%;">Viatura / Modelo</th>
-            <th style="width:12%;text-align:center;">Alteração?</th>
-            <th style="width:42%;">Descrição da Alteração</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${viaturasRows || '<tr><td colspan="4" class="muted">Nenhuma viatura cadastrada nesta unidade.</td></tr>'}
-        </tbody>
-      </table>`;
+      `;
 
   const topicosHtml =
     (relatorio.topicos || []).length > 0
