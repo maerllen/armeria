@@ -22377,6 +22377,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
   subequipesRaw: any;
   substitutoUserIdRaw?: any;
   membroUserIds: string[];
+  isPatrimonialUnit?: boolean;
 }): {
   ok: boolean;
   error?: string;
@@ -22400,6 +22401,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
   const rawTipo = String(params.escalaTipoRaw || 'ESCALA_EQUIPES').trim().toUpperCase();
   const escalaTipo: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL' =
     rawTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES';
+  const isPatrimonial = Boolean(params.isPatrimonialUnit);
 
   const memberSet = new Set(params.membroUserIds);
   const parsedSubs = parseEquipeSubequipesJsonServer(params.subequipesRaw).map((sub) => ({
@@ -22408,7 +22410,9 @@ function validateAndNormalizeEquipeEscalaServer(params: {
   }));
   const rawSubUid = String(params.substitutoUserIdRaw || '').trim().slice(0, 64);
   const substitutoUserId =
-    escalaTipo === 'ESCALA_INDIVIDUAL' && rawSubUid && memberSet.has(rawSubUid) ? rawSubUid : null;
+    !isPatrimonial && escalaTipo === 'ESCALA_INDIVIDUAL' && rawSubUid && memberSet.has(rawSubUid)
+      ? rawSubUid
+      : null;
 
   if (tipoNome === 'COMPLETO_ABREVIACAO' && !abreviacaoClean) {
     return {
@@ -22441,8 +22445,9 @@ function validateAndNormalizeEquipeEscalaServer(params: {
   }
 
   if (concorreEscala === 1 && escalaTipo === 'ESCALA_INDIVIDUAL') {
-    // Até 5 integrantes: individual; Exatamente 6 integrantes: pode usar 5 titulares + 1 substituto OU subequipes; > 6: subequipes obrigatórias
-    if (params.membroUserIds.length > 6) {
+    // Em Plantão Patrimonial: quantidade de usuários livre (sem obrigatoriedade de subequipes e sem lógica de 6º substituto).
+    // Em demais unidades: até 5 individual; 6 pode usar 5 titulares + 1 substituto ou subequipes; > 6 exige subequipes.
+    if (!isPatrimonial && params.membroUserIds.length > 6) {
       if (parsedSubs.length < 2) {
         return {
           ok: false,
@@ -22681,13 +22686,14 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     if (!unitId) return res.status(400).json({ error: 'Selecione a unidade da equipe.' });
 
     const [uRows]: any = await pool.query(
-      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      'SELECT ID_UNIDADES, DEPARTAMENTO_ID_UNIDADES, NOME_UNIDADES, TIPO_PLANTAO FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
       [unitId]
     );
     if (!uRows || uRows.length === 0) {
       return res.status(404).json({ error: 'Unidade selecionada não encontrada.' });
     }
     const targetDeptId = String(uRows[0].DEPARTAMENTO_ID_UNIDADES || b.departmentId || dbActor.departmentId || '').trim() || null;
+    const isPatrimonialUnit = String(uRows[0].TIPO_PLANTAO || '').trim().toUpperCase() === 'PATRIMONIAL';
 
     if (!isGeral) {
       const sameUnit = unitId === String(dbActor.unitId || '');
@@ -22747,7 +22753,8 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
       escalaTipoRaw: b.escalaTipo,
       subequipesRaw: b.subequipes,
       substitutoUserIdRaw: b.substitutoUserId,
-      membroUserIds
+      membroUserIds,
+      isPatrimonialUnit
     });
     if (!escalaCheck.ok) {
       return res.status(400).json({ error: escalaCheck.error });
@@ -23010,6 +23017,12 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       effectiveMemberIds = (curMemRows || []).map((r: any) => String(r.USUARIO_ID || '')).filter(Boolean);
     }
 
+    const [unitTipoRows]: any = await pool.query(
+      'SELECT TIPO_PLANTAO FROM UNIDADES WHERE ID_UNIDADES = ? LIMIT 1',
+      [unitId]
+    );
+    const isPatrimonialUnit = String(unitTipoRows?.[0]?.TIPO_PLANTAO || '').trim().toUpperCase() === 'PATRIMONIAL';
+
     const escalaCheck = validateAndNormalizeEquipeEscalaServer({
       nomeRaw: nome,
       tipoNomeRaw: b.tipoNome !== undefined ? b.tipoNome : existing.TIPO_NOME,
@@ -23018,7 +23031,8 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       escalaTipoRaw: b.escalaTipo !== undefined ? b.escalaTipo : existing.TIPO_ESCALA,
       subequipesRaw: b.subequipes !== undefined ? b.subequipes : existing.SUBEQUIPES_JSON,
       substitutoUserIdRaw: b.substitutoUserId !== undefined ? b.substitutoUserId : existing.SUBSTITUTO_USER_ID,
-      membroUserIds: effectiveMemberIds
+      membroUserIds: effectiveMemberIds,
+      isPatrimonialUnit
     });
     if (!escalaCheck.ok) {
       return res.status(400).json({ error: escalaCheck.error });
@@ -23273,6 +23287,15 @@ async function ensurePlantaoEscalasTable(pool: any): Promise<void> {
         await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `NOMES_ESCALA_JSON` LONGTEXT DEFAULT NULL AFTER `GRUPOS_LIVRES_JSON`');
       } catch (_) {}
     }
+    const [remanCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'REMANEJAMENTOS_FERIAS_JSON'`
+    );
+    if (!remanCols || remanCols.length === 0) {
+      try {
+        await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `REMANEJAMENTOS_FERIAS_JSON` LONGTEXT DEFAULT NULL AFTER `NOMES_ESCALA_JSON`');
+      } catch (_) {}
+    }
     plantaoEscalasTableEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabela PLANTAO_ESCALAS:', err);
@@ -23336,6 +23359,71 @@ function sanitizeNomesEscalaPorUsuario(raw: any): Record<string, string> {
   return result;
 }
 
+function sanitizePlantaoRemanejamentosFerias(raw: any): Array<{
+  id: string;
+  feriasId: string;
+  vacationUserId: string;
+  targetCompetitorId: string;
+  donorUserId: string;
+  donorCompetitorId: string;
+  dataInicio: string;
+  dataRetorno: string;
+  origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+  retornoConfirmado?: boolean;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const result: Array<{
+    id: string;
+    feriasId: string;
+    vacationUserId: string;
+    targetCompetitorId: string;
+    donorUserId: string;
+    donorCompetitorId: string;
+    dataInicio: string;
+    dataRetorno: string;
+    origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+    retornoConfirmado?: boolean;
+  }> = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && i < 200; i++) {
+    const item = raw[i];
+    const feriasId = String(item?.feriasId || '').trim().slice(0, 80);
+    const vacationUserId = String(item?.vacationUserId || '').trim().slice(0, 64);
+    const targetCompetitorId = String(item?.targetCompetitorId || '').trim().slice(0, 80);
+    const donorUserId = String(item?.donorUserId || '').trim().slice(0, 64);
+    const donorCompetitorId = String(item?.donorCompetitorId || '').trim().slice(0, 80);
+    const dataInicio = String(item?.dataInicio || '').trim().slice(0, 10);
+    const dataRetorno = String(item?.dataRetorno || '').trim().slice(0, 10);
+    if (!feriasId || !vacationUserId || !targetCompetitorId || !donorUserId || !donorCompetitorId) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio) || !/^\d{4}-\d{2}-\d{2}$/.test(dataRetorno)) continue;
+    if (vacationUserId === donorUserId) continue;
+    const dedupKey = `${feriasId}::${vacationUserId}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const rawOrigem = String(item?.origem || 'MANUAL').trim().toUpperCase();
+    const origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL' =
+      rawOrigem === 'AUTO_DESIGNADO'
+        ? 'AUTO_DESIGNADO'
+        : rawOrigem === 'SUGERIDO_ACEITO'
+        ? 'SUGERIDO_ACEITO'
+        : 'MANUAL';
+    const id = String(item?.id || `rem-${feriasId}-${donorUserId}`).trim().slice(0, 80);
+    result.push({
+      id,
+      feriasId,
+      vacationUserId,
+      targetCompetitorId,
+      donorUserId,
+      donorCompetitorId,
+      dataInicio,
+      dataRetorno,
+      origem,
+      retornoConfirmado: Boolean(item?.retornoConfirmado)
+    });
+  }
+  return result;
+}
+
 function mapPlantaoEscalaRow(r: any) {
   let ordem: string[] = [];
   if (r.ORDEM_COMPETIDORES_JSON) {
@@ -23367,6 +23455,24 @@ function mapPlantaoEscalaRow(r: any) {
       nomesEscalaPorUsuario = sanitizeNomesEscalaPorUsuario(parsedNomes);
     } catch {}
   }
+  let remanejamentosFerias: Array<{
+    id: string;
+    feriasId: string;
+    vacationUserId: string;
+    targetCompetitorId: string;
+    donorUserId: string;
+    donorCompetitorId: string;
+    dataInicio: string;
+    dataRetorno: string;
+    origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+    retornoConfirmado?: boolean;
+  }> = [];
+  if (r.REMANEJAMENTOS_FERIAS_JSON) {
+    try {
+      const parsedRem = JSON.parse(String(r.REMANEJAMENTOS_FERIAS_JSON));
+      remanejamentosFerias = sanitizePlantaoRemanejamentosFerias(parsedRem);
+    } catch {}
+  }
   const modoExibicao = String(r.MODO_EXIBICAO || 'USUARIOS').toUpperCase() === 'EQUIPES' ? 'EQUIPES' : 'USUARIOS';
   return {
     id: String(r.ID_ESCALA),
@@ -23381,6 +23487,7 @@ function mapPlantaoEscalaRow(r: any) {
     modoExibicao,
     gruposLivres,
     nomesEscalaPorUsuario,
+    remanejamentosFerias,
     dataInicio: String(r.DATA_INICIO || ''),
     horaInicioDiurno: String(r.HORA_INICIO_DIURNO || '07:00'),
     horaInicioNoturno: String(r.HORA_INICIO_NOTURNO || '19:00'),
@@ -23479,6 +23586,8 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoGruposLivres(b.gruposLivres) : [];
     const nomesEscalaPorUsuario =
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizeNomesEscalaPorUsuario(b.nomesEscalaPorUsuario) : {};
+    const remanejamentosFerias =
+      tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias) : [];
 
     const dataInicio = String(b.dataInicio || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23505,10 +23614,10 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
     await pool.query(
       `INSERT INTO PLANTAO_ESCALAS (
         ID_ESCALA, UNIDADE_ID, DEPARTAMENTO_ID, NOME_ESCALA, TIPO_ESCALA, EQUIPE_UNICA_ID, SUBSTITUTO_USER_ID, BINOMIOS_JSON,
-        MODO_EXIBICAO, GRUPOS_LIVRES_JSON, NOMES_ESCALA_JSON,
+        MODO_EXIBICAO, GRUPOS_LIVRES_JSON, NOMES_ESCALA_JSON, REMANEJAMENTOS_FERIAS_JSON,
         DATA_INICIO, HORA_INICIO_DIURNO, HORA_INICIO_NOTURNO, COMPETIDOR_INICIO_ID,
         ORDEM_COMPETIDORES_JSON, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         escalaId,
         unitId,
@@ -23521,6 +23630,7 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
         modoExibicao,
         gruposLivres.length > 0 ? JSON.stringify(gruposLivres) : null,
         Object.keys(nomesEscalaPorUsuario).length > 0 ? JSON.stringify(nomesEscalaPorUsuario) : null,
+        remanejamentosFerias.length > 0 ? JSON.stringify(remanejamentosFerias) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -23641,6 +23751,12 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
             ? sanitizeNomesEscalaPorUsuario(b.nomesEscalaPorUsuario)
             : existingMapped.nomesEscalaPorUsuario)
         : {};
+    const remanejamentosFerias =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? (b.remanejamentosFerias !== undefined
+            ? sanitizePlantaoRemanejamentosFerias(b.remanejamentosFerias)
+            : existingMapped.remanejamentosFerias)
+        : [];
 
     const dataInicio = String(b.dataInicio || existing.DATA_INICIO || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23673,6 +23789,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
            MODO_EXIBICAO = ?,
            GRUPOS_LIVRES_JSON = ?,
            NOMES_ESCALA_JSON = ?,
+           REMANEJAMENTOS_FERIAS_JSON = ?,
            DATA_INICIO = ?,
            HORA_INICIO_DIURNO = ?,
            HORA_INICIO_NOTURNO = ?,
@@ -23688,6 +23805,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
         modoExibicao,
         gruposLivres.length > 0 ? JSON.stringify(gruposLivres) : null,
         Object.keys(nomesEscalaPorUsuario).length > 0 ? JSON.stringify(nomesEscalaPorUsuario) : null,
+        remanejamentosFerias.length > 0 ? JSON.stringify(remanejamentosFerias) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,

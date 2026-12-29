@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  ArrowRightLeft,
   ArrowUp,
   Calendar as CalendarIcon,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Shield,
   Trash2,
@@ -28,6 +30,7 @@ import {
   PlantaoEscalaConfig,
   PlantaoEscalaModoExibicao,
   PlantaoGrupoLivre,
+  PlantaoRemanejamentoFerias,
   Unit,
   User,
   UsuarioAfastamento,
@@ -40,6 +43,7 @@ import { formatMasp } from '../utils/masks';
 import {
   PLANTAO_COLOR_PALETTE,
   PlantaoShiftSlotInfo,
+  PlantaoVacationRebalancingSuggestion,
   buildPlantaoCompetitorsWithSubstitute,
   extractSelectableNameTokens,
   formatDateBr,
@@ -109,6 +113,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [gruposLivres, setGruposLivres] = useState<PlantaoGrupoLivre[]>([]);
   const [draftGroupUserIds, setDraftGroupUserIds] = useState<string[]>([]);
   const [nomesEscalaPorUsuario, setNomesEscalaPorUsuario] = useState<Record<string, string>>({});
+  const [remanejamentosFerias, setRemanejamentosFerias] = useState<PlantaoRemanejamentoFerias[]>([]);
+  const [selectedDonorByFeriasKey, setSelectedDonorByFeriasKey] = useState<Record<string, string>>({});
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
   const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
   const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
@@ -229,6 +235,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         ? { ...esc.nomesEscalaPorUsuario }
         : {}
     );
+    setRemanejamentosFerias(
+      Array.isArray(esc.remanejamentosFerias) ? [...esc.remanejamentosFerias] : []
+    );
+    setSelectedDonorByFeriasKey({});
     setDataInicio(esc.dataInicio || getTodayIso());
     setHoraInicioDiurno(esc.horaInicioDiurno || '07:00');
     setHoraInicioNoturno(esc.horaInicioNoturno || '19:00');
@@ -246,6 +256,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const resetNewEscalaForUnit = (uid: string) => {
     setActiveEscalaId(null);
     const uObj = units.find((u) => u.id === uid);
+    const isPatUnit = Boolean(uObj?.possuiPlantao && uObj?.tipoPlantao === 'PATRIMONIAL');
     setNomeEscala(uObj ? `Escala de Plantão — ${uObj.name}` : 'Escala de Plantão 12x24 / 12x72');
     const unitEqs = allEquipesUnidade.filter((eq) => eq.unitId === uid && eq.concorreEscala);
     const hasMulti = unitEqs.some((eq) => (eq.escalaTipo || 'ESCALA_EQUIPES') === 'ESCALA_EQUIPES');
@@ -253,7 +264,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     if (!hasMulti && firstInd) {
       setTipoEscala('ESCALA_INDIVIDUAL');
       setEquipeUnicaId(firstInd.id);
-      setSubstitutoUserId(firstInd.substitutoUserId || '');
+      setSubstitutoUserId(isPatUnit ? '' : firstInd.substitutoUserId || '');
     } else {
       setTipoEscala('ESCALA_EQUIPES');
       setEquipeUnicaId(firstInd?.id || '');
@@ -263,6 +274,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     setGruposLivres([]);
     setDraftGroupUserIds([]);
     setNomesEscalaPorUsuario({});
+    setRemanejamentosFerias([]);
+    setSelectedDonorByFeriasKey({});
     setDataInicio(getTodayIso());
     setHoraInicioDiurno('07:00');
     setHoraInicioNoturno('19:00');
@@ -279,12 +292,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       if (!equipeUnicaId || !equipesModoIndividual.some((eq) => eq.id === equipeUnicaId)) {
         const first = equipesModoIndividual[0];
         setEquipeUnicaId(first?.id || '');
-        if (first?.substitutoUserId) {
+        if (!isPatrimonialUnit && first?.substitutoUserId) {
           setSubstitutoUserId(first.substitutoUserId);
         }
       }
     }
-  }, [tipoEscala, equipeUnicaId, equipesModoIndividual]);
+  }, [tipoEscala, equipeUnicaId, equipesModoIndividual, isPatrimonialUnit]);
 
   const selectedIndividualTeam = useMemo(
     () => equipesModoIndividual.find((eq) => eq.id === equipeUnicaId) || null,
@@ -462,6 +475,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   };
 
   const isSixUserSubstituteTeam =
+    !isPatrimonialUnit &&
     tipoEscala === 'ESCALA_INDIVIDUAL' &&
     Boolean(selectedIndividualTeam) &&
     (selectedIndividualTeam?.membros || []).length === 6 &&
@@ -522,11 +536,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       nome: nomeEscala.trim() || 'Escala de Plantão',
       tipoEscala,
       equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
-      substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
+      substitutoUserId: isSixUserSubstituteTeam
+        ? substituteCompetitor?.id || null
+        : canConfigureFreeScale
+        ? substitutoUserId || null
+        : null,
       binomios: derivedBinomios,
       modoExibicao: canConfigureFreeScale ? modoExibicao : 'USUARIOS',
       gruposLivres: cleanGruposLivres,
       nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
+      remanejamentosFerias: canConfigureFreeScale ? remanejamentosFerias : [],
       dataInicio,
       horaInicioDiurno,
       horaInicioNoturno,
@@ -554,10 +573,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     equipeUnicaId,
     isSixUserSubstituteTeam,
     canConfigureFreeScale,
+    substitutoUserId,
     derivedBinomios,
     modoExibicao,
     gruposLivres,
     nomesEscalaPorUsuario,
+    remanejamentosFerias,
     substituteCompetitor?.id,
     dataInicio,
     horaInicioDiurno,
@@ -591,10 +612,104 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   ]);
 
   const schedule = timelineResult.schedule;
+  const rebalancingPlan = schedule.rebalancingPlan || {
+    activeTransfers: [],
+    pendingSuggestions: [],
+    returnSuggestions: []
+  };
   const activeDisplayVersion = timelineResult.primaryVersion;
   const displayCompetitors =
     timelineResult.competitors.length > 0 ? timelineResult.competitors : competitors;
   const displaySubstitute = timelineResult.substituteCompetitor ?? substituteCompetitor;
+
+  const handleApplyVacationSuggestion = (
+    sug: PlantaoVacationRebalancingSuggestion,
+    chosenDonorUserId?: string
+  ) => {
+    const key = `${sug.feriasId}::${sug.vacationUserId}`;
+    const targetDonorUid = chosenDonorUserId || selectedDonorByFeriasKey[key] || sug.suggestedDonor.userId;
+    const donorOpt =
+      sug.eligibleDonors.find((d) => d.userId === targetDonorUid) || sug.suggestedDonor;
+    const isDefault = donorOpt.userId === sug.suggestedDonor.userId;
+    const nextItem: PlantaoRemanejamentoFerias = {
+      id: `rem-${sug.feriasId}-${donorOpt.userId}`,
+      feriasId: sug.feriasId,
+      vacationUserId: sug.vacationUserId,
+      targetCompetitorId: sug.targetCompetitorId,
+      donorUserId: donorOpt.userId,
+      donorCompetitorId: donorOpt.donorCompetitorId,
+      dataInicio: sug.dataInicio,
+      dataRetorno: sug.dataRetorno,
+      origem: isDefault ? 'SUGERIDO_ACEITO' : 'MANUAL',
+      retornoConfirmado: false
+    };
+    setRemanejamentosFerias((prev) => [
+      ...prev.filter(
+        (r) => !(r.feriasId === sug.feriasId && r.vacationUserId === sug.vacationUserId)
+      ),
+      nextItem
+    ]);
+    setSuccessMsg(
+      `Substituição aplicada: ${donorOpt.userName} assumirá os plantões de ${sug.vacationUserName} (${formatDateBr(sug.dataInicio)} a ${formatDateBr(sug.dataRetorno)}) sem plantões extras. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+    );
+  };
+
+  const handleChangeActiveTransferDonor = (
+    feriasId: string,
+    vacationUserId: string,
+    targetCompetitorId: string,
+    dataInicioTr: string,
+    dataRetornoTr: string,
+    newDonorUserId: string
+  ) => {
+    if (!newDonorUserId) return;
+    const donorComp = displayCompetitors.find(
+      (c) => c.id !== targetCompetitorId && c.membros.some((m) => m.userId === newDonorUserId)
+    );
+    if (!donorComp) return;
+    const nextItem: PlantaoRemanejamentoFerias = {
+      id: `rem-${feriasId}-${newDonorUserId}`,
+      feriasId,
+      vacationUserId,
+      targetCompetitorId,
+      donorUserId: newDonorUserId,
+      donorCompetitorId: donorComp.id,
+      dataInicio: dataInicioTr,
+      dataRetorno: dataRetornoTr,
+      origem: 'MANUAL',
+      retornoConfirmado: false
+    };
+    setRemanejamentosFerias((prev) => [
+      ...prev.filter(
+        (r) => !(r.feriasId === feriasId && r.vacationUserId === vacationUserId)
+      ),
+      nextItem
+    ]);
+    const donorName = allUsersById.get(newDonorUserId)?.name || 'Policial';
+    setSuccessMsg(
+      `Substituto alterado para ${donorName} (remanejado de ${donorComp.abreviacao}). Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+    );
+  };
+
+  const handleRemoveSavedTransfer = (feriasId: string, vacationUserId: string) => {
+    setRemanejamentosFerias((prev) =>
+      prev.filter((r) => !(r.feriasId === feriasId && r.vacationUserId === vacationUserId))
+    );
+    setSuccessMsg('Remanejamento removido da escala em edição.');
+  };
+
+  const handleConfirmReturnToOriginal = (feriasId: string, vacationUserId: string) => {
+    setRemanejamentosFerias((prev) =>
+      prev.map((r) =>
+        r.feriasId === feriasId && r.vacationUserId === vacationUserId
+          ? { ...r, retornoConfirmado: true }
+          : r
+      )
+    );
+    setSuccessMsg(
+      `Retorno à escala original confirmado. Clique em "${activeEscalaId ? 'Atualizar Escala' : 'Salvar Escala'}" para gravar.`
+    );
+  };
 
   const handleMoveCompetitor = (index: number, direction: -1 | 1) => {
     const target = index + direction;
@@ -679,11 +794,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         nome: nomeEscala.trim(),
         tipoEscala,
         equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
-        substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
+        substitutoUserId: isSixUserSubstituteTeam
+          ? substituteCompetitor?.id || null
+          : canConfigureFreeScale
+          ? substitutoUserId || null
+          : null,
         binomios: derivedBinomios,
         modoExibicao: canConfigureFreeScale ? modoExibicao : ('USUARIOS' as PlantaoEscalaModoExibicao),
         gruposLivres: cleanGruposLivres,
         nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
+        remanejamentosFerias: canConfigureFreeScale ? remanejamentosFerias : [],
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -800,7 +920,13 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         `${prefix === 'D' ? 'Diurno' : 'Noturno'} (${horaStr}): ${slot.competitor.nome}`
       ];
       if (slot.isSubstitution && slot.replacedCompetitor) {
-        tooltipParts.push(`6º Substituto cobrindo: ${slot.replacedCompetitor.nome} (${slot.statusNote || 'Férias/Afastamento'})`);
+        tooltipParts.push(
+          slot.statusNote
+            ? slot.statusNote
+            : `Substituto cobrindo: ${slot.replacedCompetitor.nome} (Férias/Afastamento)`
+        );
+      } else if (slot.statusNote) {
+        tooltipParts.push(slot.statusNote);
       }
       if (slot.vacationMemberNames.length > 0) {
         tooltipParts.push(`Em férias: ${slot.vacationMemberNames.join(', ')}`);
@@ -823,6 +949,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
             )}
             {!slot.isSubstitution && slot.vacationMemberNames.length > 0 && (
               <span className="w-1.5 h-1.5 rounded-full bg-amber-300 shrink-0" title="Integrante(s) em férias" />
+            )}
+            {!slot.isSubstitution && slot.vacationMemberNames.length === 0 && slot.statusNote && (
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 shrink-0" title={slot.statusNote} />
             )}
           </span>
         </div>
@@ -962,7 +1091,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              12h de trabalho • 24h de descanso • 12h de trabalho • {schedule.longRestHours}h de descanso. Integrado com férias regulamentares, férias-prêmio, afastamentos e 6º substituto.
+              12h de trabalho • 24h de descanso • 12h de trabalho • {schedule.longRestHours}h de descanso. Integrado com férias regulamentares, férias-prêmio, afastamentos{isPatrimonialUnit ? ' e remanejamento inteligente de férias (sem plantões extras).' : ' e substituição de férias.'}
             </p>
           </div>
         </div>
@@ -1821,6 +1950,286 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Remanejamento Inteligente de Férias (Montagem Livre — sem plantões extras) */}
+            <div className="bg-slate-950/75 border border-sky-500/35 rounded-xl p-4 space-y-3.5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                    <ArrowRightLeft className="w-4 h-4 text-sky-400" />
+                    <span>Substituição e Remanejamento Inteligente de Férias</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300/90">
+                    Equilibra os plantões sem gerar horas extras: só remaneja quando existe outra dupla/trio com excedente suficiente (ex.: solo em férias puxa de dupla/trio; dupla em férias só puxa de trio com 3+ integrantes). Prioriza o maior efetivo e o <strong>maior MASP</strong>.
+                  </p>
+                </div>
+
+                {/* Responsável automático por substituir férias (opcional, editável a qualquer momento) */}
+                <div className="min-w-[270px] space-y-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                    Responsável Automático por Férias (Opcional)
+                  </label>
+                  <select
+                    value={substitutoUserId}
+                    disabled={!canManage}
+                    onChange={(e) => setSubstitutoUserId(e.target.value)}
+                    className="w-full bg-slate-900 border border-sky-500/45 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400 disabled:opacity-60"
+                  >
+                    <option value="">
+                      Nenhum — solicitar sugestão (maior MASP da maior dupla/trio)
+                    </option>
+                    {allIndividualCandidates.map((m) => {
+                      const compOfMember = displayCompetitors.find((c) =>
+                        c.membros.some((cm) => cm.userId === m.userId)
+                      );
+                      return (
+                        <option key={m.userId} value={m.userId}>
+                          {m.name}
+                          {m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
+                          {compOfMember ? ` (${compOfMember.abreviacao})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
+              {/* A) Solicitações / Sugestões Pendentes */}
+              {rebalancingPlan.pendingSuggestions.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      Solicitações de Remanejamento de Férias ({rebalancingPlan.pendingSuggestions.length})
+                    </span>
+                  </div>
+                  {rebalancingPlan.pendingSuggestions.map((sug) => {
+                    const fKey = `${sug.feriasId}::${sug.vacationUserId}`;
+                    const selectedDonorUid =
+                      selectedDonorByFeriasKey[fKey] || sug.suggestedDonor.userId;
+                    return (
+                      <div
+                        key={fKey}
+                        className="bg-amber-500/10 border border-amber-500/45 rounded-xl p-3 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-amber-100">
+                            Férias de <span className="text-white">{sug.vacationUserName}</span> ({sug.targetCompetitorLabel}) —{' '}
+                            <span className="font-mono text-amber-200">
+                              {formatDateBr(sug.dataInicio)} a {formatDateBr(sug.dataRetorno)}
+                            </span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/50 text-[10px] font-bold text-amber-200">
+                            {sug.targetActiveCount === 0
+                              ? 'Plantão solo ficará descoberto'
+                              : `Plantão ficará com ${sug.targetActiveCount} ativo(s)`}
+                          </span>
+                        </div>
+
+                        {sug.designatedCoverUnavailableReason && (
+                          <div className="text-[11px] text-sky-200 bg-sky-500/10 border border-sky-500/30 rounded-lg px-2.5 py-1.5">
+                            <strong>Aviso:</strong> {sug.designatedCoverUnavailableReason}
+                          </div>
+                        )}
+
+                        <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                          {sug.reason}
+                        </p>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                          <select
+                            value={selectedDonorUid}
+                            disabled={!canManage}
+                            onChange={(e) =>
+                              setSelectedDonorByFeriasKey((prev) => ({
+                                ...prev,
+                                [fKey]: e.target.value
+                              }))
+                            }
+                            className="flex-1 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                          >
+                            {sug.eligibleDonors.map((opt, idx) => (
+                              <option key={opt.userId} value={opt.userId}>
+                                {idx === 0 ? '★ Sugerido (Maior MASP): ' : ''}
+                                {opt.userName}
+                                {opt.masp ? ` — MASP ${formatMasp(opt.masp)}` : ''} — de {opt.donorCompetitorLabel} ({opt.donorActiveCount} ativos)
+                              </option>
+                            ))}
+                          </select>
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => handleApplyVacationSuggestion(sug, selectedDonorUid)}
+                              className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shrink-0 flex items-center gap-1.5"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Aplicar Substituição</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* B) Remanejamentos Ativos / Automáticos no Período */}
+              {rebalancingPlan.activeTransfers.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                    <UserCheck className="w-3.5 h-3.5 text-sky-400" />
+                    <span>
+                      Remanejamentos Ativos no Período ({rebalancingPlan.activeTransfers.length})
+                    </span>
+                  </div>
+                  {rebalancingPlan.activeTransfers.map((tr) => {
+                    const otherTeamCandidates = displayCompetitors
+                      .filter((c) => c.id !== tr.targetCompetitorId)
+                      .flatMap((c) =>
+                        c.membros.map((m) => ({
+                          userId: m.userId,
+                          name: m.name,
+                          masp: m.masp,
+                          compLabel: c.abreviacao
+                        }))
+                      );
+                    return (
+                      <div
+                        key={tr.id}
+                        className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                                tr.origem === 'AUTO_DESIGNADO'
+                                  ? 'bg-sky-500 text-slate-950'
+                                  : 'bg-emerald-500 text-slate-950'
+                              }`}
+                            >
+                              {tr.origem === 'AUTO_DESIGNADO'
+                                ? 'Automático'
+                                : tr.origem === 'SUGERIDO_ACEITO'
+                                ? 'Sugestão Aplicada'
+                                : 'Manual'}
+                            </span>
+                            <span className="font-bold text-slate-100">
+                              {tr.donorUserName}
+                              {tr.donorMasp ? ` (MASP ${formatMasp(tr.donorMasp)})` : ''}
+                            </span>
+                            <span className="text-slate-400">
+                              sai temporariamente de <strong className="text-sky-200">{tr.donorCompetitorLabel}</strong> → cobre{' '}
+                              <strong className="text-amber-200">{tr.vacationUserName}</strong> ({tr.targetCompetitorLabel})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300">
+                            Período:{' '}
+                            <strong className="font-mono text-sky-200">
+                              {formatDateBr(tr.dataInicio)} a {formatDateBr(tr.dataRetorno)}
+                            </strong>{' '}
+                            • Sem plantões extras (trabalha somente nos dias do substituído; retorno original em{' '}
+                            <strong>{formatDateBr(tr.dataRetorno)}</strong>).
+                          </div>
+                        </div>
+
+                        {canManage && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <select
+                              value={tr.donorUserId}
+                              onChange={(e) =>
+                                handleChangeActiveTransferDonor(
+                                  tr.feriasId,
+                                  tr.vacationUserId,
+                                  tr.targetCompetitorId,
+                                  tr.dataInicio,
+                                  tr.dataRetorno,
+                                  e.target.value
+                                )
+                              }
+                              title="Alterar o policial substituto a qualquer momento"
+                              className="bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-sky-400 max-w-[230px]"
+                            >
+                              {otherTeamCandidates.map((cand) => (
+                                <option key={cand.userId} value={cand.userId}>
+                                  {cand.name} ({cand.compLabel})
+                                </option>
+                              ))}
+                            </select>
+                            {tr.origem !== 'AUTO_DESIGNADO' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRemoveSavedTransfer(tr.feriasId, tr.vacationUserId)
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/50 text-[11px] font-bold text-rose-300 transition"
+                                title="Desfazer remanejamento"
+                              >
+                                Desfazer
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* C) Sugestões de Retorno à Escala Original */}
+              {rebalancingPlan.returnSuggestions.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Sugestão de Retorno à Escala Original</span>
+                  </div>
+                  {rebalancingPlan.returnSuggestions.map((ret) => (
+                    <div
+                      key={`ret-${ret.transferId}`}
+                      className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="text-xs text-emerald-100 space-y-0.5">
+                        <div>
+                          <strong>{ret.donorUserName}</strong>{' '}
+                          {ret.alreadyEnded
+                            ? `já encerrou a cobertura das férias de ${ret.vacationUserName} em ${formatDateBr(ret.dataRetorno)} — sugerido retornar à escala original (${ret.donorCompetitorLabel}).`
+                            : `encerrará a cobertura das férias de ${ret.vacationUserName} em ${formatDateBr(ret.dataRetorno)}, retornando automaticamente à equipe original (${ret.donorCompetitorLabel}).`}
+                        </div>
+                      </div>
+                      {canManage && ret.origem !== 'AUTO_DESIGNADO' && ret.alreadyEnded ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleConfirmReturnToOriginal(
+                              ret.feriasId,
+                              rebalancingPlan.activeTransfers.find((t) => t.id === ret.transferId)
+                                ?.vacationUserId || ''
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0 flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Confirmar Retorno à Escala Original</span>
+                        </button>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold shrink-0">
+                          Retorno em {formatDateBr(ret.dataRetorno)}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {rebalancingPlan.pendingSuggestions.length === 0 &&
+                rebalancingPlan.activeTransfers.length === 0 && (
+                  <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>
+                      Nenhum remanejamento de férias pendente para <strong>{schedule.monthLabel}</strong> — equilíbrio mantido sem plantões extras.
+                    </span>
+                  </div>
+                )}
+            </div>
           </div>
         )}
       </div>

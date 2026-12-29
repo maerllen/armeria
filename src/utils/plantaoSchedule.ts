@@ -5,6 +5,7 @@ import {
   PlantaoEscalaConfig,
   PlantaoEscalaModoExibicao,
   PlantaoGrupoLivre,
+  PlantaoRemanejamentoFerias,
   User,
   UsuarioAfastamento,
   UsuarioFerias,
@@ -87,6 +88,74 @@ export interface PlantaoMonthOfficialStatus {
   notice: string;
 }
 
+export interface PlantaoEligibleDonorOption {
+  userId: string;
+  userName: string;
+  masp?: string;
+  maspNumeric: number;
+  donorCompetitorId: string;
+  donorCompetitorLabel: string;
+  donorActiveCount: number;
+  isDesignatedCover?: boolean;
+}
+
+export interface PlantaoActiveVacationTransfer {
+  id: string;
+  feriasId: string;
+  vacationUserId: string;
+  vacationUserName: string;
+  targetCompetitorId: string;
+  targetCompetitorLabel: string;
+  donorUserId: string;
+  donorUserName: string;
+  donorMasp?: string;
+  donorCompetitorId: string;
+  donorCompetitorLabel: string;
+  dataInicio: string;
+  dataRetorno: string; // Data efetiva de retorno (YYYY-MM-DD)
+  origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+  retornoConfirmado?: boolean;
+  isEndedInPeriod?: boolean;
+}
+
+export interface PlantaoVacationRebalancingSuggestion {
+  feriasId: string;
+  vacationUserId: string;
+  vacationUserName: string;
+  vacationUserMasp?: string;
+  targetCompetitorId: string;
+  targetCompetitorLabel: string;
+  targetActiveCount: number;
+  dataInicio: string;
+  dataRetorno: string;
+  suggestedDonor: PlantaoEligibleDonorOption;
+  eligibleDonors: PlantaoEligibleDonorOption[];
+  reason: string;
+  designatedCoverUnavailableReason?: string;
+}
+
+export interface PlantaoVacationReturnSuggestion {
+  transferId: string;
+  feriasId: string;
+  donorUserId: string;
+  donorUserName: string;
+  donorCompetitorId: string;
+  donorCompetitorLabel: string;
+  targetCompetitorId: string;
+  targetCompetitorLabel: string;
+  vacationUserName: string;
+  dataInicio: string;
+  dataRetorno: string;
+  origem: 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+  alreadyEnded: boolean;
+}
+
+export interface PlantaoVacationRebalancingPlan {
+  activeTransfers: PlantaoActiveVacationTransfer[];
+  pendingSuggestions: PlantaoVacationRebalancingSuggestion[];
+  returnSuggestions: PlantaoVacationReturnSuggestion[];
+}
+
 export interface PlantaoMonthScheduleResult {
   year: number;
   month: number; // 1..12
@@ -105,6 +174,7 @@ export interface PlantaoMonthScheduleResult {
     originalReturnDate: string;
     effectiveSaturdayDate: string;
   }>;
+  rebalancingPlan?: PlantaoVacationRebalancingPlan;
 }
 
 export const PLANTAO_COLOR_PALETTE = [
@@ -1316,9 +1386,10 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
 
         raw = [...groupComps, ...soloComps];
       } else {
-        // Todos concorrendo individualmente (mantém regra especial de 6 usuários -> 5 titulares + 6º substituto)
+        // Todos concorrendo individualmente (em unidades não patrimoniais mantém regra especial de 6 usuários -> 5 titulares + 6º substituto;
+        // em Plantão Patrimonial a quantidade é livre e não existe lógica de 6º substituto)
         let effectiveSubId: string | null = null;
-        if (memberList.length === 6) {
+        if (!isPatrimonial && memberList.length === 6) {
           const candidateSub = substitutoUserId || targetEq.substitutoUserId || '';
           if (candidateSub && memberList.some((m) => m.userId === candidateSub)) {
             effectiveSubId = candidateSub;
@@ -1484,12 +1555,424 @@ export function getUserMonthlyStatuses(params: {
   return { feriasInMonth, afastamentosInMonth, shouldHideFromScale };
 }
 
+function parseMaspNumericValue(masp?: string): number {
+  const digits = String(masp || '').replace(/\D/g, '');
+  if (!digits) return 0;
+  const n = Number(digits);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function windowsOverlap(aStart: string, aEndExcl: string, bStart: string, bEndExcl: string): boolean {
+  return aStart < bEndExcl && bStart < aEndExcl;
+}
+
+/**
+ * Calcula o plano inteligente de remanejamento de férias para escalas com montagem livre
+ * (solos, duplas, trios ou grupos maiores), garantindo:
+ * 1) Equilíbrio sem gerar plantões extras: só remaneja quando existe outra equipe/dia D com
+ *    ativos(D) >= ativos(alvo) + 2 (ex.: solo->0 precisa de dupla/trio>=2; dupla->1 precisa de trio>=3).
+ * 2) Priorização por maior quantidade de integrantes ativos no dia/equipe e, dentro destes, MAIOR MASP.
+ * 3) Suporte a responsável automático por substituir férias (editável a qualquer momento); caso o responsável
+ *    esteja em férias/indisponível ou em equipe sem excedente, sugere o maior MASP da maior dupla/trio.
+ * 4) Sugestão de retorno à escala original ao término do período de férias.
+ */
+export function computePlantaoVacationRebalancingPlan(params: {
+  year: number;
+  month: number; // 1..12
+  startDate: string;
+  startCompetitorId: string;
+  competitors: PlantaoCompetitor[];
+  feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  remanejamentosFerias?: PlantaoRemanejamentoFerias[];
+  designatedVacationCoverUserId?: string | null;
+  isPatrimonial?: boolean;
+  referenceNow?: Date;
+}): PlantaoVacationRebalancingPlan {
+  const {
+    year,
+    month,
+    startDate,
+    startCompetitorId,
+    competitors,
+    feriasList = [],
+    afastamentosList = [],
+    remanejamentosFerias = [],
+    designatedVacationCoverUserId = null,
+    isPatrimonial = false,
+    referenceNow = new Date()
+  } = params;
+
+  if (!competitors || competitors.length < 2) {
+    return { activeTransfers: [], pendingSuggestions: [], returnSuggestions: [] };
+  }
+
+  const count = competitors.length;
+  const cycleLengthDays = count > 5 ? count : 5;
+  let rotated: PlantaoCompetitor[] = [...competitors];
+  const startIdx = competitors.findIndex((c) => c.id === startCompetitorId);
+  if (startIdx > 0) {
+    rotated = [...competitors.slice(startIdx), ...competitors.slice(0, startIdx)];
+  }
+  const rotatedIndexByCompId = new Map<string, number>();
+  rotated.forEach((c, idx) => rotatedIndexByCompId.set(c.id, idx));
+
+  const isCompNaturallyOnDuty = (compId: string, checkDateStr: string): boolean => {
+    const idx = rotatedIndexByCompId.get(compId);
+    if (idx === undefined) return false;
+    const offset = diffDaysDateStr(checkDateStr, startDate);
+    if (offset < 0) return false;
+    return posMod(offset, cycleLengthDays) === idx || posMod(offset - 1, cycleLengthDays) === idx;
+  };
+
+  const getEffectiveReturnDate = (f: UsuarioFerias, compId: string): string => {
+    let eff = f.dataRetorno;
+    if (eff && getDayOfWeekUtc(eff) === 5) {
+      const sat = addDaysDateStr(eff, 1);
+      if (isCompNaturallyOnDuty(compId, sat)) {
+        eff = sat;
+      }
+    }
+    return eff;
+  };
+
+  const compById = new Map<string, PlantaoCompetitor>();
+  const memberEntryByUserId = new Map<
+    string,
+    { member: PlantaoCompetitorMember; competitor: PlantaoCompetitor }
+  >();
+  for (const c of competitors) {
+    compById.set(c.id, c);
+    for (const m of c.membros) {
+      if (!memberEntryByUserId.has(m.userId)) {
+        memberEntryByUserId.set(m.userId, { member: m, competitor: c });
+      }
+    }
+  }
+
+  const daysTotal = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthStartStr = formatDateStr(year, month, 1);
+  const monthEndStr = formatDateStr(year, month, daysTotal);
+  const monthEndExclStr = addDaysDateStr(monthEndStr, 1);
+  const todayStr = formatDateStr(
+    referenceNow.getFullYear(),
+    referenceNow.getMonth() + 1,
+    referenceNow.getDate()
+  );
+
+  const isUserAbsentInWindow = (userId: string, compId: string, winStart: string, winEndExcl: string): boolean => {
+    for (const f of feriasList) {
+      if (f.userId !== userId || !f.dataInicio || !f.dataRetorno) continue;
+      const effRet = getEffectiveReturnDate(f, compId);
+      if (windowsOverlap(f.dataInicio, effRet, winStart, winEndExcl)) {
+        return true;
+      }
+    }
+    for (const a of afastamentosList) {
+      if (!a.ativo || a.userId !== userId || !a.dataInicio) continue;
+      if (isPatrimonial && a.podeParticiparPlantaoPatrimonial === true) continue;
+      const aEndExcl = a.dataFim ? addDaysDateStr(a.dataFim, 1) : '9999-12-31';
+      if (windowsOverlap(a.dataInicio, aEndExcl, winStart, winEndExcl)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const feriasById = new Map<string, UsuarioFerias>();
+  for (const f of feriasList) {
+    if (f.id) feriasById.set(f.id, f);
+  }
+
+  const activeTransfers: PlantaoActiveVacationTransfer[] = [];
+  const pendingSuggestions: PlantaoVacationRebalancingSuggestion[] = [];
+  const savedKeysHandled = new Set<string>();
+
+  // 1) Carrega remanejamentos salvos pelo gestor (aceitos / manuais) ainda não encerrados/confirmados
+  for (const r of remanejamentosFerias) {
+    if (!r) continue;
+    if (r.retornoConfirmado) {
+      if (r.feriasId && r.vacationUserId) {
+        savedKeysHandled.add(`${r.feriasId}::${r.vacationUserId}`);
+      }
+      continue;
+    }
+    const vacEntry = memberEntryByUserId.get(r.vacationUserId);
+    const donorEntry = memberEntryByUserId.get(r.donorUserId);
+    const targetComp = compById.get(r.targetCompetitorId) || vacEntry?.competitor;
+    const donorComp = compById.get(r.donorCompetitorId) || donorEntry?.competitor;
+    if (!targetComp || !donorComp || !donorEntry || targetComp.id === donorComp.id) continue;
+
+    const linkedFerias = feriasById.get(r.feriasId);
+    const dataInicio = linkedFerias?.dataInicio || r.dataInicio;
+    const dataRetorno = linkedFerias
+      ? getEffectiveReturnDate(linkedFerias, targetComp.id)
+      : r.dataRetorno;
+
+    if (!dataInicio || !dataRetorno || dataRetorno <= dataInicio) continue;
+
+    savedKeysHandled.add(`${r.feriasId}::${r.vacationUserId}`);
+    activeTransfers.push({
+      id: r.id,
+      feriasId: r.feriasId,
+      vacationUserId: r.vacationUserId,
+      vacationUserName: vacEntry?.member.name || 'Policial',
+      targetCompetitorId: targetComp.id,
+      targetCompetitorLabel: targetComp.abreviacao,
+      donorUserId: r.donorUserId,
+      donorUserName: donorEntry.member.name,
+      donorMasp: donorEntry.member.masp,
+      donorCompetitorId: donorComp.id,
+      donorCompetitorLabel: donorComp.abreviacao,
+      dataInicio,
+      dataRetorno,
+      origem: r.origem,
+      retornoConfirmado: false,
+      isEndedInPeriod: dataRetorno <= todayStr
+    });
+  }
+
+  // 2) Avalia todas as férias de integrantes da escala que se sobrepõem ao mês exibido
+  interface CandidateVacation {
+    ferias: UsuarioFerias;
+    targetComp: PlantaoCompetitor;
+    member: PlantaoCompetitorMember;
+    winStart: string;
+    winEnd: string;
+  }
+
+  const candidateVacations: CandidateVacation[] = [];
+  for (const f of feriasList) {
+    if (!f.userId || !f.dataInicio || !f.dataRetorno) continue;
+    const entry = memberEntryByUserId.get(f.userId);
+    if (!entry) continue;
+    const effRet = getEffectiveReturnDate(f, entry.competitor.id);
+    if (effRet <= f.dataInicio) continue;
+    if (!windowsOverlap(f.dataInicio, effRet, monthStartStr, monthEndExclStr)) continue;
+    candidateVacations.push({
+      ferias: f,
+      targetComp: entry.competitor,
+      member: entry.member,
+      winStart: f.dataInicio,
+      winEnd: effRet
+    });
+  }
+
+  // Prioriza férias em equipes com menor efetivo (solos primeiro) e mais antigas primeiro
+  candidateVacations.sort((a, b) => {
+    if (a.targetComp.membros.length !== b.targetComp.membros.length) {
+      return a.targetComp.membros.length - b.targetComp.membros.length;
+    }
+    if (a.winStart !== b.winStart) return a.winStart.localeCompare(b.winStart);
+    return a.member.name.localeCompare(b.member.name, 'pt-BR');
+  });
+
+  const isDonorBusyInWindow = (donorUserId: string, winStart: string, winEnd: string): boolean => {
+    return activeTransfers.some(
+      (t) => t.donorUserId === donorUserId && windowsOverlap(t.dataInicio, t.dataRetorno, winStart, winEnd)
+    );
+  };
+
+  const countOutgoingFromCompInWindow = (compId: string, winStart: string, winEnd: string): number => {
+    return activeTransfers.filter(
+      (t) => t.donorCompetitorId === compId && windowsOverlap(t.dataInicio, t.dataRetorno, winStart, winEnd)
+    ).length;
+  };
+
+  const countIncomingToCompInWindow = (compId: string, winStart: string, winEnd: string): number => {
+    return activeTransfers.filter(
+      (t) => t.targetCompetitorId === compId && windowsOverlap(t.dataInicio, t.dataRetorno, winStart, winEnd)
+    ).length;
+  };
+
+  const cleanDesignatedId = designatedVacationCoverUserId ? String(designatedVacationCoverUserId).trim() : '';
+
+  for (const cv of candidateVacations) {
+    const dedupKey = `${cv.ferias.id}::${cv.member.userId}`;
+    if (savedKeysHandled.has(dedupKey)) continue;
+
+    // Efetivo ativo restante na equipe alvo durante o período de férias
+    const targetNaturalActive = cv.targetComp.membros.filter(
+      (m) => !isUserAbsentInWindow(m.userId, cv.targetComp.id, cv.winStart, cv.winEnd)
+    ).length;
+    const targetActiveCount = Math.max(
+      0,
+      targetNaturalActive +
+        countIncomingToCompInWindow(cv.targetComp.id, cv.winStart, cv.winEnd) -
+        countOutgoingFromCompInWindow(cv.targetComp.id, cv.winStart, cv.winEnd)
+    );
+
+    // Regra de equilíbrio sem horas extras: só há necessidade/viabilidade se existir outra equipe D com ativos(D) >= ativos(alvo) + 2
+    const requiredDonorMinActive = targetActiveCount + 2;
+    const eligibleDonors: PlantaoEligibleDonorOption[] = [];
+
+    for (const dComp of competitors) {
+      if (dComp.id === cv.targetComp.id) continue;
+      const availableMembersInD = dComp.membros.filter(
+        (m) =>
+          !isUserAbsentInWindow(m.userId, dComp.id, cv.winStart, cv.winEnd) &&
+          !isDonorBusyInWindow(m.userId, cv.winStart, cv.winEnd)
+      );
+      const effectiveDonorCompActive = Math.max(
+        0,
+        availableMembersInD.length + countIncomingToCompInWindow(dComp.id, cv.winStart, cv.winEnd)
+      );
+      if (effectiveDonorCompActive < requiredDonorMinActive) continue;
+
+      for (const dm of availableMembersInD) {
+        eligibleDonors.push({
+          userId: dm.userId,
+          userName: dm.name,
+          masp: dm.masp,
+          maspNumeric: parseMaspNumericValue(dm.masp),
+          donorCompetitorId: dComp.id,
+          donorCompetitorLabel: dComp.abreviacao,
+          donorActiveCount: effectiveDonorCompActive,
+          isDesignatedCover: Boolean(cleanDesignatedId && dm.userId === cleanDesignatedId)
+        });
+      }
+    }
+
+    if (eligibleDonors.length === 0) {
+      // Nenhum outro plantão tem efetivo >= targetActiveCount + 2 (ex.: dupla ficando com 1 quando demais têm no máx. 2) -> sem necessidade de substituição
+      continue;
+    }
+
+    // Ordenação: prioriza dias/equipes com MAIOR quantidade de integrantes ativos, e dentro destes, o MAIOR MASP
+    eligibleDonors.sort((a, b) => {
+      if (b.donorActiveCount !== a.donorActiveCount) return b.donorActiveCount - a.donorActiveCount;
+      if (b.maspNumeric !== a.maspNumeric) return b.maspNumeric - a.maspNumeric;
+      return a.userName.localeCompare(b.userName, 'pt-BR');
+    });
+
+    const suggestedDonor = eligibleDonors[0];
+
+    // Se existe responsável automático por substituir férias configurado pelo gestor
+    if (cleanDesignatedId) {
+      const designatedOption = eligibleDonors.find((opt) => opt.userId === cleanDesignatedId);
+      if (designatedOption) {
+        activeTransfers.push({
+          id: `auto-${cv.ferias.id}-${designatedOption.userId}`,
+          feriasId: cv.ferias.id,
+          vacationUserId: cv.member.userId,
+          vacationUserName: cv.member.name,
+          targetCompetitorId: cv.targetComp.id,
+          targetCompetitorLabel: cv.targetComp.abreviacao,
+          donorUserId: designatedOption.userId,
+          donorUserName: designatedOption.userName,
+          donorMasp: designatedOption.masp,
+          donorCompetitorId: designatedOption.donorCompetitorId,
+          donorCompetitorLabel: designatedOption.donorCompetitorLabel,
+          dataInicio: cv.winStart,
+          dataRetorno: cv.winEnd,
+          origem: 'AUTO_DESIGNADO',
+          retornoConfirmado: false,
+          isEndedInPeriod: cv.winEnd <= todayStr
+        });
+        continue;
+      }
+
+      // Responsável automático não pôde assumir -> montar motivo claro e sugerir maior MASP da maior dupla/trio
+      let designatedCoverUnavailableReason = '';
+      const desEntry = memberEntryByUserId.get(cleanDesignatedId);
+      if (cleanDesignatedId === cv.member.userId) {
+        designatedCoverUnavailableReason =
+          'O responsável automático por substituir férias está em férias neste período; sugerido o policial de maior MASP disponível na maior dupla/trio.';
+      } else if (!desEntry) {
+        designatedCoverUnavailableReason =
+          'O responsável automático configurado não integra esta escala; sugerido o policial de maior MASP.';
+      } else if (isUserAbsentInWindow(cleanDesignatedId, desEntry.competitor.id, cv.winStart, cv.winEnd)) {
+        designatedCoverUnavailableReason = `Responsável automático (${desEntry.member.name}) encontra-se de férias ou afastado neste período.`;
+      } else if (isDonorBusyInWindow(cleanDesignatedId, cv.winStart, cv.winEnd)) {
+        designatedCoverUnavailableReason = `Responsável automático (${desEntry.member.name}) já está cobrindo outras férias neste período.`;
+      } else if (desEntry.competitor.id === cv.targetComp.id) {
+        designatedCoverUnavailableReason = `Responsável automático (${desEntry.member.name}) pertence ao mesmo plantão.`;
+      } else {
+        designatedCoverUnavailableReason = `Responsável automático (${desEntry.member.name}) não está em dupla/trio com excedente suficiente para remanejar sem desequilibrar a escala.`;
+      }
+
+      const reason =
+        targetActiveCount === 0
+          ? `${cv.member.name} concorre sozinho no plantão ${cv.targetComp.abreviacao} e entrará em férias. Sugerido desfazer temporariamente ${suggestedDonor.donorCompetitorLabel} (${suggestedDonor.donorActiveCount} ativos) e deslocar ${suggestedDonor.userName}${suggestedDonor.masp ? ` (MASP ${suggestedDonor.masp})` : ''} para cobrir o período sem gerar plantões extras.`
+          : `Plantão ${cv.targetComp.abreviacao} ficará com ${targetActiveCount} ativo(s) enquanto ${suggestedDonor.donorCompetitorLabel} possui ${suggestedDonor.donorActiveCount} ativos. Sugerido remanejar ${suggestedDonor.userName}${suggestedDonor.masp ? ` (MASP ${suggestedDonor.masp})` : ''} para equilibrar a escala sem plantões extras.`;
+
+      pendingSuggestions.push({
+        feriasId: cv.ferias.id,
+        vacationUserId: cv.member.userId,
+        vacationUserName: cv.member.name,
+        vacationUserMasp: cv.member.masp,
+        targetCompetitorId: cv.targetComp.id,
+        targetCompetitorLabel: cv.targetComp.abreviacao,
+        targetActiveCount,
+        dataInicio: cv.winStart,
+        dataRetorno: cv.winEnd,
+        suggestedDonor,
+        eligibleDonors,
+        reason,
+        designatedCoverUnavailableReason
+      });
+      continue;
+    }
+
+    // Sem responsável automático definido -> gerar solicitação/sugestão para o gestor
+    const reason =
+      targetActiveCount === 0
+        ? `${cv.member.name} está sozinho no plantão ${cv.targetComp.abreviacao} e entrará em férias. Solicita-se desfazer temporariamente ${suggestedDonor.donorCompetitorLabel} (${suggestedDonor.donorActiveCount} ativos) para que ${suggestedDonor.userName}${suggestedDonor.masp ? ` (maior MASP: ${suggestedDonor.masp})` : ' (maior MASP)'} assuma os plantões no período sem horas extras.`
+        : `Plantão ${cv.targetComp.abreviacao} ficará com ${targetActiveCount} ativo(s) durante férias de ${cv.member.name}, enquanto ${suggestedDonor.donorCompetitorLabel} conta com ${suggestedDonor.donorActiveCount} ativos. Sugerido remanejar ${suggestedDonor.userName}${suggestedDonor.masp ? ` (maior MASP: ${suggestedDonor.masp})` : ''} para manter o equilíbrio sem plantões extras.`;
+
+    pendingSuggestions.push({
+      feriasId: cv.ferias.id,
+      vacationUserId: cv.member.userId,
+      vacationUserName: cv.member.name,
+      vacationUserMasp: cv.member.masp,
+      targetCompetitorId: cv.targetComp.id,
+      targetCompetitorLabel: cv.targetComp.abreviacao,
+      targetActiveCount,
+      dataInicio: cv.winStart,
+      dataRetorno: cv.winEnd,
+      suggestedDonor,
+      eligibleDonors,
+      reason
+    });
+  }
+
+  // 3) Sugestões de retorno à escala original ao término do período de férias
+  const returnSuggestions: PlantaoVacationReturnSuggestion[] = [];
+  for (const tr of activeTransfers) {
+    if (tr.retornoConfirmado) continue;
+    const endsInOrBeforeVisibleMonth = tr.dataRetorno <= monthEndStr || tr.dataRetorno <= todayStr;
+    if (!endsInOrBeforeVisibleMonth) continue;
+    returnSuggestions.push({
+      transferId: tr.id,
+      feriasId: tr.feriasId,
+      donorUserId: tr.donorUserId,
+      donorUserName: tr.donorUserName,
+      donorCompetitorId: tr.donorCompetitorId,
+      donorCompetitorLabel: tr.donorCompetitorLabel,
+      targetCompetitorId: tr.targetCompetitorId,
+      targetCompetitorLabel: tr.targetCompetitorLabel,
+      vacationUserName: tr.vacationUserName,
+      dataInicio: tr.dataInicio,
+      dataRetorno: tr.dataRetorno,
+      origem: tr.origem,
+      alreadyEnded: tr.dataRetorno <= todayStr
+    });
+  }
+
+  return {
+    activeTransfers,
+    pendingSuggestions,
+    returnSuggestions
+  };
+}
+
 /**
  * Gera o calendário mensal de plantões na regra 12x24 / 12x72, integrando:
  * - Férias Regulamentares e Férias-Prêmio (não escalando usuário em férias e exibindo "(Férias)" por equipe)
  * - Regra de retorno na sexta-feira com plantão no sábado
  * - Afastamentos (exibindo "(Afastado)" ou ocultando conforme escolha)
- * - 6º usuário substituto em equipe individual de 6 integrantes
+ * - 6º usuário substituto em equipe individual de 6 integrantes (não patrimonial)
+ * - Remanejamento inteligente de férias em montagem livre (sem plantões extras)
  * - Status Oficial vs. Previsão (incluindo regra do dia 5 para o mês seguinte)
  */
 export function generatePlantaoCalendarMonth(params: {
@@ -1501,6 +1984,8 @@ export function generatePlantaoCalendarMonth(params: {
   substituteCompetitor?: PlantaoCompetitor | null;
   feriasList?: UsuarioFerias[];
   afastamentosList?: UsuarioAfastamento[];
+  remanejamentosFerias?: PlantaoRemanejamentoFerias[];
+  designatedVacationCoverUserId?: string | null;
   referenceNow?: Date;
   isPatrimonial?: boolean;
 }): PlantaoMonthScheduleResult {
@@ -1513,6 +1998,8 @@ export function generatePlantaoCalendarMonth(params: {
     substituteCompetitor = null,
     feriasList = [],
     afastamentosList = [],
+    remanejamentosFerias = [],
+    designatedVacationCoverUserId = null,
     referenceNow = new Date(),
     isPatrimonial = false
   } = params;
@@ -1583,6 +2070,40 @@ export function generatePlantaoCalendarMonth(params: {
     fridayShiftReturnNames: []
   });
 
+  const rebalancingPlan: PlantaoVacationRebalancingPlan = !substituteCompetitor
+    ? computePlantaoVacationRebalancingPlan({
+        year,
+        month,
+        startDate,
+        startCompetitorId,
+        competitors,
+        feriasList,
+        afastamentosList,
+        remanejamentosFerias,
+        designatedVacationCoverUserId,
+        isPatrimonial,
+        referenceNow
+      })
+    : { activeTransfers: [], pendingSuggestions: [], returnSuggestions: [] };
+
+  const allScheduleMembers: PlantaoCompetitorMember[] = [];
+  const memberByUserId = new Map<string, PlantaoCompetitorMember>();
+  for (const c of competitors) {
+    for (const m of c.membros) {
+      if (!memberByUserId.has(m.userId)) {
+        memberByUserId.set(m.userId, m);
+        allScheduleMembers.push(m);
+      }
+    }
+  }
+  const baseShortNamesForTransfers = formatDisambiguatedFirstNames(
+    allScheduleMembers.map((m) => ({ id: m.userId, name: m.name }))
+  );
+  const getMemberShortLabel = (m: PlantaoCompetitorMember): string => {
+    if (m.scaleDisplayName) return capitalizeWord(m.scaleDisplayName);
+    return baseShortNamesForTransfers.get(m.userId) || m.name.split(/\s+/)[0] || m.name;
+  };
+
   const resolveSlot = (
     naturalComp: PlantaoCompetitor | null,
     dateStr: string,
@@ -1591,6 +2112,13 @@ export function generatePlantaoCalendarMonth(params: {
     if (!naturalComp) return emptySlotInfo();
 
     const checkNatural = (dStr: string) => isCompetitorNaturallyOnDutyOnDate(naturalComp.id, dStr);
+
+    const incomingTransfers = rebalancingPlan.activeTransfers.filter(
+      (t) => t.targetCompetitorId === naturalComp.id && dateStr >= t.dataInicio && dateStr < t.dataRetorno
+    );
+    const outgoingTransfers = rebalancingPlan.activeTransfers.filter(
+      (t) => t.donorCompetitorId === naturalComp.id && dateStr >= t.dataInicio && dateStr < t.dataRetorno
+    );
 
     if (naturalComp.tipo === 'USUARIO') {
       const uid = naturalComp.id;
@@ -1614,7 +2142,33 @@ export function generatePlantaoCalendarMonth(params: {
         Boolean(afast) && !(isPatrimonial && afast?.podeParticiparPlantaoPatrimonial === true);
 
       if (vac.onVacation || afastBlocksShift) {
-        // Check if 6th substitute user can assume this shift!
+        // 1) Verifica se existe remanejamento inteligente de férias ativo para cobrir este plantão
+        const coverTr = incomingTransfers[0];
+        if (coverTr) {
+          const donorMember = memberByUserId.get(coverTr.donorUserId);
+          if (donorMember) {
+            const donorShort = getMemberShortLabel(donorMember);
+            const coveringComp: PlantaoCompetitor = {
+              id: naturalComp.id,
+              tipo: 'USUARIO',
+              nome: donorMember.name,
+              abreviacao: donorShort,
+              colorIndex: 5,
+              membros: [donorMember]
+            };
+            return {
+              competitor: coveringComp,
+              replacedCompetitor: naturalComp,
+              isSubstitution: true,
+              statusNote: `${donorShort} remanejado de ${coverTr.donorCompetitorLabel} p/ cobrir férias de ${naturalComp.abreviacao} (retorna em ${formatDateBr(coverTr.dataRetorno)})`,
+              vacationMemberNames: vac.onVacation ? [naturalComp.nome] : [],
+              afastadoVisibleMemberNames: afast && afast.exibirNaEscala ? [naturalComp.nome] : [],
+              fridayShiftReturnNames: []
+            };
+          }
+        }
+
+        // 2) Check if legacy 6th substitute user can assume this shift!
         if (substituteCompetitor) {
           const subVac = getUserVacationOnDate({
             userId: substituteCompetitor.id,
@@ -1693,6 +2247,7 @@ export function generatePlantaoCalendarMonth(params: {
     const afastadoVisibleMemberNames: string[] = [];
     const fridayShiftReturnNames: string[] = [];
     const patrimonialBlockedAfastNames: string[] = [];
+    const blockedUserIds = new Set<string>();
 
     for (const m of naturalComp.membros) {
       const vac = getUserVacationOnDate({
@@ -1711,6 +2266,7 @@ export function generatePlantaoCalendarMonth(params: {
       }
       if (vac.onVacation) {
         vacationMemberNames.push(m.name);
+        blockedUserIds.add(m.userId);
       } else if (vac.isReturningOnSaturdayShift) {
         fridayShiftReturnNames.push(m.name);
       }
@@ -1722,11 +2278,94 @@ export function generatePlantaoCalendarMonth(params: {
           if (afast.podeParticiparPlantaoPatrimonial !== true) {
             patrimonialBlockedAfastNames.push(m.name);
             afastadoVisibleMemberNames.push(m.name);
+            blockedUserIds.add(m.userId);
           }
-        } else if (afast.exibirNaEscala) {
-          afastadoVisibleMemberNames.push(m.name);
+        } else {
+          blockedUserIds.add(m.userId);
+          if (afast.exibirNaEscala) {
+            afastadoVisibleMemberNames.push(m.name);
+          }
         }
       }
+    }
+
+    // Aplica remanejamentos temporários de férias (entrada de cobertura / saída temporária de dupla ou trio)
+    if (incomingTransfers.length > 0 || outgoingTransfers.length > 0) {
+      const outgoingUserIds = new Set(outgoingTransfers.map((t) => t.donorUserId));
+      const remainingNaturalMembers = naturalComp.membros.filter(
+        (m) => !blockedUserIds.has(m.userId) && !outgoingUserIds.has(m.userId)
+      );
+      const existingIds = new Set(remainingNaturalMembers.map((m) => m.userId));
+      const incomingMembers: PlantaoCompetitorMember[] = [];
+      for (const tr of incomingTransfers) {
+        const dm = memberByUserId.get(tr.donorUserId);
+        if (dm && !existingIds.has(dm.userId)) {
+          existingIds.add(dm.userId);
+          incomingMembers.push(dm);
+        }
+      }
+      const effectiveMembers = [...remainingNaturalMembers, ...incomingMembers];
+
+      const transferNotes: string[] = [];
+      for (const tr of incomingTransfers) {
+        const dm = memberByUserId.get(tr.donorUserId);
+        const donorLbl = dm ? getMemberShortLabel(dm) : tr.donorUserName.split(/\s+/)[0];
+        transferNotes.push(
+          `${donorLbl} remanejado de ${tr.donorCompetitorLabel} p/ cobrir férias de ${tr.vacationUserName.split(/\s+/)[0]} (retorna em ${formatDateBr(tr.dataRetorno)})`
+        );
+      }
+      for (const tr of outgoingTransfers) {
+        const dm = memberByUserId.get(tr.donorUserId);
+        const donorLbl = dm ? getMemberShortLabel(dm) : tr.donorUserName.split(/\s+/)[0];
+        transferNotes.push(
+          `${donorLbl} remanejado p/ cobrir férias em ${tr.targetCompetitorLabel} (retorna em ${formatDateBr(tr.dataRetorno)})`
+        );
+      }
+
+      if (effectiveMembers.length === 0) {
+        return {
+          competitor: null,
+          replacedCompetitor: naturalComp,
+          isVacationVacant: vacationMemberNames.length > 0,
+          isAfastadoVacant: (isPatrimonial ? patrimonialBlockedAfastNames : afastadoVisibleMemberNames).length > 0,
+          statusNote: transferNotes.join(' • ') || `${naturalComp.abreviacao} indisponível`,
+          vacationMemberNames,
+          afastadoVisibleMemberNames,
+          fridayShiftReturnNames
+        };
+      }
+
+      const isUserNameListGroup = Boolean(naturalComp.isBinomio && naturalComp.nome.includes(' / '));
+      let dynamicAbrev = naturalComp.abreviacao;
+      let dynamicNome = naturalComp.nome;
+      if (isUserNameListGroup) {
+        dynamicAbrev = effectiveMembers.map((m) => getMemberShortLabel(m)).join('/');
+        dynamicNome = effectiveMembers.map((m) => m.name).join(' / ');
+      } else if (incomingMembers.length > 0) {
+        const incLabels = incomingMembers.map((m) => getMemberShortLabel(m)).join('/');
+        dynamicAbrev =
+          remainingNaturalMembers.length === 0
+            ? `${incLabels} (${naturalComp.abreviacao})`
+            : `${naturalComp.abreviacao} + ${incLabels}`;
+      }
+
+      const dynamicComp: PlantaoCompetitor = {
+        ...naturalComp,
+        abreviacao: dynamicAbrev,
+        nome: dynamicNome,
+        colorIndex: incomingMembers.length > 0 ? 5 : naturalComp.colorIndex,
+        membros: effectiveMembers
+      };
+
+      return {
+        competitor: dynamicComp,
+        replacedCompetitor: incomingMembers.length > 0 ? naturalComp : undefined,
+        isSubstitution: incomingMembers.length > 0,
+        statusNote: transferNotes.join(' • '),
+        vacationMemberNames,
+        afastadoVisibleMemberNames,
+        fridayShiftReturnNames
+      };
     }
 
     if (naturalComp.isBinomio && naturalComp.membros.length >= 1) {
@@ -1875,7 +2514,8 @@ export function generatePlantaoCalendarMonth(params: {
     daysInMonth,
     statsByCompetitorId,
     substituteCompetitor,
-    fridayToSaturdayNotes: Array.from(fridayNotesMap.values())
+    fridayToSaturdayNotes: Array.from(fridayNotesMap.values()),
+    rebalancingPlan
   };
 }
 
@@ -1995,6 +2635,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
       substituteCompetitor: built.substituteCompetitor,
       feriasList,
       afastamentosList,
+      remanejamentosFerias: cfg.remanejamentosFerias,
+      designatedVacationCoverUserId: !built.substituteCompetitor ? cfg.substitutoUserId : null,
       referenceNow,
       isPatrimonial
     });
@@ -2440,6 +3082,22 @@ export function printPlantaoEscala(params: {
          </div>`
       : '';
 
+  const rebalancingTransfersForPrint = (schedule.rebalancingPlan?.activeTransfers || []).filter(
+    (tr) => !tr.retornoConfirmado
+  );
+  const rebalancingNotesHtml =
+    rebalancingTransfersForPrint.length > 0
+      ? `<div class="note-box" style="margin-top:6px;background:#f0f9ff;border-color:#0284c7;color:#0c4a6e;">
+           <strong>Remanejamentos Temporários de Férias (sem plantões extras):</strong>
+           ${rebalancingTransfersForPrint
+             .map(
+               (tr) =>
+                 `${formatFullNameWithBoldScaleNameHtml(tr.donorUserName, scaleNameByUserId.get(tr.donorUserId))} (saído de ${escapeHtml(tr.donorCompetitorLabel)}) assume plantões de ${formatFullNameWithBoldScaleNameHtml(tr.vacationUserName, scaleNameByUserId.get(tr.vacationUserId))} (${escapeHtml(tr.targetCompetitorLabel)}) de ${escapeHtml(formatDateBr(tr.dataInicio))} a ${escapeHtml(formatDateBr(tr.dataRetorno))} — retorno à escala original em ${escapeHtml(formatDateBr(tr.dataRetorno))}`
+             )
+             .join('; ')}.
+         </div>`
+      : '';
+
   const officialBannerClass = schedule.officialStatus.isOfficial ? 'status-oficial' : 'status-previsao';
 
   const html = `<!DOCTYPE html>
@@ -2660,6 +3318,7 @@ export function printPlantaoEscala(params: {
   </table>
 
   ${fridayNotesHtml}
+  ${rebalancingNotesHtml}
 
   <div class="footer">
     <span>Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}${geradoPorNome ? ` por ${escapeHtml(geradoPorNome)}` : ''}</span>

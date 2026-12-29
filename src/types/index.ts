@@ -1165,6 +1165,21 @@ export interface PlantaoGrupoLivre {
 
 export type PlantaoEscalaModoExibicao = 'USUARIOS' | 'EQUIPES';
 
+export type PlantaoRemanejamentoOrigem = 'AUTO_DESIGNADO' | 'SUGERIDO_ACEITO' | 'MANUAL';
+
+export interface PlantaoRemanejamentoFerias {
+  id: string;
+  feriasId: string;
+  vacationUserId: string;
+  targetCompetitorId: string;
+  donorUserId: string;
+  donorCompetitorId: string;
+  dataInicio: string; // YYYY-MM-DD
+  dataRetorno: string; // YYYY-MM-DD
+  origem: PlantaoRemanejamentoOrigem;
+  retornoConfirmado?: boolean;
+}
+
 export interface PlantaoEscalaConfig {
   id: string;
   unitId: string;
@@ -1178,6 +1193,7 @@ export interface PlantaoEscalaConfig {
   modoExibicao?: PlantaoEscalaModoExibicao;
   gruposLivres?: PlantaoGrupoLivre[];
   nomesEscalaPorUsuario?: Record<string, string>;
+  remanejamentosFerias?: PlantaoRemanejamentoFerias[];
   dataInicio: string; // YYYY-MM-DD
   horaInicioDiurno: string; // HH:mm (default 07:00)
   horaInicioNoturno: string; // HH:mm (default 19:00)

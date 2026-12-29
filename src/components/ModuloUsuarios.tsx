@@ -2208,12 +2208,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
             .filter((sub) => Boolean(sub.nome) || sub.membroUserIds.length > 0)
         : [];
 
+    const isPatrimonialSelectedUnit = selectedUnitObj?.tipoPlantao === 'PATRIMONIAL';
+
     if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_INDIVIDUAL') {
       if (mergedMembros.length === 0) {
         setEquipeModalError('Selecione ao menos 1 integrante na equipe para gerar a escala interna.');
         return;
       }
-      if (mergedMembros.length > 6) {
+      if (!isPatrimonialSelectedUnit && mergedMembros.length > 6) {
         if (cleanedSubequipes.length < 2) {
           setEquipeModalError('Equipes com mais de 6 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).');
           return;
@@ -2239,6 +2241,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
     }
 
     const effectiveSubstitutoId =
+      !isPatrimonialSelectedUnit &&
       equipeConcorreEscala &&
       equipeEscalaTipo === 'ESCALA_INDIVIDUAL' &&
       mergedMembros.length === 6 &&
@@ -6783,20 +6786,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         >
                           <div className="text-xs font-bold">Escala somente com a Equipe Atual</div>
                           <div className="text-[10px] opacity-80 mt-0.5">
-                            Concorrem os integrantes individualmente (até 5 titulares + 6º substituto opcional) ou por subequipes (acima de 6).
+                            {selectedUnitObj?.tipoPlantao === 'PATRIMONIAL'
+                              ? 'Quantidade livre de integrantes. A montagem de solos, duplas ou trios e a substituição de férias são definidas livremente em Gerência de Plantões.'
+                              : 'Concorrem os integrantes individualmente (até 5 titulares + 6º substituto opcional) ou por subequipes (acima de 6).'}
                           </div>
                         </button>
                       </div>
                     </div>
 
                     {equipeEscalaTipo === 'ESCALA_INDIVIDUAL' && (() => {
+                      const isPatrimonialSelectedUnit = selectedUnitObj?.tipoPlantao === 'PATRIMONIAL';
                       const mergedIds = getMergedEquipeModalMembers();
                       const mergedUsers = mergedIds
                         .map((uid) => allUsersByIdMap.get(uid))
                         .filter((u): u is User => Boolean(u))
                         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-                      const mustUseSubequipes = mergedIds.length > 6;
-                      const isSixUserSubstituteMode = mergedIds.length === 6 && equipeSubequipes.length === 0;
+                      const mustUseSubequipes = !isPatrimonialSelectedUnit && mergedIds.length > 6;
+                      const isSixUserSubstituteMode =
+                        !isPatrimonialSelectedUnit && mergedIds.length === 6 && equipeSubequipes.length === 0;
                       const showSubequipesBuilder = mustUseSubequipes || equipeSubequipes.length > 0;
                       const shortNamesPreview = !showSubequipesBuilder
                         ? formatDisambiguatedFirstNames(mergedUsers.map((u) => ({ id: u.id, name: u.name })))
@@ -6807,7 +6814,11 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="text-[11px] font-bold text-slate-200">
                               Integrantes na equipe: <span className="text-amber-300 font-mono">{mergedIds.length}</span>
-                              {mustUseSubequipes ? (
+                              {isPatrimonialSelectedUnit && !showSubequipesBuilder ? (
+                                <span className="ml-2 text-emerald-300 font-semibold">
+                                  (Quantidade livre — Plantão Patrimonial, sem substituto fixo)
+                                </span>
+                              ) : mustUseSubequipes ? (
                                 <span className="ml-2 text-amber-300 font-semibold">
                                   (Acima de 6 — defina Subequipes abaixo)
                                 </span>

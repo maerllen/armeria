@@ -13,6 +13,7 @@ import {
   PlantaoBinomio,
   PlantaoGrupoLivre,
   PlantaoEscalaModoExibicao,
+  PlantaoRemanejamentoFerias,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
   RelatorioPlantaoEscalaEspecial,
@@ -6143,6 +6144,7 @@ class StorageService {
     modoExibicao?: PlantaoEscalaModoExibicao;
     gruposLivres?: PlantaoGrupoLivre[];
     nomesEscalaPorUsuario?: Record<string, string>;
+    remanejamentosFerias?: PlantaoRemanejamentoFerias[];
     dataInicio: string;
     horaInicioDiurno: string;
     horaInicioNoturno: string;
@@ -6174,6 +6176,7 @@ class StorageService {
       modoExibicao?: PlantaoEscalaModoExibicao;
       gruposLivres?: PlantaoGrupoLivre[];
       nomesEscalaPorUsuario?: Record<string, string>;
+      remanejamentosFerias?: PlantaoRemanejamentoFerias[];
       dataInicio: string;
       horaInicioDiurno: string;
       horaInicioNoturno: string;
