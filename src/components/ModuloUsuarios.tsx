@@ -3366,7 +3366,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <span
                             className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${
                               isSetor
-                                ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                                ? 'bg-violet-600/25 border-violet-500/60 text-violet-100'
                                 : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
                             }`}
                           >
@@ -3381,12 +3381,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             {getEquipeCitationName(eq)}
                           </span>
                           {parentSetorName && (
-                            <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-semibold">
+                            <span className="px-1.5 py-0.5 rounded bg-violet-600/20 border border-violet-500/50 text-violet-200 text-[10px] font-semibold">
                               Setor: {parentSetorName}
                             </span>
                           )}
                           {isSetor && childEquipesCount > 0 && (
-                            <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-200 text-[10px] font-semibold">
+                            <span className="px-1.5 py-0.5 rounded bg-violet-600/20 border border-violet-500/50 text-violet-200 text-[10px] font-semibold">
                               {childEquipesCount} eq.
                             </span>
                           )}
@@ -3410,7 +3410,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleOpenEquipeModal(undefined, eq.id)}
-                                className="px-1.5 py-0.5 text-[10px] font-bold bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 rounded transition flex items-center gap-0.5"
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-violet-600/25 hover:bg-violet-600/35 border border-violet-500/60 text-violet-100 rounded transition flex items-center gap-0.5"
                                 title={`Criar nova equipe dentro do setor ${eq.nome}`}
                               >
                                 <Plus className="w-3 h-3" />
@@ -3991,7 +3991,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
                               eq.tipo === 'SETOR'
-                                ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                                ? 'bg-violet-600/25 border-violet-500/60 text-violet-100'
                                 : 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
                             }`}
                           >
@@ -4004,7 +4004,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             {getEquipeCitationName(eq)}
                           </h4>
                           {eq.tipo !== 'SETOR' && (eq.setorPaiNome || (eq.setorPaiId && unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome)) && (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/15 border border-violet-500/40 text-violet-300">
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-600/20 border border-violet-500/50 text-violet-200">
                               Setor: {eq.setorPaiNome || unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome}
                             </span>
                           )}

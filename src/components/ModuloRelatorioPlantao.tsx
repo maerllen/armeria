@@ -4399,7 +4399,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   onClick={() => setEscalaEspecialAtivo(true)}
                   className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
                     escalaEspecialAtivo
-                      ? 'bg-violet-500 text-slate-950 shadow'
+                      ? 'bg-violet-600 text-white shadow'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -4423,7 +4423,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         onClick={() => setEscalaEspecialTipo('REFORCO_CARNAVAL')}
                         className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
                           escalaEspecialTipo === 'REFORCO_CARNAVAL'
-                            ? 'bg-violet-500/20 border-violet-400 text-violet-100'
+                            ? 'bg-violet-600/25 border-violet-500/60 text-violet-100 shadow-sm'
                             : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
                         }`}
                       >
@@ -4688,7 +4688,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                           <button
                             type="button"
                             onClick={handleConfirmSaveSpecialTeam}
-                            className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-slate-950 font-bold text-xs shadow transition flex items-center gap-1.5"
+                            className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow transition flex items-center gap-1.5"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>
@@ -4719,7 +4719,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10px] font-black uppercase">
+                                <span className="px-2 py-0.5 rounded bg-violet-600/25 border border-violet-500/60 text-violet-100 text-[10px] font-black uppercase">
                                   {getEscalaEspecialTipoLabel(currentEscalaEspecialPayload)}
                                 </span>
                                 <span className="text-xs font-bold text-slate-100">

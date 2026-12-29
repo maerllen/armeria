@@ -595,6 +595,31 @@ input, select, textarea, button {
   background-color: #ede9fe !important;
 }
 
+.theme-light .bg-violet-950,
+.theme-light .bg-violet-950\/80,
+.theme-light .bg-violet-950\/40,
+.theme-light .bg-violet-950\/20,
+.theme-light .bg-violet-900,
+.theme-light .bg-violet-900\/40,
+.theme-light .bg-violet-500\/10,
+.theme-light .bg-violet-500\/15,
+.theme-light .bg-violet-600\/15 {
+  background-color: #ede9fe !important;
+}
+
+.theme-light .bg-violet-500\/20,
+.theme-light .bg-violet-600\/20,
+.theme-light .bg-violet-600\/25,
+.theme-light .bg-violet-700\/25 {
+  background-color: #ddd6fe !important;
+}
+
+.theme-light .hover\:bg-violet-500\/30:hover,
+.theme-light .hover\:bg-violet-600\/30:hover,
+.theme-light .hover\:bg-violet-600\/35:hover {
+  background-color: #c4b5fd !important;
+}
+
 .theme-light .bg-indigo-950,
 .theme-light .bg-indigo-950\/80,
 .theme-light .bg-indigo-950\/20,
@@ -685,6 +710,19 @@ input, select, textarea, button {
 .theme-light .border-indigo-800,
 .theme-light .border-indigo-700 {
   border-color: #8b5cf6 !important;
+}
+
+.theme-light .border-violet-800,
+.theme-light .border-violet-700,
+.theme-light .border-violet-600,
+.theme-light .border-violet-500,
+.theme-light .border-violet-500\/60,
+.theme-light .border-violet-500\/50,
+.theme-light .border-violet-500\/40,
+.theme-light .border-violet-500\/35,
+.theme-light .border-violet-500\/30,
+.theme-light .border-violet-400 {
+  border-color: #6d28d9 !important;
 }
 
 .theme-light .border-cyan-800,
@@ -798,6 +836,17 @@ input, select, textarea, button {
   color: #4c1d95 !important;
 }
 
+.theme-light .text-violet-600,
+.theme-light .text-violet-500,
+.theme-light .text-violet-400,
+.theme-light .text-violet-300,
+.theme-light .text-violet-300\/80,
+.theme-light .text-violet-200,
+.theme-light .text-violet-200\/80,
+.theme-light .text-violet-100 {
+  color: #3b0764 !important;
+}
+
 /* Texto branco em fundo claro deve ser escuro; mantém branco sobre superfícies escuras, pretas ou saturadas */
 .theme-light .text-white,
 .theme-light .hover\:text-white:hover {
@@ -859,13 +908,14 @@ input, select, textarea, button {
   .bg-red-500, .bg-red-600, .bg-red-700, .bg-red-800,
   .bg-rose-500, .bg-rose-600, .bg-rose-700, .bg-rose-800,
   .bg-purple-500, .bg-purple-600, .bg-purple-700, .bg-purple-800,
+  .bg-violet-500, .bg-violet-600, .bg-violet-700, .bg-violet-800,
   .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-indigo-800,
   .bg-orange-500, .bg-orange-600, .bg-orange-700, .bg-orange-800,
   .hover\:bg-blue-500:hover, .hover\:bg-sky-400:hover, .hover\:bg-sky-500:hover,
   .hover\:bg-cyan-400:hover, .hover\:bg-cyan-500:hover, .hover\:bg-cyan-600:hover,
   .hover\:bg-emerald-400:hover, .hover\:bg-emerald-500:hover,
   .hover\:bg-teal-400:hover, .hover\:bg-red-500:hover, .hover\:bg-red-700:hover, .hover\:bg-red-800:hover,
-  .hover\:bg-rose-500:hover, .hover\:bg-purple-400:hover, .hover\:bg-purple-500:hover, .hover\:bg-indigo-500:hover
+  .hover\:bg-rose-500:hover, .hover\:bg-purple-400:hover, .hover\:bg-purple-500:hover, .hover\:bg-violet-400:hover, .hover\:bg-violet-500:hover, .hover\:bg-violet-600:hover, .hover\:bg-indigo-500:hover
 ) {
   color: #ffffff !important;
 }
@@ -896,14 +946,15 @@ input, select, textarea, button {
   .bg-red-500, .bg-red-600, .bg-red-700, .bg-red-800,
   .bg-rose-500, .bg-rose-600, .bg-rose-700, .bg-rose-800,
   .bg-purple-500, .bg-purple-600, .bg-purple-700, .bg-purple-800,
+  .bg-violet-500, .bg-violet-600, .bg-violet-700, .bg-violet-800,
   .bg-indigo-500, .bg-indigo-600, .bg-indigo-700, .bg-indigo-800,
   .bg-orange-500, .bg-orange-600, .bg-orange-700, .bg-orange-800,
   .hover\:bg-blue-500:hover, .hover\:bg-sky-400:hover, .hover\:bg-sky-500:hover,
   .hover\:bg-cyan-400:hover, .hover\:bg-cyan-500:hover, .hover\:bg-cyan-600:hover,
   .hover\:bg-emerald-400:hover, .hover\:bg-emerald-500:hover,
   .hover\:bg-teal-400:hover, .hover\:bg-red-500:hover, .hover\:bg-red-700:hover, .hover\:bg-red-800:hover,
-  .hover\:bg-rose-500:hover, .hover\:bg-purple-400:hover, .hover\:bg-purple-500:hover, .hover\:bg-indigo-500:hover
-) :is(.text-white, .text-black, .text-slate-950, .text-slate-900, .text-slate-800, .text-slate-100, .text-slate-200, .text-emerald-100, .text-emerald-200, .text-emerald-300, .text-sky-200, .text-sky-300, .text-cyan-100, .text-cyan-200, .text-amber-100, .text-amber-200, .text-red-100, .text-red-200, .text-purple-100, .text-purple-200, .text-indigo-200, span, strong, svg):not([class*="bg-slate-9"]):not([class*="bg-slate-8"]):not([class*="bg-slate-7"]):not(.bg-white):not(.bg-slate-100):not(.bg-slate-200) {
+  .hover\:bg-rose-500:hover, .hover\:bg-purple-400:hover, .hover\:bg-purple-500:hover, .hover\:bg-violet-400:hover, .hover\:bg-violet-500:hover, .hover\:bg-violet-600:hover, .hover\:bg-indigo-500:hover
+) :is(.text-white, .text-black, .text-slate-950, .text-slate-900, .text-slate-800, .text-slate-100, .text-slate-200, .text-emerald-100, .text-emerald-200, .text-emerald-300, .text-sky-200, .text-sky-300, .text-cyan-100, .text-cyan-200, .text-amber-100, .text-amber-200, .text-red-100, .text-red-200, .text-purple-100, .text-purple-200, .text-violet-100, .text-violet-200, .text-violet-300, .text-indigo-200, span, strong, svg):not([class*="bg-slate-9"]):not([class*="bg-slate-8"]):not([class*="bg-slate-7"]):not(.bg-white):not(.bg-slate-100):not(.bg-slate-200) {
   color: #ffffff !important;
 }
 

@@ -70,6 +70,7 @@ export interface OperacaoPopLogisticaSectionProps {
     detalhes: OperacaoDistanciaTrecho[]
   ) => void;
   onChangeTempo?: (tempoMin: number | null, horasDisponiveis: number | null) => void;
+  beforeEncerramentoSlot?: React.ReactNode;
 }
 
 const formatDateBr = (iso?: string | null): string => {
@@ -154,7 +155,8 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
   distanciaSugeridaKm,
   distanciaDetalhes,
   onChangeDistancia,
-  onChangeTempo
+  onChangeTempo,
+  beforeEncerramentoSlot
 }) => {
   const [showPopModal, setShowPopModal] = useState(false);
   const [loadingPops, setLoadingPops] = useState(false);
@@ -576,6 +578,8 @@ export const OperacaoPopLogisticaSection: React.FC<OperacaoPopLogisticaSectionPr
           </div>
         )}
       </div>
+
+      {beforeEncerramentoSlot}
 
       {/* 2. TÉRMINO DA OPERAÇÃO, RETORNO PARA A BASE E TEMPO INTEGRAL DISPONÍVEL */}
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
