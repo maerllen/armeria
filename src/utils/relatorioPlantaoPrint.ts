@@ -1,4 +1,4 @@
-import { RelatorioPlantaoRecord } from '../types';
+import { RelatorioPlantaoRecord, formatEscalaEspecialSinopseText } from '../types';
 import { formatMasp } from './masks';
 import {
   formatDateBr,
@@ -224,6 +224,15 @@ export function printRelatorioPlantao(params: {
       .join('<br/>');
   };
 
+  const escalaEspecialSinopse = formatEscalaEspecialSinopseText(relatorio.escalaEspecial);
+  const rawSinopseGeral = String(relatorio.sinopseGeral || '');
+  const sinopseGeralWithEspecial =
+    escalaEspecialSinopse && !rawSinopseGeral.includes(escalaEspecialSinopse)
+      ? rawSinopseGeral.trim()
+        ? `${rawSinopseGeral.trim()}\n\n${escalaEspecialSinopse}`
+        : escalaEspecialSinopse
+      : rawSinopseGeral;
+
   let sinopseHtml = '';
   if (relatorio.sinopseModo === 'POR_TOPICO' && (relatorio.topicos || []).length > 0) {
     sinopseHtml = relatorio.topicos
@@ -239,18 +248,18 @@ export function printRelatorioPlantao(params: {
         `;
       })
       .join('');
-    if (relatorio.sinopseGeral) {
+    if (sinopseGeralWithEspecial) {
       sinopseHtml += `
         <div class="sinopse-topic-block">
           <div class="sinopse-topic-title">Observações Gerais do Plantão</div>
-          <div class="sinopse-body">${formatSinopseTextHtml(relatorio.sinopseGeral)}</div>
+          <div class="sinopse-body">${formatSinopseTextHtml(sinopseGeralWithEspecial)}</div>
         </div>
       `;
     }
   } else {
     sinopseHtml = `<div class="sinopse-body">${
-      relatorio.sinopseGeral
-        ? formatSinopseTextHtml(relatorio.sinopseGeral)
+      sinopseGeralWithEspecial
+        ? formatSinopseTextHtml(sinopseGeralWithEspecial)
         : '<span class="muted">Sem relato registrado.</span>'
     }</div>`;
   }

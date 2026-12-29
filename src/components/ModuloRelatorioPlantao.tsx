@@ -42,6 +42,10 @@ import {
   PlantaoEscalaConfig,
   RelatorioPlantaoChefeMotivo,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoEscalaEspecial,
+  RelatorioPlantaoEscalaEspecialEquipe,
+  RelatorioPlantaoEscalaEspecialIntegrante,
+  RelatorioPlantaoEscalaEspecialTipo,
   RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
@@ -67,10 +71,14 @@ import {
   compareTeamUsersByHierarchyAndMasp,
   compareUnitsByDisplayOrder,
   formatCoeLabelForReports,
+  formatEscalaEspecialSinopseText,
+  getEquipeCitationName,
+  getEscalaEspecialTipoLabel,
   getTipoPlantaoLabel,
   getUnitDisplayName,
   isCocUnitName,
-  parseMaspNumeric
+  parseMaspNumeric,
+  sortEscalaEspecialIntegrantes
 } from '../types';
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
@@ -270,8 +278,9 @@ function buildPatrimonialSinopseText(params: {
   alteracaoTexto: string;
   viaturas: RelatorioPlantaoViaturaItem[];
   isBinomioOuEquipeMultipla: boolean;
+  escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
 }): string {
-  const { teveAlteracao, alteracaoTexto, viaturas, isBinomioOuEquipeMultipla } = params;
+  const { teveAlteracao, alteracaoTexto, viaturas, isBinomioOuEquipeMultipla, escalaEspecial } = params;
   const cleanAlt = alteracaoTexto.trim();
   const hasViaturaAlteracao = viaturas.some((v) => Boolean(v.teveAlteracao));
 
@@ -303,11 +312,30 @@ function buildPatrimonialSinopseText(params: {
     corpoViaturas = ', recebidos na assunção deste signatário.';
   }
 
+  const escalaEspecialTexto = formatEscalaEspecialSinopseText(escalaEspecial);
+  const blocoEspecial = escalaEspecialTexto ? `\n${escalaEspecialTexto}` : '';
+
   const fecho = isBinomioOuEquipeMultipla
     ? 'É o que temos a comunicar.'
     : 'É o que tenho a comunicar.';
 
-  return `Senhor Inspetor,\n${abertura}${corpoViaturas}\n${fecho}`;
+  return `Senhor Inspetor,\n${abertura}${corpoViaturas}${blocoEspecial}\n${fecho}`;
+}
+
+function mergeSinopseWithEscalaEspecial(
+  baseSinopse: string,
+  escalaEspecial?: RelatorioPlantaoEscalaEspecial | null,
+  previousEscalaEspecial?: RelatorioPlantaoEscalaEspecial | null
+): string {
+  let cleaned = String(baseSinopse || '');
+  const prevText = formatEscalaEspecialSinopseText(previousEscalaEspecial);
+  if (prevText && cleaned.includes(prevText)) {
+    cleaned = cleaned.replace(prevText, '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  const nextText = formatEscalaEspecialSinopseText(escalaEspecial);
+  if (!nextText) return cleaned;
+  if (cleaned.includes(nextText)) return cleaned;
+  return cleaned.trim() ? `${cleaned.trim()}\n\n${nextText}` : nextText;
 }
 
 function isAlteredViaturaSinopseLine(
@@ -480,6 +508,20 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [teveAlteracaoEquipe, setTeveAlteracaoEquipe] = useState<boolean>(false);
   const [integrantes, setIntegrantes] = useState<RelatorioPlantaoIntegrante[]>([]);
   const [extraMemberSelectId, setExtraMemberSelectId] = useState<string>('');
+
+  // Escala Especial (Reforço de Carnaval / Outros)
+  const [escalaEspecialAtivo, setEscalaEspecialAtivo] = useState<boolean>(false);
+  const [escalaEspecialTipo, setEscalaEspecialTipo] = useState<RelatorioPlantaoEscalaEspecialTipo>('REFORCO_CARNAVAL');
+  const [escalaEspecialOutrosDescricao, setEscalaEspecialOutrosDescricao] = useState<string>('');
+  const [escalaEspecialEquipes, setEscalaEspecialEquipes] = useState<RelatorioPlantaoEscalaEspecialEquipe[]>([]);
+  const [specialSearchInput, setSpecialSearchInput] = useState<string>('');
+  const [specialStagedUsers, setSpecialStagedUsers] = useState<RelatorioPlantaoEscalaEspecialIntegrante[]>([]);
+  const [specialNotFoundMasps, setSpecialNotFoundMasps] = useState<string[]>([]);
+  const [specialTeamNameInput, setSpecialTeamNameInput] = useState<string>('');
+  const [editingSpecialTeamId, setEditingSpecialTeamId] = useState<string | null>(null);
+  const [replacingSpecialUserId, setReplacingSpecialUserId] = useState<string | null>(null);
+  const [replacingSpecialQuery, setReplacingSpecialQuery] = useState<string>('');
+  const [specialTeamError, setSpecialTeamError] = useState<string>('');
 
   const [viaturas, setViaturas] = useState<RelatorioPlantaoViaturaItem[]>([]);
   const [operacionalIntegrantesExpanded, setOperacionalIntegrantesExpanded] = useState<boolean>(false);
@@ -1102,6 +1144,25 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setEquipeAbreviacao(rep.equipeAbreviacao || '');
     setTeveAlteracaoEquipe(Boolean(rep.teveAlteracaoEquipe));
     setIntegrantes(rep.integrantes || []);
+    if (rep.escalaEspecial && (rep.escalaEspecial.ativo || (rep.escalaEspecial.equipes || []).length > 0)) {
+      setEscalaEspecialAtivo(Boolean(rep.escalaEspecial.ativo));
+      setEscalaEspecialTipo(rep.escalaEspecial.tipo === 'OUTROS' ? 'OUTROS' : 'REFORCO_CARNAVAL');
+      setEscalaEspecialOutrosDescricao(rep.escalaEspecial.outrosDescricao || '');
+      setEscalaEspecialEquipes(Array.isArray(rep.escalaEspecial.equipes) ? rep.escalaEspecial.equipes : []);
+    } else {
+      setEscalaEspecialAtivo(false);
+      setEscalaEspecialTipo('REFORCO_CARNAVAL');
+      setEscalaEspecialOutrosDescricao('');
+      setEscalaEspecialEquipes([]);
+    }
+    setSpecialSearchInput('');
+    setSpecialStagedUsers([]);
+    setSpecialNotFoundMasps([]);
+    setSpecialTeamNameInput('');
+    setEditingSpecialTeamId(null);
+    setReplacingSpecialUserId(null);
+    setReplacingSpecialQuery('');
+    setSpecialTeamError('');
     setViaturas(buildDefaultViaturasList(rep.viaturas || []));
     if (isPatrimonialUnit) {
       syncGuardaViaturasFromItems(rep.viaturas || [], rep.unitId || activeUnitButton?.id);
@@ -1149,6 +1210,18 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           setEquipeNome(resolved.equipeNome);
           setEquipeAbreviacao(resolved.equipeAbreviacao);
           setIntegrantes(resolved.integrantes);
+          setEscalaEspecialAtivo(false);
+          setEscalaEspecialTipo('REFORCO_CARNAVAL');
+          setEscalaEspecialOutrosDescricao('');
+          setEscalaEspecialEquipes([]);
+          setSpecialSearchInput('');
+          setSpecialStagedUsers([]);
+          setSpecialNotFoundMasps([]);
+          setSpecialTeamNameInput('');
+          setEditingSpecialTeamId(null);
+          setReplacingSpecialUserId(null);
+          setReplacingSpecialQuery('');
+          setSpecialTeamError('');
           setTeveAlteracaoEquipe(
             resolved.integrantes.some(
               (m) => m.status === 'SUBSTITUIDO' || m.status === 'AUSENTE' || m.status === 'AFASTADO'
@@ -1186,7 +1259,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setEquipeId(selectedEqId);
     const eq = unitEquipes.find((e) => e.id === selectedEqId);
     if (!eq) return;
-    setEquipeNome(eq.nome);
+    setEquipeNome(getEquipeCitationName(eq));
     setEquipeAbreviacao(eq.abreviacao || '');
     const members: RelatorioPlantaoIntegrante[] = (eq.membros || [])
       .map((m) => {
@@ -1401,20 +1474,231 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     !isCurrentUserInIntegrantes &&
     dismissedAutoSubPromptKey !== autoSubPromptShiftKey;
 
+  const currentEscalaEspecialPayload = useMemo<RelatorioPlantaoEscalaEspecial | null>(() => {
+    if (!escalaEspecialAtivo) return null;
+    return {
+      ativo: true,
+      tipo: escalaEspecialTipo,
+      outrosDescricao: escalaEspecialTipo === 'OUTROS' ? escalaEspecialOutrosDescricao.trim() : '',
+      equipes: escalaEspecialEquipes
+    };
+  }, [escalaEspecialAtivo, escalaEspecialTipo, escalaEspecialOutrosDescricao, escalaEspecialEquipes]);
+
+  const escalaEspecialSinopsePreview = useMemo(
+    () => formatEscalaEspecialSinopseText(currentEscalaEspecialPayload),
+    [currentEscalaEspecialPayload]
+  );
+
+  // Busca exclusivamente por Nome ou MASP em todos os usuários do sistema (Escala Especial)
+  const filterSystemUsersByNameOrMasp = (query: string, excludeIds?: Set<string>): User[] => {
+    const raw = query.trim();
+    if (raw.length < 2) return [];
+    const normQ = raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const digitsQ = raw.replace(/\D/g, '');
+    return allUsersList
+      .filter((u) => {
+        if (excludeIds && excludeIds.has(u.id)) return false;
+        const normName = String(u.name || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const rawMasp = String(u.masp || '').toLowerCase();
+        const digitsMasp = String(u.masp || '').replace(/\D/g, '');
+        if (normName.includes(normQ)) return true;
+        if (rawMasp.includes(normQ)) return true;
+        if (digitsQ.length >= 2 && digitsMasp.includes(digitsQ)) return true;
+        return false;
+      })
+      .slice(0, 15);
+  };
+
+  const specialSearchResults = useMemo(() => {
+    if (!specialSearchInput.trim() || specialSearchInput.includes(',') || specialSearchInput.includes(';')) {
+      return [];
+    }
+    const stagedIds = new Set<string>(specialStagedUsers.map((u) => u.userId));
+    return filterSystemUsersByNameOrMasp(specialSearchInput, stagedIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [specialSearchInput, allUsersList, specialStagedUsers]);
+
+  const replacingSpecialResults = useMemo(() => {
+    if (!replacingSpecialUserId || !replacingSpecialQuery.trim()) return [];
+    const otherIds = new Set<string>(
+      specialStagedUsers.filter((u) => u.userId !== replacingSpecialUserId).map((u) => u.userId)
+    );
+    return filterSystemUsersByNameOrMasp(replacingSpecialQuery, otherIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replacingSpecialUserId, replacingSpecialQuery, allUsersList, specialStagedUsers]);
+
+  const toEspecialIntegrante = (u: User): RelatorioPlantaoEscalaEspecialIntegrante => ({
+    userId: u.id,
+    name: u.name,
+    masp: u.masp || '',
+    cargo: u.cargo || ''
+  });
+
+  const handleAddSingleSpecialUser = (u: User) => {
+    setSpecialTeamError('');
+    setSpecialStagedUsers((prev) => {
+      if (prev.some((m) => m.userId === u.id)) return prev;
+      return sortEscalaEspecialIntegrantes([...prev, toEspecialIntegrante(u)]);
+    });
+    setSpecialSearchInput('');
+  };
+
+  const handleImportSpecialMasps = () => {
+    setSpecialTeamError('');
+    const raw = specialSearchInput.trim();
+    if (!raw) return;
+    const tokens = raw
+      .split(/[,;\n]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return;
+
+    const matched: RelatorioPlantaoEscalaEspecialIntegrante[] = [];
+    const notFound: string[] = [];
+    const existingIds = new Set(specialStagedUsers.map((u) => u.userId));
+
+    for (const token of tokens) {
+      const digits = token.replace(/\D/g, '');
+      const tokenNorm = token
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+
+      let found: User | undefined;
+      if (digits.length >= 3) {
+        found = allUsersList.find((u) => String(u.masp || '').replace(/\D/g, '') === digits);
+        if (!found) {
+          found = allUsersList.find((u) => {
+            const d = String(u.masp || '').replace(/\D/g, '');
+            return d && (d.endsWith(digits) || digits.endsWith(d));
+          });
+        }
+      }
+      if (!found && tokenNorm.length >= 3 && !/^\d[\d.\-\s]*$/.test(token)) {
+        found = allUsersList.find(
+          (u) =>
+            String(u.name || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase() === tokenNorm
+        );
+      }
+
+      if (found) {
+        if (!existingIds.has(found.id)) {
+          existingIds.add(found.id);
+          matched.push(toEspecialIntegrante(found));
+        }
+      } else {
+        notFound.push(token);
+      }
+    }
+
+    if (matched.length > 0) {
+      setSpecialStagedUsers((prev) => sortEscalaEspecialIntegrantes([...prev, ...matched]));
+    }
+    setSpecialNotFoundMasps(notFound);
+    if (matched.length > 0 && notFound.length === 0) {
+      setSpecialSearchInput('');
+    } else if (matched.length === 0 && notFound.length > 0) {
+      setSpecialTeamError(`Nenhum usuário localizado para: ${notFound.join(', ')}.`);
+    }
+  };
+
+  const handleReplaceSpecialUser = (oldUserId: string, newUser: User) => {
+    setSpecialStagedUsers((prev) =>
+      sortEscalaEspecialIntegrantes(
+        prev.map((m) => (m.userId === oldUserId ? toEspecialIntegrante(newUser) : m))
+      )
+    );
+    setReplacingSpecialUserId(null);
+    setReplacingSpecialQuery('');
+  };
+
+  const handleConfirmSaveSpecialTeam = () => {
+    setSpecialTeamError('');
+    const teamName = specialTeamNameInput.trim();
+    if (escalaEspecialTipo === 'OUTROS' && !escalaEspecialOutrosDescricao.trim()) {
+      setSpecialTeamError('Informe a descrição de "Outros" para a Escala Especial.');
+      return;
+    }
+    if (!teamName) {
+      setSpecialTeamError('Informe o nome da equipe para salvar na Escala Especial.');
+      return;
+    }
+    if (specialStagedUsers.length === 0) {
+      setSpecialTeamError('Selecione ao menos um policial antes de salvar a equipe.');
+      return;
+    }
+    const sortedIntegrantes = sortEscalaEspecialIntegrantes(specialStagedUsers);
+    if (editingSpecialTeamId) {
+      setEscalaEspecialEquipes((prev) =>
+        prev.map((eq) =>
+          eq.id === editingSpecialTeamId
+            ? { ...eq, nomeEquipe: teamName, integrantes: sortedIntegrantes }
+            : eq
+        )
+      );
+    } else {
+      setEscalaEspecialEquipes((prev) => [
+        ...prev,
+        {
+          id: `esp-eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          nomeEquipe: teamName,
+          integrantes: sortedIntegrantes
+        }
+      ]);
+    }
+    setSpecialStagedUsers([]);
+    setSpecialTeamNameInput('');
+    setSpecialNotFoundMasps([]);
+    setSpecialSearchInput('');
+    setEditingSpecialTeamId(null);
+    setReplacingSpecialUserId(null);
+    setReplacingSpecialQuery('');
+  };
+
+  const handleEditSavedSpecialTeam = (eq: RelatorioPlantaoEscalaEspecialEquipe) => {
+    setEditingSpecialTeamId(eq.id);
+    setSpecialTeamNameInput(eq.nomeEquipe);
+    setSpecialStagedUsers(sortEscalaEspecialIntegrantes(eq.integrantes || []));
+    setSpecialNotFoundMasps([]);
+    setSpecialTeamError('');
+    setReplacingSpecialUserId(null);
+    setReplacingSpecialQuery('');
+  };
+
+  const handleRemoveSavedSpecialTeam = (teamId: string) => {
+    setEscalaEspecialEquipes((prev) => prev.filter((eq) => eq.id !== teamId));
+    if (editingSpecialTeamId === teamId) {
+      setEditingSpecialTeamId(null);
+      setSpecialTeamNameInput('');
+      setSpecialStagedUsers([]);
+    }
+  };
+
   const patrimonialSinopsePreview = useMemo(() => {
     if (!isPatrimonialUnit) return '';
     return buildPatrimonialSinopseText({
       teveAlteracao: patrimonialTeveAlteracao,
       alteracaoTexto: patrimonialAlteracaoTexto,
       viaturas: patrimonialViaturasPayload,
-      isBinomioOuEquipeMultipla
+      isBinomioOuEquipeMultipla,
+      escalaEspecial: currentEscalaEspecialPayload
     });
   }, [
     isPatrimonialUnit,
     patrimonialTeveAlteracao,
     patrimonialAlteracaoTexto,
     patrimonialViaturasPayload,
-    isBinomioOuEquipeMultipla
+    isBinomioOuEquipeMultipla,
+    currentEscalaEspecialPayload
   ]);
 
   // Reference reports for "Repetir Relatório" (Patrimonial units only)
@@ -1850,6 +2134,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       return;
     }
 
+    if (escalaEspecialAtivo && escalaEspecialTipo === 'OUTROS' && !escalaEspecialOutrosDescricao.trim()) {
+      setFeedbackError('Informe a descrição de "Outros" na seção de Escala Especial.');
+      return;
+    }
+
     if (isPatrimonialUnit) {
       if (patrimonialTeveAlteracao && !patrimonialAlteracaoTexto.trim()) {
         setFeedbackError('Descreva a alteração ocorrida no plantão (até 600 caracteres).');
@@ -1858,10 +2147,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     } else if (encerrarAgora) {
       const hasAnySynopsis =
         sinopseModo === 'UNICA'
-          ? Boolean(sinopseGeral.trim()) || imagensSinopse.length > 0
+          ? Boolean(sinopseGeral.trim()) || imagensSinopse.length > 0 || Boolean(escalaEspecialSinopsePreview)
           : topicos.some((t) => Boolean((sinopsesPorTopico[t] || '').trim())) ||
             Boolean(sinopseGeral.trim()) ||
-            imagensSinopse.length > 0;
+            imagensSinopse.length > 0 ||
+            Boolean(escalaEspecialSinopsePreview);
       if (!hasAnySynopsis) {
         setFeedbackError(
           'Preencha a sinopse do plantão (ou relate que o plantão transcorreu sem alterações) antes de encerrar o relatório.'
@@ -1877,9 +2167,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           teveAlteracao: patrimonialTeveAlteracao,
           alteracaoTexto: patrimonialAlteracaoTexto,
           viaturas: viaturasPayload,
-          isBinomioOuEquipeMultipla
+          isBinomioOuEquipeMultipla,
+          escalaEspecial: currentEscalaEspecialPayload
         })
-      : sinopseGeral;
+      : mergeSinopseWithEscalaEspecial(
+          sinopseGeral,
+          currentEscalaEspecialPayload,
+          editingReportMeta?.escalaEspecial || null
+        );
     const finalSinopsesPorTopico: Record<string, string> = isPatrimonialUnit
       ? {
           [PATRIMONIAL_META_TEVE_ALT_KEY]: patrimonialTeveAlteracao ? 'SIM' : 'NAO',
@@ -1901,6 +2196,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         chefeEfetivoMasp: actingChief.masp,
         chefeEfetivoMotivo: actingChief.motivo,
         integrantes,
+        escalaEspecial: currentEscalaEspecialPayload,
         viaturas: viaturasPayload,
         topicos: finalTopicos,
         sinopseModo: finalSinopseModo,
@@ -2983,11 +3279,16 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
                   >
                     <option value="">Selecione ou confirme a equipe...</option>
-                    {visibleEquipesNoPlantao.map((eq) => (
-                      <option key={eq.id} value={eq.id}>
-                        {eq.nome} {eq.abreviacao ? `(${eq.abreviacao})` : ''} — {(eq.membros || []).length} integrante(s)
-                      </option>
-                    ))}
+                    {visibleEquipesNoPlantao.map((eq) => {
+                      const citation = getEquipeCitationName(eq);
+                      return (
+                        <option key={eq.id} value={eq.id}>
+                          {citation}{' '}
+                          {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' ? `(${eq.abreviacao})` : ''} —{' '}
+                          {(eq.membros || []).length} integrante(s)
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
@@ -3382,6 +3683,421 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   <Plus className="w-3.5 h-3.5" />
                   <span>Adicionar</span>
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Escala Especial (abaixo da div de integrantes da escala) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xs font-bold uppercase tracking-wider text-violet-300 flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-violet-400" />
+                  <span>Escala Especial</span>
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Ative caso o plantão conte com reforço ou equipe de escala especial (os integrantes salvos serão inseridos na Sinopse).
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+                <button
+                  type="button"
+                  disabled={isEditingLocked}
+                  onClick={() => setEscalaEspecialAtivo(false)}
+                  className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    !escalaEspecialAtivo
+                      ? 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Não
+                </button>
+                <button
+                  type="button"
+                  disabled={isEditingLocked}
+                  onClick={() => setEscalaEspecialAtivo(true)}
+                  className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    escalaEspecialAtivo
+                      ? 'bg-violet-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Sim (Escala Especial)
+                </button>
+              </div>
+            </div>
+
+            {escalaEspecialAtivo && (
+              <div className="space-y-4 pt-2 border-t border-slate-800">
+                {/* Tipo da Escala Especial */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                      Tipo de Escala Especial *
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={isEditingLocked}
+                        onClick={() => setEscalaEspecialTipo('REFORCO_CARNAVAL')}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                          escalaEspecialTipo === 'REFORCO_CARNAVAL'
+                            ? 'bg-violet-500/20 border-violet-400 text-violet-100'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Reforço de Carnaval
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isEditingLocked}
+                        onClick={() => setEscalaEspecialTipo('OUTROS')}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                          escalaEspecialTipo === 'OUTROS'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Outros
+                      </button>
+                    </div>
+                  </div>
+
+                  {escalaEspecialTipo === 'OUTROS' && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-semibold text-amber-300 uppercase tracking-wider">
+                        Descrição (Outros) *
+                      </label>
+                      <input
+                        type="text"
+                        disabled={isEditingLocked}
+                        value={escalaEspecialOutrosDescricao}
+                        onChange={(e) => setEscalaEspecialOutrosDescricao(e.target.value.slice(0, 200))}
+                        placeholder="Ex.: Operação Semana Santa, Reforço Eleições, Grande Evento..."
+                        className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Busca exclusivamente por Nome ou MASP (com suporte a vários MASPs separados por vírgula) */}
+                {!isEditingLocked && (
+                  <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-cyan-300 uppercase tracking-wider mb-1">
+                        Buscar Policiais do Sistema (exclusivamente por Nome ou MASP)
+                      </label>
+                      <p className="text-[11px] text-slate-400 mb-2">
+                        Digite o <strong>Nome</strong> ou <strong>MASP</strong> para buscar individualmente, ou informe <strong>vários MASPs separados por vírgula</strong> (ex.: <span className="font-mono text-slate-300">123456-7, 234567-8, 3456789</span>) para inserir todos de uma só vez.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <div className="relative flex-1 min-w-[240px]">
+                          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={specialSearchInput}
+                            onChange={(e) => {
+                              setSpecialSearchInput(e.target.value);
+                              setSpecialNotFoundMasps([]);
+                              setSpecialTeamError('');
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (specialSearchInput.includes(',') || specialSearchInput.includes(';')) {
+                                  handleImportSpecialMasps();
+                                } else if (specialSearchResults.length === 1) {
+                                  handleAddSingleSpecialUser(specialSearchResults[0]);
+                                } else if (/^\d[\d.\-\s]*$/.test(specialSearchInput.trim())) {
+                                  handleImportSpecialMasps();
+                                }
+                              }
+                            }}
+                            placeholder="Nome do policial, MASP ou vários MASPs separados por vírgula..."
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleImportSpecialMasps}
+                          disabled={!specialSearchInput.trim()}
+                          className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Inserir por MASP(s)</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Resultados da busca individual por Nome ou MASP */}
+                    {specialSearchResults.length > 0 && (
+                      <div className="bg-slate-900 border border-cyan-500/35 rounded-xl overflow-hidden divide-y divide-slate-800 max-h-56 overflow-y-auto">
+                        {specialSearchResults.map((u) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => handleAddSingleSpecialUser(u)}
+                            className="w-full text-left px-3 py-2 hover:bg-cyan-500/10 transition flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-100">{u.name}</span>
+                              <span className="ml-2 text-[11px] font-mono text-amber-300">
+                                MASP {formatMasp(u.masp)}
+                              </span>
+                              <span className="ml-2 text-[11px] text-slate-400">{u.cargo}</span>
+                            </div>
+                            <span className="shrink-0 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold">
+                              + Selecionar
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {specialSearchInput.trim().length >= 2 &&
+                      !specialSearchInput.includes(',') &&
+                      !specialSearchInput.includes(';') &&
+                      specialSearchResults.length === 0 && (
+                        <p className="text-[11px] text-slate-500 italic">
+                          Nenhum usuário encontrado com esse nome ou MASP.
+                        </p>
+                      )}
+
+                    {specialNotFoundMasps.length > 0 && (
+                      <div className="bg-amber-500/10 border border-amber-500/40 rounded-lg px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <strong>MASP(s) não encontrado(s) no sistema:</strong>{' '}
+                          <span className="font-mono">{specialNotFoundMasps.join(', ')}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {specialTeamError && (
+                      <div className="bg-rose-500/10 border border-rose-500/40 rounded-lg px-3 py-2 text-[11px] text-rose-200 font-semibold">
+                        {specialTeamError}
+                      </div>
+                    )}
+
+                    {/* Confirmação dos usuários selecionados + alteração + nome da equipe + salvar como equipe */}
+                    {specialStagedUsers.length > 0 && (
+                      <div className="bg-violet-500/10 border border-violet-500/40 rounded-xl p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-bold text-violet-200 flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 text-violet-400" />
+                              <span>
+                                Confirme se os nomes estão corretos ({specialStagedUsers.length} selecionado(s))
+                              </span>
+                            </h4>
+                            <p className="text-[11px] text-violet-200/80">
+                              Revise a lista abaixo (classificada com Delegado primeiro e demais cargos do menor para o maior MASP). Você pode alterar qualquer policial antes de salvar a equipe.
+                            </p>
+                          </div>
+                          {editingSpecialTeamId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSpecialTeamId(null);
+                                setSpecialTeamNameInput('');
+                                setSpecialStagedUsers([]);
+                                setReplacingSpecialUserId(null);
+                              }}
+                              className="text-[11px] font-bold text-slate-300 hover:text-white px-2 py-1 rounded bg-slate-800"
+                            >
+                              Cancelar Edição
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-slate-800 bg-slate-950/90 border border-slate-800 rounded-xl overflow-hidden">
+                          {sortEscalaEspecialIntegrantes(specialStagedUsers).map((m, idx) => (
+                            <div key={m.userId} className="p-2.5 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[10px] font-mono font-bold text-slate-500 w-5">
+                                    {idx + 1}.
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-300 text-[10px] font-bold">
+                                    {m.cargo || 'Policial'}
+                                  </span>
+                                  <span className="font-mono text-amber-300 text-[11px] font-semibold">
+                                    MASP {formatMasp(m.masp)}
+                                  </span>
+                                  <span className="font-bold text-slate-100">{m.name}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReplacingSpecialUserId((prev) =>
+                                        prev === m.userId ? null : m.userId
+                                      );
+                                      setReplacingSpecialQuery('');
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px] font-bold transition flex items-center gap-1"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
+                                    <span>Alterar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSpecialStagedUsers((prev) =>
+                                        prev.filter((item) => item.userId !== m.userId)
+                                      )
+                                    }
+                                    className="p-1 text-slate-400 hover:text-rose-400 rounded transition"
+                                    title="Remover da seleção"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {replacingSpecialUserId === m.userId && (
+                                <div className="pl-7 space-y-1.5">
+                                  <input
+                                    type="text"
+                                    value={replacingSpecialQuery}
+                                    onChange={(e) => setReplacingSpecialQuery(e.target.value)}
+                                    placeholder="Digite o Nome ou MASP do policial substituto..."
+                                    className="w-full bg-slate-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                                  />
+                                  {replacingSpecialResults.length > 0 && (
+                                    <div className="bg-slate-900 border border-slate-700 rounded-lg divide-y divide-slate-800 max-h-40 overflow-y-auto">
+                                      {replacingSpecialResults.map((cand) => (
+                                        <button
+                                          key={cand.id}
+                                          type="button"
+                                          onClick={() => handleReplaceSpecialUser(m.userId, cand)}
+                                          className="w-full text-left px-2.5 py-1.5 hover:bg-amber-500/15 text-[11px] flex items-center justify-between gap-2"
+                                        >
+                                          <span>
+                                            <strong className="text-slate-100">{cand.name}</strong> — MASP{' '}
+                                            <span className="font-mono text-amber-300">
+                                              {formatMasp(cand.masp)}
+                                            </span>{' '}
+                                            <span className="text-slate-400">({cand.cargo})</span>
+                                          </span>
+                                          <span className="text-amber-300 font-bold">Substituir</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-end gap-2.5 pt-1">
+                          <div className="flex-1 min-w-[220px]">
+                            <label className="block text-[11px] font-bold text-violet-200 uppercase tracking-wider mb-1">
+                              Nome da Equipe (livre) *
+                            </label>
+                            <input
+                              type="text"
+                              value={specialTeamNameInput}
+                              onChange={(e) => setSpecialTeamNameInput(e.target.value.slice(0, 120))}
+                              placeholder="Ex.: Apoio Tático, Reforço Centro, Equipe Carnaval 01..."
+                              className="w-full bg-slate-950 border border-violet-500/50 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleConfirmSaveSpecialTeam}
+                            className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-slate-950 font-bold text-xs shadow transition flex items-center gap-1.5"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              {editingSpecialTeamId
+                                ? 'Atualizar Equipe Salva'
+                                : 'Confirmar e Salvar como Equipe'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Equipes de Escala Especial já salvas neste relatório */}
+                {escalaEspecialEquipes.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      Equipes de Escala Especial Salvas ({escalaEspecialEquipes.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {escalaEspecialEquipes.map((eq) => {
+                        const sortedEqMembers = sortEscalaEspecialIntegrantes(eq.integrantes || []);
+                        return (
+                          <div
+                            key={eq.id}
+                            className="bg-slate-950 border border-emerald-500/35 rounded-xl p-3 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10px] font-black uppercase">
+                                  {getEscalaEspecialTipoLabel(currentEscalaEspecialPayload)}
+                                </span>
+                                <span className="text-xs font-bold text-slate-100">
+                                  Equipe: {eq.nomeEquipe}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  ({sortedEqMembers.length} integrante(s))
+                                </span>
+                              </div>
+                              {!isEditingLocked && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditSavedSpecialTeam(eq)}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px] font-bold flex items-center gap-1"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
+                                    <span>Editar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSavedSpecialTeam(eq.id)}
+                                    className="p-1 text-slate-400 hover:text-rose-400 rounded"
+                                    title="Remover equipe"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {sortedEqMembers.map((m) => (
+                                <span
+                                  key={m.userId}
+                                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-200"
+                                >
+                                  <strong className="text-cyan-300">{m.cargo || 'Policial'}</strong> • MASP{' '}
+                                  <span className="font-mono text-amber-300">{formatMasp(m.masp)}</span> •{' '}
+                                  {m.name}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {escalaEspecialSinopsePreview && (
+                      <div className="bg-slate-950/70 border border-violet-500/30 rounded-xl p-3 space-y-1">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-violet-300">
+                          Texto que será inserido na Sinopse
+                        </span>
+                        <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed font-serif">
+                          {escalaEspecialSinopsePreview}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4299,6 +5015,16 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   placeholder="Relate de forma objetiva os fatos, diligências, apoios e ocorrências registradas ao longo do plantão (pode colar imagens diretamente aqui ou usar o botão abaixo)..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-amber-500 disabled:opacity-60"
                 />
+                {escalaEspecialSinopsePreview && !sinopseGeral.includes(escalaEspecialSinopsePreview) && (
+                  <div className="bg-violet-500/10 border border-violet-500/35 rounded-xl p-3 space-y-1">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-violet-300">
+                      Inclusão Automática na Sinopse (Escala Especial)
+                    </span>
+                    <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed font-serif">
+                      {escalaEspecialSinopsePreview}
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
@@ -4954,21 +5680,36 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                         </div>
                       </div>
                     ))}
-                    {viewingReport.sinopseGeral && (
+                    {mergeSinopseWithEscalaEspecial(
+                      viewingReport.sinopseGeral || '',
+                      viewingReport.escalaEspecial
+                    ) && (
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
                         <div className="text-xs font-bold text-slate-300 mb-1">
                           Observações Complementares
                         </div>
                         <div className="whitespace-pre-wrap text-slate-200">
-                          {viewingReport.sinopseGeral}
+                          {mergeSinopseWithEscalaEspecial(
+                            viewingReport.sinopseGeral || '',
+                            viewingReport.escalaEspecial
+                          )}
                         </div>
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 whitespace-pre-wrap text-slate-200 leading-relaxed">
-                    {viewingReport.sinopseGeral
-                      ? renderSinopseFormattedNodes(viewingReport.sinopseGeral, viewingReport.viaturas)
+                    {mergeSinopseWithEscalaEspecial(
+                      viewingReport.sinopseGeral || '',
+                      viewingReport.escalaEspecial
+                    )
+                      ? renderSinopseFormattedNodes(
+                          mergeSinopseWithEscalaEspecial(
+                            viewingReport.sinopseGeral || '',
+                            viewingReport.escalaEspecial
+                          ),
+                          viewingReport.viaturas
+                        )
                       : 'Sem relato informado.'}
                   </div>
                 )}

@@ -8,7 +8,8 @@ import {
   User,
   UsuarioAfastamento,
   UsuarioFerias,
-  compareTeamUsersByHierarchyAndMasp
+  compareTeamUsersByHierarchyAndMasp,
+  getEquipeCitationName
 } from '../types';
 import {
   HolidayLocationContext,
@@ -429,10 +430,11 @@ export function detectFeriasTeamConflicts(params: {
   const teamByMemberId = new Map<string, string>();
   const matchedTeamNames = new Set<string>();
   for (const eq of userTeams) {
-    matchedTeamNames.add(eq.nome);
+    const eqCitation = getEquipeCitationName(eq);
+    matchedTeamNames.add(eqCitation);
     for (const m of eq.membros || []) {
       if (String(m.userId) !== String(targetUser.id) && !teamByMemberId.has(String(m.userId))) {
-        teamByMemberId.set(String(m.userId), eq.nome);
+        teamByMemberId.set(String(m.userId), eqCitation);
       }
     }
   }
@@ -1148,7 +1150,7 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
       return {
         id: eq.id,
         tipo: 'EQUIPE',
-        nome: eq.nome,
+        nome: getEquipeCitationName(eq),
         abreviacao: abrev,
         colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
         chefeNome: eq.chefeEquipeNome || undefined,

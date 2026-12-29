@@ -22321,6 +22321,11 @@ async function ensureEquipesUnidadeTables(pool: any): Promise<{
         await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `SETOR_PAI_ID` VARCHAR(64) DEFAULT NULL');
       } catch (_) {}
     }
+    if (!eqColSet.has('TIPO_NOME')) {
+      try {
+        await pool.query('ALTER TABLE `EQUIPES_UNIDADE` ADD COLUMN `TIPO_NOME` VARCHAR(30) DEFAULT NULL');
+      } catch (_) {}
+    }
 
     const [memCols]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -22364,6 +22369,8 @@ function parseEquipeSubequipesJsonServer(raw: any): Array<{ id: string; nome: st
 }
 
 function validateAndNormalizeEquipeEscalaServer(params: {
+  nomeRaw?: any;
+  tipoNomeRaw?: any;
   abreviacaoRaw: any;
   concorreEscalaRaw: any;
   escalaTipoRaw: any;
@@ -22373,13 +22380,22 @@ function validateAndNormalizeEquipeEscalaServer(params: {
 }): {
   ok: boolean;
   error?: string;
+  tipoNome: 'FONETICO' | 'COMPLETO_ABREVIACAO' | null;
   abreviacao: string | null;
   concorreEscala: number;
   escalaTipo: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
   subequipes: Array<{ id: string; nome: string; abreviacao: string; membroUserIds: string[] }>;
   substitutoUserId: string | null;
 } {
-  const abreviacaoClean = String(params.abreviacaoRaw ?? '').trim().toUpperCase().slice(0, 20);
+  const rawTipoNome = String(params.tipoNomeRaw || '').trim().toUpperCase();
+  const tipoNome: 'FONETICO' | 'COMPLETO_ABREVIACAO' | null =
+    rawTipoNome === 'FONETICO'
+      ? 'FONETICO'
+      : rawTipoNome === 'COMPLETO_ABREVIACAO'
+      ? 'COMPLETO_ABREVIACAO'
+      : null;
+
+  let abreviacaoClean = String(params.abreviacaoRaw ?? '').trim().toUpperCase().slice(0, 20);
   const concorreEscala = Boolean(params.concorreEscalaRaw) ? 1 : 0;
   const rawTipo = String(params.escalaTipoRaw || 'ESCALA_EQUIPES').trim().toUpperCase();
   const escalaTipo: 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL' =
@@ -22394,10 +22410,28 @@ function validateAndNormalizeEquipeEscalaServer(params: {
   const substitutoUserId =
     escalaTipo === 'ESCALA_INDIVIDUAL' && rawSubUid && memberSet.has(rawSubUid) ? rawSubUid : null;
 
+  if (tipoNome === 'COMPLETO_ABREVIACAO' && !abreviacaoClean) {
+    return {
+      ok: false,
+      error: 'Informe a abreviação da equipe quando escolher "Nome completo com abreviação".',
+      tipoNome,
+      abreviacao: null,
+      concorreEscala,
+      escalaTipo,
+      subequipes: [],
+      substitutoUserId: null
+    };
+  }
+
+  if (tipoNome === 'FONETICO' && !abreviacaoClean && params.nomeRaw) {
+    abreviacaoClean = String(params.nomeRaw).trim().toUpperCase().slice(0, 16);
+  }
+
   if (concorreEscala === 1 && escalaTipo === 'ESCALA_EQUIPES' && !abreviacaoClean) {
     return {
       ok: false,
       error: 'Informe a abreviação da equipe (1 ou mais letras) para exibição na escala de plantão.',
+      tipoNome,
       abreviacao: null,
       concorreEscala,
       escalaTipo,
@@ -22413,6 +22447,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
         return {
           ok: false,
           error: 'Equipes com mais de 6 integrantes em escala própria devem definir pelo menos 2 subequipes (duplas, trios, quartetos ou grupos).',
+          tipoNome,
           abreviacao: abreviacaoClean || null,
           concorreEscala,
           escalaTipo,
@@ -22426,6 +22461,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
           return {
             ok: false,
             error: 'Cada subequipe deve possuir nome e abreviação preenchidos.',
+            tipoNome,
             abreviacao: abreviacaoClean || null,
             concorreEscala,
             escalaTipo,
@@ -22437,6 +22473,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
           return {
             ok: false,
             error: `A subequipe "${sub.nome}" deve possuir ao menos 1 integrante da equipe.`,
+            tipoNome,
             abreviacao: abreviacaoClean || null,
             concorreEscala,
             escalaTipo,
@@ -22449,6 +22486,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
             return {
               ok: false,
               error: 'Um mesmo policial não pode ser alocado em duas subequipes diferentes da mesma equipe.',
+              tipoNome,
               abreviacao: abreviacaoClean || null,
               concorreEscala,
               escalaTipo,
@@ -22466,6 +22504,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
           return {
             ok: false,
             error: `A subequipe "${sub.nome}" precisa de abreviação e ao menos 1 integrante.`,
+            tipoNome,
             abreviacao: abreviacaoClean || null,
             concorreEscala,
             escalaTipo,
@@ -22478,6 +22517,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
             return {
               ok: false,
               error: 'Um mesmo policial não pode ser alocado em duas subequipes diferentes.',
+              tipoNome,
               abreviacao: abreviacaoClean || null,
               concorreEscala,
               escalaTipo,
@@ -22493,6 +22533,7 @@ function validateAndNormalizeEquipeEscalaServer(params: {
 
   return {
     ok: true,
+    tipoNome,
     abreviacao: abreviacaoClean || null,
     concorreEscala,
     escalaTipo,
@@ -22509,6 +22550,7 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
   const [teamRows]: any = await pool.query(
     `SELECT e.${idCol} AS EQUIPE_PK, e.NOME_EQUIPE,
             COALESCE(e.TIPO_CADASTRO, 'EQUIPE') AS TIPO_CADASTRO,
+            e.TIPO_NOME,
             e.SETOR_PAI_ID,
             sp.NOME_EQUIPE AS SETOR_PAI_NOME,
             e.ABREVIACAO_EQUIPE, COALESCE(e.CONCORRE_ESCALA, 0) AS CONCORRE_ESCALA,
@@ -22572,6 +22614,12 @@ async function fetchEquipesUnidadeWithMembers(pool: any, equipeId?: string) {
     id: String(t.EQUIPE_PK),
     nome: String(t.NOME_EQUIPE || ''),
     tipo: String(t.TIPO_CADASTRO || 'EQUIPE').toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE',
+    tipoNome:
+      String(t.TIPO_NOME || '').toUpperCase() === 'FONETICO'
+        ? 'FONETICO'
+        : String(t.TIPO_NOME || '').toUpperCase() === 'COMPLETO_ABREVIACAO'
+        ? 'COMPLETO_ABREVIACAO'
+        : null,
     setorPaiId: t.SETOR_PAI_ID ? String(t.SETOR_PAI_ID) : null,
     setorPaiNome: t.SETOR_PAI_NOME ? String(t.SETOR_PAI_NOME) : '',
     abreviacao: t.ABREVIACAO_EQUIPE ? String(t.ABREVIACAO_EQUIPE) : '',
@@ -22650,12 +22698,22 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     }
 
     const { idCol } = await ensureEquipesUnidadeTables(pool);
+    const reqTipoCadastro = String(b.tipo || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE';
+    const reqSetorPaiKey = reqTipoCadastro === 'EQUIPE' ? String(b.setorPaiId || '').trim().slice(0, 64) : '';
     const [dup]: any = await pool.query(
-      `SELECT ${idCol} FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? LIMIT 1`,
-      [nome, unitId]
+      `SELECT ${idCol} FROM EQUIPES_UNIDADE
+       WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?))
+         AND UNIDADE_ID = ?
+         AND COALESCE(SETOR_PAI_ID, '') = ?
+       LIMIT 1`,
+      [nome, unitId, reqSetorPaiKey]
     );
     if (dup && dup.length > 0) {
-      return res.status(409).json({ error: `Já existe uma equipe chamada "${nome}" nesta unidade.` });
+      return res.status(409).json({
+        error: reqSetorPaiKey
+          ? `Já existe uma equipe chamada "${nome}" dentro deste setor.`
+          : `Já existe uma equipe/setor chamada "${nome}" nesta unidade.`
+      });
     }
 
     const [maxOrdRows]: any = await pool.query(
@@ -22682,6 +22740,8 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     );
 
     const escalaCheck = validateAndNormalizeEquipeEscalaServer({
+      nomeRaw: nome,
+      tipoNomeRaw: b.tipoNome,
       abreviacaoRaw: b.abreviacao,
       concorreEscalaRaw: b.concorreEscala,
       escalaTipoRaw: b.escalaTipo,
@@ -22694,6 +22754,7 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
     }
 
     const tipoCadastro = String(b.tipo || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE';
+    const tipoNomePersist = tipoCadastro === 'SETOR' ? null : escalaCheck.tipoNome;
     let setorPaiId: string | null = null;
     if (tipoCadastro === 'EQUIPE' && b.setorPaiId) {
       const candidateSetorId = String(b.setorPaiId || '').trim().slice(0, 64);
@@ -22718,12 +22779,13 @@ apiRouter.post('/equipes-unidade', async (req: Request, res: Response) => {
 
     const equipeId = `eqp-unid-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
     await pool.query(
-      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, TIPO_CADASTRO, SETOR_PAI_ID, ABREVIACAO_EQUIPE, CONCORRE_ESCALA, TIPO_ESCALA, SUBEQUIPES_JSON, SUBSTITUTO_USER_ID, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO EQUIPES_UNIDADE (${idCol}, NOME_EQUIPE, TIPO_CADASTRO, TIPO_NOME, SETOR_PAI_ID, ABREVIACAO_EQUIPE, CONCORRE_ESCALA, TIPO_ESCALA, SUBEQUIPES_JSON, SUBSTITUTO_USER_ID, DEPARTAMENTO_ID, UNIDADE_ID, ORDEM_EXIBICAO, CHEFE_EQUIPE_ID, CHEFE_EQUIPE_NOME, SEGUNDO_CHEFE_EQUIPE_ID, SEGUNDO_CHEFE_EQUIPE_NOME, CRIADO_POR_ID, CRIADO_POR_NOME)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         equipeId,
         nome,
         tipoCadastro,
+        tipoNomePersist,
         setorPaiId,
         escalaCheck.abreviacao,
         escalaCheck.concorreEscala,
@@ -22892,12 +22954,31 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     const nome = String(b.nome || existing.NOME_EQUIPE || '').trim().slice(0, 120);
     if (!nome) return res.status(400).json({ error: 'Informe o nome da equipe.' });
 
+    const nextTipoForDup =
+      b.tipo !== undefined
+        ? (String(b.tipo || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE')
+        : (String(existing.TIPO_CADASTRO || 'EQUIPE').trim().toUpperCase() === 'SETOR' ? 'SETOR' : 'EQUIPE');
+    const nextSetorPaiKeyForDup =
+      nextTipoForDup === 'SETOR'
+        ? ''
+        : b.setorPaiId !== undefined
+        ? String(b.setorPaiId || '').trim().slice(0, 64)
+        : String(existing.SETOR_PAI_ID || '').trim().slice(0, 64);
     const [dup]: any = await pool.query(
-      `SELECT ${idCol} FROM EQUIPES_UNIDADE WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?)) AND UNIDADE_ID = ? AND ${idCol} <> ? LIMIT 1`,
-      [nome, unitId, id]
+      `SELECT ${idCol} FROM EQUIPES_UNIDADE
+       WHERE UPPER(TRIM(NOME_EQUIPE)) = UPPER(TRIM(?))
+         AND UNIDADE_ID = ?
+         AND COALESCE(SETOR_PAI_ID, '') = ?
+         AND ${idCol} <> ?
+       LIMIT 1`,
+      [nome, unitId, nextSetorPaiKeyForDup, id]
     );
     if (dup && dup.length > 0) {
-      return res.status(409).json({ error: `Já existe outra equipe chamada "${nome}" nesta unidade.` });
+      return res.status(409).json({
+        error: nextSetorPaiKeyForDup
+          ? `Já existe outra equipe chamada "${nome}" dentro deste setor.`
+          : `Já existe outra equipe/setor chamada "${nome}" nesta unidade.`
+      });
     }
 
     const nextChefe =
@@ -22930,6 +23011,8 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
     }
 
     const escalaCheck = validateAndNormalizeEquipeEscalaServer({
+      nomeRaw: nome,
+      tipoNomeRaw: b.tipoNome !== undefined ? b.tipoNome : existing.TIPO_NOME,
       abreviacaoRaw: b.abreviacao !== undefined ? b.abreviacao : existing.ABREVIACAO_EQUIPE,
       concorreEscalaRaw: b.concorreEscala !== undefined ? b.concorreEscala : Number(existing.CONCORRE_ESCALA || 0) === 1,
       escalaTipoRaw: b.escalaTipo !== undefined ? b.escalaTipo : existing.TIPO_ESCALA,
@@ -22978,10 +23061,13 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       await pool.query('UPDATE EQUIPES_UNIDADE SET SETOR_PAI_ID = NULL WHERE SETOR_PAI_ID = ?', [id]);
     }
 
+    const nextTipoNome = nextTipo === 'SETOR' ? null : escalaCheck.tipoNome;
+
     await pool.query(
       `UPDATE EQUIPES_UNIDADE
        SET NOME_EQUIPE = ?,
            TIPO_CADASTRO = ?,
+           TIPO_NOME = ?,
            SETOR_PAI_ID = ?,
            ABREVIACAO_EQUIPE = ?,
            CONCORRE_ESCALA = ?,
@@ -22996,6 +23082,7 @@ apiRouter.put('/equipes-unidade/:id', async (req: Request, res: Response) => {
       [
         nome,
         nextTipo,
+        nextTipoNome,
         nextSetorPaiId,
         escalaCheck.abreviacao,
         escalaCheck.concorreEscala,
@@ -36589,7 +36676,8 @@ async function ensureRelatorioPlantaoTables(pool: any) {
       { name: 'CIENTE_POR_NOME', ddl: 'VARCHAR(160) DEFAULT NULL' },
       { name: 'CIENTE_POR_MASP', ddl: 'VARCHAR(32) DEFAULT NULL' },
       { name: 'CIENTE_EQUIPE_NOME', ddl: 'VARCHAR(140) DEFAULT NULL' },
-      { name: 'CIENTE_EM', ddl: 'DATETIME DEFAULT NULL' }
+      { name: 'CIENTE_EM', ddl: 'DATETIME DEFAULT NULL' },
+      { name: 'ESCALA_ESPECIAL_JSON', ddl: 'LONGTEXT DEFAULT NULL' }
     ];
     const [existingColRows]: any = await pool.query(
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
@@ -36871,6 +36959,7 @@ function mapRelatorioPlantaoRow(r: any) {
     chefeEfetivoMasp: r.CHEFE_EFETIVO_MASP ? String(r.CHEFE_EFETIVO_MASP) : null,
     chefeEfetivoMotivo: r.CHEFE_EFETIVO_MOTIVO ? String(r.CHEFE_EFETIVO_MOTIVO) : null,
     integrantes: safeParseJsonField<any[]>(r.INTEGRANTES_JSON, []),
+    escalaEspecial: safeParseJsonField<any>(r.ESCALA_ESPECIAL_JSON, null),
     viaturas: safeParseJsonField<any[]>(r.VIATURAS_JSON, []),
     topicos: safeParseJsonField<string[]>(r.TOPICOS_JSON, []),
     sinopseModo: String(r.SINOPSE_MODO || 'UNICA').toUpperCase() === 'POR_TOPICO' ? 'POR_TOPICO' : 'UNICA',
@@ -37770,8 +37859,56 @@ function sanitizeRelatorioPlantaoPayload(b: any) {
         .filter(Boolean)
     : [];
 
+  let escalaEspecial: any = null;
+  if (b.escalaEspecial && typeof b.escalaEspecial === 'object') {
+    const ativo = Boolean(b.escalaEspecial.ativo);
+    const tipo =
+      String(b.escalaEspecial.tipo || 'REFORCO_CARNAVAL').trim().toUpperCase() === 'OUTROS'
+        ? 'OUTROS'
+        : 'REFORCO_CARNAVAL';
+    const outrosDescricao =
+      tipo === 'OUTROS' ? String(b.escalaEspecial.outrosDescricao || '').trim().slice(0, 200) : '';
+    const rawEquipes = Array.isArray(b.escalaEspecial.equipes) ? b.escalaEspecial.equipes : [];
+    const equipes = rawEquipes
+      .slice(0, 30)
+      .map((eq: any, idx: number) => {
+        const nomeEquipe = String(eq?.nomeEquipe || '').trim().slice(0, 120);
+        const rawIntegrantes = Array.isArray(eq?.integrantes) ? eq.integrantes : [];
+        const seenIds = new Set<string>();
+        const integrantesEq = rawIntegrantes
+          .slice(0, 100)
+          .map((m: any) => ({
+            userId: String(m?.userId || '').trim().slice(0, 64),
+            name: String(m?.name || '').trim().slice(0, 160),
+            masp: String(m?.masp || '').trim().slice(0, 32),
+            cargo: String(m?.cargo || '').trim().slice(0, 80)
+          }))
+          .filter((m: any) => {
+            if (!m.userId || !m.name) return false;
+            if (seenIds.has(m.userId)) return false;
+            seenIds.add(m.userId);
+            return true;
+          });
+        return {
+          id: String(eq?.id || `esp-eq-${Date.now()}-${idx}`).trim().slice(0, 64),
+          nomeEquipe,
+          integrantes: integrantesEq
+        };
+      })
+      .filter((eq: any) => Boolean(eq.nomeEquipe) && eq.integrantes.length > 0);
+    if (ativo || equipes.length > 0) {
+      escalaEspecial = {
+        ativo,
+        tipo,
+        ...(outrosDescricao ? { outrosDescricao } : {}),
+        equipes
+      };
+    }
+  }
+
   return {
     integrantes,
+    escalaEspecial,
     viaturas,
     topicos,
     sinopseModo,
@@ -37900,12 +38037,12 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM,
         EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
         CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
-        INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
+        INTEGRANTES_JSON, ESCALA_ESPECIAL_JSON, VIATURAS_JSON, TOPICOS_JSON,
         SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON, IMAGENS_SINOPSE_JSON,
         STATUS, ENCERRADO_EM, EDITAVEL_ATE,
         ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
         CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         relId,
         unitId,
@@ -37927,6 +38064,7 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
         b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
         b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
         JSON.stringify(sanitized.integrantes),
+        sanitized.escalaEspecial ? JSON.stringify(sanitized.escalaEspecial) : null,
         JSON.stringify(sanitized.viaturas),
         JSON.stringify(sanitized.topicos),
         sanitized.sinopseModo,
@@ -38353,6 +38491,7 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
            CHEFE_EFETIVO_MASP = ?,
            CHEFE_EFETIVO_MOTIVO = ?,
            INTEGRANTES_JSON = ?,
+           ESCALA_ESPECIAL_JSON = ?,
            VIATURAS_JSON = ?,
            TOPICOS_JSON = ?,
            SINOPSE_MODO = ?,
@@ -38381,6 +38520,7 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
         b.chefeEfetivoMasp ? String(b.chefeEfetivoMasp).trim().slice(0, 32) : null,
         b.chefeEfetivoMotivo ? String(b.chefeEfetivoMotivo).trim().slice(0, 32) : null,
         JSON.stringify(sanitized.integrantes),
+        sanitized.escalaEspecial ? JSON.stringify(sanitized.escalaEspecial) : null,
         JSON.stringify(sanitized.viaturas),
         JSON.stringify(sanitized.topicos),
         sanitized.sinopseModo,

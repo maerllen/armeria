@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeTipoCadastro, EquipeSubequipe, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
+import { User, UserRole, UserCargo, TeacherLevel, ProfessorLotacao, normalizeTeacherLevel, getAllowedPostsForTeacherLevel, getUserTeacherSubjects, getProfessorSubjectConfig, getAnnualHourColorClass, CatFuncaoUsuario, CatHabilitacaoUsuario, CAT_FUNCOES_USUARIO, getUserCatHabilitacoes, isCatUnitName, isCoreUnitName, EquipeUnidade, EquipeEscalaTipo, EquipeTipoCadastro, EquipeTipoNome, EquipeSubequipe, getEquipeCitationName, UsuarioFerias, UsuarioAfastamento, Department, Unit, Course, UserCourse, UserOrgBindingLevel, canOrgNodeHaveAircraft, canOrgNodeHaveCanil, getUnitOrgTypeLabel, getUnitDisplayName, isAcadepolDepartmentObj, compareUnitsByDisplayOrder, OcupacaoEstrategica, getAllowedOcupacoesEstrategicas, canUserGrantGerenciarPops, compareTeamUsersByHierarchyAndMasp } from '../types';
 import { formatMasp, formatPhone, cleanMasp, cleanPhone, isCourseExpired, formatDisplayDate } from '../utils/masks';
 import { storage } from '../services/storage';
 import { buildStandardDocumentFilename, printDocumentInPage, escapeHtmlText } from '../utils/printHelper';
@@ -11,7 +11,7 @@ import { TopLayerAlert } from './TopLayerAlert';
 import { GerenciaPlantoesPanel } from './GerenciaPlantoesPanel';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 import { PainelFeriasUnidade } from './PainelFeriasUnidade';
-import { formatDisambiguatedFirstNames, suggestEquipeAbreviacao } from '../utils/plantaoSchedule';
+import { PHONETIC_ALPHABET, formatDisambiguatedFirstNames, getPhoneticTeamName, suggestEquipeAbreviacao } from '../utils/plantaoSchedule';
 
 const ACTIVE_TEACHER_LEVELS: Array<'01' | '02' | '03'> = ['01', '02', '03'];
 
@@ -145,6 +145,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [editingEquipe, setEditingEquipe] = useState<EquipeUnidade | null>(null);
   const [equipeNomeInput, setEquipeNomeInput] = useState('');
   const [equipeTipoInput, setEquipeTipoInput] = useState<EquipeTipoCadastro>('EQUIPE');
+  const [equipeTipoNomeInput, setEquipeTipoNomeInput] = useState<EquipeTipoNome>('COMPLETO_ABREVIACAO');
   const [equipeSetorPaiId, setEquipeSetorPaiId] = useState('');
   const [equipeAbreviacaoInput, setEquipeAbreviacaoInput] = useState('');
   const [equipeConcorreEscala, setEquipeConcorreEscala] = useState(false);
@@ -159,6 +160,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [savingEquipe, setSavingEquipe] = useState(false);
   const [reorderingEquipes, setReorderingEquipes] = useState(false);
   const [equipeModalError, setEquipeModalError] = useState('');
+  // Equipes criadas diretamente dentro do modal de Setor
+  const [setorChildEquipesDraft, setSetorChildEquipesDraft] = useState<
+    Array<{
+      tempId: string;
+      tipoNome: EquipeTipoNome;
+      nome: string;
+      abreviacao: string;
+      concorreEscala: boolean;
+      escalaTipo: EquipeEscalaTipo;
+    }>
+  >([]);
 
   const handleSelectUnit = (targetUnitId: string) => {
     setSelectedUnitId(targetUnitId);
@@ -1946,14 +1958,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
     return filteredUnitUsers.filter(u => !unitUsersAssignedToAnyEquipeIds.has(u.id));
   }, [filteredUnitUsers, unitUsersAssignedToAnyEquipeIds]);
 
-  const handleOpenEquipeModal = (equipe?: EquipeUnidade) => {
+  const handleOpenEquipeModal = (equipe?: EquipeUnidade, presetSetorPaiId?: string) => {
     setEquipeModalError('');
     setEquipeInternalSearch('');
     setEquipeExternalSearch('');
+    setSetorChildEquipesDraft([]);
     if (equipe) {
       setEditingEquipe(equipe);
       setEquipeNomeInput(equipe.nome);
       setEquipeTipoInput(equipe.tipo === 'SETOR' ? 'SETOR' : 'EQUIPE');
+      const inferredTipoNome: EquipeTipoNome =
+        equipe.tipoNome === 'FONETICO'
+          ? 'FONETICO'
+          : equipe.tipoNome === 'COMPLETO_ABREVIACAO'
+          ? 'COMPLETO_ABREVIACAO'
+          : PHONETIC_ALPHABET.some((p) => p.toLowerCase() === equipe.nome.trim().toLowerCase())
+          ? 'FONETICO'
+          : 'COMPLETO_ABREVIACAO';
+      setEquipeTipoNomeInput(inferredTipoNome);
       setEquipeSetorPaiId(equipe.tipo === 'SETOR' ? '' : (equipe.setorPaiId || ''));
       setEquipeAbreviacaoInput(equipe.abreviacao || '');
       setEquipeConcorreEscala(Boolean(equipe.concorreEscala));
@@ -1976,8 +1998,25 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEditingEquipe(null);
       setEquipeNomeInput('');
       setEquipeTipoInput('EQUIPE');
-      setEquipeSetorPaiId('');
-      setEquipeAbreviacaoInput('');
+      setEquipeTipoNomeInput(presetSetorPaiId ? 'FONETICO' : 'COMPLETO_ABREVIACAO');
+      setEquipeSetorPaiId(presetSetorPaiId || '');
+      if (presetSetorPaiId) {
+        const existingInSetor = unitEquipes.filter(
+          (item) => item.tipo !== 'SETOR' && item.setorPaiId === presetSetorPaiId
+        );
+        const usedNames = new Set(existingInSetor.map((item) => item.nome.trim().toLowerCase()));
+        let nextPhonetic = getPhoneticTeamName(existingInSetor.length);
+        for (let i = 0; i < PHONETIC_ALPHABET.length; i++) {
+          if (!usedNames.has(PHONETIC_ALPHABET[i].toLowerCase())) {
+            nextPhonetic = PHONETIC_ALPHABET[i];
+            break;
+          }
+        }
+        setEquipeNomeInput(nextPhonetic);
+        setEquipeAbreviacaoInput(nextPhonetic.toUpperCase().slice(0, 16));
+      } else {
+        setEquipeAbreviacaoInput('');
+      }
       setEquipeConcorreEscala(false);
       setEquipeEscalaTipo('ESCALA_EQUIPES');
       setEquipeSubequipes([]);
@@ -1987,6 +2026,34 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setEquipeSegundoChefeId('');
     }
     setShowEquipeModal(true);
+  };
+
+  const handleAddSetorChildEquipeDraft = () => {
+    const existingChildren = editingEquipe
+      ? unitEquipes.filter((item) => item.tipo !== 'SETOR' && item.setorPaiId === editingEquipe.id)
+      : [];
+    const usedNames = new Set([
+      ...existingChildren.map((c) => c.nome.trim().toLowerCase()),
+      ...setorChildEquipesDraft.map((d) => d.nome.trim().toLowerCase())
+    ]);
+    let nextPhonetic = getPhoneticTeamName(existingChildren.length + setorChildEquipesDraft.length);
+    for (let i = 0; i < PHONETIC_ALPHABET.length; i++) {
+      if (!usedNames.has(PHONETIC_ALPHABET[i].toLowerCase())) {
+        nextPhonetic = PHONETIC_ALPHABET[i];
+        break;
+      }
+    }
+    setSetorChildEquipesDraft((prev) => [
+      ...prev,
+      {
+        tempId: `draft-eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tipoNome: 'FONETICO',
+        nome: nextPhonetic,
+        abreviacao: nextPhonetic.toUpperCase().slice(0, 16),
+        concorreEscala: false,
+        escalaTipo: 'ESCALA_EQUIPES'
+      }
+    ]);
   };
 
   const handleToggleEquipeMembro = (uid: string) => {
@@ -2091,10 +2158,40 @@ export const UserModule: React.FC<UserModuleProps> = ({
       return;
     }
 
-    const cleanAbreviacao = (equipeAbreviacaoInput.trim() || (equipeConcorreEscala ? suggestEquipeAbreviacao(cleanNome) : '')).toUpperCase().slice(0, 20);
+    const cleanAbreviacao = (
+      equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'FONETICO'
+        ? (equipeAbreviacaoInput.trim() || cleanNome).toUpperCase().slice(0, 16)
+        : (equipeAbreviacaoInput.trim() || (equipeConcorreEscala ? suggestEquipeAbreviacao(cleanNome) : '')).toUpperCase().slice(0, 20)
+    );
+    if (equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'COMPLETO_ABREVIACAO' && !equipeAbreviacaoInput.trim()) {
+      setEquipeModalError('Informe a abreviação da equipe quando escolher "Nome completo com abreviação".');
+      return;
+    }
     if (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' && !cleanAbreviacao) {
       setEquipeModalError('Informe a abreviação da equipe (1 ou mais letras) para exibição na escala de plantão.');
       return;
+    }
+
+    // Validar equipes aninhadas criadas dentro do Setor
+    if (equipeTipoInput === 'SETOR' && setorChildEquipesDraft.length > 0) {
+      const seenDraftNames = new Set<string>();
+      for (const draft of setorChildEquipesDraft) {
+        const dName = draft.nome.trim();
+        if (!dName) {
+          setEquipeModalError('Preencha o nome de todas as equipes adicionadas dentro deste setor.');
+          return;
+        }
+        const key = dName.toLowerCase();
+        if (seenDraftNames.has(key)) {
+          setEquipeModalError(`Existem duas equipes com o mesmo nome ("${dName}") sendo criadas neste setor.`);
+          return;
+        }
+        seenDraftNames.add(key);
+        if (draft.tipoNome === 'COMPLETO_ABREVIACAO' && !draft.abreviacao.trim()) {
+          setEquipeModalError(`Informe a abreviação da equipe "${dName}" (obrigatória para Nome completo com abreviação).`);
+          return;
+        }
+      }
     }
 
     const mergedMembros = getMergedEquipeModalMembers();
@@ -2153,12 +2250,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
     setSavingEquipe(true);
     const effectiveSetorPaiId = equipeTipoInput === 'EQUIPE' ? (equipeSetorPaiId || null) : null;
+    const effectiveTipoNome: EquipeTipoNome | null = equipeTipoInput === 'EQUIPE' ? equipeTipoNomeInput : null;
     const cadastroLabel = equipeTipoInput === 'SETOR' ? 'Setor' : 'Equipe';
     try {
       const res = editingEquipe
         ? await storage.updateEquipeUnidade(editingEquipe.id, {
             nome: cleanNome,
             tipo: equipeTipoInput,
+            tipoNome: effectiveTipoNome,
             setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
             concorreEscala: equipeConcorreEscala,
@@ -2172,6 +2271,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
         : await storage.saveEquipeUnidade({
             nome: cleanNome,
             tipo: equipeTipoInput,
+            tipoNome: effectiveTipoNome,
             setorPaiId: effectiveSetorPaiId,
             abreviacao: cleanAbreviacao,
             concorreEscala: equipeConcorreEscala,
@@ -2188,11 +2288,58 @@ export const UserModule: React.FC<UserModuleProps> = ({
         setEquipeModalError(res.error || `Erro ao salvar ${cadastroLabel.toLowerCase()}.`);
         return;
       }
+
+      // Criar equipes vinculadas diretamente dentro do Setor recém-salvo
+      let createdChildCount = 0;
+      const childErrors: string[] = [];
+      const savedSetorId = editingEquipe?.id || res.data?.id || '';
+      if (equipeTipoInput === 'SETOR' && savedSetorId && setorChildEquipesDraft.length > 0) {
+        for (const draft of setorChildEquipesDraft) {
+          const childName = draft.nome.trim();
+          const childAbrev =
+            draft.tipoNome === 'COMPLETO_ABREVIACAO'
+              ? draft.abreviacao.trim().toUpperCase().slice(0, 20)
+              : (draft.abreviacao.trim() || childName).toUpperCase().slice(0, 16);
+          const childRes = await storage.saveEquipeUnidade({
+            nome: childName,
+            tipo: 'EQUIPE',
+            tipoNome: draft.tipoNome,
+            setorPaiId: savedSetorId,
+            abreviacao: childAbrev,
+            concorreEscala: draft.concorreEscala,
+            escalaTipo: draft.escalaTipo,
+            subequipes: [],
+            substitutoUserId: null,
+            unitId: selectedUnitId,
+            departmentId: selectedUnitObj?.departmentId || currentUser.departmentId,
+            membroUserIds: [],
+            chefeEquipeId: null,
+            segundoChefeEquipeId: null
+          });
+          if (childRes.success) {
+            createdChildCount++;
+          } else {
+            childErrors.push(`${childName}: ${childRes.error || 'erro ao criar'}`);
+          }
+        }
+      }
+
+      if (childErrors.length > 0) {
+        setEquipeModalError(
+          `O setor foi salvo, mas houve erro ao criar equipe(s) vinculada(s): ${childErrors.join('; ')}`
+        );
+        onRefresh();
+        return;
+      }
+
       setShowEquipeModal(false);
+      setSetorChildEquipesDraft([]);
+      const extraMsg =
+        createdChildCount > 0 ? ` (${createdChildCount} equipe(s) criada(s) dentro do setor)` : '';
       setSuccessMsg(
         editingEquipe
-          ? `${cadastroLabel} "${cleanNome}" atualizado(a) com sucesso.`
-          : `${cadastroLabel} "${cleanNome}" criado(a) com sucesso.`
+          ? `${cadastroLabel} "${cleanNome}" atualizado(a) com sucesso${extraMsg}.`
+          : `${cadastroLabel} "${cleanNome}" criado(a) com sucesso${extraMsg}.`
       );
       onRefresh();
     } catch (err: any) {
@@ -3222,12 +3369,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           >
                             {isSetor ? 'Setor' : 'Equipe'}
                           </span>
-                          {eq.abreviacao && (
+                          {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-black">
                               {eq.abreviacao}
                             </span>
                           )}
-                          <span>{eq.nome}</span>
+                          <span title={eq.tipoNome === 'COMPLETO_ABREVIACAO' ? `${eq.nome} (citada por abreviação)` : eq.nome}>
+                            {getEquipeCitationName(eq)}
+                          </span>
                           {parentSetorName && (
                             <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-semibold">
                               Setor: {parentSetorName}
@@ -3254,6 +3403,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
                         </button>
                         {canManageUnitTeams && (
                           <div className="flex items-center gap-1 pl-1 border-l border-slate-800">
+                            {isSetor && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEquipeModal(undefined, eq.id)}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 rounded transition flex items-center gap-0.5"
+                                title={`Criar nova equipe dentro do setor ${eq.nome}`}
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Equipe</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleOpenEquipeModal(eq)}
@@ -3412,7 +3572,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <option value="">Todas as Equipes</option>
                   {unitEquipes.map(eq => (
                     <option key={eq.id} value={eq.id}>
-                      {eq.nome} ({(eq.membros || []).length})
+                      {getEquipeCitationName(eq)} ({(eq.membros || []).length})
                     </option>
                   ))}
                   <option value="__SEM_EQUIPE__">Sem Equipe Definida</option>
@@ -3834,13 +3994,18 @@ export const UserModule: React.FC<UserModuleProps> = ({
                           >
                             {eq.tipo === 'SETOR' ? 'Setor' : 'Equipe'}
                           </span>
-                          <h4 className="text-sm font-bold text-slate-100">{eq.nome}</h4>
+                          <h4
+                            className="text-sm font-bold text-slate-100"
+                            title={eq.tipoNome === 'COMPLETO_ABREVIACAO' ? `${eq.nome} (citada por abreviação)` : eq.nome}
+                          >
+                            {getEquipeCitationName(eq)}
+                          </h4>
                           {eq.tipo !== 'SETOR' && (eq.setorPaiNome || (eq.setorPaiId && unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome)) && (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/15 border border-violet-500/40 text-violet-300">
                               Setor: {eq.setorPaiNome || unitEquipes.find((s) => s.id === eq.setorPaiId)?.nome}
                             </span>
                           )}
-                          {eq.abreviacao && (
+                          {eq.abreviacao && eq.tipoNome !== 'COMPLETO_ABREVIACAO' && (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-black bg-amber-500/20 border border-amber-500/40 text-amber-300">
                               Sigla: {eq.abreviacao}
                             </span>
@@ -6089,52 +6254,385 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 </div>
 
                 {equipeTipoInput === 'EQUIPE' ? (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-violet-300 uppercase tracking-wider mb-1">
-                      Setor ao qual esta Equipe pertence (opcional)
-                    </label>
-                    <select
-                      value={equipeSetorPaiId}
-                      onChange={(e) => setEquipeSetorPaiId(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
-                    >
-                      <option value="">Nenhum setor vinculado (Equipe independente)</option>
-                      {unitEquipes
-                        .filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id)
-                        .map((setor) => (
-                          <option key={setor.id} value={setor.id}>
-                            Setor: {setor.nome}
-                          </option>
-                        ))}
-                    </select>
-                    {unitEquipes.filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id).length === 0 && (
-                      <p className="text-[10px] text-slate-500 mt-1">
-                        Para agrupar equipes dentro de um setor, cadastre primeiro um item com tipo "Setor".
-                      </p>
-                    )}
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-violet-300 uppercase tracking-wider mb-1">
+                        Setor ao qual esta Equipe pertence (opcional)
+                      </label>
+                      <select
+                        value={equipeSetorPaiId}
+                        onChange={(e) => setEquipeSetorPaiId(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-violet-400"
+                      >
+                        <option value="">Nenhum setor vinculado (Equipe independente)</option>
+                        {unitEquipes
+                          .filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id)
+                          .map((setor) => (
+                            <option key={setor.id} value={setor.id}>
+                              Setor: {setor.nome}
+                            </option>
+                          ))}
+                      </select>
+                      {unitEquipes.filter((item) => item.tipo === 'SETOR' && item.id !== editingEquipe?.id).length === 0 && (
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Para agrupar equipes dentro de um setor, cadastre primeiro um item com tipo "Setor".
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Tipo de Nome da Equipe: Fonético ou Completo com Abreviação */}
+                    <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[11px] font-bold text-cyan-300 uppercase tracking-wider">
+                            Padrão de Nome da Equipe *
+                          </span>
+                          <p className="text-[10px] text-slate-400">
+                            Escolha entre nome fonético (Alfa, Bravo...) ou nome completo com abreviação (citada sempre pela abreviação).
+                          </p>
+                        </div>
+                        <div className="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEquipeTipoNomeInput('FONETICO');
+                              if (!PHONETIC_ALPHABET.some((p) => p.toLowerCase() === equipeNomeInput.trim().toLowerCase())) {
+                                const firstPhonetic = PHONETIC_ALPHABET[0];
+                                setEquipeNomeInput(firstPhonetic);
+                                setEquipeAbreviacaoInput(firstPhonetic.toUpperCase());
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              equipeTipoNomeInput === 'FONETICO'
+                                ? 'bg-cyan-500 text-slate-950 shadow'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Nome Fonético
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEquipeTipoNomeInput('COMPLETO_ABREVIACAO')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition ${
+                              equipeTipoNomeInput === 'COMPLETO_ABREVIACAO'
+                                ? 'bg-amber-500 text-slate-950 shadow'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Nome Completo + Abreviação
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 ) : (
-                  <div className="bg-violet-500/10 border border-violet-500/30 rounded-lg px-3 py-2 text-[11px] text-violet-200">
-                    Este cadastro será tratado como um <strong>Setor</strong>. Você poderá vincular uma ou mais equipes a este setor ao criar ou editar equipes desta unidade.
+                  <div className="bg-violet-500/10 border border-violet-500/30 rounded-xl p-3 space-y-3 text-[11px] text-violet-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="text-violet-100">Equipes dentro deste Setor</strong>
+                        <p className="text-[10px] text-violet-200/80 mt-0.5">
+                          Crie equipes vinculadas a este setor, escolhendo se concorrem ou não a plantão e se usam nome fonético ou nome completo com abreviação.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddSetorChildEquipeDraft}
+                        className="px-2.5 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 transition shadow"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Equipe no Setor</span>
+                      </button>
+                    </div>
+
                     {editingEquipe && (() => {
                       const linkedEquipes = unitEquipes.filter(
                         (item) => item.tipo !== 'SETOR' && item.setorPaiId === editingEquipe.id
                       );
                       if (linkedEquipes.length === 0) return null;
                       return (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-violet-300 font-semibold">Equipes neste setor:</span>
-                          {linkedEquipes.map((le) => (
-                            <span
-                              key={le.id}
-                              className="px-2 py-0.5 rounded bg-slate-900 border border-violet-500/40 text-violet-200 text-[10px] font-bold"
-                            >
-                              {le.nome}
-                            </span>
-                          ))}
+                        <div className="space-y-1.5">
+                          <span className="block text-[10px] text-violet-300 font-bold uppercase tracking-wider">
+                            Equipes já cadastradas neste setor ({linkedEquipes.length})
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {linkedEquipes.map((le) => (
+                              <button
+                                key={le.id}
+                                type="button"
+                                onClick={() => handleOpenEquipeModal(le)}
+                                title={`Clique para editar a equipe ${le.nome}`}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-violet-500/40 text-violet-100 text-[10px] font-bold flex items-center gap-1.5 transition"
+                              >
+                                <span>{getEquipeCitationName(le)}</span>
+                                {le.tipoNome === 'COMPLETO_ABREVIACAO' && (
+                                  <span className="text-[9px] text-amber-300 font-normal">({le.nome})</span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[9px] ${
+                                    le.concorreEscala
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {le.concorreEscala ? 'Plantão' : 'Sem plantão'}
+                                </span>
+                                <Edit2 className="w-3 h-3 text-amber-400" />
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       );
                     })()}
+
+                    {setorChildEquipesDraft.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <span className="block text-[10px] text-cyan-300 font-bold uppercase tracking-wider">
+                          Novas equipes a criar junto com este Setor ({setorChildEquipesDraft.length})
+                        </span>
+                        {setorChildEquipesDraft.map((draft, dIdx) => (
+                          <div
+                            key={draft.tempId}
+                            className="bg-slate-950/90 border border-violet-500/35 rounded-xl p-2.5 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-black uppercase text-violet-300">
+                                Nova Equipe #{dIdx + 1}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <div className="inline-flex rounded-md bg-slate-900 border border-slate-700 p-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSetorChildEquipesDraft((prev) =>
+                                        prev.map((item) => {
+                                          if (item.tempId !== draft.tempId) return item;
+                                          const fallbackPhonetic = PHONETIC_ALPHABET[dIdx % PHONETIC_ALPHABET.length];
+                                          const nextN = PHONETIC_ALPHABET.some(
+                                            (p) => p.toLowerCase() === item.nome.trim().toLowerCase()
+                                          )
+                                            ? item.nome
+                                            : fallbackPhonetic;
+                                          return {
+                                            ...item,
+                                            tipoNome: 'FONETICO',
+                                            nome: nextN,
+                                            abreviacao: nextN.toUpperCase().slice(0, 16)
+                                          };
+                                        })
+                                      )
+                                    }
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
+                                      draft.tipoNome === 'FONETICO'
+                                        ? 'bg-cyan-500 text-slate-950'
+                                        : 'text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    Fonético
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSetorChildEquipesDraft((prev) =>
+                                        prev.map((item) =>
+                                          item.tempId === draft.tempId
+                                            ? { ...item, tipoNome: 'COMPLETO_ABREVIACAO', nome: '', abreviacao: '' }
+                                            : item
+                                        )
+                                      )
+                                    }
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
+                                      draft.tipoNome === 'COMPLETO_ABREVIACAO'
+                                        ? 'bg-amber-500 text-slate-950'
+                                        : 'text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    Completo + Abreviação
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSetorChildEquipesDraft((prev) =>
+                                      prev.filter((item) => item.tempId !== draft.tempId)
+                                    )
+                                  }
+                                  className="p-1 text-red-400 hover:text-red-300 rounded"
+                                  title="Remover esta equipe"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {draft.tipoNome === 'FONETICO' ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                    Nome Fonético *
+                                  </label>
+                                  <select
+                                    value={
+                                      PHONETIC_ALPHABET.includes(draft.nome) ? draft.nome : PHONETIC_ALPHABET[0]
+                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSetorChildEquipesDraft((prev) =>
+                                        prev.map((item) =>
+                                          item.tempId === draft.tempId
+                                            ? { ...item, nome: val, abreviacao: val.toUpperCase().slice(0, 16) }
+                                            : item
+                                        )
+                                      );
+                                    }}
+                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
+                                  >
+                                    {PHONETIC_ALPHABET.map((ph) => (
+                                      <option key={ph} value={ph}>
+                                        {ph}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                    Concorre a Plantão?
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSetorChildEquipesDraft((prev) =>
+                                          prev.map((item) =>
+                                            item.tempId === draft.tempId
+                                              ? { ...item, concorreEscala: !item.concorreEscala }
+                                              : item
+                                          )
+                                        )
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                        draft.concorreEscala
+                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {draft.concorreEscala ? 'Sim (Concorre)' : 'Não concorre'}
+                                    </button>
+                                    {draft.concorreEscala && (
+                                      <select
+                                        value={draft.escalaTipo}
+                                        onChange={(e) =>
+                                          setSetorChildEquipesDraft((prev) =>
+                                            prev.map((item) =>
+                                              item.tempId === draft.tempId
+                                                ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                : item
+                                            )
+                                          )
+                                        }
+                                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[10px] text-slate-100"
+                                      >
+                                        <option value="ESCALA_EQUIPES">Escala de Equipes</option>
+                                        <option value="ESCALA_INDIVIDUAL">Escala Própria</option>
+                                      </select>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                    Nome Completo *
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={draft.nome}
+                                    onChange={(e) => {
+                                      const val = e.target.value.slice(0, 120);
+                                      setSetorChildEquipesDraft((prev) =>
+                                        prev.map((item) =>
+                                          item.tempId === draft.tempId ? { ...item, nome: val } : item
+                                        )
+                                      );
+                                    }}
+                                    placeholder="Ex.: Núcleo de Operações..."
+                                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-amber-300 mb-0.5">
+                                    Abreviação (Citação) *
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={draft.abreviacao}
+                                    onChange={(e) => {
+                                      const val = e.target.value.toUpperCase().slice(0, 16);
+                                      setSetorChildEquipesDraft((prev) =>
+                                        prev.map((item) =>
+                                          item.tempId === draft.tempId ? { ...item, abreviacao: val } : item
+                                        )
+                                      );
+                                    }}
+                                    placeholder="Ex.: NOP"
+                                    className="w-full bg-slate-900 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold uppercase text-amber-300 focus:outline-none focus:border-amber-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                                    Concorre a Plantão?
+                                  </label>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSetorChildEquipesDraft((prev) =>
+                                          prev.map((item) =>
+                                            item.tempId === draft.tempId
+                                              ? { ...item, concorreEscala: !item.concorreEscala }
+                                              : item
+                                          )
+                                        )
+                                      }
+                                      className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                                        draft.concorreEscala
+                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                                      }`}
+                                    >
+                                      {draft.concorreEscala ? 'Sim' : 'Não'}
+                                    </button>
+                                    {draft.concorreEscala && (
+                                      <select
+                                        value={draft.escalaTipo}
+                                        onChange={(e) =>
+                                          setSetorChildEquipesDraft((prev) =>
+                                            prev.map((item) =>
+                                              item.tempId === draft.tempId
+                                                ? { ...item, escalaTipo: e.target.value as EquipeEscalaTipo }
+                                                : item
+                                            )
+                                          )
+                                        }
+                                        className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1.5 text-[10px] text-slate-100"
+                                      >
+                                        <option value="ESCALA_EQUIPES">Equipes</option>
+                                        <option value="ESCALA_INDIVIDUAL">Própria</option>
+                                      </select>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                            {draft.tipoNome === 'COMPLETO_ABREVIACAO' && draft.abreviacao.trim() && (
+                              <p className="text-[10px] text-amber-300/90">
+                                Sempre que citada no sistema, aparecerá como <strong>{draft.abreviacao.trim()}</strong>.
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -6142,37 +6640,70 @@ export const UserModule: React.FC<UserModuleProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    {equipeTipoInput === 'SETOR' ? 'Nome do Setor *' : 'Nome da Equipe *'}
+                    {equipeTipoInput === 'SETOR'
+                      ? 'Nome do Setor *'
+                      : equipeTipoNomeInput === 'FONETICO'
+                      ? 'Nome Fonético da Equipe *'
+                      : 'Nome Completo da Equipe *'}
                   </label>
-                  <input
-                    type="text"
-                    value={equipeNomeInput}
-                    onChange={(e) => {
-                      const nextName = e.target.value.slice(0, 120);
-                      setEquipeNomeInput(nextName);
-                    }}
-                    placeholder={
-                      equipeTipoInput === 'SETOR'
-                        ? 'Ex.: Setor de Investigação, Cartório, Inteligência...'
-                        : 'Ex.: Equipe Alfa, Equipe B, Esquadrão Antibombas...'
-                    }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-                    required
-                  />
+                  {equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'FONETICO' ? (
+                    <select
+                      value={
+                        PHONETIC_ALPHABET.includes(equipeNomeInput)
+                          ? equipeNomeInput
+                          : PHONETIC_ALPHABET[0]
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEquipeNomeInput(val);
+                        setEquipeAbreviacaoInput(val.toUpperCase().slice(0, 16));
+                      }}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm font-semibold text-slate-100 focus:outline-none focus:border-cyan-500"
+                    >
+                      {PHONETIC_ALPHABET.map((ph) => (
+                        <option key={ph} value={ph}>
+                          {ph}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={equipeNomeInput}
+                      onChange={(e) => {
+                        const nextName = e.target.value.slice(0, 120);
+                        setEquipeNomeInput(nextName);
+                      }}
+                      placeholder={
+                        equipeTipoInput === 'SETOR'
+                          ? 'Ex.: Setor de Investigação, Cartório, Inteligência...'
+                          : 'Ex.: Equipe de Operações Especiais, Núcleo de Inteligência...'
+                      }
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                      required
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    Abreviação {equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES' ? '*' : ''}
+                    Abreviação{' '}
+                    {(equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'COMPLETO_ABREVIACAO') ||
+                    (equipeConcorreEscala && equipeEscalaTipo === 'ESCALA_EQUIPES')
+                      ? '*'
+                      : ''}
                   </label>
                   <input
                     type="text"
                     value={equipeAbreviacaoInput}
                     onChange={(e) => setEquipeAbreviacaoInput(e.target.value.toUpperCase().slice(0, 16))}
                     placeholder={suggestEquipeAbreviacao(equipeNomeInput) || 'Ex.: A, B, ALFA'}
+                    required={equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'COMPLETO_ABREVIACAO'}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono font-bold uppercase text-amber-300 placeholder-slate-500 focus:outline-none focus:border-amber-500"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    1 ou mais letras exibidas no calendário.
+                    {equipeTipoInput === 'EQUIPE' && equipeTipoNomeInput === 'COMPLETO_ABREVIACAO'
+                      ? 'Esta equipe será citada sempre por esta abreviação.'
+                      : '1 ou mais letras exibidas no calendário.'}
                   </p>
                 </div>
               </div>

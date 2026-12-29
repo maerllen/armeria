@@ -4,6 +4,7 @@ import {
   Unit,
   EquipeEscalaTipo,
   EquipeTipoCadastro,
+  EquipeTipoNome,
   EquipeSubequipe,
   FeriasTipo,
   UsuarioFerias,
@@ -14,6 +15,7 @@ import {
   PlantaoEscalaModoExibicao,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
+  RelatorioPlantaoEscalaEspecial,
   RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
   RelatorioPlantaoIntegrante,
@@ -6059,6 +6061,7 @@ class StorageService {
   public async saveEquipeUnidade(payload: {
     nome: string;
     tipo?: EquipeTipoCadastro;
+    tipoNome?: EquipeTipoNome | null;
     setorPaiId?: string | null;
     abreviacao?: string;
     concorreEscala?: boolean;
@@ -6091,6 +6094,7 @@ class StorageService {
     payload: {
       nome: string;
       tipo?: EquipeTipoCadastro;
+      tipoNome?: EquipeTipoNome | null;
       setorPaiId?: string | null;
       abreviacao?: string;
       concorreEscala?: boolean;
@@ -6369,6 +6373,7 @@ class StorageService {
     chefeEfetivoMasp?: string | null;
     chefeEfetivoMotivo?: string | null;
     integrantes: RelatorioPlantaoIntegrante[];
+    escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
     viaturas: RelatorioPlantaoViaturaItem[];
     topicos: string[];
     sinopseModo: RelatorioPlantaoSinopseModo;
@@ -6481,6 +6486,7 @@ class StorageService {
       chefeEfetivoMasp?: string | null;
       chefeEfetivoMotivo?: string | null;
       integrantes: RelatorioPlantaoIntegrante[];
+      escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
       viaturas: RelatorioPlantaoViaturaItem[];
       topicos: string[];
       sinopseModo: RelatorioPlantaoSinopseModo;

@@ -670,10 +670,10 @@ export default function App() {
   useEffect(() => {
     if (!effectiveUser || !isAppReady) return;
 
-    const newWeaponKeys = activeModule !== 'cautela-armas'
+    const newWeaponKeys = activeModule !== 'cautela-armas' && Boolean(effectiveUser.canMoveWeapons)
       ? weaponSignalKeys.filter(k => !toastedSignalKeys.has(k) && !acknowledgedSignalKeys.has(k))
       : [];
-    const newAmmoKeys = activeModule !== 'cautela-municoes'
+    const newAmmoKeys = activeModule !== 'cautela-municoes' && Boolean(effectiveUser.canMoveAmmunition)
       ? ammoSignalKeys.filter(k => !toastedSignalKeys.has(k) && !acknowledgedSignalKeys.has(k))
       : [];
     const newMaterialKeys = activeModule !== 'cautela-materiais'
@@ -958,7 +958,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'cautela-armas' && effectiveUser && (
+          {activeModule === 'cautela-armas' && effectiveUser && Boolean(effectiveUser.canMoveWeapons) && (
             <ModuloCautelaArmas
               currentUser={effectiveUser}
               weapons={weapons}
@@ -984,7 +984,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'cautela-municoes' && effectiveUser && (
+          {activeModule === 'cautela-municoes' && effectiveUser && Boolean(effectiveUser.canMoveAmmunition) && (
             <ModuloCautelaMunicoes
               currentUser={effectiveUser}
               weapons={weapons}

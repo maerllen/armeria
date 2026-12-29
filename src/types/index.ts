@@ -1032,6 +1032,7 @@ export interface EquipeUnidadeMembro {
 
 export type EquipeEscalaTipo = 'ESCALA_EQUIPES' | 'ESCALA_INDIVIDUAL';
 export type EquipeTipoCadastro = 'EQUIPE' | 'SETOR';
+export type EquipeTipoNome = 'FONETICO' | 'COMPLETO_ABREVIACAO';
 
 export interface EquipeSubequipe {
   id: string;
@@ -1044,6 +1045,7 @@ export interface EquipeUnidade {
   id: string;
   nome: string;
   tipo?: EquipeTipoCadastro;
+  tipoNome?: EquipeTipoNome | null;
   setorPaiId?: string | null;
   setorPaiNome?: string;
   abreviacao?: string;
@@ -1064,6 +1066,21 @@ export interface EquipeUnidade {
   membros: EquipeUnidadeMembro[];
   createdAt?: string;
   updatedAt?: string;
+}
+
+/**
+ * Retorna o nome oficial de citação de uma Equipe/Setor.
+ * Quando a equipe é configurada como "Nome completo com abreviação" (COMPLETO_ABREVIACAO),
+ * sempre que ela for citada no sistema deve ser exibida pela sua abreviação.
+ */
+export function getEquipeCitationName(
+  eq?: Pick<EquipeUnidade, 'nome' | 'abreviacao' | 'tipoNome'> | null
+): string {
+  if (!eq) return '';
+  if (eq.tipoNome === 'COMPLETO_ABREVIACAO' && eq.abreviacao && eq.abreviacao.trim()) {
+    return eq.abreviacao.trim();
+  }
+  return (eq.nome || '').trim();
 }
 
 export type FeriasTipo = 'REGULAMENTAR' | 'PREMIO';
@@ -4251,12 +4268,18 @@ export const getAllowedModulesForUser = (
     ) {
       finalModules = finalModules.filter(m => m !== 'cursos' && m !== 'gestao-cursos');
     }
+    if (!user.canMoveWeapons) {
+      finalModules = finalModules.filter(m => m !== 'cautela-armas');
+    }
+    if (!user.canMoveAmmunition) {
+      finalModules = finalModules.filter(m => m !== 'cautela-municoes');
+    }
     return finalModules;
   };
 
-  // 1. Geral (acesso irrestrito a todos os módulos do sistema)
+  // 1. Geral (acesso irrestrito a todos os módulos do sistema, respeitando permissão de movimentação de armas/munições)
   if (role === 'Geral') {
-    return [
+    let geralModules: ModuleType[] = [
       'meu-perfil',
       'cautela-armas',
       'cautela-municoes',
@@ -4285,6 +4308,13 @@ export const getAllowedModulesForUser = (
       'qr-code',
       'manual'
     ];
+    if (!user.canMoveWeapons) {
+      geralModules = geralModules.filter(m => m !== 'cautela-armas');
+    }
+    if (!user.canMoveAmmunition) {
+      geralModules = geralModules.filter(m => m !== 'cautela-municoes');
+    }
+    return geralModules;
   }
 
   // 2. Armeiro
@@ -5926,6 +5956,98 @@ export interface RelatorioPlantaoImagem {
   legenda?: string;
 }
 
+export type RelatorioPlantaoEscalaEspecialTipo = 'REFORCO_CARNAVAL' | 'OUTROS';
+
+export interface RelatorioPlantaoEscalaEspecialIntegrante {
+  userId: string;
+  name: string;
+  masp: string;
+  cargo: string;
+}
+
+export interface RelatorioPlantaoEscalaEspecialEquipe {
+  id: string;
+  nomeEquipe: string;
+  integrantes: RelatorioPlantaoEscalaEspecialIntegrante[];
+}
+
+export interface RelatorioPlantaoEscalaEspecial {
+  ativo: boolean;
+  tipo: RelatorioPlantaoEscalaEspecialTipo;
+  outrosDescricao?: string;
+  equipes: RelatorioPlantaoEscalaEspecialEquipe[];
+}
+
+const normalizeEspecialCargo = (cargo?: string | null): string =>
+  String(cargo || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+
+const parseEspecialMaspNum = (masp?: string | null): number => {
+  const digits = String(masp || '').replace(/\D/g, '');
+  if (!digits) return Number.MAX_SAFE_INTEGER;
+  const num = Number(digits);
+  return Number.isFinite(num) ? num : Number.MAX_SAFE_INTEGER;
+};
+
+/**
+ * Classifica integrantes de Escala Especial:
+ * 1) DELEGADO primeiro (do menor para o maior MASP)
+ * 2) Demais cargos agrupados por cargo, sempre do menor para o maior MASP dentro do mesmo cargo
+ */
+export function sortEscalaEspecialIntegrantes(
+  list: RelatorioPlantaoEscalaEspecialIntegrante[]
+): RelatorioPlantaoEscalaEspecialIntegrante[] {
+  return [...(list || [])].sort((a, b) => {
+    const cargoA = normalizeEspecialCargo(a.cargo);
+    const cargoB = normalizeEspecialCargo(b.cargo);
+    const isDelA = cargoA.includes('DELEGADO') ? 0 : 1;
+    const isDelB = cargoB.includes('DELEGADO') ? 0 : 1;
+    if (isDelA !== isDelB) return isDelA - isDelB;
+    if (cargoA !== cargoB) {
+      if (!cargoA) return 1;
+      if (!cargoB) return -1;
+      return cargoA.localeCompare(cargoB, 'pt-BR');
+    }
+    const maspDiff = parseEspecialMaspNum(a.masp) - parseEspecialMaspNum(b.masp);
+    if (maspDiff !== 0) return maspDiff;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR');
+  });
+}
+
+export function getEscalaEspecialTipoLabel(escalaEspecial?: RelatorioPlantaoEscalaEspecial | null): string {
+  if (!escalaEspecial) return '';
+  if (escalaEspecial.tipo === 'OUTROS') {
+    const desc = String(escalaEspecial.outrosDescricao || '').trim();
+    return desc || 'Outros';
+  }
+  return 'Reforço de Carnaval';
+}
+
+export function formatEscalaEspecialSinopseText(escalaEspecial?: RelatorioPlantaoEscalaEspecial | null): string {
+  if (!escalaEspecial || !escalaEspecial.ativo || !Array.isArray(escalaEspecial.equipes) || escalaEspecial.equipes.length === 0) {
+    return '';
+  }
+  const tipoLabel = getEscalaEspecialTipoLabel(escalaEspecial);
+  const lines = escalaEspecial.equipes
+    .filter((eq) => eq && String(eq.nomeEquipe || '').trim() && Array.isArray(eq.integrantes) && eq.integrantes.length > 0)
+    .map((eq) => {
+      const sorted = sortEscalaEspecialIntegrantes(eq.integrantes);
+      const membrosStr = sorted
+        .map((m) => {
+          const cargoStr = String(m.cargo || 'Policial').trim();
+          const maspStr = String(m.masp || '').trim() || 'S/MASP';
+          const nomeStr = String(m.name || '').trim();
+          return `${cargoStr}, MASP ${maspStr} - ${nomeStr}`;
+        })
+        .join('; ');
+      return `Contando com o apoio da equipe ${String(eq.nomeEquipe).trim()} (${tipoLabel}), com seus integrantes: ${membrosStr}.`;
+    });
+  return lines.join('\n');
+}
+
 export interface RelatorioPlantaoRecord {
   id: string;
   unitId: string;
@@ -5947,6 +6069,7 @@ export interface RelatorioPlantaoRecord {
   chefeEfetivoMasp?: string | null;
   chefeEfetivoMotivo?: RelatorioPlantaoChefeMotivo | string | null;
   integrantes: RelatorioPlantaoIntegrante[];
+  escalaEspecial?: RelatorioPlantaoEscalaEspecial | null;
   viaturas: RelatorioPlantaoViaturaItem[];
   topicos: string[];
   sinopseModo: RelatorioPlantaoSinopseModo;

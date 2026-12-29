@@ -25,6 +25,7 @@ import {
   UsuarioAfastamento,
   UsuarioFerias,
   UsuarioFeriasColetivaRegistro,
+  getEquipeCitationName,
   getUserHierarchyOrderRank,
   parseMaspNumeric
 } from '../types';
@@ -282,12 +283,13 @@ export const PainelFeriasUnidade: React.FC<PainelFeriasUnidadeProps> = ({
         const eqMembers = resolveMembers(childEq);
         for (const u of eqMembers) assignedUserIds.add(u.id);
         if (eqMembers.length > 0) {
+          const childEqDisplay = getEquipeCitationName(childEq);
           sections.push({
             id: `setor-${setor.id}-eq-${childEq.id}`,
             kind: 'EQUIPE_NO_SETOR',
             setorNome: setor.nome,
-            equipeNome: childEq.nome,
-            title: `Setor: ${setor.nome} — Equipe: ${childEq.nome}`,
+            equipeNome: childEqDisplay,
+            title: `Setor: ${setor.nome} — Equipe: ${childEqDisplay}`,
             subtitle: `Equipe vinculada ao setor ${setor.nome}`,
             equipeObj: childEq,
             users: eqMembers
@@ -304,11 +306,12 @@ export const PainelFeriasUnidade: React.FC<PainelFeriasUnidadeProps> = ({
       const eqMembers = resolveMembers(eq);
       for (const u of eqMembers) assignedUserIds.add(u.id);
       if (eqMembers.length > 0) {
+        const eqDisplay = getEquipeCitationName(eq);
         sections.push({
           id: `eq-${eq.id}`,
           kind: 'EQUIPE',
-          equipeNome: eq.nome,
-          title: `Equipe: ${eq.nome}`,
+          equipeNome: eqDisplay,
+          title: `Equipe: ${eqDisplay}`,
           subtitle: 'Equipe da unidade',
           equipeObj: eq,
           users: eqMembers

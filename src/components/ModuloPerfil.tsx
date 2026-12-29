@@ -467,7 +467,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {userArmasCautelas.length > 0 && onNavigateToModule && (
+            {userArmasCautelas.length > 0 && activeUser.canMoveWeapons && onNavigateToModule && (
               <button
                 onClick={() => handleDismissAndNavigate('cautela-armas', userArmasCautelas.map(c => c.id))}
                 className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 shadow"
@@ -477,7 +477,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
                 <span>Ver Cautela de Armas ({userArmasCautelas.length})</span>
               </button>
             )}
-            {userMunicoesCautelas.length > 0 && onNavigateToModule && (
+            {userMunicoesCautelas.length > 0 && activeUser.canMoveAmmunition && onNavigateToModule && (
               <button
                 onClick={() => handleDismissAndNavigate('cautela-municoes', userMunicoesCautelas.map(c => c.id))}
                 className="px-3.5 py-1.5 bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 shadow"

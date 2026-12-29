@@ -32,6 +32,7 @@ import {
   User,
   UsuarioAfastamento,
   UsuarioFerias,
+  getEquipeCitationName,
   getUnitDisplayName
 } from '../types';
 import { storage } from '../services/storage';
@@ -773,7 +774,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     const tipoLabel =
       tipoEscala === 'ESCALA_EQUIPES'
         ? 'Escala de Equipes'
-        : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
+        : `Escala da Equipe Atual (${activeIndTeam ? getEquipeCitationName(activeIndTeam) : 'Individual'})`;
 
     printPlantaoEscala({
       titulo: (printCfg?.nome || nomeEscala).trim() || 'Escala de Plantões',
@@ -1194,7 +1195,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 ) : (
                   equipesModoIndividual.map((eq) => (
                     <option key={eq.id} value={eq.id}>
-                      {eq.nome} ({(eq.membros || []).length} integrantes)
+                      {getEquipeCitationName(eq)} ({(eq.membros || []).length} integrantes)
                     </option>
                   ))
                 )}
