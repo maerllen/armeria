@@ -26,6 +26,8 @@ import {
   EquipeUnidade,
   PlantaoBinomio,
   PlantaoEscalaConfig,
+  PlantaoEscalaModoExibicao,
+  PlantaoGrupoLivre,
   Unit,
   User,
   UsuarioAfastamento,
@@ -38,13 +40,17 @@ import {
   PLANTAO_COLOR_PALETTE,
   PlantaoShiftSlotInfo,
   buildPlantaoCompetitorsWithSubstitute,
+  extractSelectableNameTokens,
   formatDateBr,
   formatDateStr,
   generatePlantaoTimelineCalendarMonth,
+  getPhoneticTeamName,
   getPlantaoTrackKey,
   getUserMonthlyStatuses,
+  isCustomScaleDisplayName,
   printPlantaoEscala,
-  sortPlantaoTrackVersions
+  sortPlantaoTrackVersions,
+  splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { TopLayerAlert } from './TopLayerAlert';
 
@@ -98,9 +104,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [tipoEscala, setTipoEscala] = useState<EquipeEscalaTipo>('ESCALA_EQUIPES');
   const [equipeUnicaId, setEquipeUnicaId] = useState<string>('');
   const [substitutoUserId, setSubstitutoUserId] = useState<string>('');
-  const [binomios, setBinomios] = useState<PlantaoBinomio[]>([]);
-  const [binomioUserA, setBinomioUserA] = useState<string>('');
-  const [binomioUserB, setBinomioUserB] = useState<string>('');
+  const [modoExibicao, setModoExibicao] = useState<PlantaoEscalaModoExibicao>('USUARIOS');
+  const [gruposLivres, setGruposLivres] = useState<PlantaoGrupoLivre[]>([]);
+  const [draftGroupUserIds, setDraftGroupUserIds] = useState<string[]>([]);
+  const [nomesEscalaPorUsuario, setNomesEscalaPorUsuario] = useState<Record<string, string>>({});
   const [dataInicio, setDataInicio] = useState<string>(getTodayIso());
   const [horaInicioDiurno, setHoraInicioDiurno] = useState<string>('07:00');
   const [horaInicioNoturno, setHoraInicioNoturno] = useState<string>('19:00');
@@ -202,9 +209,25 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     setTipoEscala(esc.tipoEscala || 'ESCALA_EQUIPES');
     setEquipeUnicaId(esc.equipeUnicaId || '');
     setSubstitutoUserId(esc.substitutoUserId || '');
-    setBinomios(Array.isArray(esc.binomios) ? esc.binomios : []);
-    setBinomioUserA('');
-    setBinomioUserB('');
+    const loadedModo: PlantaoEscalaModoExibicao = esc.modoExibicao === 'EQUIPES' ? 'EQUIPES' : 'USUARIOS';
+    setModoExibicao(loadedModo);
+    const loadedGrupos: PlantaoGrupoLivre[] =
+      Array.isArray(esc.gruposLivres) && esc.gruposLivres.length > 0
+        ? esc.gruposLivres.map((g, idx) => ({
+            id: g.id || `grp-${idx + 1}`,
+            nome: loadedModo === 'EQUIPES' ? g.nome || getPhoneticTeamName(idx) : g.nome,
+            userIds: Array.isArray(g.userIds) ? [...g.userIds] : []
+          }))
+        : Array.isArray(esc.binomios) && esc.binomios.length > 0
+          ? esc.binomios.map((b) => ({ id: b.id, userIds: [...b.userIds] }))
+          : [];
+    setGruposLivres(loadedGrupos);
+    setDraftGroupUserIds([]);
+    setNomesEscalaPorUsuario(
+      esc.nomesEscalaPorUsuario && typeof esc.nomesEscalaPorUsuario === 'object'
+        ? { ...esc.nomesEscalaPorUsuario }
+        : {}
+    );
     setDataInicio(esc.dataInicio || getTodayIso());
     setHoraInicioDiurno(esc.horaInicioDiurno || '07:00');
     setHoraInicioNoturno(esc.horaInicioNoturno || '19:00');
@@ -235,9 +258,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       setEquipeUnicaId(firstInd?.id || '');
       setSubstitutoUserId('');
     }
-    setBinomios([]);
-    setBinomioUserA('');
-    setBinomioUserB('');
+    setModoExibicao('USUARIOS');
+    setGruposLivres([]);
+    setDraftGroupUserIds([]);
+    setNomesEscalaPorUsuario({});
     setDataInicio(getTodayIso());
     setHoraInicioDiurno('07:00');
     setHoraInicioNoturno('19:00');
@@ -266,13 +290,28 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     [equipesModoIndividual, equipeUnicaId]
   );
 
+  const canConfigureFreeScale =
+    tipoEscala === 'ESCALA_INDIVIDUAL' &&
+    Boolean(selectedIndividualTeam) &&
+    (selectedIndividualTeam?.subequipes || []).length === 0;
+
+  const derivedBinomios = useMemo<PlantaoBinomio[]>(() => {
+    if (!canConfigureFreeScale) return [];
+    return gruposLivres
+      .filter((g) => Array.isArray(g.userIds) && g.userIds.length === 2)
+      .map((g) => ({ id: g.id, userIds: [g.userIds[0], g.userIds[1]] as [string, string] }));
+  }, [canConfigureFreeScale, gruposLivres]);
+
   const builtCompetitors = useMemo(() => {
     return buildPlantaoCompetitorsWithSubstitute({
       tipoEscala,
       equipes: unitEquipes,
       equipeUnicaId,
       substitutoUserId: substitutoUserId || selectedIndividualTeam?.substitutoUserId || null,
-      binomios,
+      binomios: derivedBinomios,
+      gruposLivres: canConfigureFreeScale ? gruposLivres : [],
+      modoExibicao: canConfigureFreeScale ? modoExibicao : 'USUARIOS',
+      nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
       isPatrimonial: isPatrimonialUnit,
       allUsersById,
       ordemCompetidores
@@ -282,7 +321,11 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     unitEquipes,
     equipeUnicaId,
     substitutoUserId,
-    binomios,
+    derivedBinomios,
+    canConfigureFreeScale,
+    gruposLivres,
+    modoExibicao,
+    nomesEscalaPorUsuario,
     isPatrimonialUnit,
     selectedIndividualTeam,
     allUsersById,
@@ -291,40 +334,130 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const { competitors, substituteCompetitor, allIndividualCandidates } = builtCompetitors;
 
-  const canConfigureBinomios =
-    isPatrimonialUnit &&
-    tipoEscala === 'ESCALA_INDIVIDUAL' &&
-    Boolean(selectedIndividualTeam) &&
-    (selectedIndividualTeam?.membros || []).length > 5 &&
-    (selectedIndividualTeam?.subequipes || []).length === 0;
-
-  const pairedBinomioUserIds = useMemo(() => {
+  const groupedUserIdsSet = useMemo(() => {
     const set = new Set<string>();
-    for (const b of binomios) {
-      for (const uid of b.userIds) set.add(uid);
+    for (const g of gruposLivres) {
+      for (const uid of g.userIds) set.add(uid);
     }
     return set;
-  }, [binomios]);
+  }, [gruposLivres]);
 
-  const availableUsersForBinomio = useMemo(
-    () => allIndividualCandidates.filter((m) => !pairedBinomioUserIds.has(m.userId)),
-    [allIndividualCandidates, pairedBinomioUserIds]
+  const ungroupedUsers = useMemo(
+    () => allIndividualCandidates.filter((m) => !groupedUserIdsSet.has(m.userId)),
+    [allIndividualCandidates, groupedUserIdsSet]
   );
 
-  const handleAddBinomio = () => {
-    if (!binomioUserA || !binomioUserB || binomioUserA === binomioUserB) return;
-    if (pairedBinomioUserIds.has(binomioUserA) || pairedBinomioUserIds.has(binomioUserB)) return;
-    const newPair: PlantaoBinomio = {
-      id: `bin-${binomioUserA}-${binomioUserB}-${Date.now()}`,
-      userIds: [binomioUserA, binomioUserB]
-    };
-    setBinomios((prev) => [...prev, newPair]);
-    setBinomioUserA('');
-    setBinomioUserB('');
+  const handleSwitchModoExibicao = (nextMode: PlantaoEscalaModoExibicao) => {
+    if (nextMode === modoExibicao) return;
+    setModoExibicao(nextMode);
+    setDraftGroupUserIds([]);
+    if (nextMode === 'EQUIPES') {
+      // Converte grupos atuais e solos em equipes fonéticas (Alfa, Bravo, Charlie...)
+      setGruposLivres((prev) => {
+        const existingMulti = prev.filter((g) => g.userIds.length > 0);
+        const alreadyPlaced = new Set<string>();
+        const teams: PlantaoGrupoLivre[] = existingMulti.map((g, idx) => {
+          g.userIds.forEach((uid) => alreadyPlaced.add(uid));
+          return {
+            id: g.id,
+            nome: getPhoneticTeamName(idx),
+            userIds: [...g.userIds]
+          };
+        });
+        for (const cand of allIndividualCandidates) {
+          if (!alreadyPlaced.has(cand.userId)) {
+            const nextIdx = teams.length;
+            teams.push({
+              id: `eq-fon-${nextIdx + 1}-${Date.now()}-${cand.userId}`,
+              nome: getPhoneticTeamName(nextIdx),
+              userIds: [cand.userId]
+            });
+          }
+        }
+        return teams;
+      });
+    } else {
+      // Ao voltar para modo USUARIOS, mantém apenas grupos com 2+ integrantes (solos voltam a ser individuais automáticos)
+      setGruposLivres((prev) =>
+        prev
+          .filter((g) => g.userIds.length >= 2)
+          .map((g) => ({ id: g.id, userIds: [...g.userIds] }))
+      );
+    }
   };
 
-  const handleRemoveBinomio = (binId: string) => {
-    setBinomios((prev) => prev.filter((b) => b.id !== binId));
+  const handleToggleDraftGroupUser = (userId: string) => {
+    setDraftGroupUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const handleCreateFreeGroup = () => {
+    const validIds = draftGroupUserIds.filter((uid) => !groupedUserIdsSet.has(uid));
+    if (validIds.length < 2) return;
+    const newGroup: PlantaoGrupoLivre = {
+      id: `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      userIds: validIds
+    };
+    setGruposLivres((prev) => [...prev, newGroup]);
+    setDraftGroupUserIds([]);
+  };
+
+  const handleRemoveFreeGroup = (groupId: string) => {
+    setGruposLivres((prev) => {
+      const next = prev.filter((g) => g.id !== groupId);
+      if (modoExibicao === 'EQUIPES') {
+        return next.map((g, idx) => ({ ...g, nome: getPhoneticTeamName(idx) }));
+      }
+      return next;
+    });
+  };
+
+  const handleAddPhoneticTeam = (initialUserIds: string[] = []) => {
+    setGruposLivres((prev) => {
+      const idx = prev.length;
+      return [
+        ...prev,
+        {
+          id: `eq-fon-${idx + 1}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          nome: getPhoneticTeamName(idx),
+          userIds: initialUserIds
+        }
+      ];
+    });
+  };
+
+  const handleAddUserToPhoneticTeam = (teamId: string, userId: string) => {
+    if (!userId) return;
+    setGruposLivres((prev) =>
+      prev.map((g) => {
+        const cleaned = g.userIds.filter((uid) => uid !== userId);
+        if (g.id === teamId) {
+          return { ...g, userIds: [...cleaned, userId] };
+        }
+        return { ...g, userIds: cleaned };
+      })
+    );
+  };
+
+  const handleRemoveUserFromPhoneticTeam = (teamId: string, userId: string) => {
+    setGruposLivres((prev) =>
+      prev.map((g) =>
+        g.id === teamId ? { ...g, userIds: g.userIds.filter((uid) => uid !== userId) } : g
+      )
+    );
+  };
+
+  const handleSelectUserScaleName = (userId: string, fullName: string, token: string) => {
+    setNomesEscalaPorUsuario((prev) => {
+      const next = { ...prev };
+      if (!token || !isCustomScaleDisplayName(fullName, token)) {
+        delete next[userId];
+      } else {
+        next[userId] = token;
+      }
+      return next;
+    });
   };
 
   const isSixUserSubstituteTeam =
@@ -332,7 +465,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     Boolean(selectedIndividualTeam) &&
     (selectedIndividualTeam?.membros || []).length === 6 &&
     (selectedIndividualTeam?.subequipes || []).length === 0 &&
-    !(isPatrimonialUnit && binomios.length > 0);
+    modoExibicao !== 'EQUIPES' &&
+    !gruposLivres.some((g) => g.userIds.length >= 2);
 
   // Keep competidorInicioId synchronized if empty or removed
   useEffect(() => {
@@ -371,6 +505,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   );
 
   const effectiveVersionsForCalendar = useMemo<PlantaoEscalaConfig[]>(() => {
+    const cleanGruposLivres = canConfigureFreeScale
+      ? gruposLivres
+          .filter((g) => g.userIds.length > 0)
+          .map((g, idx) =>
+            modoExibicao === 'EQUIPES'
+              ? { ...g, nome: g.nome || getPhoneticTeamName(idx) }
+              : { id: g.id, userIds: g.userIds }
+          )
+      : [];
     const draftConfig: PlantaoEscalaConfig = {
       id: activeEscalaId || '__draft__',
       unitId: selectedUnitId,
@@ -379,7 +522,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       tipoEscala,
       equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
       substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
-      binomios: canConfigureBinomios ? binomios : [],
+      binomios: derivedBinomios,
+      modoExibicao: canConfigureFreeScale ? modoExibicao : 'USUARIOS',
+      gruposLivres: cleanGruposLivres,
+      nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
       dataInicio,
       horaInicioDiurno,
       horaInicioNoturno,
@@ -406,8 +552,11 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     tipoEscala,
     equipeUnicaId,
     isSixUserSubstituteTeam,
-    canConfigureBinomios,
-    binomios,
+    canConfigureFreeScale,
+    derivedBinomios,
+    modoExibicao,
+    gruposLivres,
+    nomesEscalaPorUsuario,
     substituteCompetitor?.id,
     dataInicio,
     horaInicioDiurno,
@@ -515,13 +664,25 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
     setSaving(true);
     try {
+      const cleanGruposLivres = canConfigureFreeScale
+        ? gruposLivres
+            .filter((g) => g.userIds.length > 0)
+            .map((g, idx) =>
+              modoExibicao === 'EQUIPES'
+                ? { ...g, nome: g.nome || getPhoneticTeamName(idx) }
+                : { id: g.id, userIds: g.userIds }
+            )
+        : [];
       const payload = {
         unitId: selectedUnitId,
         nome: nomeEscala.trim(),
         tipoEscala,
         equipeUnicaId: tipoEscala === 'ESCALA_INDIVIDUAL' ? equipeUnicaId || null : null,
         substitutoUserId: isSixUserSubstituteTeam ? substituteCompetitor?.id || null : null,
-        binomios: canConfigureBinomios ? binomios : [],
+        binomios: derivedBinomios,
+        modoExibicao: canConfigureFreeScale ? modoExibicao : ('USUARIOS' as PlantaoEscalaModoExibicao),
+        gruposLivres: cleanGruposLivres,
+        nomesEscalaPorUsuario: canConfigureFreeScale ? nomesEscalaPorUsuario : {},
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -1258,118 +1419,409 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </div>
         ) : null}
 
-        {canConfigureBinomios && (
-          <div className="bg-amber-950/25 border border-amber-500/40 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
+        {canConfigureFreeScale && allIndividualCandidates.length > 0 && (
+          <div className="bg-amber-950/20 border border-amber-500/40 rounded-2xl p-4 space-y-4">
+            {/* Header + Display Mode Switch */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-amber-500/20 pb-3.5">
               <div className="space-y-0.5">
                 <h4 className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-amber-400" />
-                  Binômios (Duplas de Plantão Patrimonial)
+                  Montagem Livre da Escala — Exibição e Agrupamentos ({allIndividualCandidates.length} servidor{allIndividualCandidates.length === 1 ? '' : 'es'})
                 </h4>
                 <p className="text-[11px] text-amber-100/80">
-                  Esta equipe possui <strong>{(selectedIndividualTeam?.membros || []).length}</strong> servidores (mais de 5). Selecione um ou mais binômios para trabalharem em dupla no mesmo plantão. Quando um integrante estiver de férias, o parceiro do binômio poderá cobrir o plantão.
+                  Combine livremente servidores sozinhos, em duplas, trios ou grupos, e defina se a escala exibirá o <strong>Nome dos Usuários</strong> ou <strong>Nome de Equipe (Alfa, Bravo, Charlie...)</strong>.
                 </p>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-bold text-amber-200">
-                {binomios.length} binômio(s)
-              </span>
-            </div>
-
-            {binomios.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {binomios.map((b, idx) => {
-                  const mA = allIndividualCandidates.find((m) => m.userId === b.userIds[0]);
-                  const mB = allIndividualCandidates.find((m) => m.userId === b.userIds[1]);
-                  return (
-                    <div
-                      key={b.id}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-amber-500/40 text-xs text-slate-100"
-                    >
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
-                        B{idx + 1}
-                      </span>
-                      <span className="font-semibold">
-                        {mA?.name || b.userIds[0]} <span className="text-amber-400">+</span> {mB?.name || b.userIds[1]}
-                      </span>
-                      {canManage && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBinomio(b.id)}
-                          className="p-0.5 rounded hover:bg-rose-500/20 text-rose-300 hover:text-rose-200"
-                          title="Remover binômio"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {canManage && availableUsersForBinomio.length >= 2 && (
-              <div className="flex flex-wrap items-end gap-2 pt-1">
-                <div className="flex-1 min-w-[180px]">
-                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Integrante 1 do Binômio
-                  </label>
-                  <select
-                    value={binomioUserA}
-                    onChange={(e) => setBinomioUserA(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
-                  >
-                    <option value="">Selecione o 1º servidor...</option>
-                    {availableUsersForBinomio
-                      .filter((m) => m.userId !== binomioUserB)
-                      .map((m) => (
-                        <option key={m.userId} value={m.userId}>
-                          {m.name}{m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div className="flex-1 min-w-[180px]">
-                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Integrante 2 do Binômio
-                  </label>
-                  <select
-                    value={binomioUserB}
-                    onChange={(e) => setBinomioUserB(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
-                  >
-                    <option value="">Selecione o 2º servidor...</option>
-                    {availableUsersForBinomio
-                      .filter((m) => m.userId !== binomioUserA)
-                      .map((m) => (
-                        <option key={m.userId} value={m.userId}>
-                          {m.name}{m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
-                        </option>
-                      ))}
-                  </select>
-                </div>
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  disabled={!binomioUserA || !binomioUserB || binomioUserA === binomioUserB}
-                  onClick={handleAddBinomio}
-                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                  disabled={!canManage}
+                  onClick={() => handleSwitchModoExibicao('USUARIOS')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    modoExibicao === 'USUARIOS'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50'
+                  } disabled:opacity-60`}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar Binômio</span>
+                  Nome dos Usuários
                 </button>
+                <button
+                  type="button"
+                  disabled={!canManage}
+                  onClick={() => handleSwitchModoExibicao('EQUIPES')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    modoExibicao === 'EQUIPES'
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-sm'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-cyan-500/50'
+                  } disabled:opacity-60`}
+                >
+                  Nome de Equipe (Alfa, Bravo...)
+                </button>
+              </div>
+            </div>
+
+            {modoExibicao === 'USUARIOS' ? (
+              <div className="space-y-4">
+                {/* Free grouping: duplas / trios / groups + remaining solos */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                        Duplas, Trios ou Grupos Livres (os demais concorrem sozinhos na mesma escala)
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Ex.: deixe 5 servidores sozinhos e forme 1 dupla com 2 servidores — no plantão seguinte entra 1 e no outro entram 2.
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-bold text-amber-200">
+                      {gruposLivres.filter((g) => g.userIds.length >= 2).length} grupo(s) • {ungroupedUsers.length} solo(s)
+                    </span>
+                  </div>
+
+                  {gruposLivres.filter((g) => g.userIds.length >= 2).length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {gruposLivres
+                        .filter((g) => g.userIds.length >= 2)
+                        .map((g, idx) => {
+                          const labelTipo =
+                            g.userIds.length === 2
+                              ? 'Dupla'
+                              : g.userIds.length === 3
+                              ? 'Trio'
+                              : `Grupo (${g.userIds.length})`;
+                          const namesList = g.userIds.map((uid) => {
+                            const cand = allIndividualCandidates.find((m) => m.userId === uid);
+                            return cand?.name || uid;
+                          });
+                          return (
+                            <div
+                              key={g.id}
+                              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-amber-500/40 text-xs text-slate-100"
+                            >
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]">
+                                {labelTipo} #{idx + 1}
+                              </span>
+                              <span className="font-semibold">
+                                {namesList.map((nm, nIdx) => (
+                                  <React.Fragment key={nIdx}>
+                                    {nIdx > 0 && <span className="text-amber-400 mx-1">+</span>}
+                                    {nm}
+                                  </React.Fragment>
+                                ))}
+                              </span>
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveFreeGroup(g.id)}
+                                  className="p-0.5 rounded hover:bg-rose-500/20 text-rose-300 hover:text-rose-200"
+                                  title="Desfazer grupo (integrantes voltam a concorrer sozinhos)"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  {canManage && ungroupedUsers.length >= 2 && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Selecione 2, 3 ou mais servidores abaixo para concorrerem juntos no mesmo plantão:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ungroupedUsers.map((m) => {
+                          const checked = draftGroupUserIds.includes(m.userId);
+                          return (
+                            <button
+                              key={m.userId}
+                              type="button"
+                              onClick={() => handleToggleDraftGroupUser(m.userId)}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs border transition flex items-center gap-1.5 ${
+                                checked
+                                  ? 'bg-amber-500/25 border-amber-400 text-amber-100 font-bold'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                              }`}
+                            >
+                              <span
+                                className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] font-black border ${
+                                  checked
+                                    ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                    : 'border-slate-600 text-transparent'
+                                }`}
+                              >
+                                ✓
+                              </span>
+                              <span>{m.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={draftGroupUserIds.length < 2}
+                          onClick={handleCreateFreeGroup}
+                          className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>
+                            {draftGroupUserIds.length === 2
+                              ? 'Formar Dupla'
+                              : draftGroupUserIds.length === 3
+                              ? 'Formar Trio'
+                              : draftGroupUserIds.length > 3
+                              ? `Formar Grupo (${draftGroupUserIds.length})`
+                              : 'Formar Dupla / Trio (selecione 2+)'}
+                          </span>
+                        </button>
+                        {draftGroupUserIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setDraftGroupUserIds([])}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition"
+                          >
+                            Limpar seleção
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Scale Display Name selector per user */}
+                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                      Nome de Exibição na Escala (escolha qual parte do nome aparecerá no calendário)
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Quando o servidor tiver mais de um nome e for escolhido outro nome (ex.: <strong>Carvalho</strong>), a escala exibirá <strong>Carvalho</strong> e, nos documentos com nome completo, apenas <strong>Carvalho</strong> ficará em negrito.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {allIndividualCandidates.map((m) => {
+                      const tokens = extractSelectableNameTokens(m.name);
+                      const chosen = nomesEscalaPorUsuario[m.userId] || tokens[0] || '';
+                      const isCustom = isCustomScaleDisplayName(m.name, chosen);
+                      return (
+                        <div
+                          key={m.userId}
+                          className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                            <span className="text-slate-200">
+                              {splitFullNameForBoldScaleName(m.name, isCustom ? chosen : null).map((seg, i) =>
+                                seg.bold ? (
+                                  <strong key={i} className="font-black text-amber-300">
+                                    {seg.text}
+                                  </strong>
+                                ) : (
+                                  <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                )
+                              )}
+                            </span>
+                            {isCustom && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold">
+                                Escala: {chosen}
+                              </span>
+                            )}
+                          </div>
+                          {tokens.length > 1 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {tokens.map((tok) => {
+                                const isSelected =
+                                  tok.localeCompare(chosen, 'pt-BR', { sensitivity: 'base' }) === 0;
+                                return (
+                                  <button
+                                    key={tok}
+                                    type="button"
+                                    disabled={!canManage}
+                                    onClick={() => handleSelectUserScaleName(m.userId, m.name, tok)}
+                                    className={`px-2 py-0.5 rounded-md text-[11px] border transition ${
+                                      isSelected
+                                        ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
+                                        : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-500/50'
+                                    } disabled:opacity-60`}
+                                  >
+                                    {tok}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-500 italic">Nome único</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Phonetic Teams mode: Alfa, Bravo, Charlie... */
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                      Equipes pelo Alfabeto Fonético (Alfa, Bravo, Charlie...)
+                    </div>
+                    <p className="text-[11px] text-slate-300/80">
+                      Cada equipe pode conter 1, 2, 3 ou mais servidores de forma livre. Crie quantas equipes desejar e distribua os integrantes.
+                    </p>
+                  </div>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddPhoneticTeam([])}
+                      className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Nova Equipe ({getPhoneticTeamName(gruposLivres.length)})</span>
+                    </button>
+                  )}
+                </div>
+
+                {ungroupedUsers.length > 0 && (
+                  <div className="bg-slate-950/70 border border-amber-500/35 rounded-xl p-3 space-y-2">
+                    <div className="text-[11px] font-bold text-amber-300">
+                      Servidores ainda sem equipe fonética ({ungroupedUsers.length}):
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {ungroupedUsers.map((m) => (
+                        <div
+                          key={m.userId}
+                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                        >
+                          <span className="font-semibold">{m.name}</span>
+                          {canManage && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__NEW__') {
+                                  handleAddPhoneticTeam([m.userId]);
+                                } else if (val) {
+                                  handleAddUserToPhoneticTeam(val, m.userId);
+                                }
+                              }}
+                              className="bg-slate-950 border border-cyan-500/40 rounded-md px-1.5 py-0.5 text-[11px] text-cyan-200 focus:outline-none"
+                            >
+                              <option value="">Atribuir a...</option>
+                              {gruposLivres.map((g, idx) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.nome || getPhoneticTeamName(idx)}
+                                </option>
+                              ))}
+                              <option value="__NEW__">
+                                + Nova ({getPhoneticTeamName(gruposLivres.length)})
+                              </option>
+                            </select>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {gruposLivres.map((g, idx) => {
+                    const teamName = g.nome || getPhoneticTeamName(idx);
+                    const pal = PLANTAO_COLOR_PALETTE[idx % PLANTAO_COLOR_PALETTE.length];
+                    return (
+                      <div
+                        key={g.id}
+                        className="bg-slate-950/75 border border-slate-700/80 rounded-xl p-3 space-y-2.5 flex flex-col justify-between"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className={`px-2 py-0.5 rounded-md font-mono font-black text-xs ${pal.badgeClass}`}>
+                                {teamName}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                {g.userIds.length} integrante{g.userIds.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFreeGroup(g.id)}
+                                className="p-1 rounded hover:bg-rose-500/20 text-rose-300 hover:text-rose-200"
+                                title={`Remover equipe ${teamName}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {g.userIds.length === 0 ? (
+                            <div className="text-[11px] text-slate-500 italic py-1">
+                              Nenhum servidor atribuído ainda.
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              {g.userIds.map((uid) => {
+                                const cand = allIndividualCandidates.find((m) => m.userId === uid);
+                                const fullName = cand?.name || uid;
+                                return (
+                                  <div
+                                    key={uid}
+                                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                                  >
+                                    <span className="truncate">
+                                      {splitFullNameForBoldScaleName(fullName, nomesEscalaPorUsuario[uid]).map((seg, i) =>
+                                        seg.bold ? (
+                                          <strong key={i} className="font-black text-white">
+                                            {seg.text}
+                                          </strong>
+                                        ) : (
+                                          <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                        )
+                                      )}
+                                    </span>
+                                    {canManage && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveUserFromPhoneticTeam(g.id, uid)}
+                                        className="text-slate-400 hover:text-rose-300 text-xs font-bold px-1"
+                                        title="Retirar da equipe"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {canManage && ungroupedUsers.length > 0 && (
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) handleAddUserToPhoneticTeam(g.id, e.target.value);
+                            }}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-400"
+                          >
+                            <option value="">+ Adicionar servidor em {teamName}...</option>
+                            {ungroupedUsers.map((m) => (
+                              <option key={m.userId} value={m.userId}>
+                                {m.name}{m.masp ? ` — MASP ${formatMasp(m.masp)}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
         )}
-
-        {!isPatrimonialUnit &&
-          tipoEscala === 'ESCALA_INDIVIDUAL' &&
-          selectedIndividualTeam &&
-          (selectedIndividualTeam.membros || []).length > 6 &&
-          (selectedIndividualTeam.subequipes || []).length === 0 && (
-            <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-200 font-semibold">
-              A equipe &ldquo;{selectedIndividualTeam.nome}&rdquo; possui {(selectedIndividualTeam.membros || []).length} integrantes (acima do limite individual de 5 titulares + 1 substituto). Edite a equipe e defina as Subequipes.
-            </div>
-          )}
       </div>
 
       {/* Official vs. Previsão Status Banner */}
@@ -1635,7 +2087,49 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-4 align-top">
-                        <div className="font-bold text-slate-100">{c.nome}</div>
+                        <div className="text-slate-100">
+                          {c.tipo === 'USUARIO' && c.membros[0] && isCustomScaleDisplayName(c.nome, c.membros[0].scaleDisplayName) ? (
+                            <span className="font-normal text-slate-200">
+                              {splitFullNameForBoldScaleName(c.nome, c.membros[0].scaleDisplayName).map((seg, i) =>
+                                seg.bold ? (
+                                  <strong key={i} className="font-black text-white">
+                                    {seg.text}
+                                  </strong>
+                                ) : (
+                                  <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                )
+                              )}
+                            </span>
+                          ) : c.isBinomio && c.membros.length >= 2 && c.nome.includes(' / ') ? (
+                            <span>
+                              {c.membros.map((mem, mIdx) => {
+                                const hasCustom = isCustomScaleDisplayName(mem.name, mem.scaleDisplayName);
+                                return (
+                                  <React.Fragment key={mem.userId}>
+                                    {mIdx > 0 && <span className="text-slate-400"> / </span>}
+                                    {hasCustom ? (
+                                      <span className="font-normal text-slate-200">
+                                        {splitFullNameForBoldScaleName(mem.name, mem.scaleDisplayName).map((seg, i) =>
+                                          seg.bold ? (
+                                            <strong key={i} className="font-black text-white">
+                                              {seg.text}
+                                            </strong>
+                                          ) : (
+                                            <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                          )
+                                        )}
+                                      </span>
+                                    ) : (
+                                      <span className="font-bold text-slate-100">{mem.name}</span>
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
+                            </span>
+                          ) : (
+                            <span className="font-bold text-slate-100">{c.nome}</span>
+                          )}
+                        </div>
                         {c.isSubstitute && (
                           <div className="text-[10px] text-sky-300 font-semibold mt-0.5">
                             Substituto de férias / afastamentos
@@ -1669,9 +2163,24 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                                 feriasList,
                                 afastamentosList
                               });
+                              const hasCustomName = isCustomScaleDisplayName(m.name, m.scaleDisplayName);
                               return (
                                 <div key={m.userId} className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-semibold text-slate-100">{m.name}</span>
+                                  {hasCustomName ? (
+                                    <span className="font-normal text-slate-200">
+                                      {splitFullNameForBoldScaleName(m.name, m.scaleDisplayName).map((seg, i) =>
+                                        seg.bold ? (
+                                          <strong key={i} className="font-black text-white">
+                                            {seg.text}
+                                          </strong>
+                                        ) : (
+                                          <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                        )
+                                      )}
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-slate-100">{m.name}</span>
+                                  )}
                                   {m.isChefe && (
                                     <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
                                       Chefe

@@ -1140,6 +1140,14 @@ export interface PlantaoBinomio {
   userIds: [string, string];
 }
 
+export interface PlantaoGrupoLivre {
+  id: string;
+  nome?: string; // Nome da equipe fonética (ex: Alfa, Bravo, Charlie) quando modoExibicao === 'EQUIPES'
+  userIds: string[]; // 1, 2, 3 ou mais usuários concorrendo juntos no mesmo plantão
+}
+
+export type PlantaoEscalaModoExibicao = 'USUARIOS' | 'EQUIPES';
+
 export interface PlantaoEscalaConfig {
   id: string;
   unitId: string;
@@ -1150,6 +1158,9 @@ export interface PlantaoEscalaConfig {
   equipeUnicaId?: string | null;
   substitutoUserId?: string | null;
   binomios?: PlantaoBinomio[];
+  modoExibicao?: PlantaoEscalaModoExibicao;
+  gruposLivres?: PlantaoGrupoLivre[];
+  nomesEscalaPorUsuario?: Record<string, string>;
   dataInicio: string; // YYYY-MM-DD
   horaInicioDiurno: string; // HH:mm (default 07:00)
   horaInicioNoturno: string; // HH:mm (default 19:00)
@@ -5861,6 +5872,7 @@ export const TOPICOS_RELATORIO_PLANTAO = [
 export interface RelatorioPlantaoIntegrante {
   userId: string;
   name: string;
+  scaleDisplayName?: string | null;
   masp: string;
   cargo?: string;
   ocupacaoEstrategica?: string | null;
@@ -5872,6 +5884,7 @@ export interface RelatorioPlantaoIntegrante {
   substitutoUserId?: string | null;
   substitutoUserName?: string | null;
   substitutoUserMasp?: string | null;
+  substitutoScaleDisplayName?: string | null;
 }
 
 export interface RelatorioPlantaoViaturaItem {

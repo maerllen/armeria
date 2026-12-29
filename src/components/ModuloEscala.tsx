@@ -33,8 +33,10 @@ import {
   generatePlantaoTimelineCalendarMonth,
   getPlantaoTrackKey,
   getUserMonthlyStatuses,
+  isCustomScaleDisplayName,
   printPlantaoEscala,
-  sortPlantaoTrackVersions
+  sortPlantaoTrackVersions,
+  splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 
@@ -142,7 +144,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       if (
         (esc.substitutoUserId && esc.substitutoUserId === uid) ||
         esc.competidorInicioId === uid ||
-        (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid))
+        (Array.isArray(esc.ordemCompetidores) && esc.ordemCompetidores.includes(uid)) ||
+        (Array.isArray(esc.gruposLivres) && esc.gruposLivres.some((g) => (g.userIds || []).includes(uid)))
       ) {
         participates = true;
       } else if (esc.tipoEscala === 'ESCALA_INDIVIDUAL') {
@@ -276,6 +279,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
   const timelineResult = useMemo(() => {
     if (!activeScale) return null;
+    const isPat = Boolean(activeScale.unit?.possuiPlantao && activeScale.unit?.tipoPlantao === 'PATRIMONIAL');
     return generatePlantaoTimelineCalendarMonth({
       versions: activeScale.versions,
       year: viewYear,
@@ -283,7 +287,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       equipes: unitEquipes,
       allUsersById,
       feriasList,
-      afastamentosList
+      afastamentosList,
+      isPatrimonial: isPat
     });
   }, [activeScale, viewYear, viewMonth, unitEquipes, allUsersById, feriasList, afastamentosList]);
 
@@ -901,7 +906,49 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 align-top">
-                          <div className="font-bold text-slate-100">{c.nome}</div>
+                          <div className="text-slate-100">
+                            {c.tipo === 'USUARIO' && c.membros[0] && isCustomScaleDisplayName(c.nome, c.membros[0].scaleDisplayName) ? (
+                              <span className="font-normal text-slate-200">
+                                {splitFullNameForBoldScaleName(c.nome, c.membros[0].scaleDisplayName).map((seg, i) =>
+                                  seg.bold ? (
+                                    <strong key={i} className="font-black text-white">
+                                      {seg.text}
+                                    </strong>
+                                  ) : (
+                                    <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                  )
+                                )}
+                              </span>
+                            ) : c.isBinomio && c.membros.length >= 2 && c.nome.includes(' / ') ? (
+                              <span>
+                                {c.membros.map((mem, mIdx) => {
+                                  const hasCustom = isCustomScaleDisplayName(mem.name, mem.scaleDisplayName);
+                                  return (
+                                    <React.Fragment key={mem.userId}>
+                                      {mIdx > 0 && <span className="text-slate-400"> / </span>}
+                                      {hasCustom ? (
+                                        <span className="font-normal text-slate-200">
+                                          {splitFullNameForBoldScaleName(mem.name, mem.scaleDisplayName).map((seg, i) =>
+                                            seg.bold ? (
+                                              <strong key={i} className="font-black text-white">
+                                                {seg.text}
+                                              </strong>
+                                            ) : (
+                                              <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                            )
+                                          )}
+                                        </span>
+                                      ) : (
+                                        <span className="font-bold text-slate-100">{mem.name}</span>
+                                      )}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </span>
+                            ) : (
+                              <span className="font-bold text-slate-100">{c.nome}</span>
+                            )}
+                          </div>
                           {c.isSubstitute && (
                             <div className="text-[10px] text-sky-300 font-semibold mt-0.5">
                               Substituto de férias / afastamentos
@@ -923,11 +970,27 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                 afastamentosList
                               });
                               const isMe = m.userId === currentUser.id;
+                              const hasCustom = isCustomScaleDisplayName(m.name, m.scaleDisplayName);
                               return (
                                 <div key={m.userId} className="flex flex-wrap items-center gap-1.5">
-                                  <span className={`font-semibold ${isMe ? 'text-emerald-300' : 'text-slate-100'}`}>
-                                    {m.name} {isMe ? '(Você)' : ''}
-                                  </span>
+                                  {hasCustom ? (
+                                    <span className={`font-normal ${isMe ? 'text-emerald-200' : 'text-slate-200'}`}>
+                                      {splitFullNameForBoldScaleName(m.name, m.scaleDisplayName).map((seg, i) =>
+                                        seg.bold ? (
+                                          <strong key={i} className={`font-black ${isMe ? 'text-emerald-300' : 'text-white'}`}>
+                                            {seg.text}
+                                          </strong>
+                                        ) : (
+                                          <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                        )
+                                      )}
+                                      {isMe ? ' (Você)' : ''}
+                                    </span>
+                                  ) : (
+                                    <span className={`font-semibold ${isMe ? 'text-emerald-300' : 'text-slate-100'}`}>
+                                      {m.name} {isMe ? '(Você)' : ''}
+                                    </span>
+                                  )}
                                   {m.isChefe && (
                                     <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold uppercase">
                                       Chefe

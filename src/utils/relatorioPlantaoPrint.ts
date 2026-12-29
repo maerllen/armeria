@@ -1,6 +1,10 @@
 import { RelatorioPlantaoRecord } from '../types';
 import { formatMasp } from './masks';
-import { formatDateBr } from './plantaoSchedule';
+import {
+  formatDateBr,
+  formatFullNameWithBoldScaleNameHtml,
+  isCustomScaleDisplayName
+} from './plantaoSchedule';
 
 function escapeHtml(val: string | number | null | undefined): string {
   return String(val ?? '')
@@ -32,8 +36,17 @@ export function printRelatorioPlantao(params: {
   regionalNome?: string;
   geradoPorNome?: string;
   isPatrimonial?: boolean;
+  scaleDisplayNamesByUserId?: Record<string, string>;
 }): void {
-  const { relatorio, unidadeNome, departamentoNome, regionalNome, geradoPorNome, isPatrimonial } = params;
+  const {
+    relatorio,
+    unidadeNome,
+    departamentoNome,
+    regionalNome,
+    geradoPorNome,
+    isPatrimonial,
+    scaleDisplayNamesByUserId = {}
+  } = params;
 
   const integrantesRows = (relatorio.integrantes || [])
     .map((m) => {
@@ -60,12 +73,22 @@ export function printRelatorioPlantao(params: {
       else if (m.isSegundoChefeOriginal) roleTags.push('[2º Chefe]');
       if (m.isExtra) roleTags.push('[Permuta / Extra]');
 
+      const chosenScaleName = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
+      const memberNameHtml = isCustomScaleDisplayName(m.name, chosenScaleName)
+        ? formatFullNameWithBoldScaleNameHtml(m.name, chosenScaleName)
+        : `<strong>${escapeHtml(m.name)}</strong>`;
+
       const detailParts: string[] = [];
       if (m.status === 'SUBSTITUIDO' && m.substitutoUserName) {
         const subMasp = m.substitutoUserMasp ? ` (MASP ${formatMasp(m.substitutoUserMasp)})` : '';
-        detailParts.push(
-          `Substituído por: <strong>${escapeHtml(m.substitutoUserName)}${escapeHtml(subMasp)}</strong>`
-        );
+        const subScaleName =
+          m.substitutoScaleDisplayName ||
+          (m.substitutoUserId ? scaleDisplayNamesByUserId[m.substitutoUserId] : null) ||
+          null;
+        const subNameHtml = isCustomScaleDisplayName(m.substitutoUserName, subScaleName)
+          ? formatFullNameWithBoldScaleNameHtml(m.substitutoUserName, subScaleName)
+          : `<strong>${escapeHtml(m.substitutoUserName)}</strong>`;
+        detailParts.push(`Substituído por: ${subNameHtml}${escapeHtml(subMasp)}`);
       }
       if (m.observacao) {
         detailParts.push(escapeHtml(m.observacao));
@@ -74,7 +97,7 @@ export function printRelatorioPlantao(params: {
       return `
         <tr>
           <td>
-            <strong>${escapeHtml(m.name)}</strong>
+            ${memberNameHtml}
             ${roleTags.length > 0 ? `<div class="sub-line">${roleTags.join(' ')}</div>` : ''}
           </td>
           <td style="font-family:monospace;text-align:center;">${escapeHtml(formatMasp(m.masp || ''))}</td>

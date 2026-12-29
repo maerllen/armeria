@@ -23159,6 +23159,33 @@ async function ensurePlantaoEscalasTable(pool: any): Promise<void> {
         await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `BINOMIOS_JSON` LONGTEXT DEFAULT NULL AFTER `SUBSTITUTO_USER_ID`');
       } catch (_) {}
     }
+    const [modoCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'MODO_EXIBICAO'`
+    );
+    if (!modoCols || modoCols.length === 0) {
+      try {
+        await pool.query("ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `MODO_EXIBICAO` VARCHAR(20) DEFAULT 'USUARIOS' AFTER `BINOMIOS_JSON`");
+      } catch (_) {}
+    }
+    const [grpCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'GRUPOS_LIVRES_JSON'`
+    );
+    if (!grpCols || grpCols.length === 0) {
+      try {
+        await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `GRUPOS_LIVRES_JSON` LONGTEXT DEFAULT NULL AFTER `MODO_EXIBICAO`');
+      } catch (_) {}
+    }
+    const [nomesCols]: any = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'PLANTAO_ESCALAS' AND COLUMN_NAME = 'NOMES_ESCALA_JSON'`
+    );
+    if (!nomesCols || nomesCols.length === 0) {
+      try {
+        await pool.query('ALTER TABLE `PLANTAO_ESCALAS` ADD COLUMN `NOMES_ESCALA_JSON` LONGTEXT DEFAULT NULL AFTER `GRUPOS_LIVRES_JSON`');
+      } catch (_) {}
+    }
     plantaoEscalasTableEnsured = true;
   } catch (err) {
     console.warn('Aviso ao verificar tabela PLANTAO_ESCALAS:', err);
@@ -23184,6 +23211,44 @@ function sanitizePlantaoBinomios(raw: any): Array<{ id: string; userIds: [string
   return result;
 }
 
+function sanitizePlantaoGruposLivres(raw: any): Array<{ id: string; nome?: string; userIds: string[] }> {
+  if (!Array.isArray(raw)) return [];
+  const usedUsers = new Set<string>();
+  const result: Array<{ id: string; nome?: string; userIds: string[] }> = [];
+  for (let i = 0; i < raw.length && i < 60; i++) {
+    const item = raw[i];
+    const rawIds: string[] = Array.isArray(item?.userIds)
+      ? item.userIds.map((u: any) => String(u || '').trim().slice(0, 64)).filter(Boolean)
+      : [];
+    const uniqueIds: string[] = [];
+    for (const uid of rawIds) {
+      if (usedUsers.has(uid)) continue;
+      usedUsers.add(uid);
+      uniqueIds.push(uid);
+    }
+    if (uniqueIds.length === 0) continue;
+    const id = String(item?.id || `grp-${i + 1}-${uniqueIds[0]}`).trim().slice(0, 64);
+    const nomeRaw = item?.nome ? String(item.nome).trim().slice(0, 60) : '';
+    result.push(nomeRaw ? { id, nome: nomeRaw, userIds: uniqueIds } : { id, userIds: uniqueIds });
+  }
+  return result;
+}
+
+function sanitizeNomesEscalaPorUsuario(raw: any): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  const entries = Object.entries(raw);
+  for (let i = 0; i < entries.length && i < 500; i++) {
+    const [k, v] = entries[i];
+    const uid = String(k || '').trim().slice(0, 64);
+    const val = String(v || '').trim().slice(0, 40);
+    if (uid && val) {
+      result[uid] = val;
+    }
+  }
+  return result;
+}
+
 function mapPlantaoEscalaRow(r: any) {
   let ordem: string[] = [];
   if (r.ORDEM_COMPETIDORES_JSON) {
@@ -23201,6 +23266,21 @@ function mapPlantaoEscalaRow(r: any) {
       binomios = sanitizePlantaoBinomios(parsedBin);
     } catch {}
   }
+  let gruposLivres: Array<{ id: string; nome?: string; userIds: string[] }> = [];
+  if (r.GRUPOS_LIVRES_JSON) {
+    try {
+      const parsedGrp = JSON.parse(String(r.GRUPOS_LIVRES_JSON));
+      gruposLivres = sanitizePlantaoGruposLivres(parsedGrp);
+    } catch {}
+  }
+  let nomesEscalaPorUsuario: Record<string, string> = {};
+  if (r.NOMES_ESCALA_JSON) {
+    try {
+      const parsedNomes = JSON.parse(String(r.NOMES_ESCALA_JSON));
+      nomesEscalaPorUsuario = sanitizeNomesEscalaPorUsuario(parsedNomes);
+    } catch {}
+  }
+  const modoExibicao = String(r.MODO_EXIBICAO || 'USUARIOS').toUpperCase() === 'EQUIPES' ? 'EQUIPES' : 'USUARIOS';
   return {
     id: String(r.ID_ESCALA),
     unitId: String(r.UNIDADE_ID || ''),
@@ -23211,6 +23291,9 @@ function mapPlantaoEscalaRow(r: any) {
     equipeUnicaId: r.EQUIPE_UNICA_ID ? String(r.EQUIPE_UNICA_ID) : null,
     substitutoUserId: r.SUBSTITUTO_USER_ID ? String(r.SUBSTITUTO_USER_ID) : null,
     binomios,
+    modoExibicao,
+    gruposLivres,
+    nomesEscalaPorUsuario,
     dataInicio: String(r.DATA_INICIO || ''),
     horaInicioDiurno: String(r.HORA_INICIO_DIURNO || '07:00'),
     horaInicioNoturno: String(r.HORA_INICIO_NOTURNO || '19:00'),
@@ -23301,6 +23384,14 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
         : null;
     const binomios =
       tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoBinomios(b.binomios) : [];
+    const modoExibicao =
+      tipoEscala === 'ESCALA_INDIVIDUAL' && String(b.modoExibicao || '').toUpperCase() === 'EQUIPES'
+        ? 'EQUIPES'
+        : 'USUARIOS';
+    const gruposLivres =
+      tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizePlantaoGruposLivres(b.gruposLivres) : [];
+    const nomesEscalaPorUsuario =
+      tipoEscala === 'ESCALA_INDIVIDUAL' ? sanitizeNomesEscalaPorUsuario(b.nomesEscalaPorUsuario) : {};
 
     const dataInicio = String(b.dataInicio || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23327,9 +23418,10 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
     await pool.query(
       `INSERT INTO PLANTAO_ESCALAS (
         ID_ESCALA, UNIDADE_ID, DEPARTAMENTO_ID, NOME_ESCALA, TIPO_ESCALA, EQUIPE_UNICA_ID, SUBSTITUTO_USER_ID, BINOMIOS_JSON,
+        MODO_EXIBICAO, GRUPOS_LIVRES_JSON, NOMES_ESCALA_JSON,
         DATA_INICIO, HORA_INICIO_DIURNO, HORA_INICIO_NOTURNO, COMPETIDOR_INICIO_ID,
         ORDEM_COMPETIDORES_JSON, CRIADO_POR_ID, CRIADO_POR_NOME
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         escalaId,
         unitId,
@@ -23339,6 +23431,9 @@ apiRouter.post('/plantao-escalas', async (req: Request, res: Response) => {
         equipeUnicaId,
         substitutoUserId,
         binomios.length > 0 ? JSON.stringify(binomios) : null,
+        modoExibicao,
+        gruposLivres.length > 0 ? JSON.stringify(gruposLivres) : null,
+        Object.keys(nomesEscalaPorUsuario).length > 0 ? JSON.stringify(nomesEscalaPorUsuario) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,
@@ -23421,6 +23516,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
     const nome = String(b.nome || existing.NOME_ESCALA || '').trim().slice(0, 160);
     if (!nome) return res.status(400).json({ error: 'Informe um título para a escala de plantão.' });
 
+    const existingMapped = mapPlantaoEscalaRow(existing);
     const tipoEscala = String(b.tipoEscala || existing.TIPO_ESCALA || 'ESCALA_EQUIPES').toUpperCase() === 'ESCALA_INDIVIDUAL'
       ? 'ESCALA_INDIVIDUAL'
       : 'ESCALA_EQUIPES';
@@ -23438,8 +23534,26 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
       tipoEscala === 'ESCALA_INDIVIDUAL'
         ? b.binomios !== undefined
           ? sanitizePlantaoBinomios(b.binomios)
-          : mapPlantaoEscalaRow(existing).binomios
+          : existingMapped.binomios
         : [];
+    const modoExibicao =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? (b.modoExibicao !== undefined
+            ? (String(b.modoExibicao || '').toUpperCase() === 'EQUIPES' ? 'EQUIPES' : 'USUARIOS')
+            : existingMapped.modoExibicao)
+        : 'USUARIOS';
+    const gruposLivres =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? (b.gruposLivres !== undefined
+            ? sanitizePlantaoGruposLivres(b.gruposLivres)
+            : existingMapped.gruposLivres)
+        : [];
+    const nomesEscalaPorUsuario =
+      tipoEscala === 'ESCALA_INDIVIDUAL'
+        ? (b.nomesEscalaPorUsuario !== undefined
+            ? sanitizeNomesEscalaPorUsuario(b.nomesEscalaPorUsuario)
+            : existingMapped.nomesEscalaPorUsuario)
+        : {};
 
     const dataInicio = String(b.dataInicio || existing.DATA_INICIO || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataInicio)) {
@@ -23460,7 +23574,7 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
 
     const ordemCompetidores = Array.isArray(b.ordemCompetidores)
       ? Array.from(new Set(b.ordemCompetidores.map((x: any) => String(x || '').trim()).filter(Boolean)))
-      : mapPlantaoEscalaRow(existing).ordemCompetidores;
+      : existingMapped.ordemCompetidores;
 
     await pool.query(
       `UPDATE PLANTAO_ESCALAS
@@ -23469,6 +23583,9 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
            EQUIPE_UNICA_ID = ?,
            SUBSTITUTO_USER_ID = ?,
            BINOMIOS_JSON = ?,
+           MODO_EXIBICAO = ?,
+           GRUPOS_LIVRES_JSON = ?,
+           NOMES_ESCALA_JSON = ?,
            DATA_INICIO = ?,
            HORA_INICIO_DIURNO = ?,
            HORA_INICIO_NOTURNO = ?,
@@ -23481,6 +23598,9 @@ apiRouter.put('/plantao-escalas/:id', async (req: Request, res: Response) => {
         equipeUnicaId,
         substitutoUserId,
         binomios.length > 0 ? JSON.stringify(binomios) : null,
+        modoExibicao,
+        gruposLivres.length > 0 ? JSON.stringify(gruposLivres) : null,
+        Object.keys(nomesEscalaPorUsuario).length > 0 ? JSON.stringify(nomesEscalaPorUsuario) : null,
         dataInicio,
         horaInicioDiurno,
         horaInicioNoturno,

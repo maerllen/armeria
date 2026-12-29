@@ -10,6 +10,8 @@ import {
   UsuarioFeriasColetivaRegistro,
   UsuarioAfastamento,
   PlantaoBinomio,
+  PlantaoGrupoLivre,
+  PlantaoEscalaModoExibicao,
   PlantaoEscalaConfig,
   RelatorioPlantaoConfig,
   RelatorioPlantaoImagem,
@@ -6134,6 +6136,9 @@ class StorageService {
     equipeUnicaId?: string | null;
     substitutoUserId?: string | null;
     binomios?: PlantaoBinomio[];
+    modoExibicao?: PlantaoEscalaModoExibicao;
+    gruposLivres?: PlantaoGrupoLivre[];
+    nomesEscalaPorUsuario?: Record<string, string>;
     dataInicio: string;
     horaInicioDiurno: string;
     horaInicioNoturno: string;
@@ -6162,6 +6167,9 @@ class StorageService {
       equipeUnicaId?: string | null;
       substitutoUserId?: string | null;
       binomios?: PlantaoBinomio[];
+      modoExibicao?: PlantaoEscalaModoExibicao;
+      gruposLivres?: PlantaoGrupoLivre[];
+      nomesEscalaPorUsuario?: Record<string, string>;
       dataInicio: string;
       horaInicioDiurno: string;
       horaInicioNoturno: string;

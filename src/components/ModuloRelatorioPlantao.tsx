@@ -78,7 +78,9 @@ import {
   formatDateBr,
   generatePlantaoTimelineCalendarMonth,
   getPlantaoTrackKey,
-  sortPlantaoTrackVersions
+  isCustomScaleDisplayName,
+  sortPlantaoTrackVersions,
+  splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { printRelatorioPlantao } from '../utils/relatorioPlantaoPrint';
 import { ModalImportarTranscreverPlantao } from './ModalImportarTranscreverPlantao';
@@ -654,23 +656,45 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       .sort(compareUnitsByDisplayOrder);
   }, [allUnits, selectedUnitObj]);
 
-  const binomioPartnerByUserId = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    if (!isPatrimonialUnit) return map;
-    for (const esc of unitEscalas) {
-      if (esc.tipoEscala !== 'ESCALA_INDIVIDUAL' || !Array.isArray(esc.binomios)) continue;
-      for (const b of esc.binomios) {
-        if (!Array.isArray(b.userIds) || b.userIds.length !== 2) continue;
-        const [a, c] = b.userIds;
-        if (!a || !c) continue;
-        if (!map.has(a)) map.set(a, new Set());
-        if (!map.has(c)) map.set(c, new Set());
-        map.get(a)!.add(c);
-        map.get(c)!.add(a);
+  const scaleDisplayNamesByUserId = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    const sorted = sortPlantaoTrackVersions(unitEscalas);
+    for (const esc of sorted) {
+      if (esc.nomesEscalaPorUsuario && typeof esc.nomesEscalaPorUsuario === 'object') {
+        for (const [uid, val] of Object.entries(esc.nomesEscalaPorUsuario)) {
+          if (uid && val) map[uid] = String(val).trim();
+        }
       }
     }
     return map;
-  }, [isPatrimonialUnit, unitEscalas]);
+  }, [unitEscalas]);
+
+  const binomioPartnerByUserId = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const esc of unitEscalas) {
+      if (esc.tipoEscala !== 'ESCALA_INDIVIDUAL') continue;
+      const groups: string[][] = [];
+      if (Array.isArray(esc.gruposLivres) && esc.gruposLivres.length > 0) {
+        for (const g of esc.gruposLivres) {
+          if (Array.isArray(g.userIds) && g.userIds.length >= 2) groups.push(g.userIds);
+        }
+      } else if (Array.isArray(esc.binomios)) {
+        for (const b of esc.binomios) {
+          if (Array.isArray(b.userIds) && b.userIds.length === 2) groups.push([...b.userIds]);
+        }
+      }
+      for (const memberIds of groups) {
+        for (const a of memberIds) {
+          if (!a) continue;
+          if (!map.has(a)) map.set(a, new Set());
+          for (const c of memberIds) {
+            if (c && c !== a) map.get(a)!.add(c);
+          }
+        }
+      }
+    }
+    return map;
+  }, [unitEscalas]);
 
   // Equipes e usuários efetivamente vinculados à escala de plantão desta unidade
   const plantaoLinkedTeamAndUserIds = useMemo(() => {
@@ -683,6 +707,15 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         for (const b of esc.binomios) {
           if (Array.isArray(b.userIds)) {
             for (const uid of b.userIds) {
+              if (uid) userIds.add(uid);
+            }
+          }
+        }
+      }
+      if (Array.isArray(esc.gruposLivres)) {
+        for (const g of esc.gruposLivres) {
+          if (Array.isArray(g.userIds)) {
+            for (const uid of g.userIds) {
               if (uid) userIds.add(uid);
             }
           }
@@ -953,6 +986,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                 return {
                   userId: repMember.userId,
                   name: repMember.name,
+                  scaleDisplayName: repMember.scaleDisplayName || scaleDisplayNamesByUserId[repMember.userId] || null,
                   masp: repMember.masp || repUser?.masp || '',
                   cargo: repMember.cargo || repUser?.cargo || '',
                   ocupacaoEstrategica: repUser?.ocupacaoEstrategica || null,
@@ -962,7 +996,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   observacao: slot.statusNote || 'Substituído pelo 6º plantonista',
                   substitutoUserId: subMember.userId,
                   substitutoUserName: subMember.name,
-                  substitutoUserMasp: subMember.masp || fullU?.masp || ''
+                  substitutoUserMasp: subMember.masp || fullU?.masp || '',
+                  substitutoScaleDisplayName:
+                    subMember.scaleDisplayName || scaleDisplayNamesByUserId[subMember.userId] || null
                 };
               }
             }
@@ -975,6 +1011,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             return {
               userId: m.userId,
               name: m.name,
+              scaleDisplayName: m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null,
               masp: m.masp || fullU?.masp || '',
               cargo: m.cargo || fullU?.cargo || '',
               ocupacaoEstrategica: fullU?.ocupacaoEstrategica || null,
@@ -1163,6 +1200,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         return {
           userId: m.userId,
           name: m.userName || u?.name || 'Policial',
+          scaleDisplayName: scaleDisplayNamesByUserId[m.userId] || null,
           masp: m.userMasp || u?.masp || '',
           cargo: m.userCargo || u?.cargo || '',
           ocupacaoEstrategica: u?.ocupacaoEstrategica || null,
@@ -1984,7 +2022,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       departamentoNome: selectedDeptObj ? formatCoeLabelForReports(selectedDeptObj.name) : undefined,
       regionalNome: selectedRegionalObj ? formatCoeLabelForReports(selectedRegionalObj.name) : undefined,
       geradoPorNome: currentUser.name,
-      isPatrimonial: repIsPatrimonial
+      isPatrimonial: repIsPatrimonial,
+      scaleDisplayNamesByUserId
     });
   };
 
@@ -3108,8 +3147,26 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                       return (
                         <tr key={`${m.userId}-${idx}`} className="hover:bg-slate-800/25">
                           <td className="py-2.5 px-3 align-top">
-                            <div className="font-bold text-slate-100 flex flex-wrap items-center gap-1.5">
-                              <span>{m.name}</span>
+                            <div className="text-slate-100 flex flex-wrap items-center gap-1.5">
+                              {(() => {
+                                const chosen = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
+                                if (isCustomScaleDisplayName(m.name, chosen)) {
+                                  return (
+                                    <span className="font-normal text-slate-200">
+                                      {splitFullNameForBoldScaleName(m.name, chosen).map((seg, i) =>
+                                        seg.bold ? (
+                                          <strong key={i} className="font-black text-white">
+                                            {seg.text}
+                                          </strong>
+                                        ) : (
+                                          <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                        )
+                                      )}
+                                    </span>
+                                  );
+                                }
+                                return <span className="font-bold">{m.name}</span>;
+                              })()}
                               {isActing && (
                                 <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[9px] font-black uppercase">
                                   Chefe no Plantão
@@ -4691,8 +4748,26 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                     <tbody className="divide-y divide-slate-800/70">
                       {(viewingReport.integrantes || []).map((m, i) => (
                         <tr key={`${m.userId}-${i}`}>
-                          <td className="py-2 px-3 font-semibold text-slate-100">
-                            {m.name}
+                          <td className="py-2 px-3 text-slate-100">
+                            {(() => {
+                              const chosen = m.scaleDisplayName || scaleDisplayNamesByUserId[m.userId] || null;
+                              if (isCustomScaleDisplayName(m.name, chosen)) {
+                                return (
+                                  <span className="font-normal text-slate-200">
+                                    {splitFullNameForBoldScaleName(m.name, chosen).map((seg, i) =>
+                                      seg.bold ? (
+                                        <strong key={i} className="font-black text-white">
+                                          {seg.text}
+                                        </strong>
+                                      ) : (
+                                        <React.Fragment key={i}>{seg.text}</React.Fragment>
+                                      )
+                                    )}
+                                  </span>
+                                );
+                              }
+                              return <span className="font-semibold">{m.name}</span>;
+                            })()}
                             {viewingReport.chefeEfetivoId === m.userId && (
                               <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase">
                                 Chefe

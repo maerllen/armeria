@@ -3,6 +3,8 @@ import {
   EquipeUnidade,
   PlantaoBinomio,
   PlantaoEscalaConfig,
+  PlantaoEscalaModoExibicao,
+  PlantaoGrupoLivre,
   User,
   UsuarioAfastamento,
   UsuarioFerias,
@@ -17,6 +19,7 @@ export type { HolidayLocationContext };
 export interface PlantaoCompetitorMember {
   userId: string;
   name: string;
+  scaleDisplayName?: string;
   masp?: string;
   cargo?: string;
   isChefe?: boolean;
@@ -946,6 +949,124 @@ export function formatDisambiguatedFirstNames(
   return result;
 }
 
+export const PHONETIC_ALPHABET = [
+  'Alfa',
+  'Bravo',
+  'Charlie',
+  'Delta',
+  'Echo',
+  'Foxtrot',
+  'Golf',
+  'Hotel',
+  'India',
+  'Juliett',
+  'Kilo',
+  'Lima',
+  'Mike',
+  'November',
+  'Oscar',
+  'Papa',
+  'Quebec',
+  'Romeo',
+  'Sierra',
+  'Tango',
+  'Uniform',
+  'Victor',
+  'Whiskey',
+  'X-ray',
+  'Yankee',
+  'Zulu'
+] as const;
+
+export function getPhoneticTeamName(index: number): string {
+  const safeIdx = Math.max(0, Math.floor(index));
+  const base = PHONETIC_ALPHABET[safeIdx % PHONETIC_ALPHABET.length];
+  const cycle = Math.floor(safeIdx / PHONETIC_ALPHABET.length);
+  return cycle === 0 ? base : `${base} ${cycle + 1}`;
+}
+
+/**
+ * Extrai as palavras selecionáveis de um nome completo (ignorando conectores como "de", "da", "do", "dos", "das", "e").
+ * Ex: "Maerllen Cezar de Carvalho Lima" -> ["Maerllen", "Cezar", "Carvalho", "Lima"]
+ */
+export function extractSelectableNameTokens(fullName: string): string[] {
+  const rawTokens = String(fullName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of rawTokens) {
+    const norm = normalizeCompare(tok);
+    if (!norm || PT_NAME_CONNECTORS.has(norm)) continue;
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    result.push(capitalizeWord(tok));
+  }
+  return result;
+}
+
+/**
+ * Verifica se o nome escolhido para a escala difere do primeiro nome do policial.
+ */
+export function isCustomScaleDisplayName(fullName: string, chosenScaleName?: string | null): boolean {
+  const chosen = String(chosenScaleName || '').trim();
+  if (!chosen) return false;
+  const firstRaw = String(fullName || '').trim().split(/\s+/).filter(Boolean)[0] || '';
+  if (!firstRaw) return false;
+  return normalizeCompare(chosen) !== normalizeCompare(firstRaw);
+}
+
+/**
+ * Divide o nome completo em segmentos indicando qual palavra corresponde ao nome escolhido na escala
+ * (quando diferente do primeiro nome) para ser exibido em negrito em documentos e tabelas.
+ * Ex: ("Maerllen Cezar de Carvalho Lima", "Carvalho") ->
+ *   [{ text: "Maerllen Cezar de ", bold: false }, { text: "Carvalho", bold: true }, { text: " Lima", bold: false }]
+ */
+export function splitFullNameForBoldScaleName(
+  fullName: string,
+  chosenScaleName?: string | null
+): Array<{ text: string; bold: boolean }> {
+  const raw = String(fullName || '');
+  if (!raw || !isCustomScaleDisplayName(raw, chosenScaleName)) {
+    return [{ text: raw, bold: false }];
+  }
+  const targetNorm = normalizeCompare(String(chosenScaleName || '').trim());
+  if (!targetNorm) return [{ text: raw, bold: false }];
+
+  const parts = raw.split(/(\s+)/);
+  let matched = false;
+  const segments: Array<{ text: string; bold: boolean }> = [];
+  for (const part of parts) {
+    if (!part) continue;
+    if (!matched && !/^\s+$/.test(part) && normalizeCompare(part) === targetNorm) {
+      segments.push({ text: part, bold: true });
+      matched = true;
+    } else {
+      const prev = segments[segments.length - 1];
+      if (prev && !prev.bold) {
+        prev.text += part;
+      } else {
+        segments.push({ text: part, bold: false });
+      }
+    }
+  }
+  return segments.length > 0 ? segments : [{ text: raw, bold: false }];
+}
+
+/**
+ * Formata o nome completo em HTML seguro com a palavra escolhida na escala destacada em <strong>.
+ */
+export function formatFullNameWithBoldScaleNameHtml(
+  fullName: string,
+  chosenScaleName?: string | null
+): string {
+  const segments = splitFullNameForBoldScaleName(fullName, chosenScaleName);
+  return segments
+    .map((seg) => (seg.bold ? `<strong>${escapeHtml(seg.text)}</strong>` : escapeHtml(seg.text)))
+    .join('');
+}
+
 const posMod = (n: number, m: number): number => ((n % m) + m) % m;
 
 /**
@@ -957,6 +1078,9 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
   equipeUnicaId?: string | null;
   substitutoUserId?: string | null;
   binomios?: PlantaoBinomio[];
+  gruposLivres?: PlantaoGrupoLivre[];
+  modoExibicao?: PlantaoEscalaModoExibicao;
+  nomesEscalaPorUsuario?: Record<string, string>;
   isPatrimonial?: boolean;
   allUsersById: Map<string, User>;
   ordemCompetidores?: string[];
@@ -971,6 +1095,9 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
     equipeUnicaId,
     substitutoUserId,
     binomios,
+    gruposLivres,
+    modoExibicao = 'USUARIOS',
+    nomesEscalaPorUsuario,
     isPatrimonial,
     allUsersById,
     ordemCompetidores
@@ -1036,9 +1163,13 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
     const membersMap = new Map<string, PlantaoCompetitorMember>();
     for (const m of targetEq.membros || []) {
       const u = allUsersById.get(m.userId);
+      const customScaleToken = nomesEscalaPorUsuario?.[m.userId]
+        ? String(nomesEscalaPorUsuario[m.userId]).trim()
+        : undefined;
       membersMap.set(m.userId, {
         userId: m.userId,
         name: m.userName || u?.name || 'Policial',
+        scaleDisplayName: customScaleToken || undefined,
         masp: m.userMasp || u?.masp || '',
         cargo: m.userCargo || u?.cargo || '',
         isChefe: Boolean(targetEq.chefeEquipeId && targetEq.chefeEquipeId === m.userId),
@@ -1072,26 +1203,51 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
       (sub) => sub && sub.id && (sub.membroUserIds || []).length > 0
     );
 
-    const validBinomios: Array<{ id: string; members: [PlantaoCompetitorMember, PlantaoCompetitorMember] }> = [];
-    const pairedUserIds = new Set<string>();
-    if (isPatrimonial && validSubequipes.length === 0 && membersMap.size > 5 && Array.isArray(binomios)) {
-      for (const b of binomios) {
-        const uIds = b?.userIds;
-        if (!Array.isArray(uIds) || uIds.length !== 2) continue;
-        const [idA, idB] = uIds;
-        if (!idA || !idB || idA === idB) continue;
-        if (pairedUserIds.has(idA) || pairedUserIds.has(idB)) continue;
-        const mA = membersMap.get(idA);
-        const mB = membersMap.get(idB);
-        if (!mA || !mB) continue;
-        pairedUserIds.add(idA);
-        pairedUserIds.add(idB);
-        const sortedPair = [mA, mB].sort(sortTargetMembers) as [PlantaoCompetitorMember, PlantaoCompetitorMember];
-        validBinomios.push({ id: b.id || `bin-${idA}-${idB}`, members: sortedPair });
+    const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
+    allIndividualCandidates = memberList;
+
+    // Resolve nomes curtos: parte do primeiro nome desambiguado e aplica escolhas customizadas (ex: "Carvalho")
+    const baseShortNames = formatDisambiguatedFirstNames(
+      memberList.map((m) => ({ id: m.userId, name: m.name }))
+    );
+    const shortNames = new Map<string, string>(baseShortNames);
+    for (const m of memberList) {
+      if (m.scaleDisplayName) {
+        shortNames.set(m.userId, capitalizeWord(m.scaleDisplayName));
       }
     }
 
-    if (validSubequipes.length > 0 || (!isPatrimonial && membersMap.size > 6)) {
+    // Normaliza grupos livres (1, 2, 3+ usuários) ou faz fallback para binômios antigos (2 usuários)
+    const rawGruposInput: PlantaoGrupoLivre[] =
+      Array.isArray(gruposLivres) && gruposLivres.length > 0
+        ? gruposLivres
+        : Array.isArray(binomios) && binomios.length > 0
+          ? binomios.map((b) => ({ id: b.id, userIds: [...b.userIds] }))
+          : [];
+
+    const assignedInGroups = new Set<string>();
+    const validCustomGroups: Array<{ id: string; nome?: string; members: PlantaoCompetitorMember[] }> = [];
+    for (let idx = 0; idx < rawGruposInput.length; idx++) {
+      const g = rawGruposInput[idx];
+      const uIds = Array.isArray(g?.userIds) ? g.userIds : [];
+      const groupMembers: PlantaoCompetitorMember[] = [];
+      for (const uid of uIds) {
+        if (!uid || assignedInGroups.has(uid)) continue;
+        const mem = membersMap.get(uid);
+        if (!mem) continue;
+        assignedInGroups.add(uid);
+        groupMembers.push(mem);
+      }
+      if (groupMembers.length === 0) continue;
+      groupMembers.sort(sortTargetMembers);
+      validCustomGroups.push({
+        id: g.id || `grp-${idx + 1}-${groupMembers[0].userId}`,
+        nome: g.nome ? String(g.nome).trim() : undefined,
+        members: groupMembers
+      });
+    }
+
+    if (validSubequipes.length > 0) {
       raw = validSubequipes.map((sub, idx) => {
         const subMembers = (sub.membroUserIds || [])
           .map((uid) => membersMap.get(uid))
@@ -1107,85 +1263,94 @@ export function buildPlantaoCompetitorsWithSubstitute(params: {
           membros: subMembers
         };
       });
-    } else if (isPatrimonial && membersMap.size > 5 && (validBinomios.length > 0 || membersMap.size > 6)) {
-      const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
-      allIndividualCandidates = memberList;
-      const shortNames = formatDisambiguatedFirstNames(
-        memberList.map((m) => ({ id: m.userId, name: m.name }))
-      );
-
-      const pairComps: PlantaoCompetitor[] = validBinomios.map((vb, idx) => {
-        const [mA, mB] = vb.members;
-        const sA = shortNames.get(mA.userId) || mA.name.split(/\s+/)[0] || mA.name;
-        const sB = shortNames.get(mB.userId) || mB.name.split(/\s+/)[0] || mB.name;
+    } else if (modoExibicao === 'EQUIPES' && validCustomGroups.length > 0) {
+      // Modo Nome de Equipe (Alfa, Bravo, Charlie...): cada equipe pode ter 1, 2, 3 ou mais usuários
+      raw = validCustomGroups.map((vg, idx) => {
+        const teamLabel = vg.nome || getPhoneticTeamName(idx);
         return {
-          id: vb.id,
+          id: vg.id,
           tipo: 'SUBEQUIPE',
           isBinomio: true,
-          nome: `${mA.name} / ${mB.name}`,
-          abreviacao: `${sA}/${sB}`,
+          nome: teamLabel,
+          abreviacao: teamLabel,
           colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
-          membros: [mA, mB]
+          membros: vg.members
         };
       });
+    } else {
+      // Modo Nome dos Usuários: suporta mistura livre de solos (1), duplas (2), trios (3+)
+      const multiGroups = validCustomGroups.filter((vg) => vg.members.length >= 2);
+      const multiGroupedUserIds = new Set<string>();
+      for (const mg of multiGroups) {
+        for (const mem of mg.members) multiGroupedUserIds.add(mem.userId);
+      }
 
-      const soloComps: PlantaoCompetitor[] = memberList
-        .filter((m) => !pairedUserIds.has(m.userId))
-        .map((m, idx) => ({
+      if (multiGroups.length > 0) {
+        const groupComps: PlantaoCompetitor[] = multiGroups.map((vg, idx) => {
+          const abrev = vg.members
+            .map((m) => shortNames.get(m.userId) || m.name.split(/\s+/)[0] || m.name)
+            .join('/');
+          return {
+            id: vg.id,
+            tipo: 'SUBEQUIPE',
+            isBinomio: true,
+            nome: vg.members.map((m) => m.name).join(' / '),
+            abreviacao: abrev,
+            colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
+            membros: vg.members
+          };
+        });
+
+        const soloComps: PlantaoCompetitor[] = memberList
+          .filter((m) => !multiGroupedUserIds.has(m.userId))
+          .map((m, idx) => ({
+            id: m.userId,
+            tipo: 'USUARIO',
+            nome: m.name,
+            abreviacao: shortNames.get(m.userId) || m.name.split(/\s+/)[0] || m.name,
+            colorIndex: (groupComps.length + idx) % PLANTAO_COLOR_PALETTE.length,
+            membros: [m]
+          }));
+
+        raw = [...groupComps, ...soloComps];
+      } else {
+        // Todos concorrendo individualmente (mantém regra especial de 6 usuários -> 5 titulares + 6º substituto)
+        let effectiveSubId: string | null = null;
+        if (memberList.length === 6) {
+          const candidateSub = substitutoUserId || targetEq.substitutoUserId || '';
+          if (candidateSub && memberList.some((m) => m.userId === candidateSub)) {
+            effectiveSubId = candidateSub;
+          } else {
+            effectiveSubId = memberList[memberList.length - 1].userId;
+          }
+        }
+
+        const titulares = effectiveSubId
+          ? memberList.filter((m) => m.userId !== effectiveSubId)
+          : memberList;
+
+        raw = titulares.map((m, idx) => ({
           id: m.userId,
           tipo: 'USUARIO',
           nome: m.name,
           abreviacao: shortNames.get(m.userId) || m.name.split(/\s+/)[0] || m.name,
-          colorIndex: (pairComps.length + idx) % PLANTAO_COLOR_PALETTE.length,
+          colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
           membros: [m]
         }));
 
-      raw = [...pairComps, ...soloComps];
-    } else {
-      const memberList = Array.from(membersMap.values()).sort(sortTargetMembers);
-      allIndividualCandidates = memberList;
-
-      // Compute disambiguated first names across ALL members (including 6th substitute!)
-      const shortNames = formatDisambiguatedFirstNames(
-        memberList.map((m) => ({ id: m.userId, name: m.name }))
-      );
-
-      // 6-user team without subequipes: 5 titulares + 1 substituto (6º usuário)
-      let effectiveSubId: string | null = null;
-      if (memberList.length === 6) {
-        const candidateSub = substitutoUserId || targetEq.substitutoUserId || '';
-        if (candidateSub && memberList.some((m) => m.userId === candidateSub)) {
-          effectiveSubId = candidateSub;
-        } else {
-          effectiveSubId = memberList[memberList.length - 1].userId;
-        }
-      }
-
-      const titulares = effectiveSubId
-        ? memberList.filter((m) => m.userId !== effectiveSubId)
-        : memberList;
-
-      raw = titulares.map((m, idx) => ({
-        id: m.userId,
-        tipo: 'USUARIO',
-        nome: m.name,
-        abreviacao: shortNames.get(m.userId) || m.name.split(/\s+/)[0] || m.name,
-        colorIndex: idx % PLANTAO_COLOR_PALETTE.length,
-        membros: [m]
-      }));
-
-      if (effectiveSubId) {
-        const subMember = memberList.find((m) => m.userId === effectiveSubId);
-        if (subMember) {
-          substituteCompetitor = {
-            id: subMember.userId,
-            tipo: 'USUARIO',
-            nome: subMember.name,
-            abreviacao: shortNames.get(subMember.userId) || subMember.name.split(/\s+/)[0] || subMember.name,
-            colorIndex: 5, // sky highlight for 6th substitute
-            isSubstitute: true,
-            membros: [subMember]
-          };
+        if (effectiveSubId) {
+          const subMember = memberList.find((m) => m.userId === effectiveSubId);
+          if (subMember) {
+            substituteCompetitor = {
+              id: subMember.userId,
+              tipo: 'USUARIO',
+              nome: subMember.name,
+              abreviacao: shortNames.get(subMember.userId) || subMember.name.split(/\s+/)[0] || subMember.name,
+              colorIndex: 5, // sky highlight for 6th substitute
+              isSubstitute: true,
+              membros: [subMember]
+            };
+          }
         }
       }
     }
@@ -1562,15 +1727,21 @@ export function generatePlantaoCalendarMonth(params: {
       }
     }
 
-    if (isPatrimonial && naturalComp.isBinomio && naturalComp.membros.length === 2) {
-      const allBlocked = new Set([...vacationMemberNames, ...patrimonialBlockedAfastNames]);
-      if (allBlocked.size === 2) {
+    if (naturalComp.isBinomio && naturalComp.membros.length >= 1) {
+      const blockedSet = new Set([
+        ...vacationMemberNames,
+        ...(isPatrimonial ? patrimonialBlockedAfastNames : afastadoVisibleMemberNames)
+      ]);
+      if (blockedSet.size >= naturalComp.membros.length) {
+        const isSingle = naturalComp.membros.length === 1;
         return {
           competitor: null,
           replacedCompetitor: naturalComp,
           isVacationVacant: vacationMemberNames.length > 0,
-          isAfastadoVacant: patrimonialBlockedAfastNames.length > 0,
-          statusNote: `Binômio indisponível (${naturalComp.membros.map((m) => m.name).join(' e ')})`,
+          isAfastadoVacant: (isPatrimonial ? patrimonialBlockedAfastNames : afastadoVisibleMemberNames).length > 0,
+          statusNote: isSingle
+            ? `${naturalComp.abreviacao} (${vacationMemberNames.length > 0 ? 'Férias' : 'Afastado'})`
+            : `${naturalComp.abreviacao} indisponível (${naturalComp.membros.map((m) => m.name).join(', ')})`,
           vacationMemberNames,
           afastadoVisibleMemberNames,
           fridayShiftReturnNames
@@ -1579,13 +1750,15 @@ export function generatePlantaoCalendarMonth(params: {
     }
 
     let statusNote: string | undefined;
-    if (naturalComp.isBinomio && naturalComp.membros.length === 2) {
-      const absentNames = [...vacationMemberNames, ...afastadoVisibleMemberNames];
-      if (absentNames.length === 1) {
-        const activePartner = naturalComp.membros.find((m) => !absentNames.includes(m.name));
-        if (activePartner) {
-          const isVac = vacationMemberNames.includes(absentNames[0]);
-          statusNote = `${absentNames[0]} (${isVac ? 'Férias' : 'Afastado'}) — cobertura pelo parceiro do binômio (${activePartner.name})`;
+    if (naturalComp.isBinomio && naturalComp.membros.length >= 2) {
+      const absentNames = Array.from(new Set([...vacationMemberNames, ...afastadoVisibleMemberNames]));
+      if (absentNames.length > 0 && absentNames.length < naturalComp.membros.length) {
+        const activePartners = naturalComp.membros.filter((m) => !absentNames.includes(m.name));
+        if (activePartners.length > 0) {
+          const absentText = absentNames
+            .map((nm) => `${nm} (${vacationMemberNames.includes(nm) ? 'Férias' : 'Afastado'})`)
+            .join(', ');
+          statusNote = `${absentText} — cobertura por ${activePartners.map((p) => p.name).join(' / ')}`;
         }
       }
     }
@@ -1800,6 +1973,9 @@ export function generatePlantaoTimelineCalendarMonth(params: {
       equipeUnicaId: cfg.equipeUnicaId,
       substitutoUserId: cfg.substitutoUserId,
       binomios: cfg.binomios,
+      gruposLivres: cfg.gruposLivres,
+      modoExibicao: cfg.modoExibicao,
+      nomesEscalaPorUsuario: cfg.nomesEscalaPorUsuario,
       isPatrimonial,
       allUsersById,
       ordemCompetidores: cfg.ordemCompetidores
@@ -2195,10 +2371,26 @@ export function printPlantaoEscala(params: {
                     : '';
                 const maspPart = m.masp ? ` — MASP ${escapeHtml(m.masp)}` : '';
                 const cargoPart = m.cargo ? ` (${escapeHtml(m.cargo)})` : '';
-                return `<div class="member-line">• ${escapeHtml(m.name)}${roleSuffix}${cargoPart}${maspPart}${feriasTag}${afastTag}</div>`;
+                const formattedMemberNameHtml = formatFullNameWithBoldScaleNameHtml(m.name, m.scaleDisplayName);
+                return `<div class="member-line">• ${formattedMemberNameHtml}${roleSuffix}${cargoPart}${maspPart}${feriasTag}${afastTag}</div>`;
               })
               .join('')
           : '<span class="muted">Sem integrantes ativos exibidos</span>';
+
+      const compNomeHtml =
+        c.tipo === 'USUARIO' && c.membros[0]
+          ? isCustomScaleDisplayName(c.nome, c.membros[0].scaleDisplayName)
+            ? formatFullNameWithBoldScaleNameHtml(c.nome, c.membros[0].scaleDisplayName)
+            : `<strong>${escapeHtml(c.nome)}</strong>`
+          : c.isBinomio && c.membros.length >= 2 && c.nome.includes(' / ')
+            ? c.membros
+                .map((m) =>
+                  isCustomScaleDisplayName(m.name, m.scaleDisplayName)
+                    ? formatFullNameWithBoldScaleNameHtml(m.name, m.scaleDisplayName)
+                    : `<strong>${escapeHtml(m.name)}</strong>`
+                )
+                .join(' / ')
+            : `<strong>${escapeHtml(c.nome)}</strong>`;
 
       return `
         <tr>
@@ -2209,7 +2401,7 @@ export function printPlantaoEscala(params: {
             ${c.isSubstitute ? '<div class="sub-meta"><strong>6º Substituto</strong></div>' : ''}
           </td>
           <td>
-            <strong>${escapeHtml(c.nome)}</strong>
+            ${compNomeHtml}
             ${c.isSubstitute ? '<div class="sub-meta">Substituto de férias/afastamentos</div>' : ''}
             ${c.chefeNome ? `<div class="sub-meta">Chefe: ${escapeHtml(c.chefeNome)}</div>` : ''}
             ${c.segundoChefeNome ? `<div class="sub-meta">2º Chefe: ${escapeHtml(c.segundoChefeNome)}</div>` : ''}
@@ -2226,6 +2418,13 @@ export function printPlantaoEscala(params: {
     .filter(Boolean)
     .join('');
 
+  const scaleNameByUserId = new Map<string, string>();
+  for (const c of allTableCompetitors) {
+    for (const m of c.membros) {
+      if (m.scaleDisplayName) scaleNameByUserId.set(m.userId, m.scaleDisplayName);
+    }
+  }
+
   const fridayNotesHtml =
     schedule.fridayToSaturdayNotes.length > 0
       ? `<div class="note-box">
@@ -2233,7 +2432,7 @@ export function printPlantaoEscala(params: {
            ${schedule.fridayToSaturdayNotes
              .map(
                (n) =>
-                 `${escapeHtml(n.userName)} (retorno original em sexta ${escapeHtml(formatDateBr(n.originalReturnDate))} transferido para o plantão da equipe em sábado ${escapeHtml(formatDateBr(n.effectiveSaturdayDate))})`
+                 `${formatFullNameWithBoldScaleNameHtml(n.userName, scaleNameByUserId.get(n.userId))} (retorno original em sexta ${escapeHtml(formatDateBr(n.originalReturnDate))} transferido para o plantão da equipe em sábado ${escapeHtml(formatDateBr(n.effectiveSaturdayDate))})`
              )
              .join('; ')}.
          </div>`
