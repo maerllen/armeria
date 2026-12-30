@@ -3,6 +3,7 @@ import { User } from '../types';
 import { storage } from '../services/storage';
 import { KeyRound, Lock, AlertCircle, CheckCircle2, ShieldAlert, LogOut } from 'lucide-react';
 import { TopLayerAlert } from './TopLayerAlert';
+import { cleanMasp, formatMasp } from '../utils/masks';
 
 interface ChangePasswordModalProps {
   user: User;
@@ -45,8 +46,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       return;
     }
 
-    // Mandatory Rule: Cannot use MASP as new password
-    if (user && trimmedNew === user.masp) {
+    // Mandatory Rule: Cannot use MASP as new password (digits or formatted)
+    if (
+      user &&
+      (trimmedNew === cleanMasp(user.masp) || trimmedNew === formatMasp(user.masp))
+    ) {
       setLocalError('A nova senha não pode ser igual ao seu número de MASP.');
       return;
     }

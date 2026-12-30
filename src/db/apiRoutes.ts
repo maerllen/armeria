@@ -238,6 +238,25 @@ async function validateAndCheckOcupacaoEstrategicaServer(
 
 const ARMERIA_SALT = 'PCMG_ARMERIA_SECURE_SALT_2026';
 
+function cleanMaspDigitsServer(raw: any): string {
+  return String(raw || '').replace(/\D/g, '').slice(0, 8);
+}
+
+function formatMaspServer(raw: any): string {
+  const digits = cleanMaspDigitsServer(raw);
+  if (!digits) return String(raw || '').trim();
+  if (digits.length === 8) {
+    return `${digits[0]}.${digits.slice(1, 4)}.${digits.slice(4, 7)}-${digits[7]}`;
+  }
+  if (digits.length === 7) {
+    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}-${digits[6]}`;
+  }
+  if (digits.length > 4) {
+    return `${digits.slice(0, -1)}-${digits.slice(-1)}`;
+  }
+  return digits;
+}
+
 // Helper to generate SHA-256 encrypted password hash
 export function hashPassword(plainText: string): string {
   if (!plainText) return '';
@@ -265,7 +284,7 @@ async function insertAuditLog(
         details,
         user?.id || 'sistema',
         user?.name || 'Sistema Armeria',
-        user?.masp || '000000',
+        user?.masp ? formatMaspServer(user.masp) : '000000',
         user?.role || 'Geral',
         ip || '127.0.0.1'
       ]
@@ -710,8 +729,10 @@ async function verifyAcadepolActor(pool: any, actor: any): Promise<{ allowed: bo
   const actorMasp = String(actor?.masp || '').replace(/\D/g, '').trim();
   if (!actorId && !actorMasp) return { allowed: false };
   try {
-    const whereClause = actorId ? 'u.ID_USUARIOS = ?' : 'u.MASP_USUARIOS = ?';
-    const param = actorId || actorMasp;
+    const whereClause = actorId
+      ? 'u.ID_USUARIOS = ?'
+      : "(u.MASP_USUARIOS = ? OR u.MASP_USUARIOS = ? OR REPLACE(REPLACE(u.MASP_USUARIOS, '.', ''), '-', '') = ?)";
+    const params = actorId ? [actorId] : [formatMaspServer(actorMasp), actorMasp, actorMasp];
     const [rows]: any = await pool.query(
       `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name,
               u.PERFIL_USUARIOS as role, u.ROLES_USUARIOS as roles_json,
@@ -721,7 +742,7 @@ async function verifyAcadepolActor(pool: any, actor: any): Promise<{ allowed: bo
        LEFT JOIN DEPARTAMENTOS d ON d.ID_DEPARTAMENTOS = u.DEPARTAMENTO_ID_USUARIOS
        LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
        WHERE ${whereClause} LIMIT 1`,
-      [param]
+      params
     );
     if (!rows || rows.length === 0) return { allowed: false };
     const dbActor = rows[0];
@@ -950,7 +971,8 @@ async function canUnitIdHaveCanilServer(pool: any, unitId?: string | null): Prom
 apiRouter.post('/auth/login', async (req: Request, res: Response) => {
   try {
     const { maspDigits, passwordDigits, chosenRole } = req.body;
-    const cleanMasp = (maspDigits || '').replace(/\D/g, '');
+    const cleanMasp = cleanMaspDigitsServer(maspDigits);
+    const formattedMasp = formatMaspServer(cleanMasp);
     const cleanPass = (passwordDigits || '').trim();
 
     let rows: any;
@@ -1011,8 +1033,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             GERENCIAR_PLANTAO_ESCALA as gerenciar_plantao_escala,
             DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
             DATA_CRIACAO_USUARIOS as created_at
-          FROM USUARIOS WHERE MASP_USUARIOS = ?
-        `, [cleanMasp]);
+          FROM USUARIOS
+          WHERE MASP_USUARIOS = ? OR MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ?
+          LIMIT 1
+        `, [formattedMasp, cleanMasp, cleanMasp]);
       } catch (colErr) {
         // Fallback se as colunas mais recentes ainda não foram criadas no banco remoto
         [rows] = await pool.query(`
@@ -1048,8 +1072,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
             NULL as cat_aeronaves_json,
             DEVE_ALTERAR_SENHA_USUARIOS as must_change_password,
             DATA_CRIACAO_USUARIOS as created_at
-          FROM USUARIOS WHERE MASP_USUARIOS = ?
-        `, [cleanMasp]);
+          FROM USUARIOS
+          WHERE MASP_USUARIOS = ? OR MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ?
+          LIMIT 1
+        `, [formattedMasp, cleanMasp, cleanMasp]);
       }
     } catch (dbErr: any) {
       console.error('[MySQL Login Error]', dbErr);
@@ -1115,7 +1141,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
 
     const formattedUser = {
       id: dbUser.id,
-      masp: dbUser.masp,
+      masp: formatMaspServer(dbUser.masp),
       name: dbUser.name,
       phone: dbUser.phone || '',
       fotoUrl: dbUser.foto_url || null,
@@ -1212,7 +1238,10 @@ apiRouter.post('/auth/change-password', async (req: Request, res: Response) => {
     }
 
     const user = rows[0];
-    if (cleanPass === user.masp) {
+    if (
+      cleanPass === cleanMaspDigitsServer(user.masp) ||
+      cleanPass === formatMaspServer(user.masp)
+    ) {
       return res.status(400).json({ success: false, error: 'A nova senha não pode ser igual ao MASP.' });
     }
 
@@ -2668,7 +2697,7 @@ apiRouter.get('/users', async (req: Request, res: Response) => {
 
       return {
         id: u.id,
-        masp: u.masp,
+        masp: formatMaspServer(u.masp),
         password: u.password,
         name: u.name,
         phone: u.phone || '',
@@ -2820,9 +2849,13 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     }
 
     await ensureUsuariosCatColumns(pool);
-    const [existing]: any = await pool.query('SELECT ID_USUARIOS FROM USUARIOS WHERE MASP_USUARIOS = ?', [cleanMasp]);
+    const formattedMasp = formatMaspServer(cleanMasp);
+    const [existing]: any = await pool.query(
+      "SELECT ID_USUARIOS FROM USUARIOS WHERE MASP_USUARIOS = ? OR MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ? LIMIT 1",
+      [formattedMasp, cleanMasp, cleanMasp]
+    );
     if (existing && existing.length > 0) {
-      return res.status(400).json({ error: `Já existe um usuário cadastrado com o MASP ${cleanMasp}` });
+      return res.status(400).json({ error: `Já existe um usuário cadastrado com o MASP ${formattedMasp}` });
     }
 
     const targetIsCatUnit = await isUnitIdCatServer(pool, unitId);
@@ -2919,6 +2952,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
     }
 
     const id = `usr-${Date.now()}`;
+    // Senha inicial de primeiro acesso permanece EXCLUSIVAMENTE com os números do MASP (sem pontos ou traço)
     const hashedDefaultPass = hashPassword(cleanMasp);
     try {
       await pool.query(
@@ -2937,8 +2971,8 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
-          cleanMasp,
-          hashedDefaultPass, // Encrypted default password = MASP hash
+          formattedMasp,
+          hashedDefaultPass, // Encrypted default password = pure-digits MASP hash
           name,
           phone || null,
           cargo,
@@ -2981,7 +3015,7 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())`,
         [
           id,
-          cleanMasp,
+          formattedMasp,
           hashedDefaultPass,
           name,
           phone || null,
@@ -3012,11 +3046,11 @@ apiRouter.post('/users', async (req: Request, res: Response) => {
       }
     }
 
-    await insertAuditLog('Usuários', 'Criar', `Cadastrado novo policial: ${name} (MASP: ${cleanMasp}, Cargo: ${cargo})`, actor, req.ip);
+    await insertAuditLog('Usuários', 'Criar', `Cadastrado novo policial: ${name} (MASP: ${formattedMasp}, Cargo: ${cargo})`, actor, req.ip);
 
     return res.json({
       id,
-      masp: cleanMasp,
+      masp: formattedMasp,
       password: cleanMasp,
       name,
       phone: phone || '',
@@ -3215,7 +3249,9 @@ apiRouter.post('/users/import-excel', async (req: Request, res: Response) => {
       }
 
       const id = `usr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      // Senha padrão de primeiro acesso permanece apenas dígitos (sem máscara)
       const hashedDefaultPass = hashPassword(cleanMaspVal);
+      const formattedMaspVal = formatMaspServer(cleanMaspVal);
       const targetDeptId = matchedUnit?.department_id || actor?.departmentId || null;
       const targetUnitId = matchedUnit?.id || actor?.unitId || null;
 
@@ -3228,7 +3264,7 @@ apiRouter.post('/users/import-excel', async (req: Request, res: Response) => {
            VALUES (?, ?, ?, ?, NULL, ?, 'Policial', ?, ?, ?, 'unit', 1, 1, 1, 0, NULL, NULL, 1, NOW())`,
           [
             id,
-            cleanMaspVal,
+            formattedMaspVal,
             hashedDefaultPass,
             userName,
             userCargo,
@@ -3243,7 +3279,7 @@ apiRouter.post('/users/import-excel', async (req: Request, res: Response) => {
            VALUES (?, ?, ?, ?, NULL, ?, 'Policial', ?, ?, 'unit', 1, 1, 1, 0, NULL, NULL, 1, NOW())`,
           [
             id,
-            cleanMaspVal,
+            formattedMaspVal,
             hashedDefaultPass,
             userName,
             userCargo,
@@ -3257,7 +3293,7 @@ apiRouter.post('/users/import-excel', async (req: Request, res: Response) => {
       importedUsers.push({
         id,
         name: userName,
-        masp: cleanMaspVal,
+        masp: formattedMaspVal,
         cargo: userCargo,
         unitId: targetUnitId || '',
         unitName: resolvedUnitName
@@ -3419,7 +3455,9 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       if (isPlantaoOnlyEditor) {
         return res.status(403).json({ error: 'Você não possui permissão para resetar senhas de usuários.' });
       }
-      const hashedMasp = hashPassword(userMasp);
+      // Senha resetada permanece EXCLUSIVAMENTE com os dígitos do MASP (sem máscara)
+      const userMaspDigits = cleanMaspDigitsServer(userMasp);
+      const hashedMasp = hashPassword(userMaspDigits);
       await pool.query(
         'UPDATE USUARIOS SET SENHA_USUARIOS = ?, DEVE_ALTERAR_SENHA_USUARIOS = 1 WHERE ID_USUARIOS = ?',
         [hashedMasp, id]
@@ -3427,11 +3465,11 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       await insertAuditLog(
         'Usuários',
         'Reset Senha',
-        `Senha do policial ${rows[0].name} (MASP: ${userMasp}) foi resetada para o MASP pelo administrador`,
+        `Senha do policial ${rows[0].name} (MASP: ${formatMaspServer(userMasp)}) foi resetada para o MASP (apenas números) pelo administrador`,
         actor,
         req.ip
       );
-      return res.json({ success: true, message: 'Senha resetada para o MASP com sucesso.' });
+      return res.json({ success: true, message: 'Senha resetada para o MASP (apenas números) com sucesso.' });
     }
 
     // Impede escalonamento de privilégios ou troca de unidade/departamento por editores restritos de plantão
@@ -3469,7 +3507,7 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
       : currentCleanMasp;
     const isMaspChangeRequested = hasIncomingMasp && requestedCleanMasp !== currentCleanMasp;
 
-    let cleanMasp = userMasp;
+    let cleanMasp = formatMaspServer(currentCleanMasp || userMasp);
     if (isMaspChangeRequested) {
       if (!requestedCleanMasp || requestedCleanMasp.length > 15) {
         return res.status(400).json({ error: 'Informe um MASP válido contendo apenas números.' });
@@ -3485,19 +3523,20 @@ apiRouter.put('/users/:id', async (req: Request, res: Response) => {
           error: 'Não é permitido alterar o próprio MASP. Apenas o MASP de outros usuários pode ser editado.'
         });
       }
+      const formattedRequestedMasp = formatMaspServer(requestedCleanMasp);
       const [duplicateMaspRows]: any = await pool.query(
         `SELECT ID_USUARIOS, NOME_USUARIOS FROM USUARIOS
          WHERE ID_USUARIOS <> ?
-           AND (MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ?)
+           AND (MASP_USUARIOS = ? OR MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ?)
          LIMIT 1`,
-        [id, requestedCleanMasp, requestedCleanMasp]
+        [id, formattedRequestedMasp, requestedCleanMasp, requestedCleanMasp]
       );
       if (duplicateMaspRows && duplicateMaspRows.length > 0) {
         return res.status(409).json({
-          error: `Já existe outro usuário cadastrado (${duplicateMaspRows[0].NOME_USUARIOS}) com o MASP ${requestedCleanMasp}.`
+          error: `Já existe outro usuário cadastrado (${duplicateMaspRows[0].NOME_USUARIOS}) com o MASP ${formattedRequestedMasp}.`
         });
       }
-      cleanMasp = requestedCleanMasp;
+      cleanMasp = formattedRequestedMasp;
     }
 
     const updatedRoles = updates.roles !== undefined ? parseUserRoles(updates.roles, updates.role || rows[0].role) : undefined;
@@ -3871,6 +3910,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
     }
     const pool = getPool();
     await ensureUsuariosCatColumns(pool);
+    const formattedSearchMasp = formatMaspServer(cleanMasp);
     const [rows]: any = await pool.query(
       `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name, u.CARGO_USUARIOS as cargo,
               u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
@@ -3881,8 +3921,8 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
        FROM USUARIOS u
        LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
        LEFT JOIN DEPARTAMENTOS dp ON dp.ID_DEPARTAMENTOS = COALESCE(u.DEPARTAMENTO_ID_USUARIOS, un.DEPARTAMENTO_ID_UNIDADES)
-       WHERE u.MASP_USUARIOS = ? LIMIT 1`,
-      [cleanMasp]
+       WHERE u.MASP_USUARIOS = ? OR u.MASP_USUARIOS = ? OR REPLACE(REPLACE(u.MASP_USUARIOS, '.', ''), '-', '') = ? LIMIT 1`,
+      [formattedSearchMasp, cleanMasp, cleanMasp]
     );
     if (!rows || rows.length === 0) {
       return res.status(404).json({ error: 'Nenhum usuário encontrado com o MASP informado.' });
@@ -3891,7 +3931,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
     const normLotacao = u.professorLotacao === 'RMBH' || u.professorLotacao === 'Interior' ? u.professorLotacao : undefined;
     return res.json({
       id: u.id,
-      masp: u.masp,
+      masp: formatMaspServer(u.masp),
       name: u.name,
       cargo: u.cargo,
       departmentId: u.departmentId || '',
@@ -3933,6 +3973,7 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
       return res.status(403).json({ error: 'Apenas usuários vinculados à Academia de Polícia (ou perfil Geral) podem adicionar professores.' });
     }
 
+    const formattedProfMasp = formatMaspServer(cleanMasp);
     const [rows]: any = await pool.query(
       `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
               DISCIPLINA_PROFESSOR_USUARIOS as teacher_subject,
@@ -3942,8 +3983,8 @@ apiRouter.post('/users/acadepol-add-professor', async (req: Request, res: Respon
               PROFESSOR_ATIVO_CFTP as ativo_cftp,
               PROFESSOR_ATIVO_ITINERANTE as ativo_itinerante,
               PROFESSOR_ATIVO_CTA as ativo_cta
-       FROM USUARIOS WHERE MASP_USUARIOS = ? LIMIT 1`,
-      [cleanMasp]
+       FROM USUARIOS WHERE MASP_USUARIOS = ? OR MASP_USUARIOS = ? OR REPLACE(REPLACE(MASP_USUARIOS, '.', ''), '-', '') = ? LIMIT 1`,
+      [formattedProfMasp, cleanMasp, cleanMasp]
     );
     if (!rows || rows.length === 0) {
       return res.status(404).json({ error: 'Usuário não encontrado na base com este MASP.' });
@@ -37428,6 +37469,10 @@ function mapRelatorioPlantaoRow(r: any) {
   const status = String(r.STATUS || 'RASCUNHO').toUpperCase() === 'ENCERRADO' ? 'ENCERRADO' : 'RASCUNHO';
   const nowMs = Date.now();
   const isLocked = status === 'ENCERRADO' && Boolean(editavelAte) && nowMs > new Date(editavelAte!).getTime();
+  const createdMs = r.DATA_CRIACAO ? new Date(r.DATA_CRIACAO).getTime() : 0;
+  const deletavelAteMs = createdMs > 0 ? createdMs + 2 * 60 * 60 * 1000 : 0;
+  const deletavelAte = deletavelAteMs > 0 ? new Date(deletavelAteMs).toISOString() : null;
+  const canDeleteWithin2h = deletavelAteMs > 0 && nowMs <= deletavelAteMs;
 
   return {
     id: String(r.ID_RELATORIO || ''),
@@ -37464,6 +37509,8 @@ function mapRelatorioPlantaoRow(r: any) {
     isLocked,
     encerradoEm,
     editavelAte,
+    deletavelAte,
+    canDeleteWithin2h,
     origemRegistro: String(r.ORIGEM_REGISTRO || 'MANUAL'),
     loteImportacaoId: r.LOTE_IMPORTACAO_ID ? String(r.LOTE_IMPORTACAO_ID) : null,
     importadoEm,
@@ -38047,7 +38094,24 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
           (normStr.includes('decreto') && normStr.includes('47.222')) ||
           /\bqr[\s\-_]*code\b/.test(normStr);
 
-        // Find position of the first salutation / body start to identify header logo images before it
+        // Find position of the salutation ("Senhor Inspetor / Coordenador / Delegado...") and closing phrases
+        // so that only images strictly inside the synopsis body are captured.
+        const salutationMatch = htmlStr.match(
+          /(?:(?:ao|à|ilmo\.?|ilma\.?|exmo\.?|exma\.?|excelent[íi]ssimo|excelent[íi]ssima)\s+)?(?:senhor(?:a)?|sr\.?a?)\s+(?:inspetor(?:a)?|coordenador(?:a)?|delegad[oa]|sub[\s\-]*coordenador(?:a)?|sub[\s\-]*inspetor(?:a)?)\b/i
+        );
+        const salutationPos = salutationMatch && salutationMatch.index !== undefined ? salutationMatch.index : -1;
+
+        const closingRe =
+          /(?:nada\s+mais\s+havendo\s+a\s+(?:relatar|comunicar|tratar)|[ée]\s+o\s+que\s+(?:tem|temos|h[aá])\s+a\s+(?:comunicar|relatar|informar)|respeitosamente|documento\s+assinado\s+eletronicamente)/gi;
+        let closingPos = -1;
+        let cm: RegExpExecArray | null;
+        while ((cm = closingRe.exec(htmlStr)) !== null) {
+          if (salutationPos < 0 || cm.index > salutationPos) {
+            closingPos = cm.index;
+            break;
+          }
+        }
+
         const bodyAnchorMatch = htmlStr.match(
           /senhor(?:a)?\s+(?:inspetor|coordenador|delegad|sub\s*coordenador|sub\s*inspetor)|viaturas?|altera[çc](?:[ãa]o|[õo]es)|sinopse|comunica[çc][ãa]o\s+pcmg/i
         );
@@ -38068,6 +38132,14 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
               ? htmlStr.slice(Math.max(0, markerPos - 200), Math.min(htmlStr.length, markerPos + 200)).toLowerCase()
               : '';
 
+          // Strictly require image to appear inside the synopsis when salutation/closing anchors exist
+          if (markerPos >= 0 && salutationPos >= 0 && markerPos < salutationPos) {
+            continue;
+          }
+          if (markerPos >= 0 && closingPos >= 0 && markerPos > closingPos) {
+            continue;
+          }
+
           // Skip institutional/unit logo appearing in the opening header block
           const isHeaderLogo =
             (beforeText.length < 280 &&
@@ -38078,12 +38150,12 @@ apiRouter.post('/relatorios-plantao/extrair-documento', async (req: Request, res
                 aroundNorm.includes('pcmg'))) ||
             (idx === 0 && beforeText.length < 120 && (bodyAnchorPos < 0 || markerPos < bodyAnchorPos));
 
-          // Skip SEI electronic signature QR Code (appears next to or after SEI authenticity/signature block)
+          // Skip SEI electronic signature badge & QR Code (appears next to or after SEI authenticity/signature block)
           const isSeiQrCode =
             hasSeiFooterMarker(aroundNorm) ||
             hasSeiFooterMarker(beforeNorm) ||
             (afterNorm.length < 900 && hasSeiFooterMarker(afterNorm)) ||
-            /\b(?:qrcode|qr[-_ ]?code|verificador|autenticidade|sei)\b/.test(tagSnippet);
+            /\b(?:qrcode|qr[-_ ]?code|verificador|autenticidade|assinatura|sei)\b/.test(tagSnippet);
 
           if (isHeaderLogo || isSeiQrCode) continue;
 
@@ -38277,7 +38349,7 @@ function sanitizeRelatorioPlantaoIntegrante(m: any) {
     userId: String(m?.userId || '').trim().slice(0, 64),
     name: String(m?.name || '').trim().slice(0, 160),
     ...(m?.scaleDisplayName ? { scaleDisplayName: String(m.scaleDisplayName).trim().slice(0, 80) } : {}),
-    masp: String(m?.masp || '').trim().slice(0, 32),
+    masp: formatMaspServer(m?.masp).slice(0, 32),
     cargo: String(m?.cargo || '').trim().slice(0, 80),
     ocupacaoEstrategica: m?.ocupacaoEstrategica ? String(m.ocupacaoEstrategica).trim().slice(0, 80) : null,
     isChefeOriginal: Boolean(m?.isChefeOriginal),
@@ -38289,7 +38361,7 @@ function sanitizeRelatorioPlantaoIntegrante(m: any) {
     observacao: String(m?.observacao || '').trim().slice(0, 200),
     substitutoUserId: m?.substitutoUserId ? String(m.substitutoUserId).trim().slice(0, 64) : null,
     substitutoUserName: m?.substitutoUserName ? String(m.substitutoUserName).trim().slice(0, 160) : null,
-    substitutoUserMasp: m?.substitutoUserMasp ? String(m.substitutoUserMasp).trim().slice(0, 32) : null,
+    substitutoUserMasp: m?.substitutoUserMasp ? formatMaspServer(m.substitutoUserMasp).slice(0, 32) : null,
     ...(m?.substitutoScaleDisplayName
       ? { substitutoScaleDisplayName: String(m.substitutoScaleDisplayName).trim().slice(0, 80) }
       : {}),
@@ -38544,7 +38616,8 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
     const encerrarAgora = Boolean(b.encerrarAgora);
     const status = encerrarAgora ? 'ENCERRADO' : 'RASCUNHO';
     const encerradoEm = encerrarAgora ? new Date() : null;
-    const editavelAte = encerrarAgora ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null;
+    // Editável em até 24 horas após o término do plantão
+    const editavelAte = encerrarAgora ? new Date(win.deadlineMs) : null;
     const importadoEm = isImportOrigin ? new Date() : null;
     const autoEncerrarEm = encerrarAgora
       ? null
@@ -38552,13 +38625,55 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
       ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
       : new Date(Math.max(win.deadlineMs, Date.now() + 24 * 60 * 60 * 1000));
 
-    const numbering = await computeNextNumberAndReservations(pool, {
-      unitId,
-      dataPlantao,
-      turno,
-      siglas,
-      persistReservations: !isImportOrigin
-    });
+    const parsedImportedSeq = Number(b.importedNumeroSequencial);
+    const parsedImportedAno = Number(b.importedAno);
+    let numbering: {
+      ano: number;
+      numeroSequencial: number;
+      comunicacaoNumero: string;
+      fromExistingReservationId: string | null;
+    };
+
+    if (
+      isImportOrigin &&
+      Number.isInteger(parsedImportedSeq) &&
+      parsedImportedSeq >= 1 &&
+      parsedImportedSeq <= 999999
+    ) {
+      const impAno =
+        Number.isInteger(parsedImportedAno) && parsedImportedAno >= 2000 && parsedImportedAno <= 2100
+          ? parsedImportedAno
+          : Number.parseInt(dataPlantao.slice(0, 4), 10) || new Date().getFullYear();
+      const [numDupRows]: any = await pool.query(
+        'SELECT ID_RELATORIO, COMUNICACAO_NUMERO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ? AND NUMERO_SEQUENCIAL = ? LIMIT 1',
+        [unitId, impAno, parsedImportedSeq]
+      );
+      if (numDupRows && numDupRows.length > 0) {
+        return res.status(409).json({
+          error: `Já existe um relatório cadastrado com o número sequencial ${parsedImportedSeq}/${impAno} (${numDupRows[0].COMUNICACAO_NUMERO}) nesta unidade.`
+        });
+      }
+      numbering = {
+        ano: impAno,
+        numeroSequencial: parsedImportedSeq,
+        comunicacaoNumero: formatComunicacaoPlantaoNumero({
+          deptSigla: siglas.deptSigla,
+          regionalSigla: siglas.regionalSigla,
+          unitSigla: siglas.unitSigla,
+          numeroSequencial: parsedImportedSeq,
+          ano: impAno
+        }),
+        fromExistingReservationId: null
+      };
+    } else {
+      numbering = await computeNextNumberAndReservations(pool, {
+        unitId,
+        dataPlantao,
+        turno,
+        siglas,
+        persistReservations: !isImportOrigin
+      });
+    }
 
     const relId = `rel-plt-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 
@@ -38748,18 +38863,60 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
           }))
         : [];
 
-      const numbering = await computeNextNumberAndReservations(pool, {
-        unitId,
-        dataPlantao,
-        turno,
-        siglas,
-        persistReservations: false
-      });
+      const winItem = relPlantaoShiftWindowMs(dataPlantao, turno, horaInicio, horaFim);
+      const itemImpSeq = Number(item.importedNumeroSequencial);
+      const itemImpAno = Number(item.importedAno);
+      let numbering: {
+        ano: number;
+        numeroSequencial: number;
+        comunicacaoNumero: string;
+        fromExistingReservationId: string | null;
+      };
+
+      if (Number.isInteger(itemImpSeq) && itemImpSeq >= 1 && itemImpSeq <= 999999) {
+        const impAno =
+          Number.isInteger(itemImpAno) && itemImpAno >= 2000 && itemImpAno <= 2100
+            ? itemImpAno
+            : Number.parseInt(dataPlantao.slice(0, 4), 10) || new Date().getFullYear();
+        const [numDupRows]: any = await pool.query(
+          'SELECT ID_RELATORIO, COMUNICACAO_NUMERO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND ANO = ? AND NUMERO_SEQUENCIAL = ? LIMIT 1',
+          [unitId, impAno, itemImpSeq]
+        );
+        if (numDupRows && numDupRows.length > 0) {
+          skipped.push({
+            dataPlantao,
+            turno,
+            motivo: `Número da comunicação ${itemImpSeq}/${impAno} já está em uso (${numDupRows[0].COMUNICACAO_NUMERO}).`
+          });
+          continue;
+        }
+        numbering = {
+          ano: impAno,
+          numeroSequencial: itemImpSeq,
+          comunicacaoNumero: formatComunicacaoPlantaoNumero({
+            deptSigla: siglas.deptSigla,
+            regionalSigla: siglas.regionalSigla,
+            unitSigla: siglas.unitSigla,
+            numeroSequencial: itemImpSeq,
+            ano: impAno
+          }),
+          fromExistingReservationId: null
+        };
+      } else {
+        numbering = await computeNextNumberAndReservations(pool, {
+          unitId,
+          dataPlantao,
+          turno,
+          siglas,
+          persistReservations: false
+        });
+      }
 
       const relId = `rel-plt-${Date.now()}-${idx}-${Math.floor(Math.random() * 10000)}`.slice(0, 64);
       const status = encerrarAgora ? 'ENCERRADO' : 'RASCUNHO';
       const encerradoEm = encerrarAgora ? nowDate : null;
-      const editavelAte = encerrarAgora ? new Date(Date.now() + 24 * 60 * 60 * 1000) : null;
+      // Editável em até 24 horas após o término do plantão
+      const editavelAte = encerrarAgora ? new Date(winItem.deadlineMs) : null;
       const autoEncerrarEm = encerrarAgora ? null : thirtyDaysLater;
 
       await pool.query(
@@ -38769,12 +38926,12 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
           DATA_PLANTAO, TURNO, HORA_INICIO, HORA_FIM,
           EQUIPE_ID, EQUIPE_NOME, EQUIPE_ABREVIACAO, TEVE_ALTERACAO_EQUIPE,
           CHEFE_EFETIVO_ID, CHEFE_EFETIVO_NOME, CHEFE_EFETIVO_MASP, CHEFE_EFETIVO_MOTIVO,
-          INTEGRANTES_JSON, VIATURAS_JSON, TOPICOS_JSON,
+          INTEGRANTES_JSON, VIATURAS_EMPREGADAS_OU_ALTERACOES, VIATURAS_JSON, TOPICOS_JSON,
           SINOPSE_MODO, SINOPSE_GERAL, SINOPSES_POR_TOPICO_JSON, IMAGENS_SINOPSE_JSON,
           STATUS, ENCERRADO_EM, EDITAVEL_ATE,
           ORIGEM_REGISTRO, LOTE_IMPORTACAO_ID, IMPORTADO_EM, AUTO_ENCERRAR_EM, AVISOS_IMPORTACAO_JSON,
           CRIADO_POR_ID, CRIADO_POR_NOME, ATUALIZADO_POR_ID, ATUALIZADO_POR_NOME
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           relId,
           unitId,
@@ -38796,6 +38953,7 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
           item.chefeEfetivoMasp ? String(item.chefeEfetivoMasp).trim().slice(0, 32) : null,
           item.chefeEfetivoMotivo ? String(item.chefeEfetivoMotivo).trim().slice(0, 32) : null,
           JSON.stringify(sanitized.integrantes),
+          sanitized.viaturasEmpregadasOuAlteracoes ? 1 : 0,
           JSON.stringify(sanitized.viaturas),
           JSON.stringify(sanitized.topicos),
           sanitized.sinopseModo,
@@ -38958,11 +39116,21 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
       return res.status(403).json({ error: 'Você não possui permissão para editar relatórios desta unidade.' });
     }
 
+    const currentDateIso = relPlantaoDateToIso(current.DATA_PLANTAO);
+    const currentTurno: 'DIURNO' | 'NOTURNO' =
+      String(current.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
+    const shiftWin = relPlantaoShiftWindowMs(
+      currentDateIso,
+      currentTurno,
+      current.HORA_INICIO,
+      current.HORA_FIM
+    );
+
     const currentStatus = String(current.STATUS || 'RASCUNHO').toUpperCase();
     if (currentStatus === 'ENCERRADO' && current.EDITAVEL_ATE) {
       if (Date.now() > new Date(current.EDITAVEL_ATE).getTime()) {
         return res.status(403).json({
-          error: 'O prazo para edição após o encerramento já expirou. Este relatório está bloqueado definitivamente.'
+          error: 'O prazo de 24 horas após o término do plantão para edição já expirou. Este relatório está bloqueado definitivamente.'
         });
       }
     }
@@ -38989,22 +39157,18 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
     if (encerrarAgora && currentStatus !== 'ENCERRADO') {
       nextStatus = 'ENCERRADO';
       nextEncerradoEm = new Date();
-      nextEditavelAte = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      // Editável em até 24 horas após o término do plantão
+      nextEditavelAte = new Date(shiftWin.deadlineMs);
       nextAutoEncerrarEm = null;
     } else if (nextStatus === 'RASCUNHO') {
       const origem = String(current.ORIGEM_REGISTRO || 'MANUAL').toUpperCase();
       if (origem === 'IMPORTACAO_LOTE' || origem === 'TRANSCRICAO_LOTE') {
-        // Keep the 30-day deadline anchored to IMPORTADO_EM
         if (!nextAutoEncerrarEm) {
           const baseMs = current.IMPORTADO_EM ? new Date(current.IMPORTADO_EM).getTime() : Date.now();
           nextAutoEncerrarEm = new Date(baseMs + 30 * 24 * 60 * 60 * 1000);
         }
       } else {
-        const dateIso = relPlantaoDateToIso(current.DATA_PLANTAO);
-        const turno: 'DIURNO' | 'NOTURNO' =
-          String(current.TURNO || 'DIURNO').toUpperCase() === 'NOTURNO' ? 'NOTURNO' : 'DIURNO';
-        const win = relPlantaoShiftWindowMs(dateIso, turno, current.HORA_INICIO, current.HORA_FIM);
-        nextAutoEncerrarEm = new Date(Math.max(win.deadlineMs, Date.now() + 24 * 60 * 60 * 1000));
+        nextAutoEncerrarEm = new Date(Math.max(shiftWin.deadlineMs, Date.now() + 24 * 60 * 60 * 1000));
       }
     }
 
@@ -39100,7 +39264,7 @@ apiRouter.put('/relatorios-plantao/:id', async (req: Request, res: Response) => 
   }
 });
 
-// DELETE /api/relatorios-plantao/:id (Exclusão exclusiva por usuário com perfil Geral)
+// DELETE /api/relatorios-plantao/:id (Exclusão pelo perfil Geral a qualquer tempo ou por usuário autorizado em até 2 horas após inserção)
 apiRouter.delete('/relatorios-plantao/:id', async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id || '').trim();
@@ -39115,19 +39279,39 @@ apiRouter.delete('/relatorios-plantao/:id', async (req: Request, res: Response) 
     const dbActor = await resolveDbActorForPolTreino(pool, actorId);
     if (!dbActor) return res.status(403).json({ error: 'Usuário não autorizado.' });
 
-    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
-    if (!roles.has('Geral')) {
-      return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem excluir relatórios de plantão.' });
-    }
-
     const [existingRows]: any = await pool.query(
-      'SELECT ID_RELATORIO, COMUNICACAO_NUMERO, DATA_PLANTAO, TURNO, EQUIPE_NOME FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
+      'SELECT ID_RELATORIO, UNIDADE_ID, DEPARTAMENTO_ID, COMUNICACAO_NUMERO, DATA_PLANTAO, TURNO, EQUIPE_NOME, DATA_CRIACAO FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ? LIMIT 1',
       [id]
     );
     if (!existingRows || existingRows.length === 0) {
       return res.status(404).json({ error: 'Relatório de plantão não encontrado.' });
     }
     const target = existingRows[0];
+
+    const roles = new Set<string>([dbActor.role, ...(dbActor.roles || [])].filter(Boolean));
+    const isGeral = roles.has('Geral');
+
+    if (!isGeral) {
+      const unitId = String(target.UNIDADE_ID || '');
+      const siglas = await resolveUnitSiglasForRelatorioPlantao(pool, unitId);
+      const allowed = await canActorAccessUnitForRelatorioPlantao(
+        pool,
+        dbActor,
+        unitId,
+        siglas?.departmentId || (target.DEPARTAMENTO_ID ? String(target.DEPARTAMENTO_ID) : null)
+      );
+      if (!allowed) {
+        return res.status(403).json({ error: 'Você não possui permissão para excluir relatórios desta unidade.' });
+      }
+      const createdMs = target.DATA_CRIACAO ? new Date(target.DATA_CRIACAO).getTime() : 0;
+      const twoHoursMs = 2 * 60 * 60 * 1000;
+      if (!createdMs || Date.now() > createdMs + twoHoursMs) {
+        return res.status(403).json({
+          error:
+            'O prazo de 2 horas após a inserção no sistema para excluir este relatório já expirou. Apenas usuários com perfil Geral podem excluí-lo após esse prazo.'
+        });
+      }
+    }
 
     await pool.query('DELETE FROM RELATORIOS_PLANTAO WHERE ID_RELATORIO = ?', [id]);
 

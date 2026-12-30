@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   EquipeUnidade,
+  PlantaoEscalaConfig,
   RelatorioPlantaoChefeMotivo,
   RelatorioPlantaoImagem,
   RelatorioPlantaoImportWarning,
@@ -12,15 +13,68 @@ import {
   RelatorioPlantaoTurno,
   RelatorioPlantaoViaturaItem,
   User,
+  UsuarioAfastamento,
   UsuarioFerias,
   ViaturaUnidade,
   compareTeamUsersByHierarchyAndMasp,
   parseMaspNumeric
 } from '../types';
+import {
+  generatePlantaoTimelineCalendarMonth,
+  getPlantaoTrackKey,
+  sortPlantaoTrackVersions
+} from './plantaoSchedule';
+import { formatMasp } from './masks';
 import { storage } from '../services/storage';
 
 if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
+
+export interface ParsedScalePreviousShiftOption {
+  dataPlantao: string;
+  turno: RelatorioPlantaoTurno;
+  horaInicio: string;
+  horaFim: string;
+}
+
+export interface ParsedScaleMismatchInfo {
+  detected: boolean;
+  parsedTeamId: string | null;
+  parsedTeamName: string;
+  scheduledTeamId: string | null;
+  scheduledTeamName: string;
+  previousShiftsForParsedTeam: ParsedScalePreviousShiftOption[];
+  resolution: 'PENDING' | 'USE_DATE' | 'TEAM_SUBSTITUTION';
+  selectedDateOption?: ParsedScalePreviousShiftOption | null;
+}
+
+export interface ParsedDivergentMember {
+  id: string;
+  userId: string | null;
+  name: string;
+  masp: string;
+  cargo: string;
+  rawRowText: string;
+  reason: 'FORA_DA_EQUIPE' | 'NAO_CADASTRADO';
+  resolution: 'PENDING' | 'SUBSTITUIR' | 'ADICIONAR_EXTRA' | 'EXCLUIR';
+  replacedMemberUserId?: string | null;
+}
+
+export interface ParsedRemovedParentheticalMember {
+  userId: string | null;
+  name: string;
+  masp: string;
+  cargo: string;
+  parentheticalText: string;
+  sinopseLine: string;
+}
+
+export interface ParsedMissingTeamMember {
+  userId: string;
+  name: string;
+  masp: string;
+  cargo: string;
 }
 
 export interface ParsedRelatorioPlantaoShift {
@@ -28,6 +82,9 @@ export interface ParsedRelatorioPlantaoShift {
   selected: boolean;
   sourceLabel: string;
   rawExcerpt: string;
+  importedNumeroSequencial?: number | null;
+  importedAno?: number | null;
+  importedComunicacaoRaw?: string | null;
   dataPlantao: string;
   turno: RelatorioPlantaoTurno;
   horaInicio: string;
@@ -41,6 +98,7 @@ export interface ParsedRelatorioPlantaoShift {
   chefeEfetivoMasp: string | null;
   chefeEfetivoMotivo: RelatorioPlantaoChefeMotivo | null;
   integrantes: RelatorioPlantaoIntegrante[];
+  viaturasEmpregadasOuAlteracoes?: boolean;
   viaturas: RelatorioPlantaoViaturaItem[];
   topicos: string[];
   sinopseModo: RelatorioPlantaoSinopseModo;
@@ -49,6 +107,10 @@ export interface ParsedRelatorioPlantaoShift {
   imagensSinopse: RelatorioPlantaoImagem[];
   avisosDuvidosos: RelatorioPlantaoImportWarning[];
   alreadyExistsComunicacao: string | null;
+  scaleMismatch?: ParsedScaleMismatchInfo | null;
+  divergentMembers?: ParsedDivergentMember[];
+  removedParentheticalMembers?: ParsedRemovedParentheticalMember[];
+  missingTeamMembers?: ParsedMissingTeamMember[];
 }
 
 export interface RelatorioPlantaoParseResult {
@@ -86,6 +148,99 @@ function normalizeStr(s: string): string {
 
 function onlyDigits(s: string): string {
   return String(s || '').replace(/\D/g, '');
+}
+
+const MERCOSUL_DIGIT_TO_LETTER = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+
+/**
+ * Converte placas no padrão antigo (AAA1234 ou AAA-1234) ou Mercosul sem hífen (AAA1A11)
+ * para o padrão Mercosul com hífen AAA-1A11 (convertendo o 2º dígito após o hífen pela tabela 0->A ... 9->J).
+ */
+export function normalizePlateToMercosul(rawPlate: string): string {
+  const clean = String(rawPlate || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!clean) return '';
+
+  // Padrão antigo: 3 letras + 4 números (AAA1234 -> AAA-1C34)
+  const oldM = clean.match(/^([A-Z]{3})(\d)(\d)(\d{2})$/);
+  if (oldM) {
+    const letter = MERCOSUL_DIGIT_TO_LETTER[Number(oldM[3])] || oldM[3];
+    return `${oldM[1]}-${oldM[2]}${letter}${oldM[4]}`;
+  }
+
+  // Padrão Mercosul: 3 letras + 1 número + 1 letra + 2 números (AAA1A11 -> AAA-1A11)
+  const mercM = clean.match(/^([A-Z]{3})(\d[A-Z]\d{2})$/);
+  if (mercM) {
+    return `${mercM[1]}-${mercM[2]}`;
+  }
+
+  return clean;
+}
+
+/**
+ * Extrai número sequencial e ano da linha "Comunicação PCMG/COE/CAP/PUMA nº. (539)/2026" ou "nº. 539/2026".
+ * Ignora todo o restante do cabeçalho da comunicação.
+ */
+export function extractImportedComunicacaoNumber(rawText: string): {
+  numeroSequencial: number;
+  ano: number;
+  rawLine: string;
+} | null {
+  const src = String(rawText || '').replace(/\r\n/g, '\n');
+  const m = src.match(
+    /Comunica[çc][ãa]o[^\n]{0,120}?n[º°o]?\.?\s*\(?\s*(\d{1,6})\s*\)?\s*\/\s*(20\d{2})/i
+  );
+  if (!m) return null;
+  const seq = Number.parseInt(m[1], 10);
+  const ano = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(seq) || seq <= 0 || !Number.isFinite(ano) || ano < 2000 || ano > 2100) {
+    return null;
+  }
+  return {
+    numeroSequencial: seq,
+    ano,
+    rawLine: m[0].trim()
+  };
+}
+
+/**
+ * Extrai a referência de equipe logo abaixo de "RELATÓRIO DE PLANTÃO" (ex.: "EQUIPE ECHO")
+ * antes que o cabeçalho institucional seja removido.
+ */
+export function extractHeaderEquipeFromRawText(rawText: string): string {
+  const lines = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (let i = 0; i < lines.length; i++) {
+    if (/RELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O/i.test(lines[i])) {
+      // Verifica se está na mesma linha ("RELATÓRIO DE PLANTÃO - EQUIPE ECHO")
+      const sameLineM = lines[i].match(/EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})/i);
+      if (sameLineM && sameLineM[1]) {
+        return sameLineM[1].replace(/[.\s]+$/, '').trim();
+      }
+      // Ou nas próximas 3 linhas não vazias
+      for (let j = i + 1; j <= Math.min(lines.length - 1, i + 3); j++) {
+        const eqM = lines[j].match(/^EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
+        if (eqM && eqM[1]) {
+          return eqM[1].replace(/[.\s]+$/, '').trim();
+        }
+      }
+    }
+  }
+
+  // Fallback: linha isolada "EQUIPE ECHO" nos primeiros 15 registros do documento
+  for (let i = 0; i < Math.min(lines.length, 15); i++) {
+    const eqM = lines[i].match(/^EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
+    if (eqM && eqM[1] && !/[:;]/.test(lines[i])) {
+      return eqM[1].replace(/[.\s]+$/, '').trim();
+    }
+  }
+
+  return '';
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -291,6 +446,15 @@ function stripInstitutionalNoiseAndSeiFooter(
   text = text.replace(/A\s+autenticidade\s+deste\s+documento\s+pode\s+ser\s+conferida[\s\S]*?(?:c[óo]digo\s+CRC\s+[A-Z0-9]+\.?|acesso_externo=0[^\n]*)/gi, '\n');
   text = text.replace(/^\s*Refer[eê]ncia\s*:\s*Processo\s*n[º°o]?\.?\s*[\d./\-]+.*$/gim, '');
   text = text.replace(/^\s*SEI\s*n[º°o]?\.?\s*\d+\s*$/gim, '');
+  // Rodapé de página do SEI: "Comunicação 539 (156340643) SEI 1510.01.0305338/2025-70 / pg. 2"
+  text = text.replace(
+    /^\s*Comunica[çc][ãa]o\s+\d+\s*\(\d+\)\s+SEI\s+[\d./\-]+\s*\/\s*pg\.?\s*\d+\s*$/gim,
+    ''
+  );
+  text = text.replace(
+    /Comunica[çc][ãa]o\s+\d+\s*\(\d+\)\s+SEI\s+[\d./\-]+\s*\/\s*pg\.?\s*\d+/gi,
+    ''
+  );
 
   // 2. Remove cabeçalho institucional PCMG / Governo de MG / Patrulha Unificada / COE / PCMG
   // Tanto em linha única concatenada quanto em múltiplas linhas
@@ -323,16 +487,16 @@ function stripInstitutionalNoiseAndSeiFooter(
   );
 
   // 4. Desconsidera o bloco de título da comunicação:
-  //    "Comunicação PCMG/COE/CAP/PUMA nº. 539/2026"
+  //    "Comunicação PCMG/COE/CAP/PUMA nº. (539)/2026"
   //    "RELATÓRIO DE PLANTÃO"
   //    "EQUIPE ECHO."
   if (!options?.preserveMultiShiftHeaders) {
     text = text.replace(
-      /^\s*Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\d+\s*\/\s*\d{4}[^\n]*$/gim,
+      /^\s*Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\(?\s*\d+\s*\)?\s*\/\s*\d{4}[^\n]*$/gim,
       ''
     );
     text = text.replace(
-      /Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\d+\s*\/\s*\d{4}\.?/gi,
+      /Comunica[çc][ãa]o\s+PCMG(?:\/[^\s,\n]+)*\s*n[º°o]?\.?\s*\(?\s*\d+\s*\)?\s*\/\s*\d{4}\.?/gi,
       ''
     );
     text = text.replace(/^\s*RELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O\s*[:.\-–—]?\s*$/gim, '');
@@ -699,25 +863,38 @@ function extractTurnoAndHorario(text: string): {
 } {
   const norm = normalizeStr(text);
 
-  // Explicit time range: 07:00 às 19:00, 07h as 19h, 19:00 - 07:00, 19h00 a 07h00
-  const rangeM = norm.match(
-    /\b([01]?\d|2[0-3])(?:[:h]([0-5]\d)|h)\s*(?:as|a|ate|-|–|—)\s*([01]?\d|2[0-3])(?:[:h]([0-5]\d)|h)?\b/
-  );
-  if (rangeM) {
-    const h1 = Number(rangeM[1]);
-    const m1 = (rangeM[2] || '00').padStart(2, '0');
-    const h2 = Number(rangeM[3]);
-    const m2 = (rangeM[4] || '00').padStart(2, '0');
+  // Explicit time range: 07:00 às 19:00, 0700 h ás 19:00 h, 0700h as 1900h, 07h as 19h, 19:00 - 07:00, 19h00 a 07h00
+  const parseTimeRangeIn = (src: string) => {
+    const timeTok = '([01]?\\d|2[0-3])(?:[:h]([0-5]\\d)|([0-5]\\d)(?=\\s*h?\\b)|\\s*h)';
+    const re = new RegExp(
+      `\\b${timeTok}\\s*h?\\s*(?:as|a|ate|-|–|—)\\s*${timeTok}\\s*h?\\b`
+    );
+    const m = src.match(re);
+    if (!m) return null;
+    const h1 = Number(m[1]);
+    const m1 = (m[2] || m[3] || '00').padStart(2, '0');
+    const h2 = Number(m[4]);
+    const m2 = (m[5] || m[6] || '00').padStart(2, '0');
     const horaInicio = `${String(h1).padStart(2, '0')}:${m1}`;
     const horaFim = `${String(h2).padStart(2, '0')}:${m2}`;
     const turno: RelatorioPlantaoTurno = h1 >= 17 || h1 < 5 ? 'NOTURNO' : 'DIURNO';
     return { turno, horaInicio, horaFim, confident: true };
+  };
+
+  // Prefer explicit HORÁRIO: line near the top so times inside the narrative don't override the shift schedule
+  const horarioLabelM = norm.match(/horario\s*[:\-]?\s*([^\n]{4,60})/);
+  if (horarioLabelM?.[1]) {
+    const labeledRange = parseTimeRangeIn(horarioLabelM[1]);
+    if (labeledRange) return labeledRange;
   }
 
-  if (/\b(noturno|noite|19h|19:00|plantao da noite)\b/.test(norm)) {
+  const anyRange = parseTimeRangeIn(norm);
+  if (anyRange) return anyRange;
+
+  if (/\b(noturno|noite|19h|19:00|1900|plantao da noite)\b/.test(norm)) {
     return { turno: 'NOTURNO', horaInicio: '19:00', horaFim: '07:00', confident: true };
   }
-  if (/\b(diurno|dia|07h|07:00|plantao do dia)\b/.test(norm)) {
+  if (/\b(diurno|dia|07h|07:00|0700|plantao do dia)\b/.test(norm)) {
     return { turno: 'DIURNO', horaInicio: '07:00', horaFim: '19:00', confident: true };
   }
 
@@ -833,7 +1010,7 @@ function trimToReportClosingPhrases(input: string): string {
 
   // Matches any of the closing phrases (individually or sequentially combined)
   const closingRe =
-    /(?:nada\s+mais\s+havendo\s+a\s+relatar[\s.,;:]*|[ée]\s+o\s+que\s+temos\s+a\s+(?:comunicar|relatar)[\s.,;:]*|respeitosamente[\s.,;:]*)+/gi;
+    /(?:nada\s+mais\s+havendo\s+a\s+(?:relatar|comunicar|tratar)[\s.,;:]*|[ée]\s+o\s+que\s+(?:tem|temos|h[aá])\s+a\s+(?:comunicar|relatar|informar)[\s.,;:]*|respeitosamente[\s.,;:]*)+/gi;
 
   let lastEnd = -1;
   let m: RegExpExecArray | null;
@@ -976,9 +1153,9 @@ function parseViaturaAlteracaoFromSegment(segment: string): {
     return { recognized: false, teveAlteracao: false, alteracaoDescricao: '', truncated: false };
   }
 
-  // 1. Checkbox explícito com X em SIM: "Alteração : Sim (X) Não ( ) <descrição>"
+  // 1. Checkbox explícito com X em SIM: "Alteração : Sim (X) Não ( ) <descrição na mesma linha>"
   const simCheckedRe =
-    /altera[çc][aã]o\s*[:\-]?\s*sim\s*[\(\[]\s*[xX✓✔]\s*[\)\]]\s*(?:n[aã]o\s*[\(\[]\s*[\)\]])?\s*[:\-–—]?\s*([\s\S]*)/i;
+    /altera[çc][aã]o\s*[:\-]?\s*sim\s*[\(\[]\s*[xX✓✔]\s*[\)\]]\s*(?:n[aã]o\s*[\(\[]\s*[\)\]])?\s*[:\-–—]?\s*([^\n]*)/i;
   const simM = seg.match(simCheckedRe);
   if (simM) {
     // Recorta descrição antes de próxima placa, cabeçalho ou saudação da sinopse
@@ -1062,6 +1239,339 @@ function splitMultiShiftText(rawText: string): string[] {
   return blocks.length > 0 ? blocks : [cleaned];
 }
 
+interface ParsedMembrosTableRow {
+  rawText: string;
+  cleanName: string;
+  parentheticalText: string | null;
+  maspDigits: string;
+  matchedUser: User | null;
+}
+
+function matchUserByMaspOrName(
+  rawName: string,
+  maspDigits: string,
+  unitUsers: User[],
+  allUsers: User[]
+): User | null {
+  const pool = [...unitUsers, ...allUsers.filter((u) => !unitUsers.some((uu) => uu.id === u.id))];
+  const nameNorm = normalizeStr(rawName);
+  const nameTokens = nameNorm.split(' ').filter((p) => p.length >= 2);
+  const nameMatchesUser = (u: User): boolean => {
+    const uNorm = normalizeStr(u.name || '');
+    if (!uNorm || !nameNorm) return false;
+    if (uNorm === nameNorm || uNorm.includes(nameNorm) || nameNorm.includes(uNorm)) return true;
+    const uTokens = uNorm.split(' ').filter((p) => p.length >= 2);
+    if (nameTokens.length >= 2 && uTokens.length >= 2) {
+      return nameTokens[0] === uTokens[0] && nameTokens[nameTokens.length - 1] === uTokens[uTokens.length - 1];
+    }
+    return false;
+  };
+
+  if (maspDigits.length >= 6) {
+    // 1. Exact digit match
+    const exact = pool.find((u) => onlyDigits(u.masp || '') === maspDigits);
+    if (exact) return exact;
+
+    // 2. 7-digit MASP in document vs 8-digit MASP in system (without check digit) or vice-versa
+    const prefixCandidates = pool.filter((u) => {
+      const uDigits = onlyDigits(u.masp || '');
+      if (uDigits.length < 6) return false;
+      if (maspDigits.length === 7 && uDigits.length === 8 && uDigits.startsWith(maspDigits)) return true;
+      if (maspDigits.length === 8 && uDigits.length === 7 && maspDigits.startsWith(uDigits)) return true;
+      return false;
+    });
+    if (prefixCandidates.length === 1) return prefixCandidates[0];
+    if (prefixCandidates.length > 1 && nameNorm) {
+      const corroborated = prefixCandidates.find(nameMatchesUser);
+      if (corroborated) return corroborated;
+    }
+  }
+
+  // 3. Name match fallback
+  if (nameNorm.length >= 5) {
+    const exactName = pool.find((u) => normalizeStr(u.name || '') === nameNorm);
+    if (exactName) return exactName;
+    const partialName = pool.find(nameMatchesUser);
+    if (partialName) return partialName;
+  }
+
+  return null;
+}
+
+/**
+ * Extrai linhas estruturadas da tabela "MEMBROS | MASP" (se presente no documento),
+ * preservando eventuais observações entre parênteses (ex.: "ELVIS NAIME COELHO (férias Regulamentares) | 1.479.916").
+ */
+function extractMembrosTableRows(
+  text: string,
+  unitUsers: User[],
+  allUsers: User[]
+): { foundTable: boolean; rows: ParsedMembrosTableRow[] } {
+  const lines = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const startIdx = lines.findIndex((l) =>
+    /^(?:membros|integrantes|policiais|efetivo)(?:\s*[|\t ]+\s*masp)?$/i.test(normalizeStr(l))
+  );
+  if (startIdx < 0) {
+    return { foundTable: false, rows: [] };
+  }
+
+  const endStopRe =
+    /^(?:ausencias\s*\/\s*trocas|ausencias|trocas|viaturas?\b|vtr\b|sinopse\b|topicos?\b|(?:ao|a|ilmo\.?|exmo\.?)?\s*(?:senhor(?:a)?|sr\.?a?)\s+(?:inspetor|coordenador|delegad|sub[\s\-]*coordenador|sub[\s\-]*inspetor)\b)/i;
+
+  const tableLines: string[] = [];
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const norm = normalizeStr(line);
+    if (!norm) continue;
+    // Pula cabeçalho separado "MASP" na linha logo abaixo de "MEMBROS"
+    if (i === startIdx + 1 && /^masp$/i.test(norm)) continue;
+    if (endStopRe.test(norm)) break;
+    tableLines.push(line);
+  }
+
+  const rows: ParsedMembrosTableRow[] = [];
+  const maspEndRe = /(\d{1,3}(?:\.\d{3}){1,2}(?:-\d)?|\d{6,9})\s*$/;
+  const onlyMaspLineRe = /^(?:masp\s*[:\-]?\s*)?(\d{1,3}(?:\.\d{3}){1,2}(?:-\d)?|\d{6,9})$/i;
+
+  for (let i = 0; i < tableLines.length; i++) {
+    let rawLine = tableLines[i];
+    // Se a linha seguinte contiver apenas o MASP (quebra de célula Word/PDF), une na mesma linha
+    if (!maspEndRe.test(rawLine) && i + 1 < tableLines.length && onlyMaspLineRe.test(tableLines[i + 1])) {
+      rawLine = `${rawLine} | ${tableLines[i + 1]}`;
+      i++;
+    }
+
+    let maspDigits = '';
+    let namePart = rawLine;
+
+    const maspM = rawLine.match(maspEndRe);
+    if (maspM && maspM.index !== undefined) {
+      const candidateDigits = onlyDigits(maspM[1]);
+      if (candidateDigits.length >= 6 && candidateDigits.length <= 9) {
+        maspDigits = candidateDigits;
+        namePart = rawLine.slice(0, maspM.index).replace(/[|\-\t:]+$/, '').trim();
+      }
+    }
+
+    // Remove delimitadores soltos
+    namePart = namePart.replace(/^[\-•*|\s]+/, '').replace(/[|\s]+$/, '').trim();
+    if (!namePart && !maspDigits) continue;
+    // Ignora eventual linha residual que seja só rótulo curto
+    if (!maspDigits && namePart.length < 4) continue;
+
+    // Captura conteúdo exato entre parênteses (ex.: "(férias Regulamentares)")
+    const parenMatches: string[] = [];
+    const cleanName = namePart
+      .replace(/\(([^)]+)\)/g, (_m, inner) => {
+        const cleanedInner = String(inner || '').trim();
+        if (cleanedInner) parenMatches.push(cleanedInner);
+        return ' ';
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const parentheticalText = parenMatches.length > 0 ? parenMatches.join(' / ') : null;
+    const matchedUser = matchUserByMaspOrName(cleanName, maspDigits, unitUsers, allUsers);
+
+    rows.push({
+      rawText: rawLine,
+      cleanName,
+      parentheticalText,
+      maspDigits,
+      matchedUser
+    });
+  }
+
+  return { foundTable: true, rows };
+}
+
+/**
+ * Confronta a equipe/data/turno extraídos do documento com a escala oficial da unidade.
+ * Se a equipe do documento não coincidir com a equipe escalada naquele dia/período,
+ * retorna lista de plantões anteriores da equipe do documento para o usuário escolher
+ * ou optar por substituição de equipe.
+ */
+function evaluateScaleMismatchForImportedShift(params: {
+  dataPlantao: string;
+  turno: RelatorioPlantaoTurno;
+  matchedEquipe: EquipeUnidade | null;
+  equipeNome: string;
+  unitEscalas?: PlantaoEscalaConfig[];
+  unitEquipes: EquipeUnidade[];
+  allUsers: User[];
+  feriasList: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+}): ParsedScaleMismatchInfo | null {
+  const {
+    dataPlantao,
+    turno,
+    matchedEquipe,
+    equipeNome,
+    unitEscalas = [],
+    unitEquipes,
+    allUsers,
+    feriasList,
+    afastamentosList = []
+  } = params;
+
+  if (!unitEscalas || unitEscalas.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(dataPlantao)) {
+    return null;
+  }
+
+  const tracks = new Map<string, PlantaoEscalaConfig[]>();
+  for (const esc of unitEscalas) {
+    const k = getPlantaoTrackKey(esc);
+    const list = tracks.get(k) || [];
+    list.push(esc);
+    tracks.set(k, list);
+  }
+  let chosenVersions: PlantaoEscalaConfig[] = [];
+  for (const [, vList] of tracks.entries()) {
+    const sorted = sortPlantaoTrackVersions(vList);
+    if (sorted[sorted.length - 1]?.tipoEscala === 'ESCALA_EQUIPES') {
+      chosenVersions = sorted;
+      break;
+    }
+    if (chosenVersions.length === 0) chosenVersions = sorted;
+  }
+  if (chosenVersions.length === 0) return null;
+
+  const allUsersById = new Map<string, User>();
+  for (const u of allUsers) allUsersById.set(u.id, u);
+
+  const [yrStr, moStr] = dataPlantao.split('-');
+  const year = Number.parseInt(yrStr, 10);
+  const month = Number.parseInt(moStr, 10);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return null;
+
+  const targetTimeline = generatePlantaoTimelineCalendarMonth({
+    versions: chosenVersions,
+    year,
+    month,
+    equipes: unitEquipes,
+    allUsersById,
+    feriasList,
+    afastamentosList,
+    isPatrimonial: false
+  });
+
+  const dayObj = targetTimeline.schedule.daysInMonth.find((d) => d.dateStr === dataPlantao);
+  const slot = dayObj ? (turno === 'DIURNO' ? dayObj.diurnoInfo : dayObj.noturnoInfo) : null;
+  const comp = slot ? slot.competitor || slot.replacedCompetitor : null;
+
+  if (!comp) return null;
+
+  const scheduledTeamId = comp.id || null;
+  const scheduledTeamObj = unitEquipes.find((e) => e.id === scheduledTeamId);
+  const scheduledTeamName = scheduledTeamObj?.nome || comp.nome || '';
+  const scheduledTeamAbbr = scheduledTeamObj?.abreviacao || comp.abreviacao || '';
+
+  const parsedNorm = normalizeStr(matchedEquipe?.nome || equipeNome);
+  const parsedAbbrNorm = normalizeStr(matchedEquipe?.abreviacao || '');
+  const schedNorm = normalizeStr(scheduledTeamName);
+  const schedAbbrNorm = normalizeStr(scheduledTeamAbbr);
+
+  const isSameTeam =
+    (matchedEquipe && scheduledTeamId && matchedEquipe.id === scheduledTeamId) ||
+    (Boolean(parsedNorm) && Boolean(schedNorm) && (parsedNorm === schedNorm || schedNorm.includes(parsedNorm) || parsedNorm.includes(schedNorm))) ||
+    (Boolean(parsedAbbrNorm) && Boolean(schedAbbrNorm) && parsedAbbrNorm === schedAbbrNorm);
+
+  if (isSameTeam) {
+    return {
+      detected: false,
+      parsedTeamId: matchedEquipe?.id || null,
+      parsedTeamName: matchedEquipe?.nome || equipeNome,
+      scheduledTeamId,
+      scheduledTeamName,
+      previousShiftsForParsedTeam: [],
+      resolution: 'USE_DATE'
+    };
+  }
+
+  // Coleta plantões anteriores onde a equipe informada no documento (ex.: ECHO) esteve escalada (até 4 meses anteriores)
+  const previousShifts: ParsedScalePreviousShiftOption[] = [];
+  const todayIso = getTodayBrazilIso();
+  const upperBoundIso = dataPlantao > todayIso ? dataPlantao : todayIso;
+
+  const monthsToScan: Array<{ y: number; m: number }> = [];
+  for (let delta = 0; delta < 4; delta++) {
+    const dt = new Date(Date.UTC(year, month - 1 - delta, 1));
+    monthsToScan.push({ y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1 });
+  }
+  // Também garante incluir mês atual se dataPlantao for anterior ao mês corrente
+  const [curY, curM] = todayIso.split('-').map((n) => Number.parseInt(n, 10));
+  if (!monthsToScan.some((x) => x.y === curY && x.m === curM)) {
+    monthsToScan.unshift({ y: curY, m: curM });
+  }
+
+  const seenShiftKeys = new Set<string>();
+  for (const { y, m } of monthsToScan) {
+    const tl = generatePlantaoTimelineCalendarMonth({
+      versions: chosenVersions,
+      year: y,
+      month: m,
+      equipes: unitEquipes,
+      allUsersById,
+      feriasList,
+      afastamentosList,
+      isPatrimonial: false
+    });
+    const primaryVer = tl.primaryVersion || chosenVersions[chosenVersions.length - 1];
+    const hD = primaryVer?.horaInicioDiurno || '07:00';
+    const hN = primaryVer?.horaInicioNoturno || '19:00';
+
+    for (const d of tl.schedule.daysInMonth) {
+      if (d.dateStr > upperBoundIso) continue;
+      const slotsToCheck: Array<{ t: RelatorioPlantaoTurno; info: typeof d.diurnoInfo }> = [
+        { t: 'NOTURNO', info: d.noturnoInfo },
+        { t: 'DIURNO', info: d.diurnoInfo }
+      ];
+      for (const s of slotsToCheck) {
+        const c = s.info?.competitor || s.info?.replacedCompetitor;
+        if (!c) continue;
+        const cObj = unitEquipes.find((e) => e.id === c.id);
+        const cNorm = normalizeStr(cObj?.nome || c.nome || '');
+        const cAbbr = normalizeStr(cObj?.abreviacao || c.abreviacao || '');
+        const matchesParsed =
+          (matchedEquipe && c.id === matchedEquipe.id) ||
+          (Boolean(parsedNorm) && Boolean(cNorm) && (cNorm === parsedNorm || cNorm.includes(parsedNorm) || parsedNorm.includes(cNorm))) ||
+          (Boolean(parsedAbbrNorm) && Boolean(cAbbr) && cAbbr === parsedAbbrNorm);
+        if (!matchesParsed) continue;
+        const key = `${d.dateStr}|${s.t}`;
+        if (seenShiftKeys.has(key)) continue;
+        seenShiftKeys.add(key);
+        previousShifts.push({
+          dataPlantao: d.dateStr,
+          turno: s.t,
+          horaInicio: s.t === 'DIURNO' ? hD : hN,
+          horaFim: s.t === 'DIURNO' ? hN : hD
+        });
+      }
+    }
+  }
+
+  previousShifts.sort((a, b) => {
+    if (a.dataPlantao !== b.dataPlantao) return b.dataPlantao.localeCompare(a.dataPlantao);
+    return a.turno === 'NOTURNO' ? -1 : 1;
+  });
+
+  return {
+    detected: true,
+    parsedTeamId: matchedEquipe?.id || null,
+    parsedTeamName: matchedEquipe?.nome || equipeNome,
+    scheduledTeamId,
+    scheduledTeamName,
+    previousShiftsForParsedTeam: previousShifts.slice(0, 20),
+    resolution: 'PENDING',
+    selectedDateOption: null
+  };
+}
+
 function parseSingleBlockToShift(params: {
   blockText: string;
   sourceLabel: string;
@@ -1073,6 +1583,9 @@ function parseSingleBlockToShift(params: {
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
   feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  unitEscalas?: PlantaoEscalaConfig[];
+  isOperacionalUnit?: boolean;
   imagensSinopse?: RelatorioPlantaoImagem[];
   extraWarnings?: string[];
   explicitFields?: {
@@ -1097,14 +1610,21 @@ function parseSingleBlockToShift(params: {
     availableTopics,
     existingReports,
     feriasList = [],
+    afastamentosList = [],
+    unitEscalas = [],
+    isOperacionalUnit = false,
     imagensSinopse = [],
     extraWarnings = [],
     explicitFields
   } = params;
 
+  // 0. Extrai Número Único da Comunicação ("Comunicação ... nº. (539)/2026")
+  //    e a referência da equipe ("RELATÓRIO DE PLANTÃO / EQUIPE ECHO") ANTES de limpar o cabeçalho!
+  const importedCom = extractImportedComunicacaoNumber(rawBlockText);
+  const headerEquipeHint = extractHeaderEquipeFromRawText(rawBlockText);
+
   // Limpa cabeçalho institucional PCMG/MG/COE, datas de localidade ("Belo Horizonte, 19 de dezembro de 2026."),
-  // bloco "Comunicação PCMG/... nº. .../AAAA / RELATÓRIO DE PLANTÃO / EQUIPE <NOME>."
-  // e blocos de assinatura eletrônica SEI antes de extrair qualquer campo!
+  // e blocos de assinatura eletrônica SEI / rodapé pg. N
   const blockText = stripInstitutionalNoiseAndSeiFooter(rawBlockText);
 
   const avisos: RelatorioPlantaoImportWarning[] = [];
@@ -1112,11 +1632,14 @@ function parseSingleBlockToShift(params: {
     avisos.push({ campo: 'Documento', nivel: 'AVISO', mensagem: w });
   }
 
-  // 1. Date
+  // 1. Date (prioriza linha "DATA: DD/MM/AAAA" logo abaixo do título da equipe)
   const dateSource = explicitFields?.dataPlantao
     ? stripInstitutionalNoiseAndSeiFooter(explicitFields.dataPlantao)
     : blockText;
-  let dataPlantao = parseDateStringToIso(dateSource);
+  const explicitDataLabelM = dateSource.match(/DATA(?:\s+DO\s+PLANT[ÃA]O)?\s*[:\-]\s*([^\n]{6,40})/i);
+  let dataPlantao =
+    (explicitDataLabelM?.[1] ? parseDateStringToIso(explicitDataLabelM[1]) : null) ||
+    parseDateStringToIso(dateSource);
   if (!dataPlantao) {
     dataPlantao = getTodayBrazilIso();
     avisos.push({
@@ -1127,8 +1650,8 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 2. Shift & Time
-  const turnoSource = [explicitFields?.turno, explicitFields?.horario, blockText].filter(Boolean).join(' ');
+  // 2. Shift & Time (suporta "HORÁRIO: 0700 h ás 19:00 h", "07:00 às 19:00", etc.)
+  const turnoSource = [explicitFields?.turno, explicitFields?.horario, blockText].filter(Boolean).join('\n');
   const { turno, horaInicio, horaFim, confident: turnoConfident } = extractTurnoAndHorario(turnoSource);
   if (!turnoConfident) {
     avisos.push({
@@ -1139,8 +1662,8 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 3. Team matching
-  const teamSearchText = normalizeStr(explicitFields?.equipe || blockText);
+  // 3. Team matching (priorizando "RELATÓRIO DE PLANTÃO / EQUIPE ECHO" extraído do cabeçalho)
+  const teamSearchText = normalizeStr(explicitFields?.equipe || headerEquipeHint || blockText);
   let matchedEquipe: EquipeUnidade | null = null;
   let equipeNome = '';
   let equipeAbreviacao = '';
@@ -1148,7 +1671,11 @@ function parseSingleBlockToShift(params: {
   const explicitTeamLabelMatch = (explicitFields?.equipe || blockText).match(
     /(?:equipe(?:\s+de\s+plant[aã]o)?|plant[aã]o\s+da\s+equipe)\s*[:\-]\s*([^\n,;]{2,80})/i
   );
-  const extractedTeamHint = explicitFields?.equipe?.trim() || explicitTeamLabelMatch?.[1]?.trim() || '';
+  const extractedTeamHint =
+    explicitFields?.equipe?.trim() ||
+    headerEquipeHint ||
+    explicitTeamLabelMatch?.[1]?.trim() ||
+    '';
 
   for (const eq of unitEquipes) {
     const eqNameNorm = normalizeStr(eq.nome);
@@ -1156,8 +1683,10 @@ function parseSingleBlockToShift(params: {
     if (extractedTeamHint) {
       const hintNorm = normalizeStr(extractedTeamHint);
       if (
-        (eqNameNorm && (hintNorm.includes(eqNameNorm) || eqNameNorm.includes(hintNorm))) ||
-        (eqAbbrNorm && eqAbbrNorm.length >= 2 && new RegExp(`\\b${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))
+        (eqNameNorm && (hintNorm === eqNameNorm || hintNorm.includes(eqNameNorm) || eqNameNorm.includes(hintNorm))) ||
+        (eqAbbrNorm &&
+          eqAbbrNorm.length >= 2 &&
+          new RegExp(`\\b${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))
       ) {
         matchedEquipe = eq;
         break;
@@ -1197,143 +1726,266 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 4. Officers / Integrantes matching (somente na parte anterior ao encerramento do relatório)
+  // 3b. Confronto com a Escala Oficial de Plantão da unidade
+  const scaleMismatch = evaluateScaleMismatchForImportedShift({
+    dataPlantao,
+    turno,
+    matchedEquipe,
+    equipeNome,
+    unitEscalas,
+    unitEquipes,
+    allUsers,
+    feriasList,
+    afastamentosList
+  });
+  if (scaleMismatch?.detected) {
+    avisos.push({
+      campo: 'Escala / Equipe',
+      nivel: 'ERRO',
+      mensagem: `Equipe não coincide com o plantão (na escala para ${dataPlantao.split('-').reverse().join('/')} ${turno} está prevista a equipe "${scaleMismatch.scheduledTeamName}", mas o documento informa "${scaleMismatch.parsedTeamName}"). Selecione uma data de plantão da equipe ou confirme alteração da equipe.`
+    });
+  }
+
+  // 4. Officers / Integrantes matching (confrontando tabela MEMBROS x equipe da escala + parênteses -> sinopse)
   const boundedBlockText = trimToReportClosingPhrases(blockText);
   const allUsersMap = new Map<string, User>();
   for (const u of allUsers) allUsersMap.set(u.id, u);
   for (const u of unitUsers) allUsersMap.set(u.id, u);
 
   const memberSearchRaw = explicitFields?.integrantes || boundedBlockText;
-  const memberSearchNorm = normalizeStr(memberSearchRaw);
   const blockLines = memberSearchRaw.split(/\r?\n/);
-
-  const maspTokensFound = new Set<string>();
-  const maspRegex = /\b\d{1,3}\.?\d{3,4}[-.\s]?\d\b/g;
-  let mMatch: RegExpExecArray | null;
-  while ((mMatch = maspRegex.exec(memberSearchRaw)) !== null) {
-    const digits = onlyDigits(mMatch[0]);
-    if (digits.length >= 6 && digits.length <= 9) {
-      maspTokensFound.add(digits);
-    }
-  }
-
   const candidateUsers = unitUsers.length > 0 ? unitUsers : allUsers;
-  const mentionedUsers = new Map<string, User>();
-  const matchedMasps = new Set<string>();
 
-  for (const u of candidateUsers) {
-    const uMasp = onlyDigits(u.masp || '');
-    if (uMasp && maspTokensFound.has(uMasp)) {
-      mentionedUsers.set(u.id, u);
-      matchedMasps.add(uMasp);
-      continue;
-    }
-    const uNameNorm = normalizeStr(u.name || '');
-    if (uNameNorm.length >= 5 && memberSearchNorm.includes(uNameNorm)) {
-      mentionedUsers.set(u.id, u);
-      continue;
-    }
-    const parts = uNameNorm.split(' ').filter((p) => p.length >= 3);
-    if (parts.length >= 2) {
-      const firstLast = `${parts[0]} ${parts[parts.length - 1]}`;
-      if (memberSearchNorm.includes(firstLast)) {
-        mentionedUsers.set(u.id, u);
-      }
-    }
-  }
-
-  for (const digits of maspTokensFound) {
-    if (!matchedMasps.has(digits)) {
-      if (!/^20\d{4,}/.test(digits)) {
-        const foundAnywhere = allUsers.find((u) => onlyDigits(u.masp || '') === digits);
-        if (foundAnywhere) {
-          mentionedUsers.set(foundAnywhere.id, foundAnywhere);
-        } else {
-          avisos.push({
-            campo: 'Integrantes / MASP',
-            nivel: 'AVISO',
-            mensagem: `MASP/número "${digits}" citado no documento não foi localizado no cadastro de policiais. Verifique se trata-se de policial ou REDS/ocorrência.`
-          });
-        }
-      }
-    }
-  }
+  const parsedMembrosTable = extractMembrosTableRows(memberSearchRaw, unitUsers, allUsers);
+  const removedParentheticalMembers: ParsedRemovedParentheticalMember[] = [];
+  const divergentMembers: ParsedDivergentMember[] = [];
+  const missingTeamMembers: ParsedMissingTeamMember[] = [];
 
   let integrantes: RelatorioPlantaoIntegrante[] = [];
   let teveAlteracaoEquipe = false;
 
-  if (matchedEquipe) {
-    const teamUserObjs: User[] = (matchedEquipe.membros || [])
-      .map((m) => allUsersMap.get(m.userId))
-      .filter((u): u is User => Boolean(u));
-    const orderedTeam = [...teamUserObjs].sort((a, b) =>
-      compareTeamUsersByHierarchyAndMasp(a, b, { equipe: matchedEquipe! })
+  if (parsedMembrosTable.foundTable && parsedMembrosTable.rows.length > 0) {
+    const teamMemberIdSet = new Set<string>(
+      (matchedEquipe?.membros || []).map((m) => m.userId)
     );
+    const presentInTableUserIds = new Set<string>();
+    const removedByParenUserIds = new Set<string>();
+    const workingUsersMap = new Map<string, User>();
 
-    integrantes = orderedTeam.map((u) => {
-      const uNorm = normalizeStr(u.name);
-      const uFirst = uNorm.split(' ')[0] || '';
-      const uMasp = onlyDigits(u.masp || '');
-      const relevantLine = blockLines.find((l) => {
-        const ln = normalizeStr(l);
-        return (uNorm && ln.includes(uNorm)) || (uMasp && onlyDigits(l).includes(uMasp)) || (uFirst.length >= 4 && ln.includes(uFirst));
-      });
-      const lineNorm = normalizeStr(relevantLine || '');
+    for (let rIdx = 0; rIdx < parsedMembrosTable.rows.length; rIdx++) {
+      const row = parsedMembrosTable.rows[rIdx];
+      const u = row.matchedUser;
 
-      let status: RelatorioPlantaoIntegrante['status'] = 'PRESENTE';
-      let observacao = '';
-
-      const feriasCheck = detectFeriasInfoForUserInLines({
-        user: u,
-        lines: blockLines,
-        allCandidateUsers: candidateUsers,
-        dataPlantao,
-        feriasList
-      });
-
-      if (feriasCheck.isFerias) {
-        status = 'FERIAS';
-        observacao = feriasCheck.observacao;
+      // Regra: integrante com informação entre parênteses na tabela MEMBROS é retirado da equipe
+      // e inserido na sinopse com: "Integrante <CARGO>, <NOME>, <MASP> (<texto exato entre parênteses>)"
+      if (row.parentheticalText) {
         teveAlteracaoEquipe = true;
-        if (feriasCheck.missingPeriod) {
-          avisos.push({
-            campo: `Férias (${u.name})`,
-            nivel: 'AVISO',
-            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
-          });
+        const cargoLabel = String(u?.cargo || 'Policial').trim();
+        const nomeLabel = String(u?.name || row.cleanName).trim();
+        const maspFormatted = formatMasp(u?.masp || row.maspDigits || '') || row.maspDigits || 'S/MASP';
+        const sinopseLine = `Integrante ${cargoLabel}, ${nomeLabel}, ${maspFormatted} (${row.parentheticalText})`;
+        if (u?.id) {
+          removedByParenUserIds.add(u.id);
         }
-      } else if (lineNorm) {
-        if (/\b(afastad[oa]|licenca|atestado|baixad[oa])\b/.test(lineNorm)) {
-          status = 'AFASTADO';
+        removedParentheticalMembers.push({
+          userId: u?.id || null,
+          name: nomeLabel,
+          masp: maspFormatted,
+          cargo: cargoLabel,
+          parentheticalText: row.parentheticalText,
+          sinopseLine
+        });
+        continue;
+      }
+
+      if (u) {
+        presentInTableUserIds.add(u.id);
+        if (matchedEquipe && teamMemberIdSet.size > 0 && !teamMemberIdSet.has(u.id)) {
+          // Divergência: policial está na tabela MEMBROS do documento mas não faz parte da equipe na escala
           teveAlteracaoEquipe = true;
-        } else if (/\b(substitu|permuta|trocad[oa]|coberto por)\b/.test(lineNorm)) {
-          status = 'SUBSTITUIDO';
-          teveAlteracaoEquipe = true;
-          observacao = relevantLine ? relevantLine.trim().slice(0, 200) : '';
-        } else if (/\b(ausente|faltou|falta)\b/.test(lineNorm)) {
-          status = 'AUSENTE';
+          divergentMembers.push({
+            id: `div-${index}-${rIdx}-${u.id}`,
+            userId: u.id,
+            name: u.name,
+            masp: formatMasp(u.masp || ''),
+            cargo: u.cargo || '',
+            rawRowText: row.rawText,
+            reason: 'FORA_DA_EQUIPE',
+            resolution: 'PENDING',
+            replacedMemberUserId: null
+          });
+        } else {
+          workingUsersMap.set(u.id, u);
+        }
+      } else {
+        // Linha da tabela MEMBROS não localizada no cadastro
+        teveAlteracaoEquipe = true;
+        divergentMembers.push({
+          id: `div-${index}-${rIdx}-unmatched`,
+          userId: null,
+          name: row.cleanName || row.rawText,
+          masp: formatMasp(row.maspDigits || '') || row.maspDigits,
+          cargo: '',
+          rawRowText: row.rawText,
+          reason: 'NAO_CADASTRADO',
+          resolution: 'PENDING',
+          replacedMemberUserId: null
+        });
+      }
+    }
+
+    if (matchedEquipe) {
+      const teamUserObjs: User[] = (matchedEquipe.membros || [])
+        .map((m) => allUsersMap.get(m.userId))
+        .filter((u): u is User => Boolean(u));
+      const orderedTeam = [...teamUserObjs].sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(a, b, { equipe: matchedEquipe! })
+      );
+
+      for (const u of orderedTeam) {
+        if (removedByParenUserIds.has(u.id)) {
+          // Retirado da equipe ativa conforme regra de parênteses na tabela MEMBROS
+          continue;
+        }
+        if (presentInTableUserIds.has(u.id)) {
+          integrantes.push({
+            userId: u.id,
+            name: u.name,
+            masp: formatMasp(u.masp || ''),
+            cargo: u.cargo || '',
+            ocupacaoEstrategica: u.ocupacaoEstrategica || null,
+            isChefeOriginal: matchedEquipe.chefeEquipeId === u.id,
+            isSegundoChefeOriginal: matchedEquipe.segundoChefeEquipeId === u.id,
+            isExtra: false,
+            status: 'PRESENTE',
+            observacao: ''
+          });
+        } else {
+          // Integrante cadastrado na equipe mas ausente na tabela MEMBROS do documento
+          missingTeamMembers.push({
+            userId: u.id,
+            name: u.name,
+            masp: formatMasp(u.masp || ''),
+            cargo: u.cargo || ''
+          });
+          const activeFerias = formatFeriasPeriodoForUser(u.id, dataPlantao, feriasList);
+          integrantes.push({
+            userId: u.id,
+            name: u.name,
+            masp: formatMasp(u.masp || ''),
+            cargo: u.cargo || '',
+            ocupacaoEstrategica: u.ocupacaoEstrategica || null,
+            isChefeOriginal: matchedEquipe.chefeEquipeId === u.id,
+            isSegundoChefeOriginal: matchedEquipe.segundoChefeEquipeId === u.id,
+            isExtra: false,
+            status: activeFerias ? 'FERIAS' : 'AUSENTE',
+            observacao: activeFerias || 'Não listado na tabela MEMBROS do documento importado.'
+          });
           teveAlteracaoEquipe = true;
         }
       }
-
-      return {
+    } else {
+      const orderedWorking = Array.from(workingUsersMap.values()).sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(a, b)
+      );
+      integrantes = orderedWorking.map((u) => ({
         userId: u.id,
         name: u.name,
-        masp: u.masp || '',
+        masp: formatMasp(u.masp || ''),
         cargo: u.cargo || '',
         ocupacaoEstrategica: u.ocupacaoEstrategica || null,
-        isChefeOriginal: matchedEquipe!.chefeEquipeId === u.id,
-        isSegundoChefeOriginal: matchedEquipe!.segundoChefeEquipeId === u.id,
+        isChefeOriginal: false,
+        isSegundoChefeOriginal: false,
         isExtra: false,
-        status,
-        observacao
-      };
-    });
+        status: 'PRESENTE',
+        observacao: ''
+      }));
+    }
 
-    const baseIds = new Set(integrantes.map((i) => i.userId));
-    for (const u of mentionedUsers.values()) {
-      if (!baseIds.has(u.id)) {
-        teveAlteracaoEquipe = true;
+    if (divergentMembers.length > 0) {
+      avisos.push({
+        campo: 'Divergência na Equipe (MEMBROS)',
+        nivel: 'ERRO',
+        mensagem: `${divergentMembers.length} integrante(s) da tabela MEMBROS diverge(m) da composição atual da equipe "${equipeNome}". Resolva abaixo se deseja substituí-lo(s), incluí-lo(s) como extra ou excluí-lo(s) do relatório.`
+      });
+    }
+  } else {
+    // Fallback para documentos sem tabela explícita "MEMBROS"
+    const memberSearchNorm = normalizeStr(memberSearchRaw);
+    const maspTokensFound = new Set<string>();
+    const maspRegex = /\b\d{1,3}\.?\d{3,4}[-.\s]?\d\b/g;
+    let mMatch: RegExpExecArray | null;
+    while ((mMatch = maspRegex.exec(memberSearchRaw)) !== null) {
+      const digits = onlyDigits(mMatch[0]);
+      if (digits.length >= 6 && digits.length <= 9) {
+        maspTokensFound.add(digits);
+      }
+    }
+
+    const mentionedUsers = new Map<string, User>();
+    const matchedMasps = new Set<string>();
+
+    for (const u of candidateUsers) {
+      const uMasp = onlyDigits(u.masp || '');
+      if (uMasp && (maspTokensFound.has(uMasp) || (uMasp.length === 8 && maspTokensFound.has(uMasp.slice(0, 7))))) {
+        mentionedUsers.set(u.id, u);
+        matchedMasps.add(uMasp);
+        if (uMasp.length === 8) matchedMasps.add(uMasp.slice(0, 7));
+        continue;
+      }
+      const uNameNorm = normalizeStr(u.name || '');
+      if (uNameNorm.length >= 5 && memberSearchNorm.includes(uNameNorm)) {
+        mentionedUsers.set(u.id, u);
+        continue;
+      }
+      const parts = uNameNorm.split(' ').filter((p) => p.length >= 3);
+      if (parts.length >= 2) {
+        const firstLast = `${parts[0]} ${parts[parts.length - 1]}`;
+        if (memberSearchNorm.includes(firstLast)) {
+          mentionedUsers.set(u.id, u);
+        }
+      }
+    }
+
+    for (const digits of maspTokensFound) {
+      if (!matchedMasps.has(digits) && !/^20\d{4,}/.test(digits)) {
+        const foundAnywhere =
+          allUsers.find((u) => onlyDigits(u.masp || '') === digits) ||
+          allUsers.find((u) => {
+            const ud = onlyDigits(u.masp || '');
+            return digits.length === 7 && ud.length === 8 && ud.startsWith(digits);
+          });
+        if (foundAnywhere) {
+          mentionedUsers.set(foundAnywhere.id, foundAnywhere);
+        }
+      }
+    }
+
+    if (matchedEquipe) {
+      const teamUserObjs: User[] = (matchedEquipe.membros || [])
+        .map((m) => allUsersMap.get(m.userId))
+        .filter((u): u is User => Boolean(u));
+      const orderedTeam = [...teamUserObjs].sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(a, b, { equipe: matchedEquipe! })
+      );
+
+      integrantes = orderedTeam.map((u) => {
+        const uNorm = normalizeStr(u.name);
+        const uFirst = uNorm.split(' ')[0] || '';
+        const uMasp = onlyDigits(u.masp || '');
+        const relevantLine = blockLines.find((l) => {
+          const ln = normalizeStr(l);
+          return (
+            (uNorm && ln.includes(uNorm)) ||
+            (uMasp && onlyDigits(l).includes(uMasp)) ||
+            (uFirst.length >= 4 && ln.includes(uFirst))
+          );
+        });
+        const lineNorm = normalizeStr(relevantLine || '');
+
+        let status: RelatorioPlantaoIntegrante['status'] = 'PRESENTE';
+        let observacao = '';
+
         const feriasCheck = detectFeriasInfoForUserInLines({
           user: u,
           lines: blockLines,
@@ -1341,67 +1993,83 @@ function parseSingleBlockToShift(params: {
           dataPlantao,
           feriasList
         });
-        if (feriasCheck.isFerias && feriasCheck.missingPeriod) {
-          avisos.push({
-            campo: `Férias (${u.name})`,
-            nivel: 'AVISO',
-            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
-          });
+
+        if (feriasCheck.isFerias) {
+          status = 'FERIAS';
+          observacao = feriasCheck.observacao;
+          teveAlteracaoEquipe = true;
+        } else if (lineNorm) {
+          if (/\b(afastad[oa]|licenca|atestado|baixad[oa])\b/.test(lineNorm)) {
+            status = 'AFASTADO';
+            teveAlteracaoEquipe = true;
+          } else if (/\b(substitu|permuta|trocad[oa]|coberto por)\b/.test(lineNorm)) {
+            status = 'SUBSTITUIDO';
+            teveAlteracaoEquipe = true;
+            observacao = relevantLine ? relevantLine.trim().slice(0, 200) : '';
+          } else if (/\b(ausente|faltou|falta)\b/.test(lineNorm)) {
+            status = 'AUSENTE';
+            teveAlteracaoEquipe = true;
+          }
         }
-        integrantes.push({
+
+        return {
           userId: u.id,
           name: u.name,
-          masp: u.masp || '',
+          masp: formatMasp(u.masp || ''),
           cargo: u.cargo || '',
           ocupacaoEstrategica: u.ocupacaoEstrategica || null,
-          isChefeOriginal: false,
-          isSegundoChefeOriginal: false,
-          isExtra: true,
-          status: feriasCheck.isFerias ? 'FERIAS' : 'PRESENTE',
-          observacao: feriasCheck.isFerias
-            ? feriasCheck.observacao
-            : 'Identificado no documento importado (fora da escala base da equipe).'
-        });
-      }
-    }
-  } else {
-    const orderedMentioned = Array.from(mentionedUsers.values()).sort((a, b) =>
-      compareTeamUsersByHierarchyAndMasp(a, b)
-    );
-    integrantes = orderedMentioned.map((u) => {
-      const feriasCheck = detectFeriasInfoForUserInLines({
-        user: u,
-        lines: blockLines,
-        allCandidateUsers: candidateUsers,
-        dataPlantao,
-        feriasList
+          isChefeOriginal: matchedEquipe!.chefeEquipeId === u.id,
+          isSegundoChefeOriginal: matchedEquipe!.segundoChefeEquipeId === u.id,
+          isExtra: false,
+          status,
+          observacao
+        };
       });
-      if (feriasCheck.isFerias) {
-        teveAlteracaoEquipe = true;
-        if (feriasCheck.missingPeriod) {
-          avisos.push({
-            campo: `Férias (${u.name})`,
-            nivel: 'AVISO',
-            mensagem: `O policial ${u.name} foi identificado em férias, mas não há período cadastrado no sistema nem informado no texto. Informe o período das férias antes de salvar.`
+
+      const baseIds = new Set(integrantes.map((i) => i.userId));
+      for (const u of mentionedUsers.values()) {
+        if (!baseIds.has(u.id)) {
+          teveAlteracaoEquipe = true;
+          divergentMembers.push({
+            id: `div-${index}-free-${u.id}`,
+            userId: u.id,
+            name: u.name,
+            masp: formatMasp(u.masp || ''),
+            cargo: u.cargo || '',
+            rawRowText: `${u.name} (${formatMasp(u.masp || '')})`,
+            reason: 'FORA_DA_EQUIPE',
+            resolution: 'PENDING',
+            replacedMemberUserId: null
           });
         }
       }
-      return {
+      if (divergentMembers.length > 0) {
+        avisos.push({
+          campo: 'Divergência na Equipe',
+          nivel: 'ERRO',
+          mensagem: `${divergentMembers.length} policial(is) citado(s) no documento não pertence(m) à equipe "${equipeNome}". Resolva se deseja substituir, incluir como extra ou excluir.`
+        });
+      }
+    } else {
+      const orderedMentioned = Array.from(mentionedUsers.values()).sort((a, b) =>
+        compareTeamUsersByHierarchyAndMasp(a, b)
+      );
+      integrantes = orderedMentioned.map((u) => ({
         userId: u.id,
         name: u.name,
-        masp: u.masp || '',
+        masp: formatMasp(u.masp || ''),
         cargo: u.cargo || '',
         ocupacaoEstrategica: u.ocupacaoEstrategica || null,
         isChefeOriginal: false,
         isSegundoChefeOriginal: false,
         isExtra: false,
-        status: feriasCheck.isFerias ? 'FERIAS' : 'PRESENTE',
-        observacao: feriasCheck.isFerias ? feriasCheck.observacao : ''
-      };
-    });
+        status: 'PRESENTE',
+        observacao: ''
+      }));
+    }
   }
 
-  if (integrantes.length === 0) {
+  if (integrantes.length === 0 && removedParentheticalMembers.length === 0) {
     avisos.push({
       campo: 'Integrantes',
       nivel: 'AVISO',
@@ -1412,33 +2080,60 @@ function parseSingleBlockToShift(params: {
 
   const chief = resolveActingChief(integrantes);
 
-  // 5. Viaturas matching (com suporte completo a "PLACA Km final: Alteração: Sim ( ) Não ( X )" e "Sim (X) Não ( ) <descrição>")
-  const vtrSource = explicitFields?.viaturas || boundedBlockText;
+  // 5. Viaturas matching — prioriza a seção "VIATURA(S)" (antes da saudação da sinopse),
+  //    converte placas antigas (AAA-1234 / AAA1234) para Mercosul (AAA-1C34) pela tabela 0->A..9->J,
+  //    marca viaturas encontradas como empregadas = true e interpreta "Alteração: SIM(X) NÃO() <desc>"
+  const salutationIdxInBlock = boundedBlockText.search(SALUTATION_START_RE);
+  const preSinopseBlock =
+    salutationIdxInBlock > 0 ? boundedBlockText.slice(0, salutationIdxInBlock) : boundedBlockText;
+  const viaturaHeaderIdx = preSinopseBlock.search(/\bVIATURA(?:\(S\)|S)?\b\s*[:\-]?/i);
+  const vtrSource = explicitFields?.viaturas
+    ? explicitFields.viaturas
+    : viaturaHeaderIdx >= 0
+    ? preSinopseBlock.slice(viaturaHeaderIdx)
+    : preSinopseBlock;
+
   const vtrLines = vtrSource.split(/\r?\n/);
-  const plateOccurrences: Array<{ plateClean: string; startIdx: number; endIdx: number }> = [];
+  const plateOccurrences: Array<{
+    rawPlate: string;
+    mercosulPlate: string;
+    mercosulClean: string;
+    startIdx: number;
+    endIdx: number;
+  }> = [];
   const plateRegex = /\b([A-Z]{3}[-\s]?\d[A-Z0-9]\d{2})\b/gi;
   let pMatch: RegExpExecArray | null;
   while ((pMatch = plateRegex.exec(vtrSource)) !== null) {
+    const merc = normalizePlateToMercosul(pMatch[1]);
     plateOccurrences.push({
-      plateClean: pMatch[1].replace(/[-\s]/g, '').toUpperCase(),
+      rawPlate: pMatch[1].toUpperCase(),
+      mercosulPlate: merc,
+      mercosulClean: merc.replace(/[^A-Z0-9]/g, ''),
       startIdx: pMatch.index,
       endIdx: pMatch.index + pMatch[0].length
     });
   }
-  const foundPlatesInText = new Set(plateOccurrences.map((o) => o.plateClean));
+  const foundMercosulPlates = new Set(plateOccurrences.map((o) => o.mercosulPlate));
 
-  const matchedPlates = new Set<string>();
+  const matchedMercosulPlates = new Set<string>();
   const viaturas: RelatorioPlantaoViaturaItem[] = unitViaturas.map((v) => {
-    const plateClean = String(v.placa || '').replace(/[-\s]/g, '').toUpperCase();
+    const unitMercPlate = normalizePlateToMercosul(v.placa || '');
+    const unitMercClean = unitMercPlate.replace(/[^A-Z0-9]/g, '');
     const descLabel = (v.descricao || '').trim() || v.placa;
     const descNorm = normalizeStr(descLabel);
+    const perfil: 'Caracterizada' | 'Descaracterizada' =
+      String(v.perfil || '').toUpperCase() === 'DESCARACTERIZADA'
+        ? 'Descaracterizada'
+        : 'Caracterizada';
 
-    const occIndex = plateClean
-      ? plateOccurrences.findIndex((o) => o.plateClean === plateClean)
+    const occIndex = unitMercClean
+      ? plateOccurrences.findIndex((o) => o.mercosulClean === unitMercClean)
       : -1;
 
-    if (plateClean && foundPlatesInText.has(plateClean)) {
-      matchedPlates.add(plateClean);
+    let empregada = false;
+    if (occIndex >= 0 && unitMercPlate) {
+      empregada = true;
+      matchedMercosulPlates.add(unitMercPlate);
     }
 
     let teveAlteracao = false;
@@ -1475,8 +2170,12 @@ function parseSingleBlockToShift(params: {
 
     if (!handledByCheckbox) {
       const matchedLine = vtrLines.find((l) => {
-        const lPlate = l.replace(/[-\s]/g, '').toUpperCase();
-        if (plateClean && lPlate.includes(plateClean)) return true;
+        if (unitMercClean) {
+          const linePlates = l.match(/\b[A-Z]{3}[-\s]?\d[A-Z0-9]\d{2}\b/gi) || [];
+          if (linePlates.some((lp) => normalizePlateToMercosul(lp).replace(/[^A-Z0-9]/g, '') === unitMercClean)) {
+            return true;
+          }
+        }
         if (descNorm.length >= 4 && normalizeStr(l).includes(descNorm)) {
           return true;
         }
@@ -1484,17 +2183,11 @@ function parseSingleBlockToShift(params: {
       });
 
       if (matchedLine) {
+        empregada = true;
         const parsedLineCb = parseViaturaAlteracaoFromSegment(matchedLine);
         if (parsedLineCb.recognized) {
           teveAlteracao = parsedLineCb.teveAlteracao;
           alteracaoDescricao = parsedLineCb.alteracaoDescricao;
-          if (parsedLineCb.truncated) {
-            avisos.push({
-              campo: `Viatura ${v.placa}`,
-              nivel: 'AVISO',
-              mensagem: `Descrição de alteração da viatura ${v.placa} excedeu 200 caracteres e foi resumida automaticamente. Revise o texto.`
-            });
-          }
         } else {
           const ln = normalizeStr(matchedLine);
           const isNoChange =
@@ -1503,24 +2196,9 @@ function parseSingleBlockToShift(params: {
             /\b(alterac|avaria|defeito|manutencao|oficina|pneu|batida|colisao|farol|sirene|giroflex|bateria|guincho|problema|danific|arranh|quebr|sim\b)\b/.test(
               ln
             );
-
           if (!isNoChange && hasAlterKeyword) {
             teveAlteracao = true;
-            const cleanDesc = matchedLine.trim();
-            if (cleanDesc.length > 200) {
-              avisos.push({
-                campo: `Viatura ${v.placa}`,
-                nivel: 'AVISO',
-                mensagem: `Descrição de alteração da viatura ${v.placa} excedeu 200 caracteres e foi resumida automaticamente. Revise o texto.`
-              });
-            }
-            alteracaoDescricao = cleanDesc.slice(0, 200);
-          } else if (!isNoChange && descNorm && ln.length > 25) {
-            avisos.push({
-              campo: `Viatura ${v.placa}`,
-              nivel: 'AVISO',
-              mensagem: `A viatura ${v.placa} foi citada no texto ("${matchedLine.trim().slice(0, 90)}"). Confirme se houve alteração ou se está sem alterações.`
-            });
+            alteracaoDescricao = matchedLine.trim().slice(0, 200);
           }
         }
       }
@@ -1528,20 +2206,23 @@ function parseSingleBlockToShift(params: {
 
     return {
       viaturaId: v.id,
-      placa: v.placa || '',
+      placa: unitMercPlate || v.placa || '',
       descricao: descLabel,
+      perfil,
+      empregada,
       teveAlteracao,
       alteracaoDescricao
     };
   });
 
-  // Unrecognized vehicle plates
-  for (const plate of foundPlatesInText) {
-    if (!matchedPlates.has(plate)) {
+  const viaturasEmpregadasOuAlteracoes = viaturas.some((v) => v.empregada || v.teveAlteracao);
+
+  for (const plate of foundMercosulPlates) {
+    if (!matchedMercosulPlates.has(plate)) {
       avisos.push({
         campo: 'Viaturas',
         nivel: 'AVISO',
-        mensagem: `A placa "${plate}" mencionada no documento não pertence às viaturas cadastradas desta unidade (pode ser veículo de ocorrência ou placa não cadastrada).`
+        mensagem: `A placa "${plate}" (convertida ao padrão Mercosul) mencionada na seção de viaturas não pertence às viaturas cadastradas desta unidade.`
       });
     }
   }
@@ -1561,11 +2242,38 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 7. Synopsis (início na saudação "Senhor Inspetor / Coordenador / Delegado..." e fim em "Nada mais havendo a relatar / É o que temos a comunicar / Respeitosamente")
-  const { sinopseModo, sinopseGeral, sinopsesPorTopico } = buildPerTopicSinopsesIfDetected(
-    sinopseSource,
-    topicos
-  );
+  // 7. Synopsis (início na saudação "Senhor Inspetor / Coordenador / Delegado..." e fim em "é o que tem a relatar / Nada mais havendo a relatar / É o que temos a comunicar / Respeitosamente")
+  const builtSinopse = buildPerTopicSinopsesIfDetected(sinopseSource, topicos);
+  let { sinopseModo, sinopseGeral } = builtSinopse;
+  const { sinopsesPorTopico } = builtSinopse;
+
+  // Para relatório operacional, sinaliza/ajusta sinopse ao limite de 1000 caracteres do texto importado
+  if (isOperacionalUnit && sinopseModo === 'UNICA' && sinopseGeral.length > 1000) {
+    sinopseGeral = sinopseGeral.slice(0, 1000).trim();
+    avisos.push({
+      campo: 'Sinopse (Limite 1000 caracteres)',
+      nivel: 'AVISO',
+      mensagem:
+        'O texto principal da sinopse excedeu 1000 caracteres e foi ajustado automaticamente. Revise ou edite na pré-visualização antes de salvar.'
+    });
+  }
+
+  // Acrescenta na sinopse os integrantes retirados por observação entre parênteses na tabela MEMBROS
+  if (removedParentheticalMembers.length > 0) {
+    const parenBlock = removedParentheticalMembers.map((r) => r.sinopseLine).join('\n');
+    if (sinopseModo === 'UNICA') {
+      sinopseGeral = sinopseGeral.trim() ? `${sinopseGeral.trim()}\n\n${parenBlock}` : parenBlock;
+    } else {
+      const firstKey = Object.keys(sinopsesPorTopico)[0];
+      if (firstKey) {
+        sinopsesPorTopico[firstKey] = `${sinopsesPorTopico[firstKey]}\n\n${parenBlock}`.trim();
+      } else {
+        sinopseModo = 'UNICA';
+        sinopseGeral = parenBlock;
+      }
+    }
+  }
+
   const totalSinopseLen =
     sinopseModo === 'UNICA'
       ? sinopseGeral.trim().length
@@ -1593,6 +2301,9 @@ function parseSingleBlockToShift(params: {
     selected: !dup,
     sourceLabel,
     rawExcerpt: blockText.slice(0, 600),
+    importedNumeroSequencial: importedCom?.numeroSequencial ?? null,
+    importedAno: importedCom?.ano ?? null,
+    importedComunicacaoRaw: importedCom?.rawLine ?? null,
     dataPlantao,
     turno,
     horaInicio,
@@ -1606,6 +2317,7 @@ function parseSingleBlockToShift(params: {
     chefeEfetivoMasp: chief.chefeEfetivoMasp,
     chefeEfetivoMotivo: chief.chefeEfetivoMotivo,
     integrantes,
+    viaturasEmpregadasOuAlteracoes,
     viaturas,
     topicos,
     sinopseModo,
@@ -1613,7 +2325,11 @@ function parseSingleBlockToShift(params: {
     sinopsesPorTopico,
     imagensSinopse: [...imagensSinopse],
     avisosDuvidosos: avisos,
-    alreadyExistsComunicacao: dup?.comunicacaoNumero || null
+    alreadyExistsComunicacao: dup?.comunicacaoNumero || null,
+    scaleMismatch,
+    divergentMembers,
+    removedParentheticalMembers,
+    missingTeamMembers
   };
 }
 
@@ -1685,12 +2401,18 @@ function isLikelyQrCodeCanvas(canvas: HTMLCanvasElement, ctx: CanvasRenderingCon
 }
 
 /**
- * Extrai imagens embutidas no corpo do PDF (desconsiderando a logo no topo da página 1 e o QR Code do SEI).
+ * Extrai imagens embutidas estritamente DENTRO da sinopse do PDF (entre a saudação "Senhor..."
+ * e o encerramento "Respeitosamente / É o que temos a relatar..."), descartando logo PCMG no topo,
+ * selo "sei! assinatura eletrônica" e QR Code do SEI.
  */
 async function extractPdfBodyImages(
   pdf: any,
   fileName: string,
-  pageTexts: string[] = []
+  pageTexts: string[] = [],
+  synopsisBounds?: {
+    salutation?: { pageNum: number; y: number } | null;
+    closing?: { pageNum: number; y: number } | null;
+  }
 ): Promise<RelatorioPlantaoImagem[]> {
   if (typeof document === 'undefined') return [];
   const images: RelatorioPlantaoImagem[] = [];
@@ -1698,19 +2420,53 @@ async function extractPdfBodyImages(
   const OPS = (pdfjsLib as any).OPS || {};
   const paintXObj = OPS.paintImageXObject;
   const paintJpeg = OPS.paintJpegXObject;
+  const opSave = OPS.save;
+  const opRestore = OPS.restore;
+  const opTransform = OPS.transform;
+
+  const salAnchor = synopsisBounds?.salutation || null;
+  const closeAnchor = synopsisBounds?.closing || null;
+
+  const multiplyMatrix = (m1: number[], m2: number[]): number[] => [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+  ];
 
   try {
     for (let pageNum = 1; pageNum <= pdf.numPages && images.length < MAX_RELATORIO_PLANTAO_IMAGES; pageNum++) {
+      // Se sabemos exatamente em quais páginas começa e termina a sinopse, ignora páginas fora dela
+      if (salAnchor && pageNum < salAnchor.pageNum) continue;
+      if (closeAnchor && pageNum > closeAnchor.pageNum) continue;
+
       const page = await pdf.getPage(pageNum);
       const pageNorm = normalizeStr(pageTexts[pageNum - 1] || '');
       const pageHasSeiFooter = hasSeiFooterOrQrMarker(pageNorm);
-      // Warm up resources with tiny offscreen render if needed, or inspect operator list directly
       const opList = await page.getOperatorList();
       if (!opList || !Array.isArray(opList.fnArray)) continue;
 
+      let ctm: number[] = [1, 0, 0, 1, 0, 0];
+      const ctmStack: number[][] = [];
       let pageImgIdx = 0;
+
       for (let i = 0; i < opList.fnArray.length && images.length < MAX_RELATORIO_PLANTAO_IMAGES; i++) {
         const fn = opList.fnArray[i];
+        if (fn === opSave) {
+          ctmStack.push([...ctm]);
+          continue;
+        }
+        if (fn === opRestore) {
+          ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+          continue;
+        }
+        if (fn === opTransform && Array.isArray(opList.argsArray?.[i]) && opList.argsArray[i].length >= 6) {
+          ctm = multiplyMatrix(ctm, opList.argsArray[i]);
+          continue;
+        }
+
         if (fn !== paintXObj && fn !== paintJpeg) continue;
         const imgName = opList.argsArray?.[i]?.[0];
         if (!imgName || typeof imgName !== 'string') continue;
@@ -1719,7 +2475,22 @@ async function extractPdfBodyImages(
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
 
-        // Desconsidera a logo institucional/da unidade no topo da página 1
+        // Coordenada Y no espaço PDF (Y cresce de baixo para cima)
+        const imgBottomY = Number(ctm[5] || 0);
+        const imgHeightPdf = Math.abs(Number(ctm[3] || 0));
+        const imgMidY = imgBottomY + imgHeightPdf / 2;
+
+        // Na página da saudação, descarta imagens ACIMA da saudação (Y maior)
+        if (salAnchor && pageNum === salAnchor.pageNum && imgMidY > salAnchor.y + 12) {
+          pageImgIdx++;
+          continue;
+        }
+        // Na página do encerramento, descarta imagens ABAIXO do encerramento (Y menor)
+        if (closeAnchor && pageNum === closeAnchor.pageNum && imgMidY < closeAnchor.y - 12) {
+          pageImgIdx++;
+          continue;
+        }
+
         const isFirstPageLogoCandidate = pageNum === 1 && pageImgIdx === 0;
         pageImgIdx++;
 
@@ -1748,13 +2519,16 @@ async function extractPdfBodyImages(
             continue;
           }
 
-          // Se a página contém assinatura/autenticidade SEI e a imagem é pequena e quase quadrada, trata-se do QR Code do SEI
-          if (
-            pageHasSeiFooter &&
-            Math.max(width, height) <= 480 &&
-            Math.abs(width - height) / Math.max(width, height) <= 0.25
-          ) {
-            continue;
+          // Se a página contém assinatura/autenticidade SEI: descarta QR Code quadrado e selo retangular "sei! assinatura eletrônica"
+          if (pageHasSeiFooter) {
+            const isSmallSquareQr =
+              Math.max(width, height) <= 480 &&
+              Math.abs(width - height) / Math.max(width, height) <= 0.25;
+            const isSmallSeiBadge =
+              width <= 480 && height <= 220 && width > height * 1.15;
+            if (isSmallSquareQr || isSmallSeiBadge) {
+              continue;
+            }
           }
 
           const canvas = document.createElement('canvas');
@@ -1922,6 +2696,10 @@ export async function extractDocumentForRelatorioPlantao(
     const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(ab) });
     const pdf = await loadingTask.promise;
     const pageTexts: string[] = [];
+    let salutationAnchor: { pageNum: number; y: number } | null = null;
+    let closingAnchor: { pageNum: number; y: number } | null = null;
+    const pdfClosingRe =
+      /(?:nada\s+mais\s+havendo\s+a\s+(?:relatar|comunicar|tratar)|[ée]\s+o\s+que\s+(?:tem|temos|h[aá])\s+a\s+(?:comunicar|relatar|informar)|respeitosamente|documento\s+assinado\s+eletronicamente)/i;
 
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       const page = await pdf.getPage(pageNum);
@@ -1942,12 +2720,22 @@ export async function extractDocumentForRelatorioPlantao(
       const sortedY = Array.from(linesByY.keys()).sort((a, b) => b - a);
       const pageLines = sortedY.map((y) => {
         const items = (linesByY.get(y) || []).sort((a, b) => a.x - b.x);
-        return items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim();
+        const lineText = items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim();
+        if (!salutationAnchor && SALUTATION_START_RE.test(lineText)) {
+          salutationAnchor = { pageNum, y };
+        }
+        if (salutationAnchor && !closingAnchor && pdfClosingRe.test(lineText)) {
+          closingAnchor = { pageNum, y };
+        }
+        return lineText;
       });
       pageTexts.push(pageLines.join('\n'));
     }
 
-    const pdfImages = await extractPdfBodyImages(pdf, fileName, pageTexts);
+    const pdfImages = await extractPdfBodyImages(pdf, fileName, pageTexts, {
+      salutation: salutationAnchor,
+      closing: closingAnchor
+    });
     const fullText = pageTexts.join('\n').trim();
     if (!fullText && pdfImages.length === 0) {
       throw new Error(
@@ -1995,6 +2783,9 @@ export function parseRelatorioPlantaoContent(params: {
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
   feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  unitEscalas?: PlantaoEscalaConfig[];
+  isOperacionalUnit?: boolean;
   extraWarnings?: string[];
 }): RelatorioPlantaoParseResult {
   const {
@@ -2009,6 +2800,9 @@ export function parseRelatorioPlantaoContent(params: {
     availableTopics,
     existingReports,
     feriasList = [],
+    afastamentosList = [],
+    unitEscalas = [],
+    isOperacionalUnit = false,
     extraWarnings = []
   } = params;
 
@@ -2050,6 +2844,9 @@ export function parseRelatorioPlantaoContent(params: {
           availableTopics,
           existingReports,
           feriasList,
+          afastamentosList,
+          unitEscalas,
+          isOperacionalUnit,
           imagensSinopse: idx === 0 && tabularRows.length === 1 ? images : [],
           explicitFields: {
             dataPlantao: dataVal,
@@ -2068,8 +2865,7 @@ export function parseRelatorioPlantaoContent(params: {
 
   // 2. Parse free text blocks (Word, PDF, non-tabular Excel, Pasted Transcription, or direct image)
   if (text.trim() || (shifts.length === 0 && images.length > 0)) {
-    // Preserva os marcadores de título apenas para dividir múltiplos plantões no mesmo arquivo;
-    // em seguida parseSingleBlockToShift desconsidera completamente "Comunicação PCMG/...", "RELATÓRIO DE PLANTÃO" e "EQUIPE <NOME>."
+    // Preserva os marcadores de título para dividir múltiplos plantões e extrair Comunicação nº + EQUIPE
     const baseForSplit = stripInstitutionalNoiseAndSeiFooter(text, { preserveMultiShiftHeaders: true });
     const blocks = baseForSplit ? splitMultiShiftText(baseForSplit) : [''];
     blocks.forEach((block, idx) => {
@@ -2088,6 +2884,9 @@ export function parseRelatorioPlantaoContent(params: {
           availableTopics,
           existingReports,
           feriasList,
+          afastamentosList,
+          unitEscalas,
+          isOperacionalUnit,
           imagensSinopse: idx === 0 ? images : [],
           extraWarnings: idx === 0 ? extraWarnings : []
         })

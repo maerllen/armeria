@@ -25,18 +25,23 @@ import {
 } from 'lucide-react';
 import {
   EquipeUnidade,
+  PlantaoEscalaConfig,
   RelatorioPlantaoImagem,
   RelatorioPlantaoRecord,
   RelatorioPlantaoTurno,
   User,
+  UsuarioAfastamento,
   UsuarioFerias,
   ViaturaUnidade
 } from '../types';
 import { storage } from '../services/storage';
 import { formatDateBr } from '../utils/plantaoSchedule';
+import { formatMasp } from '../utils/masks';
 import {
   MAX_RELATORIO_PLANTAO_IMAGES,
+  ParsedDivergentMember,
   ParsedRelatorioPlantaoShift,
+  ParsedScalePreviousShiftOption,
   extractDocumentForRelatorioPlantao,
   extractImagesFromPastedHtml,
   parseRelatorioPlantaoContent,
@@ -55,6 +60,9 @@ interface ModalImportarTranscreverPlantaoProps {
   availableTopics: string[];
   existingReports: RelatorioPlantaoRecord[];
   feriasList?: UsuarioFerias[];
+  afastamentosList?: UsuarioAfastamento[];
+  unitEscalas?: PlantaoEscalaConfig[];
+  isOperacionalUnit?: boolean;
   onClose: () => void;
   onLoadSingleIntoForm: (shift: ParsedRelatorioPlantaoShift, origem: 'IMPORTACAO' | 'TRANSCRICAO') => void;
   onSavedSuccessfully: (info: { count: number; isBatch: boolean; message: string }) => Promise<void> | void;
@@ -72,6 +80,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   availableTopics,
   existingReports,
   feriasList = [],
+  afastamentosList = [],
+  unitEscalas = [],
+  isOperacionalUnit = false,
   onClose,
   onLoadSingleIntoForm,
   onSavedSuccessfully
@@ -128,6 +139,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         availableTopics,
         existingReports,
         feriasList,
+        afastamentosList,
+        unitEscalas,
+        isOperacionalUnit,
         extraWarnings: extracted.warnings
       });
       if (parsed.shifts.length === 0) {
@@ -261,7 +275,10 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         unitViaturas,
         availableTopics,
         existingReports,
-        feriasList
+        feriasList,
+        afastamentosList,
+        unitEscalas,
+        isOperacionalUnit
       });
       if (parsed.shifts.length === 0) {
         setErrorMsg('Não foi possível identificar informações estruturadas no texto colado.');
@@ -326,9 +343,202 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
     );
   };
 
+  const handleResolveScaleMismatchWithDate = (
+    tempId: string,
+    option: ParsedScalePreviousShiftOption
+  ) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        const dup = existingReports.find(
+          (r) => r.dataPlantao === option.dataPlantao && r.turno === option.turno
+        );
+        const filteredAvisos = s.avisosDuvidosos.filter(
+          (a) => a.campo !== 'Escala / Equipe' && a.campo !== 'Duplicidade'
+        );
+        if (dup) {
+          filteredAvisos.push({
+            campo: 'Duplicidade',
+            nivel: 'ERRO',
+            mensagem: `Já existe um relatório salvo para ${formatDateBr(option.dataPlantao)} (${option.turno}) — ${dup.comunicacaoNumero}.`
+          });
+        }
+        return {
+          ...s,
+          dataPlantao: option.dataPlantao,
+          turno: option.turno,
+          horaInicio: option.horaInicio,
+          horaFim: option.horaFim,
+          alreadyExistsComunicacao: dup?.comunicacaoNumero || null,
+          avisosDuvidosos: filteredAvisos,
+          scaleMismatch: s.scaleMismatch
+            ? {
+                ...s.scaleMismatch,
+                resolution: 'USE_DATE',
+                selectedDateOption: option
+              }
+            : null
+        };
+      })
+    );
+  };
+
+  const handleResolveScaleMismatchAsTeamSubstitution = (tempId: string) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        return {
+          ...s,
+          teveAlteracaoEquipe: true,
+          avisosDuvidosos: s.avisosDuvidosos.filter((a) => a.campo !== 'Escala / Equipe'),
+          scaleMismatch: s.scaleMismatch
+            ? {
+                ...s.scaleMismatch,
+                resolution: 'TEAM_SUBSTITUTION',
+                selectedDateOption: null
+              }
+            : null
+        };
+      })
+    );
+  };
+
+  const handleResolveDivergentMember = (
+    tempId: string,
+    divId: string,
+    resolution: ParsedDivergentMember['resolution'],
+    replacedMemberUserId?: string | null
+  ) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        const currentDivs = s.divergentMembers || [];
+        const targetDiv = currentDivs.find((d) => d.id === divId);
+        if (!targetDiv) return s;
+
+        const updatedDivs = currentDivs.map((d) =>
+          d.id === divId
+            ? { ...d, resolution, replacedMemberUserId: replacedMemberUserId || null }
+            : d
+        );
+
+        let nextIntegrantes = [...s.integrantes];
+
+        // Remove previous extra entry for this divergent member if switching resolution
+        if (targetDiv.userId) {
+          nextIntegrantes = nextIntegrantes.filter(
+            (m) => !(m.userId === targetDiv.userId && m.isExtra)
+          );
+          // Clear previous substitution pointing to this divergent member
+          nextIntegrantes = nextIntegrantes.map((m) =>
+            m.substitutoUserId === targetDiv.userId
+              ? {
+                  ...m,
+                  status: 'AUSENTE',
+                  substitutoUserId: undefined,
+                  substitutoNome: undefined,
+                  substitutoMasp: undefined
+                }
+              : m
+          );
+        }
+
+        if (resolution === 'ADICIONAR_EXTRA' && targetDiv.userId) {
+          const alreadyIn = nextIntegrantes.some((m) => m.userId === targetDiv.userId);
+          if (!alreadyIn) {
+            nextIntegrantes.push({
+              userId: targetDiv.userId,
+              name: targetDiv.name,
+              masp: formatMasp(targetDiv.masp || ''),
+              cargo: targetDiv.cargo || '',
+              ocupacaoEstrategica: null,
+              isChefeOriginal: false,
+              isSegundoChefeOriginal: false,
+              isExtra: true,
+              status: 'PRESENTE',
+              observacao: 'Incluído no relatório após revisão da tabela MEMBROS.'
+            });
+          }
+        } else if (resolution === 'SUBSTITUIR' && targetDiv.userId && replacedMemberUserId) {
+          nextIntegrantes = nextIntegrantes.map((m) =>
+            m.userId === replacedMemberUserId
+              ? {
+                  ...m,
+                  status: 'SUBSTITUIDO',
+                  substitutoUserId: targetDiv.userId!,
+                  substitutoNome: targetDiv.name,
+                  substitutoMasp: formatMasp(targetDiv.masp || ''),
+                  observacao: `Substituído por ${targetDiv.name} (MASP ${formatMasp(targetDiv.masp || '')})`
+                }
+              : m
+          );
+        }
+
+        const anyPending = updatedDivs.some((d) => d.resolution === 'PENDING');
+        const nextAvisos = anyPending
+          ? s.avisosDuvidosos
+          : s.avisosDuvidosos.filter(
+              (a) => a.campo !== 'Divergência na Equipe (MEMBROS)' && a.campo !== 'Divergência na Equipe'
+            );
+
+        return {
+          ...s,
+          teveAlteracaoEquipe: true,
+          integrantes: nextIntegrantes,
+          divergentMembers: updatedDivs,
+          avisosDuvidosos: nextAvisos
+        };
+      })
+    );
+  };
+
+  const handleUpdateViaturaInShift = (
+    tempId: string,
+    viaturaId: string,
+    patch: { empregada?: boolean; teveAlteracao?: boolean; alteracaoDescricao?: string }
+  ) => {
+    setShifts((prev) =>
+      prev.map((s) => {
+        if (s.tempId !== tempId) return s;
+        const nextVtrs = s.viaturas.map((v) => {
+          if (v.viaturaId !== viaturaId) return v;
+          const merged = { ...v, ...patch };
+          if (patch.teveAlteracao === false) {
+            merged.alteracaoDescricao = '';
+          }
+          if (patch.teveAlteracao === true) {
+            merged.empregada = true;
+          }
+          return merged;
+        });
+        return {
+          ...s,
+          viaturas: nextVtrs,
+          viaturasEmpregadasOuAlteracoes: nextVtrs.some((v) => v.empregada || v.teveAlteracao)
+        };
+      })
+    );
+  };
+
+  const getUnresolvedBlockReason = (shift: ParsedRelatorioPlantaoShift): string | null => {
+    if (shift.scaleMismatch?.detected && shift.scaleMismatch.resolution === 'PENDING') {
+      return 'Resolva a divergência entre a equipe do documento e a escala de plantão antes de salvar.';
+    }
+    const pendingDiv = (shift.divergentMembers || []).find((d) => d.resolution === 'PENDING');
+    if (pendingDiv) {
+      return `Resolva a divergência do integrante "${pendingDiv.name}" na tabela MEMBROS antes de salvar.`;
+    }
+    return null;
+  };
+
   const handleConfirmSingleSave = async (encerrarAgora: boolean) => {
     const shift = shifts[0];
     if (!shift) return;
+    const blockReason = getUnresolvedBlockReason(shift);
+    if (blockReason) {
+      setErrorMsg(blockReason);
+      return;
+    }
     if (!shift.dataPlantao || !/^\d{4}-\d{2}-\d{2}$/.test(shift.dataPlantao)) {
       setErrorMsg('Informe uma data válida para o plantão antes de salvar.');
       return;
@@ -347,6 +557,8 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         turno: shift.turno,
         horaInicio: shift.horaInicio,
         horaFim: shift.horaFim,
+        importedNumeroSequencial: shift.importedNumeroSequencial || null,
+        importedAno: shift.importedAno || null,
         equipeId: shift.equipeId,
         equipeNome: shift.equipeNome.trim(),
         equipeAbreviacao: shift.equipeAbreviacao || undefined,
@@ -356,6 +568,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         chefeEfetivoMasp: shift.chefeEfetivoMasp,
         chefeEfetivoMotivo: shift.chefeEfetivoMotivo,
         integrantes: shift.integrantes,
+        viaturasEmpregadasOuAlteracoes:
+          shift.viaturasEmpregadasOuAlteracoes ??
+          shift.viaturas.some((v) => v.empregada || v.teveAlteracao),
         viaturas: shift.viaturas.map((v) => ({
           ...v,
           alteracaoDescricao: v.teveAlteracao
@@ -406,6 +621,8 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
           turno: shift.turno,
           horaInicio: shift.horaInicio,
           horaFim: shift.horaFim,
+          importedNumeroSequencial: shift.importedNumeroSequencial || null,
+          importedAno: shift.importedAno || null,
           equipeId: shift.equipeId,
           equipeNome: shift.equipeNome.trim() || 'Equipe Importada',
           equipeAbreviacao: shift.equipeAbreviacao || undefined,
@@ -415,6 +632,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
           chefeEfetivoMasp: shift.chefeEfetivoMasp,
           chefeEfetivoMotivo: shift.chefeEfetivoMotivo,
           integrantes: shift.integrantes,
+          viaturasEmpregadasOuAlteracoes:
+            shift.viaturasEmpregadasOuAlteracoes ??
+            shift.viaturas.some((v) => v.empregada || v.teveAlteracao),
           viaturas: shift.viaturas.map((v) => ({
             ...v,
             alteracaoDescricao: v.teveAlteracao
@@ -752,6 +972,158 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                       </span>
                     </div>
 
+                    {/* Scale Mismatch Resolver */}
+                    {singleShift.scaleMismatch?.detected && (
+                      <div
+                        className={`p-4 rounded-xl border space-y-3 ${
+                          singleShift.scaleMismatch.resolution === 'PENDING'
+                            ? 'bg-rose-950/35 border-rose-500/50'
+                            : 'bg-emerald-950/25 border-emerald-500/40'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <p className="text-xs font-black text-rose-200 flex items-center gap-1.5">
+                              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                              Equipe não coincide com o plantão, deseja informar a data do plantão ou alteração da equipe?
+                            </p>
+                            <p className="text-[11px] text-slate-300">
+                              Na escala oficial de <strong>{formatDateBr(singleShift.dataPlantao)}</strong> ({singleShift.turno}) está prevista a equipe{' '}
+                              <strong className="text-amber-300">{singleShift.scaleMismatch.scheduledTeamName}</strong>, mas o documento informa a equipe{' '}
+                              <strong className="text-cyan-300">{singleShift.scaleMismatch.parsedTeamName}</strong>.
+                            </p>
+                          </div>
+                          {singleShift.scaleMismatch.resolution !== 'PENDING' && (
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+                              {singleShift.scaleMismatch.resolution === 'USE_DATE'
+                                ? 'Data ajustada pela escala'
+                                : 'Substituição de equipe confirmada'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-700 space-y-2">
+                            <p className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider">
+                              1. Selecionar um plantão anterior da equipe {singleShift.scaleMismatch.parsedTeamName}
+                            </p>
+                            {singleShift.scaleMismatch.previousShiftsForParsedTeam.length > 0 ? (
+                              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                                {singleShift.scaleMismatch.previousShiftsForParsedTeam.map((opt) => {
+                                  const isPicked =
+                                    singleShift.scaleMismatch?.resolution === 'USE_DATE' &&
+                                    singleShift.dataPlantao === opt.dataPlantao &&
+                                    singleShift.turno === opt.turno;
+                                  return (
+                                    <button
+                                      key={`${opt.dataPlantao}-${opt.turno}`}
+                                      type="button"
+                                      onClick={() => handleResolveScaleMismatchWithDate(singleShift.tempId, opt)}
+                                      className={`w-full text-left px-3 py-1.5 rounded-lg border text-xs font-semibold transition flex items-center justify-between ${
+                                        isPicked
+                                          ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-black'
+                                          : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                      }`}
+                                    >
+                                      <span>
+                                        {formatDateBr(opt.dataPlantao)} — {opt.turno === 'DIURNO' ? 'Diurno' : 'Noturno'} ({opt.horaInicio} às {opt.horaFim})
+                                      </span>
+                                      {isPicked && <Check className="w-3.5 h-3.5" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-slate-400">
+                                Nenhum plantão anterior desta equipe foi encontrado nos últimos meses da escala.
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-700 flex flex-col justify-between gap-2">
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                                2. Informar substituição da equipe
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                Mantém a data <strong>{formatDateBr(singleShift.dataPlantao)}</strong> ({singleShift.turno}) e registra que a equipe{' '}
+                                <strong>{singleShift.scaleMismatch.parsedTeamName}</strong> substituiu{' '}
+                                <strong>{singleShift.scaleMismatch.scheduledTeamName}</strong>.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleResolveScaleMismatchAsTeamSubstitution(singleShift.tempId)}
+                              className={`w-full px-3 py-2 rounded-lg text-xs font-black transition ${
+                                singleShift.scaleMismatch.resolution === 'TEAM_SUBSTITUTION'
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                              }`}
+                            >
+                              {singleShift.scaleMismatch.resolution === 'TEAM_SUBSTITUTION'
+                                ? '✓ Substituição de Equipe Confirmada'
+                                : 'Confirmar Substituição da Equipe'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Número Único da Comunicação (importado) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold uppercase text-amber-300 mb-1">
+                          Número Único da Comunicação (Seq.)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={singleShift.importedNumeroSequencial ?? ''}
+                          onChange={(e) => {
+                            const val = Number.parseInt(e.target.value, 10);
+                            updateShiftField(
+                              singleShift.tempId,
+                              'importedNumeroSequencial',
+                              Number.isFinite(val) && val > 0 ? val : null
+                            );
+                          }}
+                          placeholder="Auto"
+                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                        />
+                      </div>
+                      <div className="sm:col-span-1">
+                        <label className="block text-[10px] font-bold uppercase text-amber-300 mb-1">
+                          Ano
+                        </label>
+                        <input
+                          type="number"
+                          min={2020}
+                          max={2100}
+                          value={singleShift.importedAno ?? ''}
+                          onChange={(e) => {
+                            const val = Number.parseInt(e.target.value, 10);
+                            updateShiftField(
+                              singleShift.tempId,
+                              'importedAno',
+                              Number.isFinite(val) ? val : null
+                            );
+                          }}
+                          placeholder={String(new Date().getFullYear())}
+                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                        />
+                      </div>
+                      <div className="sm:col-span-3 flex flex-col justify-center">
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          Prévia da Numeração
+                        </span>
+                        <p className="text-xs font-mono font-bold text-cyan-300 truncate mt-1">
+                          {singleShift.importedNumeroSequencial && singleShift.importedAno
+                            ? `Nº ${String(singleShift.importedNumeroSequencial).padStart(2, '0')}/${singleShift.importedAno} (extraído do documento)`
+                            : 'Será atribuído automaticamente pela sequência da unidade'}
+                        </p>
+                      </div>
+                    </div>
+
                     {/* Editable Core Metadata */}
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                       <div>
@@ -810,12 +1182,139 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                       </div>
                     </div>
 
+                    {/* Divergent Members from MEMBROS Table */}
+                    {(singleShift.divergentMembers || []).length > 0 && (
+                      <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-500/45 space-y-3">
+                        <div>
+                          <p className="text-xs font-black text-amber-200 flex items-center gap-1.5">
+                            <Users className="w-4 h-4 text-amber-400 shrink-0" />
+                            Divergência de Integrantes (Tabela MEMBROS × Equipe da Escala)
+                          </p>
+                          <p className="text-[11px] text-amber-200/80 mt-0.5">
+                            Escolha o que fazer com cada policial divergente encontrado na tabela MEMBROS (a decisão altera apenas este relatório).
+                          </p>
+                        </div>
+                        <div className="space-y-2.5">
+                          {(singleShift.divergentMembers || []).map((div) => (
+                            <div
+                              key={div.id}
+                              className="p-3 rounded-lg bg-slate-950/80 border border-slate-700 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-white">
+                                    {div.name}{' '}
+                                    {div.masp && (
+                                      <span className="font-mono text-amber-300">({formatMasp(div.masp)})</span>
+                                    )}
+                                  </p>
+                                  <p className="text-[11px] text-slate-400">
+                                    {div.reason === 'FORA_DA_EQUIPE'
+                                      ? `${div.cargo || 'Policial'} cadastrado no sistema, mas não pertence à equipe "${singleShift.equipeNome}".`
+                                      : `Não localizado no cadastro do sistema (linha: "${div.rawRowText}").`}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    div.resolution === 'PENDING'
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : 'bg-emerald-500/20 text-emerald-300'
+                                  }`}
+                                >
+                                  {div.resolution === 'PENDING'
+                                    ? 'Pendente'
+                                    : div.resolution === 'SUBSTITUIR'
+                                    ? 'Substituindo integrante'
+                                    : div.resolution === 'ADICIONAR_EXTRA'
+                                    ? 'Incluído como extra'
+                                    : 'Excluído do relatório'}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {div.userId && singleShift.integrantes.length > 0 && (
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      value={div.resolution === 'SUBSTITUIR' ? div.replacedMemberUserId || '' : ''}
+                                      onChange={(e) => {
+                                        if (e.target.value) {
+                                          handleResolveDivergentMember(
+                                            singleShift.tempId,
+                                            div.id,
+                                            'SUBSTITUIR',
+                                            e.target.value
+                                          );
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-[11px] text-slate-100"
+                                    >
+                                      <option value="">Substituir integrante da equipe...</option>
+                                      {singleShift.integrantes
+                                        .filter((m) => !m.isExtra)
+                                        .map((m) => (
+                                          <option key={m.userId} value={m.userId}>
+                                            Substituir {m.name} ({m.status})
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </div>
+                                )}
+                                {div.userId && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleResolveDivergentMember(singleShift.tempId, div.id, 'ADICIONAR_EXTRA')
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                                      div.resolution === 'ADICIONAR_EXTRA'
+                                        ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-cyan-300'
+                                    }`}
+                                  >
+                                    Incluir como Extra no Relatório
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleResolveDivergentMember(singleShift.tempId, div.id, 'EXCLUIR')
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                                    div.resolution === 'EXCLUIR'
+                                      ? 'bg-rose-500 text-white border-rose-400'
+                                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-rose-300'
+                                  }`}
+                                >
+                                  Excluir do Relatório
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Removed Parenthetical Members Transparency */}
+                    {(singleShift.removedParentheticalMembers || []).length > 0 && (
+                      <div className="p-3 rounded-xl bg-sky-950/30 border border-sky-500/35 space-y-1.5">
+                        <p className="text-xs font-bold text-sky-300">
+                          Integrantes com observação entre parênteses retirados da equipe e inseridos na sinopse ({singleShift.removedParentheticalMembers!.length}):
+                        </p>
+                        <ul className="space-y-1 text-[11px] text-sky-100/90">
+                          {singleShift.removedParentheticalMembers!.map((rm, idx) => (
+                            <li key={idx} className="font-mono">
+                              • {rm.sinopseLine}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     {/* Integrantes & Viaturas Summary */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
                         <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5 text-amber-400" />
-                          Integrantes Identificados ({singleShift.integrantes.length})
+                          Integrantes Ativos no Relatório ({singleShift.integrantes.length})
                         </p>
                         {singleShift.chefeEfetivoNome && (
                           <p className="text-[11px] text-amber-300">
@@ -827,21 +1326,29 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                             Nenhum integrante vinculado automaticamente. Use &ldquo;Carregar no Formulário&rdquo; se desejar ajustar.
                           </p>
                         ) : (
-                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
                             {singleShift.integrantes.map((m) => (
                               <span
                                 key={m.userId}
                                 className={`px-2 py-0.5 rounded-md border text-[11px] ${
                                   m.status === 'FERIAS'
                                     ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                                    : m.status === 'SUBSTITUIDO'
+                                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                                    : m.status !== 'PRESENTE'
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
                                     : 'bg-slate-800 border-slate-700 text-slate-200'
                                 }`}
                               >
-                                {m.name}{' '}
+                                {m.name} {m.masp ? `(${formatMasp(m.masp)})` : ''}{' '}
                                 {m.status === 'FERIAS'
-                                  ? `(${m.observacao || 'Férias'})`
+                                  ? `— ${m.observacao || 'Férias'}`
+                                  : m.status === 'SUBSTITUIDO' && m.substitutoNome
+                                  ? `→ Subst.: ${m.substitutoNome}`
                                   : m.status !== 'PRESENTE'
-                                  ? `(${m.status})`
+                                  ? `— ${m.status}`
+                                  : m.isExtra
+                                  ? '— EXTRA'
                                   : ''}
                               </span>
                             ))}
@@ -852,30 +1359,67 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                       <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
                         <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
                           <Car className="w-3.5 h-3.5 text-cyan-400" />
-                          Viaturas ({singleShift.viaturas.length})
+                          Viaturas ({singleShift.viaturas.filter((v) => v.empregada).length} empregada(s) de {singleShift.viaturas.length})
                         </p>
                         {singleShift.viaturas.length === 0 ? (
                           <p className="text-[11px] text-slate-500">Nenhuma viatura cadastrada na unidade.</p>
                         ) : (
-                          <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
                             {singleShift.viaturas.map((v) => (
-                              <div key={v.viaturaId} className="text-[11px] space-y-0.5 pb-1 border-b border-slate-800/70 last:border-0">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-mono text-slate-200 font-bold">{v.placa}</span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded font-bold ${
+                              <div
+                                key={v.viaturaId}
+                                className={`p-2 rounded-lg border text-[11px] space-y-1.5 ${
+                                  v.empregada
+                                    ? 'bg-slate-950/90 border-cyan-500/35'
+                                    : 'bg-slate-950/40 border-slate-800 opacity-75'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <label className="flex items-center gap-1.5 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(v.empregada)}
+                                      onChange={(e) =>
+                                        handleUpdateViaturaInShift(singleShift.tempId, v.viaturaId, {
+                                          empregada: e.target.checked
+                                        })
+                                      }
+                                      className="accent-cyan-500"
+                                    />
+                                    <span className="font-mono text-slate-100 font-bold">{v.placa}</span>
+                                    <span className="text-[10px] text-slate-400">
+                                      ({String(v.perfil || '').toUpperCase() === 'DESCARACTERIZADA' ? 'Descaract.' : 'Caract.'})
+                                    </span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateViaturaInShift(singleShift.tempId, v.viaturaId, {
+                                        teveAlteracao: !v.teveAlteracao
+                                      })
+                                    }
+                                    className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                                       v.teveAlteracao
-                                        ? 'bg-amber-500/20 text-amber-300'
-                                        : 'bg-emerald-500/15 text-emerald-300'
+                                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                        : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                                     }`}
                                   >
-                                    {v.teveAlteracao ? 'Com alteração' : 'Sem alterações'}
-                                  </span>
+                                    {v.teveAlteracao ? 'Alteração: SIM' : 'Alteração: NÃO'}
+                                  </button>
                                 </div>
-                                {v.teveAlteracao && v.alteracaoDescricao && (
-                                  <p className="text-[11px] text-amber-200/90 leading-snug">
-                                    {v.alteracaoDescricao}
-                                  </p>
+                                {v.teveAlteracao && (
+                                  <input
+                                    type="text"
+                                    maxLength={200}
+                                    value={v.alteracaoDescricao || ''}
+                                    onChange={(e) =>
+                                      handleUpdateViaturaInShift(singleShift.tempId, v.viaturaId, {
+                                        alteracaoDescricao: e.target.value
+                                      })
+                                    }
+                                    placeholder="Descreva a alteração da viatura..."
+                                    className="w-full px-2 py-1 rounded bg-slate-900 border border-amber-500/40 text-[11px] text-amber-100"
+                                  />
                                 )}
                               </div>
                             ))}
@@ -1195,6 +1739,9 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
 
             {singleShift ? (
               <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] text-slate-400 mr-1 hidden lg:inline">
+                  Após salvo: exclusão em até 2h • edição em até 24h após o término do plantão
+                </span>
                 <button
                   type="button"
                   disabled={saving}
@@ -1208,7 +1755,11 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                 </button>
                 <button
                   type="button"
-                  disabled={saving || Boolean(singleShift.alreadyExistsComunicacao)}
+                  disabled={
+                    saving ||
+                    Boolean(singleShift.alreadyExistsComunicacao) ||
+                    Boolean(getUnresolvedBlockReason(singleShift))
+                  }
                   onClick={() => handleConfirmSingleSave(false)}
                   className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
                 >
@@ -1217,7 +1768,11 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                 </button>
                 <button
                   type="button"
-                  disabled={saving || Boolean(singleShift.alreadyExistsComunicacao)}
+                  disabled={
+                    saving ||
+                    Boolean(singleShift.alreadyExistsComunicacao) ||
+                    Boolean(getUnresolvedBlockReason(singleShift))
+                  }
                   onClick={() => handleConfirmSingleSave(true)}
                   className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5"
                 >

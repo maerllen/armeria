@@ -408,10 +408,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
       if (!term) return true;
       const uUnit = allTeacherGroupUnits.find((un) => un.id === u.unitId);
       const uDept = allTeacherGroupDepts.find((dp) => dp.id === (u.departmentId || uUnit?.departmentId));
+      const termDigits = term.replace(/\D/g, '');
       return (
         (u.name || '').toLowerCase().includes(term) ||
         (u.masp || '').toLowerCase().includes(term) ||
         formatMasp(u.masp).toLowerCase().includes(term) ||
+        (termDigits.length >= 2 && cleanMasp(u.masp).includes(termDigits)) ||
         (u.professorSigla || '').toLowerCase().includes(term) ||
         (u.professorLotacao || '').toLowerCase().includes(term) ||
         (uUnit?.name || '').toLowerCase().includes(term) ||
@@ -1262,7 +1264,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       let savedUserId = editingUser?.id || '';
       if (editingUser) {
         await storage.updateUser(editingUser.id, {
-          masp: canEditOtherUserMasp ? cleanMaspInput : editingUser.masp,
+          masp: canEditOtherUserMasp ? formatMasp(cleanMaspInput) : formatMasp(editingUser.masp),
           name: name.trim(),
           phone: cleanPhone(phone),
           cargo,
@@ -1303,7 +1305,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       } else {
         const added = await storage.addUser({
           name: name.trim(),
-          masp: cleanMaspInput,
+          masp: formatMasp(cleanMaspInput),
           phone: cleanPhone(phone),
           cargo,
           numeroOperador: cleanNumOp || undefined,
@@ -1968,10 +1970,12 @@ export const UserModule: React.FC<UserModuleProps> = ({
     const term = searchTerm.toLowerCase().trim();
     if (term) {
       const maspFmt = formatMasp(u.masp).toLowerCase();
+      const termDigits = term.replace(/\D/g, '');
       const matchesText =
         u.name.toLowerCase().includes(term) ||
         u.masp.toLowerCase().includes(term) ||
         maspFmt.includes(term) ||
+        (termDigits.length >= 2 && cleanMasp(u.masp).includes(termDigits)) ||
         (u.cargo || '').toLowerCase().includes(term) ||
         (u.numeroOperador || '').toLowerCase().includes(term);
       if (!matchesText) return false;
@@ -7230,7 +7234,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     .filter(u => {
                       const t = equipeInternalSearch.trim().toLowerCase();
                       if (!t) return true;
-                      return u.name.toLowerCase().includes(t) || u.masp.includes(t) || (u.numeroOperador || '').includes(t);
+                      const tDigits = t.replace(/\D/g, '');
+                      return (
+                        u.name.toLowerCase().includes(t) ||
+                        u.masp.toLowerCase().includes(t) ||
+                        formatMasp(u.masp).toLowerCase().includes(t) ||
+                        (tDigits.length >= 2 && cleanMasp(u.masp).includes(tDigits)) ||
+                        (u.numeroOperador || '').toLowerCase().includes(t)
+                      );
                     })
                     .sort((a, b) =>
                       compareTeamUsersByHierarchyAndMasp(a, b, {
@@ -7304,12 +7315,14 @@ export const UserModule: React.FC<UserModuleProps> = ({
                   <div className="max-h-40 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl divide-y divide-slate-800/70">
                     {(() => {
                       const q = equipeExternalSearch.trim().toLowerCase();
+                      const qDigits = q.replace(/\D/g, '');
                       const candidates = allSystemUsersUnfiltered
                         .filter(u => u.unitId !== selectedUnitId && !equipeMembroIds.includes(u.id))
                         .filter(u =>
                           u.name.toLowerCase().includes(q) ||
                           u.masp.toLowerCase().includes(q) ||
-                          formatMasp(u.masp).toLowerCase().includes(q)
+                          formatMasp(u.masp).toLowerCase().includes(q) ||
+                          (qDigits.length >= 2 && cleanMasp(u.masp).includes(qDigits))
                         )
                         .slice(0, 15);
                       if (candidates.length === 0) {

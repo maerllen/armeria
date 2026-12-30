@@ -463,7 +463,23 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const [importModalMode, setImportModalMode] = useState<'IMPORTAR' | 'TRANSCREVER' | null>(null);
   const [importOrigem, setImportOrigem] = useState<RelatorioPlantaoOrigem>('MANUAL');
   const [importAvisos, setImportAvisos] = useState<RelatorioPlantaoImportWarning[]>([]);
+  const [importedNumeroSequencial, setImportedNumeroSequencial] = useState<number | null>(null);
+  const [importedAno, setImportedAno] = useState<number | null>(null);
   const [skipAutoResolveOnce, setSkipAutoResolveOnce] = useState(false);
+
+  const canDeleteReport = (rep: RelatorioPlantaoRecord): boolean => {
+    if (isGeral) return true;
+    if (rep.canDeleteWithin2h) return true;
+    if (rep.deletavelAte) {
+      const limitMs = new Date(rep.deletavelAte).getTime();
+      if (Number.isFinite(limitMs) && Date.now() <= limitMs) return true;
+    }
+    if (rep.createdAt) {
+      const createdMs = new Date(rep.createdAt).getTime();
+      if (Number.isFinite(createdMs) && Date.now() <= createdMs + 2 * 60 * 60 * 1000) return true;
+    }
+    return false;
+  };
 
   // Previous report Ciente state
   const [acknowledgingCienteId, setAcknowledgingCienteId] = useState<string | null>(null);
@@ -1164,6 +1180,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   const populateFormFromReport = (rep: RelatorioPlantaoRecord) => {
     setEditingReportId(rep.id);
     setEditingReportMeta(rep);
+    setImportedNumeroSequencial(null);
+    setImportedAno(null);
     setDataPlantao(rep.dataPlantao);
     setTurno(rep.turno);
     setHoraInicio(rep.horaInicio);
@@ -1242,6 +1260,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           setEditingReportMeta(null);
           setImportOrigem('MANUAL');
           setImportAvisos([]);
+          setImportedNumeroSequencial(null);
+          setImportedAno(null);
           const resolved = resolveScheduledShiftForForm(dataPlantao, turno);
           setHoraInicio(resolved.horaInicio);
           setHoraFim(resolved.horaFim);
@@ -1932,6 +1952,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setEditingReportMeta(null);
     setImportOrigem(origem);
     setImportAvisos(shift.avisosDuvidosos || []);
+    setImportedNumeroSequencial(shift.importedNumeroSequencial ?? null);
+    setImportedAno(shift.importedAno ?? null);
     setDataPlantao(shift.dataPlantao);
     setTurno(shift.turno);
     setHoraInicio(shift.horaInicio);
@@ -1941,7 +1963,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setEquipeAbreviacao(shift.equipeAbreviacao || '');
     setTeveAlteracaoEquipe(shift.teveAlteracaoEquipe);
     setIntegrantes(shift.integrantes);
-    setViaturas(shift.viaturas);
+    const mergedViaturas = buildDefaultViaturasList(shift.viaturas || []);
+    setViaturas(mergedViaturas);
+    setViaturasEmpregadasOuAlteracoes(
+      Boolean(
+        shift.viaturasEmpregadasOuAlteracoes ??
+          mergedViaturas.some((v) => Boolean(v.empregada) || Boolean(v.teveAlteracao))
+      )
+    );
     setTopicos(shift.topicos);
     setSinopseModo(shift.sinopseModo);
     setSinopseGeral(shift.sinopseGeral);
@@ -1949,7 +1978,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
     setImagensSinopse(Array.isArray(shift.imagensSinopse) ? shift.imagensSinopse : []);
     setActiveSubTab('RELATAR');
     setFeedbackSuccess(
-      'Dados extraídos carregados no formulário! Revise os avisos destacados e confirme para salvar ou encerrar.'
+      'Dados extraídos carregados no formulário! Revise os dados e confirme para salvar ou encerrar (exclusão permitida em até 2h e edição até 24h após o término do plantão).'
     );
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1997,7 +2026,7 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
   };
 
   const handleConfirmDeleteReport = async () => {
-    if (!reportPendingDelete || !isGeral) return;
+    if (!reportPendingDelete || !canDeleteReport(reportPendingDelete)) return;
     setDeletingReport(true);
     setFeedbackError('');
     setFeedbackSuccess('');
@@ -2484,6 +2513,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
             horaInicio,
             horaFim,
             origemRegistro: importOrigem,
+            importedNumeroSequencial:
+              importOrigem !== 'MANUAL' ? importedNumeroSequencial : null,
+            importedAno: importOrigem !== 'MANUAL' ? importedAno : null,
             ...commonPayload
           });
 
@@ -2494,11 +2526,13 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
 
       setImportOrigem('MANUAL');
       setImportAvisos([]);
+      setImportedNumeroSequencial(null);
+      setImportedAno(null);
       populateFormFromReport(res.data);
       setFeedbackSuccess(
         encerrarAgora
-          ? `Relatório ${res.data.comunicacaoNumero} encerrado com sucesso! Ele permanecerá editável por 24 horas (${formatDateTimeBr(res.data.editavelAte)}).`
-          : `Rascunho ${res.data.comunicacaoNumero} salvo com sucesso! Sem atividade, será encerrado automaticamente em ${formatDateTimeBr(res.data.autoEncerrarEm)}.`
+          ? `Relatório ${res.data.comunicacaoNumero} encerrado com sucesso! Editável até 24h após o término do plantão (${formatDateTimeBr(res.data.editavelAte)}) e excluível em até 2 horas após a inserção.`
+          : `Rascunho ${res.data.comunicacaoNumero} salvo com sucesso! Excluível em até 2 horas após a inserção e encerramento automático em ${formatDateTimeBr(res.data.autoEncerrarEm)}.`
       );
       await loadUnitWorkspace(activeUnitButton.id, historyYear);
       if (onRefresh) onRefresh();
@@ -2764,15 +2798,19 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               <Printer className="w-3.5 h-3.5 text-cyan-400" />
               <span>Imprimir</span>
             </button>
-            {isGeral && (
+            {canDeleteReport(rep) && (
               <button
                 type="button"
                 onClick={() => setReportPendingDelete(rep)}
                 className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-bold text-rose-200 transition flex items-center gap-1.5"
-                title="Excluir relatório (exclusivo perfil Geral)"
+                title={
+                  isGeral
+                    ? 'Excluir relatório (perfil Geral)'
+                    : 'Excluir relatório (disponível em até 2 horas após inserção)'
+                }
               >
                 <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                <span>Excluir</span>
+                <span>{isGeral ? 'Excluir' : 'Excluir (2h)'}</span>
               </button>
             )}
           </div>
@@ -3330,8 +3368,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   {loadingPreview
                     ? 'Calculando numeração sequencial...'
                     : editingReportMeta?.comunicacaoNumero ||
-                      numeroPreview?.comunicacaoNumero ||
-                      'Selecione a data e turno'}
+                      (importedNumeroSequencial
+                        ? `Comunicação nº ${importedNumeroSequencial}/${importedAno || Number.parseInt(dataPlantao.slice(0, 4), 10) || new Date().getFullYear()} (importado)`
+                        : numeroPreview?.comunicacaoNumero || 'Selecione a data e turno')}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -6176,14 +6215,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
                   <Printer className="w-3.5 h-3.5" />
                   <span>Imprimir / PDF</span>
                 </button>
-                {isGeral && (
+                {canDeleteReport(viewingReport) && (
                   <button
                     type="button"
                     onClick={() => setReportPendingDelete(viewingReport)}
                     className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-1.5"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Excluir</span>
+                    <span>{isGeral ? 'Excluir' : 'Excluir (2h)'}</span>
                   </button>
                 )}
                 <button
@@ -6655,8 +6694,8 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
         </div>
       )}
 
-      {/* Modal de Confirmação de Exclusão (Exclusivo Usuário Geral) */}
-      {isGeral && reportPendingDelete && (
+      {/* Modal de Confirmação de Exclusão (Geral ou até 2h após inserção) */}
+      {reportPendingDelete && canDeleteReport(reportPendingDelete) && (
         <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-rose-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-800 bg-rose-950/30 flex items-center gap-3">
@@ -6665,7 +6704,11 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-black text-white">Excluir Relatório de Plantão</h3>
-                <p className="text-[11px] text-rose-200/80">Ação exclusiva do perfil Geral — irreversível</p>
+                <p className="text-[11px] text-rose-200/80">
+                  {isGeral
+                    ? 'Ação definitiva (perfil Geral) — irreversível'
+                    : 'Exclusão permitida em até 2 horas após inserção — irreversível'}
+                </p>
               </div>
             </div>
             <div className="p-5 space-y-3 text-xs text-slate-200">
@@ -6920,6 +6963,9 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           availableTopics={availableTopicTitles}
           existingReports={relatoriosList}
           feriasList={feriasList}
+          afastamentosList={afastamentosList}
+          unitEscalas={unitEscalas}
+          isOperacionalUnit={!isPatrimonialUnit}
           onClose={() => setImportModalMode(null)}
           onLoadSingleIntoForm={handleLoadImportedShiftIntoForm}
           onSavedSuccessfully={async (info) => {

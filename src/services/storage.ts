@@ -1258,14 +1258,20 @@ class StorageService {
 
   public loginLocalFallback(masp: string): { success: boolean; user: User | null; error?: string } {
     const cleanMasp = masp.replace(/\D/g, '');
-    let user = this.state.users.find(u => u.masp === cleanMasp);
+    let user = this.state.users.find(u => (u.masp || '').replace(/\D/g, '') === cleanMasp);
     
     if (!user) {
       // Create local master user fallback if not present
       if (cleanMasp === '1255748' || cleanMasp === '2222222' || cleanMasp === '3333333' || cleanMasp === '4444444') {
+        const formattedFallbackMasp =
+          cleanMasp.length === 8
+            ? `${cleanMasp[0]}.${cleanMasp.slice(1, 4)}.${cleanMasp.slice(4, 7)}-${cleanMasp[7]}`
+            : cleanMasp.length === 7
+            ? `${cleanMasp.slice(0, 3)}.${cleanMasp.slice(3, 6)}-${cleanMasp[6]}`
+            : cleanMasp;
         user = {
           id: `usr-fallback-${cleanMasp}`,
-          masp: cleanMasp,
+          masp: formattedFallbackMasp,
           password: cleanMasp,
           name: cleanMasp === '1255748' ? 'Administrador Geral Master (Modo Local)' : `Policial MASP ${cleanMasp}`,
           phone: '31999998888',
@@ -1361,7 +1367,7 @@ class StorageService {
       // Update local state fallback if matching
       const targetUser = this.state.users.find(u => u.id === userId);
       if (targetUser) {
-        targetUser.password = targetUser.masp;
+        targetUser.password = (targetUser.masp || '').replace(/\D/g, '');
         targetUser.mustChangePassword = true;
       }
       
@@ -6368,6 +6374,8 @@ class StorageService {
     turno: RelatorioPlantaoTurno;
     horaInicio: string;
     horaFim: string;
+    importedNumeroSequencial?: number | null;
+    importedAno?: number | null;
     equipeId?: string | null;
     equipeNome: string;
     equipeAbreviacao?: string;
@@ -6414,6 +6422,8 @@ class StorageService {
       turno: RelatorioPlantaoTurno;
       horaInicio: string;
       horaFim: string;
+      importedNumeroSequencial?: number | null;
+      importedAno?: number | null;
       equipeId?: string | null;
       equipeNome: string;
       equipeAbreviacao?: string;
@@ -6423,6 +6433,7 @@ class StorageService {
       chefeEfetivoMasp?: string | null;
       chefeEfetivoMotivo?: string | null;
       integrantes: RelatorioPlantaoIntegrante[];
+      viaturasEmpregadasOuAlteracoes?: boolean;
       viaturas: RelatorioPlantaoViaturaItem[];
       topicos: string[];
       sinopseModo: RelatorioPlantaoSinopseModo;

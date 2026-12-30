@@ -289,8 +289,13 @@ export function canUserGrantGerenciarPlantaoEscala(
 ): boolean {
   if (!user) return false;
   const eff = user.activeRole || user.role;
-  const allRoles = [eff, user.role, ...(user.roles || [])].filter(Boolean);
-  return allRoles.includes('Geral') || allRoles.includes('Administrador') || allRoles.includes('Armeiro');
+  const allRoles = [eff, user.role, ...(user.roles || [])].filter(Boolean) as string[];
+  return (
+    allRoles.includes('Geral') ||
+    allRoles.includes('Administrador') ||
+    allRoles.includes('Administrativo') ||
+    allRoles.includes('Armeiro')
+  );
 }
 
 export function canUserManagePlantaoEscala(
@@ -6167,6 +6172,8 @@ export interface RelatorioPlantaoRecord {
   isLocked: boolean;
   encerradoEm?: string | null;
   editavelAte?: string | null;
+  deletavelAte?: string | null;
+  canDeleteWithin2h?: boolean;
   origemRegistro?: RelatorioPlantaoOrigem | string;
   loteImportacaoId?: string | null;
   importadoEm?: string | null;

@@ -22,6 +22,8 @@ import {
   User,
   UsuarioAfastamento,
   UsuarioFerias,
+  canOrgNodeHavePlantao,
+  canUserManagePlantaoEscala,
   getUnitDisplayName
 } from '../types';
 import { storage } from '../services/storage';
@@ -125,16 +127,45 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     loadEscalas();
   }, [currentUser.id]);
 
-  // Identify every continuous scale track where currentUser participates
+  const effectiveRole = currentUser.activeRole || currentUser.role;
+  const allUserRoles = useMemo(
+    () => [effectiveRole, currentUser.role, ...(currentUser.roles || [])].filter(Boolean) as string[],
+    [effectiveRole, currentUser.role, currentUser.roles]
+  );
+  const isGeral = allUserRoles.includes('Geral');
+  const isAdmin = allUserRoles.includes('Administrador') || allUserRoles.includes('Administrativo');
+  const isArmeiro = allUserRoles.includes('Armeiro');
+  const isDeptScopedManager =
+    !isGeral &&
+    (isAdmin || (isArmeiro && currentUser.managementScope === 'department'));
+  const canViewManagerScales = useMemo(
+    () => canUserManagePlantaoEscala(currentUser),
+    [currentUser]
+  );
+
+  // Identify every continuous scale track visible to currentUser (own participation + management scope)
   const userScales = useMemo<ResolvedUserScaleItem[]>(() => {
     const uid = currentUser.id;
     const groupedByTrack = new Map<string, PlantaoEscalaConfig[]>();
+    const participatedTrackKeys = new Set<string>();
 
     const isUserInEquipe = (eq: EquipeUnidade): boolean => {
       if (eq.substitutoUserId && eq.substitutoUserId === uid) return true;
       if (eq.chefeEquipeId === uid || eq.segundoChefeEquipeId === uid) return true;
       if ((eq.membros || []).some((m) => m.userId === uid)) return true;
       if ((eq.subequipes || []).some((sub) => (sub.membroUserIds || []).includes(uid))) return true;
+      return false;
+    };
+
+    const canManageUnitScale = (unitId?: string | null, deptId?: string | null): boolean => {
+      if (!canViewManagerScales) return false;
+      if (isGeral) return true;
+      if (unitId && currentUser.unitId && unitId === currentUser.unitId) return true;
+      if (isDeptScopedManager && currentUser.departmentId) {
+        if (deptId && deptId === currentUser.departmentId) return true;
+        const unitObj = unitId ? allUnits.find((u) => u.id === unitId) : undefined;
+        if (unitObj && unitObj.departmentId === currentUser.departmentId) return true;
+      }
       return false;
     };
 
@@ -156,8 +187,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
         if (multiEqs.some((e) => isUserInEquipe(e))) participates = true;
       }
 
-      if (participates) {
+      const managerAllowed = canManageUnitScale(esc.unitId, esc.departmentId);
+
+      if (participates || managerAllowed) {
         const trackKey = getPlantaoTrackKey(esc);
+        if (participates) participatedTrackKeys.add(trackKey);
         const list = groupedByTrack.get(trackKey) || [];
         list.push(esc);
         groupedByTrack.set(trackKey, list);
@@ -182,10 +216,16 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     }
 
     // Fallback for teams marked concorreEscala === true that haven't saved a PLANTAO_ESCALAS yet
-    const userCompetingEquipes = allEquipes.filter((eq) => eq.concorreEscala && isUserInEquipe(eq));
+    const visibleCompetingEquipes = allEquipes.filter((eq) => {
+      if (!eq.concorreEscala) return false;
+      if (isUserInEquipe(eq)) return true;
+      if (!canManageUnitScale(eq.unitId, eq.departmentId)) return false;
+      const unitObj = allUnits.find((u) => u.id === eq.unitId);
+      return canOrgNodeHavePlantao(unitObj);
+    });
     const firstOfMonthIso = `${nowRef.getFullYear()}-${String(nowRef.getMonth() + 1).padStart(2, '0')}-01`;
 
-    for (const eq of userCompetingEquipes) {
+    for (const eq of visibleCompetingEquipes) {
       const mode = eq.escalaTipo === 'ESCALA_INDIVIDUAL' ? 'ESCALA_INDIVIDUAL' : 'ESCALA_EQUIPES';
       const trackKey = getPlantaoTrackKey({
         unitId: eq.unitId,
@@ -194,6 +234,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       });
       if (groupedByTrack.has(trackKey)) continue;
       groupedByTrack.set(trackKey, []);
+      if (isUserInEquipe(eq)) participatedTrackKeys.add(`virtual-${trackKey}`);
 
       const unitObj = allUnits.find((u) => u.id === eq.unitId) || null;
       const deptObj = unitObj
@@ -227,9 +268,34 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       });
     }
 
+    items.sort((a, b) => {
+      const aPart = participatedTrackKeys.has(a.id) ? 0 : 1;
+      const bPart = participatedTrackKeys.has(b.id) ? 0 : 1;
+      if (aPart !== bPart) return aPart - bPart;
+      const aOwnUnit = a.config.unitId === currentUser.unitId ? 0 : 1;
+      const bOwnUnit = b.config.unitId === currentUser.unitId ? 0 : 1;
+      if (aOwnUnit !== bOwnUnit) return aOwnUnit - bOwnUnit;
+      const aUnitLabel = a.unit ? getUnitDisplayName(a.unit) : '';
+      const bUnitLabel = b.unit ? getUnitDisplayName(b.unit) : '';
+      const uCmp = aUnitLabel.localeCompare(bUnitLabel, 'pt-BR');
+      if (uCmp !== 0) return uCmp;
+      return (a.config.nome || '').localeCompare(b.config.nome || '', 'pt-BR');
+    });
+
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedEscalas, allEquipes, allUnits, allDepartments, currentUser.id]);
+  }, [
+    savedEscalas,
+    allEquipes,
+    allUnits,
+    allDepartments,
+    currentUser.id,
+    currentUser.unitId,
+    currentUser.departmentId,
+    canViewManagerScales,
+    isGeral,
+    isDeptScopedManager
+  ]);
 
   // Select first available scale automatically
   useEffect(() => {
@@ -345,6 +411,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     () => new Set(myCompetitors.map((c) => c.id)),
     [myCompetitors]
   );
+
+  useEffect(() => {
+    if (myCompetitors.length === 0 && filterMode === 'MINHA_EQUIPE') {
+      setFilterMode('TODOS');
+    }
+  }, [myCompetitors.length, filterMode]);
 
   const myTeamDisplayLabel = useMemo(() => {
     if (myCompetitors.length === 0) return 'Minha Equipe';
@@ -504,13 +576,17 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-slate-100">Minha Escala de Plantões</h1>
+              <h1 className="text-xl font-bold text-slate-100">
+                {myCompetitors.length > 0 ? 'Minha Escala de Plantões' : 'Escala de Plantões'}
+              </h1>
               <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold uppercase">
                 Regime 12x24 / 12x72
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Consulte o mês vigente, navegue por escalas anteriores ou confira a previsão dos meses futuros. Seus plantões aparecem destacados com borda verde.
+              {myCompetitors.length > 0
+                ? 'Consulte o mês vigente, navegue por escalas anteriores ou confira a previsão dos meses futuros. Seus plantões aparecem destacados com borda verde.'
+                : 'Consulte o mês vigente, navegue por escalas anteriores ou confira a previsão dos meses futuros das unidades disponíveis.'}
             </p>
           </div>
         </div>
@@ -520,11 +596,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
             <select
               value={activeScale?.id || ''}
               onChange={(e) => setSelectedScaleId(e.target.value)}
-              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-amber-500 max-w-xs sm:max-w-sm"
             >
               {userScales.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.config.nome} {s.unit ? `(${s.unit.name})` : ''}
+                  {s.unit ? `${getUnitDisplayName(s.unit)} — ` : ''}
+                  {s.config.nome}
                 </option>
               ))}
             </select>
@@ -572,9 +649,15 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       ) : !activeScale || !schedule ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
           <CalendarIcon className="w-8 h-8 text-slate-500 mx-auto" />
-          <p className="text-sm font-bold text-slate-200">Nenhuma escala ativa encontrada para o seu perfil.</p>
+          <p className="text-sm font-bold text-slate-200">
+            {canViewManagerScales
+              ? 'Nenhuma escala de plantão configurada nas unidades disponíveis.'
+              : 'Nenhuma escala ativa encontrada para o seu perfil.'}
+          </p>
           <p className="text-xs text-slate-400">
-            Assim que sua unidade configurar e salvar a escala de plantão das equipes, o calendário será exibido aqui.
+            {canViewManagerScales
+              ? 'Configure e salve a escala de plantão na Gerência de Plantões (módulo Usuários) para visualizá-la aqui.'
+              : 'Assim que sua unidade configurar e salvar a escala de plantão das equipes, o calendário será exibido aqui.'}
           </p>
         </div>
       ) : (
@@ -720,10 +803,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <span className="inline-block w-2.5 h-2.5 rounded ring-2 ring-emerald-400" />
-                  <span>Seu Plantão</span>
-                </span>
+                {myCompetitors.length > 0 && (
+                  <span className="flex items-center gap-1.5">
+                    <span className="inline-block w-2.5 h-2.5 rounded ring-2 ring-emerald-400" />
+                    <span>Seu Plantão</span>
+                  </span>
+                )}
                 <span className="flex items-center gap-1.5">
                   <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
                   <strong>D</strong> ({activeVersionForMonth?.horaInicioDiurno || '07:00'}–{activeVersionForMonth?.horaInicioNoturno || '19:00'})

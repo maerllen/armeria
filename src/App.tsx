@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { User, Department, Unit, VaultSpace, Caliber, AmmunitionStock, Weapon, Movement, AmmunitionMovement, ModuleType, PopOperacional, getAllowedModulesForUser, canAccessGestaoCursos, getSystemLogo, DEFAULT_SYSTEM_LOGO } from './types';
+import { User, Department, Unit, VaultSpace, Caliber, AmmunitionStock, Weapon, Movement, AmmunitionMovement, ModuleType, PopOperacional, getAllowedModulesForUser, canAccessGestaoCursos, canUserManagePlantaoEscala, getSystemLogo, DEFAULT_SYSTEM_LOGO } from './types';
 import { storage } from './services/storage';
 import { Navbar } from './components/BarraNavegacao';
 import { Sidebar } from './components/BarraLateral';
@@ -38,7 +38,7 @@ import { PortalAulaMobileQr } from './components/PortalAulaMobileQr';
 import { ModuloPermutasAulas, canUserManagePermutas } from './components/ModuloPermutasAulas';
 import { ModuloEscala } from './components/ModuloEscala';
 import { Shield, Users, Crosshair, Disc, Vault, ArrowRightLeft, FileText, AlertTriangle, Key, Activity, Clock, Bomb, Dog } from 'lucide-react';
-import { formatTimestamp } from './utils/masks';
+import { formatTimestamp, cleanMasp } from './utils/masks';
 import { usePreloader } from './context/PreloaderContext';
 import { showTopAlert } from './components/TopLayerAlert';
 
@@ -283,6 +283,11 @@ export default function App() {
     );
   }, [effectiveUser?.id, dataSyncTick]);
 
+  const canManagePlantaoEscalaUser = useMemo(
+    () => canUserManagePlantaoEscala(effectiveUser),
+    [effectiveUser]
+  );
+
   useEffect(() => {
     let cancelled = false;
     if (!effectiveUser?.id) {
@@ -290,8 +295,8 @@ export default function App() {
       setScaleParticipationLoading(false);
       return;
     }
-    if (isInCompetingEquipe) {
-      setHasSavedScaleParticipation(true);
+    if (isInCompetingEquipe || canManagePlantaoEscalaUser) {
+      setHasSavedScaleParticipation(isInCompetingEquipe);
       setScaleParticipationLoading(false);
       return;
     }
@@ -315,15 +320,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [effectiveUser?.id, isInCompetingEquipe, dataSyncTick]);
+  }, [effectiveUser?.id, isInCompetingEquipe, canManagePlantaoEscalaUser, dataSyncTick]);
 
   const isUserInAnyScale = isInCompetingEquipe || hasSavedScaleParticipation;
+  const canViewEscalaModule = isUserInAnyScale || canManagePlantaoEscalaUser;
 
   useEffect(() => {
     if (!currentUser) return;
     const allowed = getAllowedModulesForUser(currentUser, allUnitsForAccess, allDepartmentsForAccess, externalTeamUnitIds);
     if (activeModule === 'escala') {
-      if (!scaleParticipationLoading && !isUserInAnyScale) {
+      if (!scaleParticipationLoading && !canViewEscalaModule) {
         setActiveModule(allowed[0] || 'meu-perfil');
       }
       return;
@@ -337,7 +343,7 @@ export default function App() {
     allUnitsForAccess,
     allDepartmentsForAccess,
     externalTeamUnitIds,
-    isUserInAnyScale,
+    canViewEscalaModule,
     scaleParticipationLoading
   ]);
 
@@ -354,7 +360,7 @@ export default function App() {
       setCurrentUser(res.user);
       await refreshData();
 
-      if (res.user.password === res.user.masp) {
+      if (Boolean(res.user.password) && res.user.password === cleanMasp(res.user.masp)) {
         setShowChangePasswordModal(true);
       } else {
         setShowChangePasswordModal(false);
@@ -884,7 +890,7 @@ export default function App() {
             ).length;
           })()}
           readyReceiptsCount={readyReceiptsCount}
-          showEscalaModule={isUserInAnyScale}
+          showEscalaModule={canViewEscalaModule}
           isOpenMobile={isMobileMenuOpen}
           onCloseMobile={() => setIsMobileMenuOpen(false)}
         />
@@ -1029,7 +1035,7 @@ export default function App() {
             />
           )}
 
-          {activeModule === 'escala' && effectiveUser && isUserInAnyScale && (
+          {activeModule === 'escala' && effectiveUser && canViewEscalaModule && (
             <ModuloEscala
               currentUser={effectiveUser}
               users={allUsers}
@@ -1313,21 +1319,21 @@ export default function App() {
           pendingWeaponCautelasCount={pendingWeaponCautelasCount}
           pendingAmmoCautelasCount={pendingAmmoCautelasCount}
           pendingMaterialCautelasCount={pendingMaterialCautelasCount}
-          showEscalaModule={isUserInAnyScale}
+          showEscalaModule={canViewEscalaModule}
         />
       )}
 
       {/* Change Password Modal */}
-      {(showChangePasswordModal || currentUser.password === currentUser.masp || currentUser.mustChangePassword) && currentUser && (
+      {(showChangePasswordModal || (Boolean(currentUser.password) && currentUser.password === cleanMasp(currentUser.masp)) || currentUser.mustChangePassword) && currentUser && (
         <ChangePasswordModal
           user={currentUser}
-          isMandatory={currentUser.password === currentUser.masp || currentUser.mustChangePassword}
+          isMandatory={(Boolean(currentUser.password) && currentUser.password === cleanMasp(currentUser.masp)) || currentUser.mustChangePassword}
           onSuccess={() => {
             setShowChangePasswordModal(false);
             refreshData();
           }}
           onCancel={
-            (currentUser.password === currentUser.masp || currentUser.mustChangePassword)
+            ((Boolean(currentUser.password) && currentUser.password === cleanMasp(currentUser.masp)) || currentUser.mustChangePassword)
               ? handleLogout
               : () => setShowChangePasswordModal(false)
           }
