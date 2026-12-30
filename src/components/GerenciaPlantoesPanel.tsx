@@ -53,6 +53,7 @@ import {
   extractSelectableNameTokens,
   formatDateBr,
   formatDateStr,
+  formatNightHoursFromMinutes,
   generatePlantaoTimelineCalendarMonth,
   getPhoneticTeamName,
   getPlantaoTrackKey,
@@ -641,7 +642,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       allUsersById,
       feriasList,
       afastamentosList,
-      isPatrimonial: isPatrimonialUnit
+      isPatrimonial: isPatrimonialUnit,
+      holidayLocation: selectedUnit
+        ? { estado: selectedUnit.estado, cidade: selectedUnit.cidade }
+        : undefined
     });
   }, [
     effectiveVersionsForCalendar,
@@ -651,7 +655,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     allUsersById,
     feriasList,
     afastamentosList,
-    isPatrimonialUnit
+    isPatrimonialUnit,
+    selectedUnit
   ]);
 
   const schedule = timelineResult.schedule;
@@ -1319,12 +1324,30 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     </span>
   );
 
-  const renderShiftCell = (slot: PlantaoShiftSlotInfo, prefix: 'D' | 'N', horaStr: string) => {
+  const renderShiftCell = (
+    slot: PlantaoShiftSlotInfo,
+    prefix: 'D' | 'N',
+    horaStr: string,
+    isHighlightDay = false,
+    holidayName?: string | null
+  ) => {
+    const highlightBand = isHighlightDay ? (
+      <span
+        className="-my-1 self-stretch w-5 sm:w-6 bg-red-500 shrink-0"
+        aria-hidden="true"
+      />
+    ) : null;
+
     if (slot.competitor) {
       const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const tooltipParts = [
         `${prefix === 'D' ? 'Diurno' : 'Noturno'} (${horaStr}): ${slot.competitor.nome}`
       ];
+      if (holidayName) {
+        tooltipParts.push(`Feriado: ${holidayName}`);
+      } else if (isHighlightDay) {
+        tooltipParts.push('Fim de semana (Sábado / Domingo)');
+      }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(
           slot.statusNote
@@ -1343,9 +1366,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={tooltipParts.join('\n')}
-          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border overflow-hidden text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
         >
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -1368,9 +1392,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`}
-          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 overflow-hidden text-[10px] text-rose-200"
         >
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="truncate font-bold">Vago • {slot.replacedCompetitor.abreviacao}</span>
         </div>
       );
@@ -1380,17 +1405,19 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`}
-          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 overflow-hidden text-[10px] text-rose-200"
         >
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 overflow-hidden text-[10px] text-slate-500">
         {renderShiftPrefix(prefix)}
+        {highlightBand}
         <span>Vago</span>
       </div>
     );
@@ -3212,6 +3239,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 <Moon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <strong>N</strong> = Noturno ({horaInicioNoturno}–{horaInicioDiurno})
               </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-3.5 h-2.5 rounded-[2px] bg-red-500 shrink-0" />
+                <span>Sáb / Dom / Feriado</span>
+              </span>
             </div>
           </div>
 
@@ -3237,6 +3268,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                   <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
                     {week.map((day) => {
                       const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
+                      const isHighlightDay =
+                        day.isWeekendOrHoliday ?? (isWeekend || Boolean(day.holidayName));
                       const isStartDay = day.dateStr === dataInicio;
                       if (!day.isCurrentMonth) {
                         return (
@@ -3255,16 +3288,18 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                           className={`min-h-[100px] p-2 flex flex-col justify-between gap-1.5 transition ${
                             isStartDay
                               ? 'bg-amber-500/10 ring-1 ring-inset ring-amber-400/60'
-                              : isWeekend
+                              : isHighlightDay
                               ? 'bg-slate-950/60'
                               : 'bg-slate-900'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-1">
                             <span
                               className={`text-xs font-mono font-black ${
                                 isStartDay
                                   ? 'text-amber-300'
+                                  : day.holidayName
+                                  ? 'text-red-400'
                                   : isWeekend
                                   ? 'text-slate-300'
                                   : 'text-slate-200'
@@ -3272,11 +3307,21 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                             >
                               {String(day.dayOfMonth).padStart(2, '0')}
                             </span>
-                            {isStartDay && (
-                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">
-                                Início
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1">
+                              {day.holidayName && (
+                                <span
+                                  title={`Feriado: ${day.holidayName}`}
+                                  className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/45 text-red-300 truncate max-w-[72px]"
+                                >
+                                  Feriado
+                                </span>
+                              )}
+                              {isStartDay && (
+                                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">
+                                  Início
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           {day.isBeforeStart ? (
@@ -3288,12 +3333,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                               {renderShiftCell(
                                 day.diurnoInfo,
                                 'D',
-                                `${horaInicioDiurno}–${horaInicioNoturno}`
+                                `${horaInicioDiurno}–${horaInicioNoturno}`,
+                                isHighlightDay,
+                                day.holidayName
                               )}
                               {renderShiftCell(
                                 day.noturnoInfo,
                                 'N',
-                                `${horaInicioNoturno}–${horaInicioDiurno}`
+                                `${horaInicioNoturno}–${horaInicioDiurno}`,
+                                isHighlightDay,
+                                day.holidayName
                               )}
                             </div>
                           )}
@@ -3538,6 +3587,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         </div>
                         <div className="text-[10px] text-slate-400 mt-0.5">
                           {st?.diurnos || 0} Diurno • {st?.noturnos || 0} Noturno
+                        </div>
+                        <div
+                          className="text-[10px] text-sky-300 font-semibold mt-0.5 flex items-center justify-center gap-1"
+                          title="Horas noturnas computadas entre 22:00 e 05:00"
+                        >
+                          <Moon className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+                          <span>
+                            {formatNightHoursFromMinutes(st?.horasNoturnasMinutos || 0)} noturnas (22h–05h)
+                          </span>
                         </div>
                         {st && st.substituicoesAssumidas > 0 && (
                           <div className="text-[10px] text-sky-300 font-bold mt-0.5">

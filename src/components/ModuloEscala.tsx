@@ -34,6 +34,7 @@ import {
   PLANTAO_COLOR_PALETTE,
   PlantaoShiftSlotInfo,
   formatDateBr,
+  formatNightHoursFromMinutes,
   generatePlantaoTimelineCalendarMonth,
   getPlantaoTrackKey,
   getUserMonthlyStatuses,
@@ -396,7 +397,10 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       allUsersById,
       feriasList,
       afastamentosList,
-      isPatrimonial: isPat
+      isPatrimonial: isPat,
+      holidayLocation: activeScale.unit
+        ? { estado: activeScale.unit.estado, cidade: activeScale.unit.cidade }
+        : undefined
     });
   }, [activeScale, viewYear, viewMonth, unitEquipes, allUsersById, feriasList, afastamentosList]);
 
@@ -575,7 +579,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     let noturnos = 0;
     let totalPlantoes = 0;
     let totalHoras = 0;
-    if (!schedule) return { diurnos, noturnos, totalPlantoes, totalHoras };
+    let horasNoturnasMinutos = 0;
+    if (!schedule) return { diurnos, noturnos, totalPlantoes, totalHoras, horasNoturnasMinutos };
     const targetIds = isAnyFilterActive
       ? Array.from(activeFilterCompetitorIds!)
       : myCompetitors.map((c) => c.id);
@@ -586,9 +591,10 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
         noturnos += st.noturnos;
         totalPlantoes += st.totalPlantoes;
         totalHoras += st.totalHoras;
+        horasNoturnasMinutos += st.horasNoturnasMinutos || 0;
       }
     }
-    return { diurnos, noturnos, totalPlantoes, totalHoras };
+    return { diurnos, noturnos, totalPlantoes, totalHoras, horasNoturnasMinutos };
   }, [schedule, isAnyFilterActive, activeFilterCompetitorIds, myCompetitors]);
 
   const isSlotMine = (slot: PlantaoShiftSlotInfo): boolean => {
@@ -675,13 +681,31 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     </span>
   );
 
-  const renderShiftCell = (slot: PlantaoShiftSlotInfo, prefix: 'D' | 'N', horaStr: string) => {
+  const renderShiftCell = (
+    slot: PlantaoShiftSlotInfo,
+    prefix: 'D' | 'N',
+    horaStr: string,
+    isHighlightDay = false,
+    holidayName?: string | null
+  ) => {
     const mine = isSlotMine(slot);
+    const highlightBand = isHighlightDay ? (
+      <span
+        className="-my-1 self-stretch w-5 sm:w-6 bg-red-500 shrink-0"
+        aria-hidden="true"
+      />
+    ) : null;
+
     if (slot.competitor) {
       const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const tooltipParts = [
         `${prefix === 'D' ? 'Diurno' : 'Noturno'} (${horaStr}): ${slot.competitor.nome}`
       ];
+      if (holidayName) {
+        tooltipParts.push(`Feriado: ${holidayName}`);
+      } else if (isHighlightDay) {
+        tooltipParts.push('Fim de semana (Sábado / Domingo)');
+      }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(`6º Substituto cobrindo: ${slot.replacedCompetitor.nome}`);
       }
@@ -694,11 +718,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       return (
         <div
           title={tooltipParts.join('\n')}
-          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass} ${
+          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border overflow-hidden text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass} ${
             mine ? 'ring-2 ring-emerald-400/80' : ''
           }`}
         >
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -713,8 +738,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return (
-        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200">
+        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 overflow-hidden text-[10px] text-amber-200">
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Férias)</span>
         </div>
       );
@@ -722,16 +748,18 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return (
-        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200">
+        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 overflow-hidden text-[10px] text-rose-200">
           {renderShiftPrefix(prefix)}
+          {highlightBand}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 overflow-hidden text-[10px] text-slate-500">
         {renderShiftPrefix(prefix)}
+        {highlightBand}
         <span>Vago</span>
       </div>
     );
@@ -973,7 +1001,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                   {isAnyFilterActive ? activeFilterDisplayLabel : myTeamDisplayLabel}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 font-mono font-bold">
-                  {summaryStats.totalPlantoes} plantões ({summaryStats.totalHoras}h) • {summaryStats.diurnos}D / {summaryStats.noturnos}N
+                  {summaryStats.totalPlantoes} plantões ({summaryStats.totalHoras}h) • {summaryStats.diurnos}D / {summaryStats.noturnos}N • {formatNightHoursFromMinutes(summaryStats.horasNoturnasMinutos)} noturnas (22h–05h)
                 </span>
               </div>
             )}
@@ -1187,6 +1215,10 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                   <Moon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   <strong>N</strong> ({activeVersionForMonth?.horaInicioNoturno || '19:00'}–{activeVersionForMonth?.horaInicioDiurno || '07:00'})
                 </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-3.5 h-2.5 rounded-[2px] bg-red-500 shrink-0" />
+                  <span>Sáb / Dom / Feriado</span>
+                </span>
               </div>
             </div>
 
@@ -1210,6 +1242,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                     <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
                       {week.map((day) => {
                         const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
+                        const isHighlightDay =
+                          day.isWeekendOrHoliday ?? (isWeekend || Boolean(day.holidayName));
                         const showDiurno = !isAnyFilterActive || isSlotMatchingActiveFilter(day.diurnoInfo);
                         const showNoturno = !isAnyFilterActive || isSlotMatchingActiveFilter(day.noturnoInfo);
                         const hasMyShift =
@@ -1231,24 +1265,38 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                             className={`min-h-[100px] p-2 flex flex-col justify-between gap-1.5 transition ${
                               hasMyShift
                                 ? 'bg-emerald-500/10'
-                                : isWeekend
+                                : isHighlightDay
                                 ? 'bg-slate-950/60'
                                 : 'bg-slate-900'
                             }`}
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-1">
                               <span
                                 className={`text-xs font-mono font-black ${
-                                  hasMyShift ? 'text-emerald-300' : 'text-slate-200'
+                                  hasMyShift
+                                    ? 'text-emerald-300'
+                                    : day.holidayName
+                                    ? 'text-red-400'
+                                    : 'text-slate-200'
                                 }`}
                               >
                                 {String(day.dayOfMonth).padStart(2, '0')}
                               </span>
-                              {hasMyShift && (
-                                <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200">
-                                  Plantão
-                                </span>
-                              )}
+                              <div className="flex items-center gap-1">
+                                {day.holidayName && (
+                                  <span
+                                    title={`Feriado: ${day.holidayName}`}
+                                    className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/45 text-red-300 truncate max-w-[72px]"
+                                  >
+                                    Feriado
+                                  </span>
+                                )}
+                                {hasMyShift && (
+                                  <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200">
+                                    Plantão
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             {day.isBeforeStart ? (
@@ -1265,7 +1313,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                   renderShiftCell(
                                     day.diurnoInfo,
                                     'D',
-                                    `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`
+                                    `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`,
+                                    isHighlightDay,
+                                    day.holidayName
                                   )
                                 ) : (
                                   <div
@@ -1277,7 +1327,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                   renderShiftCell(
                                     day.noturnoInfo,
                                     'N',
-                                    `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`
+                                    `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`,
+                                    isHighlightDay,
+                                    day.holidayName
                                   )
                                 ) : (
                                   <div
@@ -1499,6 +1551,15 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                           </div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
                             {st?.diurnos || 0} Diurno • {st?.noturnos || 0} Noturno
+                          </div>
+                          <div
+                            className="text-[10px] text-sky-300 font-semibold mt-0.5 flex items-center justify-center gap-1"
+                            title="Horas noturnas computadas entre 22:00 e 05:00"
+                          >
+                            <Moon className="w-2.5 h-2.5 text-sky-400 shrink-0" />
+                            <span>
+                              {formatNightHoursFromMinutes(st?.horasNoturnasMinutos || 0)} noturnas (22h–05h)
+                            </span>
                           </div>
                           {st && st.substituicoesAssumidas > 0 && (
                             <div className="text-[10px] text-sky-300 font-bold mt-0.5">

@@ -67,6 +67,8 @@ export interface PlantaoCalendarDay {
   noturno: PlantaoCompetitor | null;
   diurnoInfo: PlantaoShiftSlotInfo;
   noturnoInfo: PlantaoShiftSlotInfo;
+  holidayName?: string | null;
+  isWeekendOrHoliday?: boolean;
 }
 
 export interface PlantaoCompetitorMonthlyStats {
@@ -75,6 +77,8 @@ export interface PlantaoCompetitorMonthlyStats {
   noturnos: number;
   totalPlantoes: number;
   totalHoras: number;
+  horasNoturnasMinutos: number;
+  horasNoturnas: number;
   datasDiurno: number[];
   datasNoturno: number[];
   substituicoesAssumidas: number;
@@ -367,6 +371,56 @@ export function getHolidayName(
   if (!m) return null;
   const map = getBankHolidaysForLocation(Number(m[1]), location);
   return map.get(dateStr) || null;
+}
+
+// ============================================================================
+// CÁLCULO DE HORAS NOTURNAS (22:00 ÀS 05:00)
+// ============================================================================
+const parseHHMMToMinutes = (hhmm?: string | null, fallbackMinutes = 0): number => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return fallbackMinutes;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return fallbackMinutes;
+  }
+  return h * 60 + min;
+};
+
+/**
+ * Calcula a quantidade de minutos de um plantão [startHHMM, endHHMM] compreendidos
+ * na faixa de adicional noturno das 22:00 às 05:00 da manhã.
+ */
+export function computeNightWindowMinutes(
+  startHHMM?: string | null,
+  endHHMM?: string | null,
+  fallbackStartMinutes = 19 * 60,
+  fallbackEndMinutes = 7 * 60
+): number {
+  const startMin = parseHHMMToMinutes(startHHMM, fallbackStartMinutes);
+  let endMin = parseHHMMToMinutes(endHHMM, fallbackEndMinutes);
+  if (endMin <= startMin) {
+    endMin += 24 * 60;
+  }
+  const overlap = (a1: number, a2: number, b1: number, b2: number): number =>
+    Math.max(0, Math.min(a2, b2) - Math.max(a1, b1));
+
+  // Janelas noturnas: 00:00–05:00 (0..300) e 22:00–05:00 do dia seguinte (1320..1740)
+  return (
+    overlap(startMin, endMin, 0, 5 * 60) +
+    overlap(startMin, endMin, 22 * 60, 29 * 60) +
+    overlap(startMin, endMin, 46 * 60, 53 * 60)
+  );
+}
+
+/**
+ * Formata um total de minutos noturnos como "49h" ou "49h30".
+ */
+export function formatNightHoursFromMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes || 0));
+  const hrs = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return rem === 0 ? `${hrs}h` : `${hrs}h${String(rem).padStart(2, '0')}`;
 }
 
 export function isBusinessDay(
@@ -2172,6 +2226,9 @@ export function generatePlantaoCalendarMonth(params: {
   designatedVacationCoverUserId?: string | null;
   referenceNow?: Date;
   isPatrimonial?: boolean;
+  horaInicioDiurno?: string;
+  horaInicioNoturno?: string;
+  holidayLocation?: HolidayLocationContext;
 }): PlantaoMonthScheduleResult {
   const {
     year,
@@ -2185,8 +2242,24 @@ export function generatePlantaoCalendarMonth(params: {
     remanejamentosFerias = [],
     designatedVacationCoverUserId = null,
     referenceNow = new Date(),
-    isPatrimonial = false
+    isPatrimonial = false,
+    horaInicioDiurno = '07:00',
+    horaInicioNoturno = '19:00',
+    holidayLocation
   } = params;
+
+  const diurnoNightMinutes = computeNightWindowMinutes(
+    horaInicioDiurno,
+    horaInicioNoturno,
+    7 * 60,
+    19 * 60
+  );
+  const noturnoNightMinutes = computeNightWindowMinutes(
+    horaInicioNoturno,
+    horaInicioDiurno,
+    19 * 60,
+    7 * 60
+  );
 
   const count = competitors.length;
   const cycleLengthDays = count > 5 ? count : 5;
@@ -2219,6 +2292,8 @@ export function generatePlantaoCalendarMonth(params: {
       noturnos: 0,
       totalPlantoes: 0,
       totalHoras: 0,
+      horasNoturnasMinutos: 0,
+      horasNoturnas: 0,
       datasDiurno: [],
       datasNoturno: [],
       substituicoesAssumidas: 0
@@ -2231,6 +2306,8 @@ export function generatePlantaoCalendarMonth(params: {
       noturnos: 0,
       totalPlantoes: 0,
       totalHoras: 0,
+      horasNoturnasMinutos: 0,
+      horasNoturnas: 0,
       datasDiurno: [],
       datasNoturno: [],
       substituicoesAssumidas: 0
@@ -2677,6 +2754,8 @@ export function generatePlantaoCalendarMonth(params: {
             st.diurnos += 1;
             st.totalPlantoes += 1;
             st.totalHoras += 12;
+            st.horasNoturnasMinutos += diurnoNightMinutes;
+            st.horasNoturnas = Math.round((st.horasNoturnasMinutos / 60) * 100) / 100;
             st.datasDiurno.push(d);
             if (diurnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
           }
@@ -2687,12 +2766,17 @@ export function generatePlantaoCalendarMonth(params: {
             st.noturnos += 1;
             st.totalPlantoes += 1;
             st.totalHoras += 12;
+            st.horasNoturnasMinutos += noturnoNightMinutes;
+            st.horasNoturnas = Math.round((st.horasNoturnasMinutos / 60) * 100) / 100;
             st.datasNoturno.push(d);
             if (noturnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
           }
         }
       }
     }
+
+    const holidayName = getHolidayName(dateStr, holidayLocation);
+    const isWeekendOrHoliday = dayOfWeek === 0 || dayOfWeek === 6 || Boolean(holidayName);
 
     return {
       dateStr,
@@ -2704,7 +2788,9 @@ export function generatePlantaoCalendarMonth(params: {
       diurno: diurnoInfo.competitor,
       noturno: noturnoInfo.competitor,
       diurnoInfo,
-      noturnoInfo
+      noturnoInfo,
+      holidayName,
+      isWeekendOrHoliday
     };
   };
 
@@ -2828,6 +2914,7 @@ export function generatePlantaoTimelineCalendarMonth(params: {
   afastamentosList?: UsuarioAfastamento[];
   referenceNow?: Date;
   isPatrimonial?: boolean;
+  holidayLocation?: HolidayLocationContext;
 }): PlantaoTimelineMonthResult {
   const {
     versions,
@@ -2838,7 +2925,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
     feriasList = [],
     afastamentosList = [],
     referenceNow = new Date(),
-    isPatrimonial = false
+    isPatrimonial = false,
+    holidayLocation
   } = params;
 
   const sortedVersions = sortPlantaoTrackVersions(versions);
@@ -2876,7 +2964,10 @@ export function generatePlantaoTimelineCalendarMonth(params: {
       remanejamentosFerias: cfg.remanejamentosFerias,
       designatedVacationCoverUserId: !built.substituteCompetitor ? cfg.substitutoUserId : null,
       referenceNow,
-      isPatrimonial
+      isPatrimonial,
+      horaInicioDiurno: cfg.horaInicioDiurno || '07:00',
+      horaInicioNoturno: cfg.horaInicioNoturno || '19:00',
+      holidayLocation
     });
     return { built, sched };
   };
@@ -2891,7 +2982,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
         competitors: [],
         feriasList,
         afastamentosList,
-        referenceNow
+        referenceNow,
+        holidayLocation
       }),
       competitors: [],
       substituteCompetitor: null,
@@ -2959,6 +3051,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
         noturnos: 0,
         totalPlantoes: 0,
         totalHoras: 0,
+        horasNoturnasMinutos: 0,
+        horasNoturnas: 0,
         datasDiurno: [],
         datasNoturno: [],
         substituicoesAssumidas: 0
@@ -3015,11 +3109,25 @@ export function generatePlantaoTimelineCalendarMonth(params: {
     }
 
     if (!dayObj.isBeforeStart) {
+      const cfgDiurnoNightMins = computeNightWindowMinutes(
+        activeCfg.horaInicioDiurno || '07:00',
+        activeCfg.horaInicioNoturno || '19:00',
+        7 * 60,
+        19 * 60
+      );
+      const cfgNoturnoNightMins = computeNightWindowMinutes(
+        activeCfg.horaInicioNoturno || '19:00',
+        activeCfg.horaInicioDiurno || '07:00',
+        19 * 60,
+        7 * 60
+      );
       if (dayObj.diurnoInfo.competitor) {
         const st = ensureStat(dayObj.diurnoInfo.competitor.id);
         st.diurnos += 1;
         st.totalPlantoes += 1;
         st.totalHoras += 12;
+        st.horasNoturnasMinutos += cfgDiurnoNightMins;
+        st.horasNoturnas = Math.round((st.horasNoturnasMinutos / 60) * 100) / 100;
         st.datasDiurno.push(d);
         if (dayObj.diurnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
       } else {
@@ -3030,6 +3138,8 @@ export function generatePlantaoTimelineCalendarMonth(params: {
         st.noturnos += 1;
         st.totalPlantoes += 1;
         st.totalHoras += 12;
+        st.horasNoturnasMinutos += cfgNoturnoNightMins;
+        st.horasNoturnas = Math.round((st.horasNoturnasMinutos / 60) * 100) / 100;
         st.datasNoturno.push(d);
         if (dayObj.noturnoInfo.isSubstitution) st.substituicoesAssumidas += 1;
       } else {
@@ -3129,31 +3239,38 @@ export function printPlantaoEscala(params: {
   const renderShiftCellHtml = (
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
-    hora: string
+    hora: string,
+    isHighlightDay = false
   ): string => {
     const iconSvg = prefix === 'D' ? sunSvg : moonSvg;
+    const redBandHtml = isHighlightDay
+      ? '<span class="weekend-holiday-band" aria-hidden="true"></span>'
+      : '';
     if (slot.competitor) {
       const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
       const vacDot = slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
       return `<div class="shift-row" style="background:${pal.printBg};border-color:${pal.printBorder};color:${pal.printText};">
         <span class="shift-tag">${iconSvg}<span>${prefix} (${escapeHtml(hora)})</span></span>
+        ${redBandHtml}
         <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}</strong>
       </div>`;
     }
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return `<div class="shift-row shift-ferias">
         <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
+        ${redBandHtml}
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Férias)</strong>
       </div>`;
     }
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return `<div class="shift-row shift-afast">
         <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
+        ${redBandHtml}
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Afastado)</strong>
       </div>`;
     }
-    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span><span>Vago</span></div>`;
+    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span>${redBandHtml}<span>Vago</span></div>`;
   };
 
   const calendarRowsHtml = schedule.weeks
@@ -3163,10 +3280,17 @@ export function printPlantaoEscala(params: {
           if (!day.isCurrentMonth) {
             return `<td class="cell-muted"><div class="day-num muted">${day.dayOfMonth}</div></td>`;
           }
+          const isHighlightDay =
+            day.isWeekendOrHoliday ??
+            (day.dayOfWeek === 0 || day.dayOfWeek === 6 || Boolean(day.holidayName));
+          const holidayBadgeHtml = day.holidayName
+            ? `<span class="holiday-badge" title="${escapeHtml(day.holidayName)}">Feriado</span>`
+            : '';
+          const dayHeaderHtml = `<div class="day-header"><span class="day-num${day.holidayName ? ' day-num-holiday' : ''}">${day.dayOfMonth}</span>${holidayBadgeHtml}</div>`;
           if (day.isBeforeStart) {
             return `
               <td class="cell-before">
-                <div class="day-num">${day.dayOfMonth}</div>
+                ${dayHeaderHtml}
                 <div class="before-lbl">Antes do início</div>
               </td>
             `;
@@ -3176,25 +3300,25 @@ export function printPlantaoEscala(params: {
             const showN = slotMatchesFilter(day.noturnoInfo);
             if (!showD && !showN) {
               return `
-                <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
-                  <div class="day-num">${day.dayOfMonth}</div>
+                <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+                  ${dayHeaderHtml}
                   <div class="before-lbl">Folga</div>
                 </td>
               `;
             }
             return `
-              <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
-                <div class="day-num">${day.dayOfMonth}</div>
-                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
-                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+              <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+                ${dayHeaderHtml}
+                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno, isHighlightDay) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno, isHighlightDay) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
               </td>
             `;
           }
           return `
-            <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
-              <div class="day-num">${day.dayOfMonth}</div>
-              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno)}
-              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno)}
+            <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+              ${dayHeaderHtml}
+              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno, isHighlightDay)}
+              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno, isHighlightDay)}
             </td>
           `;
         })
@@ -3305,6 +3429,7 @@ export function printPlantaoEscala(params: {
           <td style="text-align:center;font-family:monospace;">
             <div><strong>${st?.totalPlantoes || 0}</strong> plantões (${st?.totalHoras || 0}h)</div>
             <div class="sub-meta">${st?.diurnos || 0}D / ${st?.noturnos || 0}N</div>
+            <div class="sub-meta night-hrs">${escapeHtml(formatNightHoursFromMinutes(st?.horasNoturnasMinutos || 0))} noturnas (22h–05h)</div>
             ${st?.substituicoesAssumidas ? `<div class="sub-meta">${st.substituicoesAssumidas} subst.</div>` : ''}
           </td>
         </tr>
@@ -3437,8 +3562,11 @@ export function printPlantaoEscala(params: {
     .cell-muted { background: #f8fafc; }
     .cell-weekend { background: #f8fafc; }
     .cell-before { background: #f8fafc; color: #94a3b8; }
-    .day-num { font-size: 10.5px; font-weight: 800; margin-bottom: 3px; color: #0f172a; }
-    .day-num.muted { color: #cbd5e1; }
+    .day-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
+    .day-num { font-size: 10.5px; font-weight: 800; color: #0f172a; }
+    .day-num.muted { color: #cbd5e1; margin-bottom: 3px; }
+    .day-num-holiday { color: #dc2626; }
+    .holiday-badge { font-size: 7.5px; font-weight: 800; text-transform: uppercase; color: #b91c1c; background: #fee2e2; border: 1px solid #fca5a5; border-radius: 3px; padding: 0 3px; }
     .before-lbl { font-size: 8.5px; font-style: italic; color: #94a3b8; }
     .shift-row {
       display: flex;
@@ -3452,6 +3580,24 @@ export function printPlantaoEscala(params: {
       font-size: 9.5px;
       min-height: 18px;
       box-sizing: border-box;
+      overflow: hidden;
+    }
+    .weekend-holiday-band {
+      display: inline-block;
+      width: 14px;
+      align-self: stretch;
+      margin: -2px 0;
+      background: #dc2626;
+      flex-shrink: 0;
+    }
+    .legend-red-band {
+      display: inline-block;
+      width: 12px;
+      height: 8px;
+      background: #dc2626;
+      border-radius: 2px;
+      vertical-align: middle;
+      margin-right: 3px;
     }
     .shift-placeholder { visibility: hidden; border-color: transparent; background: transparent; }
     .shift-tag { display: inline-flex; align-items: center; gap: 2.5px; font-size: 8px; opacity: 0.9; font-family: monospace; }
@@ -3500,6 +3646,7 @@ export function printPlantaoEscala(params: {
     .tag-ferias { color: #b45309; font-weight: 700; }
     .tag-afast { color: #be123c; font-weight: 700; }
     .sub-meta { font-size: 8.5px; color: #475569; margin-top: 2px; }
+    .night-hrs { color: #0369a1; font-weight: 700; }
     .muted { color: #64748b; font-style: italic; }
     .note-box {
       margin-top: 8px;
@@ -3544,7 +3691,7 @@ export function printPlantaoEscala(params: {
 
   <div class="regime-bar">
     <span><strong>Regime:</strong> 12h trabalho • 24h descanso • 12h trabalho • ${schedule.longRestHours}h descanso</span>
-    <span><strong>Diurno (D):</strong> ${escapeHtml(horaDiurno)} às ${escapeHtml(horaNoturno)} &nbsp;|&nbsp; <strong>Noturno (N):</strong> ${escapeHtml(horaNoturno)} às ${escapeHtml(horaDiurno)}</span>
+    <span><strong>Diurno (D):</strong> ${escapeHtml(horaDiurno)} às ${escapeHtml(horaNoturno)} &nbsp;|&nbsp; <strong>Noturno (N):</strong> ${escapeHtml(horaNoturno)} às ${escapeHtml(horaDiurno)} &nbsp;|&nbsp; <span class="legend-red-band"></span><strong>Sáb / Dom / Feriado</strong></span>
   </div>
 
   <table class="cal">
