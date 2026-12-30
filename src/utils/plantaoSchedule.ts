@@ -16,6 +16,11 @@ import {
   HolidayLocationContext,
   getBankHolidaysForLocation
 } from './feriadosBancarios';
+import {
+  PlantaoWeatherDataset,
+  getShiftWeatherCondition,
+  renderWeatherConditionSvgHtml
+} from './plantaoWeather';
 export type { HolidayLocationContext };
 
 export interface PlantaoCompetitorMember {
@@ -3373,6 +3378,7 @@ export function printPlantaoEscala(params: {
   geradoPorNome?: string;
   filterByCompetitorIds?: string[];
   filterLabel?: string;
+  weatherDataset?: PlantaoWeatherDataset | null;
 }): void {
   const {
     titulo,
@@ -3391,7 +3397,8 @@ export function printPlantaoEscala(params: {
     afastamentosList = [],
     geradoPorNome,
     filterByCompetitorIds,
-    filterLabel
+    filterLabel,
+    weatherDataset
   } = params;
 
   const itemsToPrint: PlantaoPrintMonthItem[] =
@@ -3434,6 +3441,9 @@ export function printPlantaoEscala(params: {
   ): string => {
     const iconSvg =
       prefix === 'D' ? sunSvg : renderLunarPhaseSvgHtml(dateStr, '#059669', 11);
+    const weatherCond = getShiftWeatherCondition(weatherDataset, dateStr, prefix);
+    const weatherSvg = renderWeatherConditionSvgHtml(weatherCond, prefix, 11);
+    const iconsHtml = `${iconSvg}${weatherSvg}`;
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
@@ -3442,23 +3452,23 @@ export function printPlantaoEscala(params: {
       const afastDot =
         slot.afastadoVisibleMemberNames.length > 0 && !slot.isSubstitution ? ' • Afast.' : '';
       return `<div class="shift-row" style="background:${periodTheme.printBg};border-color:${periodTheme.printBorder};color:${periodTheme.printText};">
-        <span class="shift-tag">${iconSvg}<span>${prefix} (${escapeHtml(hora)})</span></span>
+        <span class="shift-tag">${iconsHtml}<span>${prefix} (${escapeHtml(hora)})</span></span>
         <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}${escapeHtml(afastDot)}</strong>
       </div>`;
     }
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return `<div class="shift-row shift-ferias">
-        <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
+        <span class="shift-tag">${iconsHtml}<span>${prefix}</span></span>
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Férias)</strong>
       </div>`;
     }
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return `<div class="shift-row shift-afast">
-        <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
+        <span class="shift-tag">${iconsHtml}<span>${prefix}</span></span>
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Afastado)</strong>
       </div>`;
     }
-    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span><span>Vago</span></div>`;
+    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconsHtml}<span>${prefix}</span></span><span>Vago</span></div>`;
   };
 
   const issuedAtStr = new Date().toLocaleString('pt-BR');

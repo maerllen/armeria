@@ -48,6 +48,14 @@ import {
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { LunarPhaseIcon } from './LunarPhaseIcon';
+import {
+  WeatherConditionIcon,
+  usePlantaoWeatherForecast
+} from './WeatherConditionIcon';
+import {
+  formatWeatherTooltipLine,
+  getShiftWeatherCondition
+} from '../utils/plantaoWeather';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 import {
   ModalImprimirEscala,
@@ -365,6 +373,10 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const activeScale = useMemo(
     () => userScales.find((s) => s.id === selectedScaleId) || userScales[0] || null,
     [userScales, selectedScaleId]
+  );
+
+  const weatherDataset = usePlantaoWeatherForecast(
+    activeScale?.unit?.cidade || activeScale?.department?.cidade
   );
 
   const loadAbsencesForActiveUnit = async (unitId?: string) => {
@@ -730,20 +742,31 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       afastamentosList,
       geradoPorNome: currentUser.name,
       filterByCompetitorIds: isAnyFilterActive ? Array.from(activeFilterCompetitorIds!) : undefined,
-      filterLabel: filterLabelForPrint
+      filterLabel: filterLabelForPrint,
+      weatherDataset
     });
   };
 
-  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => (
-    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
-      {prefix === 'D' ? (
-        <Sun className="w-3 h-3 text-amber-300 shrink-0" />
-      ) : (
-        <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-      )}
-      <span>{prefix}</span>
-    </span>
-  );
+  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => {
+    const weatherCond = getShiftWeatherCondition(weatherDataset, dateStr, prefix);
+    return (
+      <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
+        {prefix === 'D' ? (
+          <Sun className="w-3 h-3 text-amber-300 shrink-0" />
+        ) : (
+          <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+        )}
+        {weatherCond && (
+          <WeatherConditionIcon
+            condition={weatherCond}
+            period={prefix}
+            className="w-3.5 h-3.5 shrink-0"
+          />
+        )}
+        <span>{prefix}</span>
+      </span>
+    );
+  };
 
   const renderShiftCell = (
     slot: PlantaoShiftSlotInfo,
@@ -754,6 +777,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   ) => {
     const mine = isSlotMine(slot);
     const lunarInfo = prefix === 'N' && dateStr ? getLunarPhaseInfo(dateStr) : null;
+    const weatherCond = getShiftWeatherCondition(weatherDataset, dateStr, prefix);
+    const weatherLine = formatWeatherTooltipLine(weatherCond, weatherDataset?.locationLabel);
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const tooltipParts = [
@@ -764,6 +789,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       }
       if (lunarInfo) {
         tooltipParts.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
+      }
+      if (weatherLine) {
+        tooltipParts.push(weatherLine);
       }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(`6º Substituto cobrindo: ${slot.replacedCompetitor.nome}`);
@@ -794,10 +822,17 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       );
     }
 
+    const extraMetaTooltip = [
+      lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : null,
+      weatherLine
+    ]
+      .filter(Boolean)
+      .join('\n') || undefined;
+
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return (
         <div
-          title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+          title={extraMetaTooltip}
           className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200"
         >
           {renderShiftPrefix(prefix, dateStr)}
@@ -809,7 +844,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return (
         <div
-          title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+          title={extraMetaTooltip}
           className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
         >
           {renderShiftPrefix(prefix, dateStr)}
@@ -820,7 +855,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     return (
       <div
-        title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+        title={extraMetaTooltip}
         className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500"
       >
         {renderShiftPrefix(prefix, dateStr)}
@@ -1294,6 +1329,31 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                     FERIADO
                   </span>
                 </span>
+                {weatherDataset && weatherDataset.maxDateStr && (
+                  <span
+                    title={`Previsão climática gratuita (${weatherDataset.locationLabel}) disponível até ${formatDateBr(weatherDataset.maxDateStr)}`}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-900/90 border border-slate-700/80 text-[10px] text-slate-300"
+                  >
+                    <WeatherConditionIcon
+                      condition={{ kind: 'CLEAR', label: 'Sol claro', source: 'HOURLY', sourceLabel: '' }}
+                      period="D"
+                      className="w-3 h-3 shrink-0"
+                    />
+                    <WeatherConditionIcon
+                      condition={{ kind: 'CLOUDY', label: 'Nublado', source: 'HOURLY', sourceLabel: '' }}
+                      period="D"
+                      className="w-3 h-3 shrink-0"
+                    />
+                    <WeatherConditionIcon
+                      condition={{ kind: 'RAIN', label: 'Chuva', source: 'HOURLY', sourceLabel: '' }}
+                      period="D"
+                      className="w-3 h-3 shrink-0"
+                    />
+                    <span>
+                      Clima ({weatherDataset.locationLabel}) até {formatDateBr(weatherDataset.maxDateStr)}
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
 

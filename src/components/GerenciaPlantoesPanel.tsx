@@ -68,6 +68,14 @@ import {
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { LunarPhaseIcon } from './LunarPhaseIcon';
+import {
+  WeatherConditionIcon,
+  usePlantaoWeatherForecast
+} from './WeatherConditionIcon';
+import {
+  formatWeatherTooltipLine,
+  getShiftWeatherCondition
+} from '../utils/plantaoWeather';
 import { TopLayerAlert } from './TopLayerAlert';
 import {
   ModalImprimirEscala,
@@ -203,6 +211,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const selectedDepartment = useMemo(
     () => (selectedUnit ? departments.find((d) => d.id === selectedUnit.departmentId) || null : null),
     [departments, selectedUnit]
+  );
+
+  const weatherDataset = usePlantaoWeatherForecast(
+    selectedUnit?.cidade || selectedDepartment?.cidade
   );
 
   const unitEquipes = useMemo(() => {
@@ -1359,20 +1371,31 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       incluirComponentes: options.incluirComponentes,
       feriasList,
       afastamentosList,
-      geradoPorNome: currentUser.name
+      geradoPorNome: currentUser.name,
+      weatherDataset
     });
   };
 
-  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => (
-    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
-      {prefix === 'D' ? (
-        <Sun className="w-3 h-3 text-amber-300 shrink-0" />
-      ) : (
-        <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-      )}
-      <span>{prefix}</span>
-    </span>
-  );
+  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => {
+    const weatherCond = getShiftWeatherCondition(weatherDataset, dateStr, prefix);
+    return (
+      <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
+        {prefix === 'D' ? (
+          <Sun className="w-3 h-3 text-amber-300 shrink-0" />
+        ) : (
+          <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+        )}
+        {weatherCond && (
+          <WeatherConditionIcon
+            condition={weatherCond}
+            period={prefix}
+            className="w-3.5 h-3.5 shrink-0"
+          />
+        )}
+        <span>{prefix}</span>
+      </span>
+    );
+  };
 
   const renderShiftCell = (
     slot: PlantaoShiftSlotInfo,
@@ -1382,6 +1405,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     dateStr?: string
   ) => {
     const lunarInfo = prefix === 'N' && dateStr ? getLunarPhaseInfo(dateStr) : null;
+    const weatherCond = getShiftWeatherCondition(weatherDataset, dateStr, prefix);
+    const weatherLine = formatWeatherTooltipLine(weatherCond, weatherDataset?.locationLabel);
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const tooltipParts = [
@@ -1392,6 +1417,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       }
       if (lunarInfo) {
         tooltipParts.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
+      }
+      if (weatherLine) {
+        tooltipParts.push(weatherLine);
       }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(
@@ -1439,6 +1467,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       if (lunarInfo) {
         vacTooltip.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
       }
+      if (weatherLine) {
+        vacTooltip.push(weatherLine);
+      }
       return (
         <div
           title={vacTooltip.join('\n')}
@@ -1457,6 +1488,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       if (lunarInfo) {
         afastTooltip.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
       }
+      if (weatherLine) {
+        afastTooltip.push(weatherLine);
+      }
       return (
         <div
           title={afastTooltip.join('\n')}
@@ -1468,9 +1502,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       );
     }
 
+    const vagoTooltip = [
+      lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : null,
+      weatherLine
+    ]
+      .filter(Boolean)
+      .join('\n') || undefined;
+
     return (
       <div
-        title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+        title={vagoTooltip}
         className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500"
       >
         {renderShiftPrefix(prefix, dateStr)}
@@ -3308,6 +3349,31 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                   FERIADO
                 </span>
               </span>
+              {weatherDataset && weatherDataset.maxDateStr && (
+                <span
+                  title={`Previsão climática gratuita (${weatherDataset.locationLabel}) disponível até ${formatDateBr(weatherDataset.maxDateStr)}`}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-900/90 border border-slate-700/80 text-[10px] text-slate-300"
+                >
+                  <WeatherConditionIcon
+                    condition={{ kind: 'CLEAR', label: 'Sol claro', source: 'HOURLY', sourceLabel: '' }}
+                    period="D"
+                    className="w-3 h-3 shrink-0"
+                  />
+                  <WeatherConditionIcon
+                    condition={{ kind: 'CLOUDY', label: 'Nublado', source: 'HOURLY', sourceLabel: '' }}
+                    period="D"
+                    className="w-3 h-3 shrink-0"
+                  />
+                  <WeatherConditionIcon
+                    condition={{ kind: 'RAIN', label: 'Chuva', source: 'HOURLY', sourceLabel: '' }}
+                    period="D"
+                    className="w-3 h-3 shrink-0"
+                  />
+                  <span>
+                    Clima ({weatherDataset.locationLabel}) até {formatDateBr(weatherDataset.maxDateStr)}
+                  </span>
+                </span>
+              )}
             </div>
           </div>
 
