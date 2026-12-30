@@ -107,6 +107,7 @@ export interface ParsedRelatorioPlantaoShift {
   imagensSinopse: RelatorioPlantaoImagem[];
   avisosDuvidosos: RelatorioPlantaoImportWarning[];
   alreadyExistsComunicacao: string | null;
+  alreadyExistsReportId?: string | null;
   scaleMismatch?: ParsedScaleMismatchInfo | null;
   divergentMembers?: ParsedDivergentMember[];
   removedParentheticalMembers?: ParsedRemovedParentheticalMember[];
@@ -205,38 +206,60 @@ export function extractImportedComunicacaoNumber(rawText: string): {
 }
 
 /**
- * Extrai a referência de equipe logo abaixo de "RELATÓRIO DE PLANTÃO" (ex.: "EQUIPE ECHO")
- * antes que o cabeçalho institucional seja removido.
+ * Extrai o nome da equipe exclusivamente da linha de cabeçalho que contém
+ * obrigatoriamente a palavra "EQUIPE" antes do nome (ex.: "EQUIPE ECHO" -> "ECHO"),
+ * logo abaixo de "RELATÓRIO DE PLANTÃO" e antes de "DATA:" / "MEMBROS".
  */
 export function extractHeaderEquipeFromRawText(rawText: string): string {
   const lines = String(rawText || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
-    .map((l) => l.trim())
+    .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 
+  const cleanExtractedTeamName = (candidate: string): string => {
+    const cleaned = String(candidate || '')
+      .replace(/^[:\-–—\s]+/, '')
+      .replace(/[.\s\-–—]+$/, '')
+      .trim();
+    if (!cleaned) return '';
+    // Rejeita cabeçalhos genéricos sem nome real de equipe
+    if (/^(?:DE\s+PLANT[ÃA]O|PLANTONISTA|OPERACIONAL|MEMBROS?)$/i.test(cleaned)) {
+      return '';
+    }
+    return cleaned;
+  };
+
+  // 1. Prioriza a linha imediatamente após "RELATÓRIO DE PLANTÃO" (como "EQUIPE ECHO")
   for (let i = 0; i < lines.length; i++) {
     if (/RELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O/i.test(lines[i])) {
-      // Verifica se está na mesma linha ("RELATÓRIO DE PLANTÃO - EQUIPE ECHO")
-      const sameLineM = lines[i].match(/EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})/i);
+      // Verifica se "EQUIPE <NOME>" está na mesma linha ("RELATÓRIO DE PLANTÃO - EQUIPE ECHO")
+      const sameLineM = lines[i].match(
+        /RELAT[ÓO]RIO\s+DE\s+PLANT[ÃA]O[\s\-–—:]*\bEQUIPE(?:\s*[:\-])?\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})/i
+      );
       if (sameLineM && sameLineM[1]) {
-        return sameLineM[1].replace(/[.\s]+$/, '').trim();
+        const res = cleanExtractedTeamName(sameLineM[1]);
+        if (res) return res;
       }
-      // Ou nas próximas 3 linhas não vazias
-      for (let j = i + 1; j <= Math.min(lines.length - 1, i + 3); j++) {
-        const eqM = lines[j].match(/^EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
-        if (eqM && eqM[1]) {
-          return eqM[1].replace(/[.\s]+$/, '').trim();
+      // Ou nas próximas linhas do cabeçalho antes de DATA: / HORÁRIO: / MEMBROS
+      for (let j = i + 1; j <= Math.min(lines.length - 1, i + 5); j++) {
+        if (/^(?:DATA\s*[:\-]|HOR[ÁA]RIO\s*[:\-]|MEMBROS\b)/i.test(lines[j])) break;
+        const eqM = lines[j].match(/^EQUIPE(?:\s*[:\-])?\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
+        if (eqM && eqM[1] && !/[;]/.test(lines[j])) {
+          const res = cleanExtractedTeamName(eqM[1]);
+          if (res) return res;
         }
       }
     }
   }
 
-  // Fallback: linha isolada "EQUIPE ECHO" nos primeiros 15 registros do documento
-  for (let i = 0; i < Math.min(lines.length, 15); i++) {
-    const eqM = lines[i].match(/^EQUIPE\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
-    if (eqM && eqM[1] && !/[:;]/.test(lines[i])) {
-      return eqM[1].replace(/[.\s]+$/, '').trim();
+  // 2. Fallback restrito exclusivamente ao cabeçalho superior (antes de DATA: / MEMBROS)
+  for (let i = 0; i < Math.min(lines.length, 20); i++) {
+    if (/^(?:DATA\s*[:\-]|MEMBROS\b)/i.test(lines[i])) break;
+    const eqM = lines[i].match(/^EQUIPE(?:\s*[:\-])?\s+([A-ZÀ-Ý0-9][A-Za-zÀ-ÿ0-9\- ]{0,40})\.?$/i);
+    if (eqM && eqM[1] && !/[;]/.test(lines[i])) {
+      const res = cleanExtractedTeamName(eqM[1]);
+      if (res) return res;
     }
   }
 
@@ -865,9 +888,9 @@ function extractTurnoAndHorario(text: string): {
 
   // Explicit time range: 07:00 às 19:00, 0700 h ás 19:00 h, 0700h as 1900h, 07h as 19h, 19:00 - 07:00, 19h00 a 07h00
   const parseTimeRangeIn = (src: string) => {
-    const timeTok = '([01]?\\d|2[0-3])(?:[:h]([0-5]\\d)|([0-5]\\d)(?=\\s*h?\\b)|\\s*h)';
+    const timeTok = '([01]?\\d|2[0-3])(?:[:h]([0-5]\\d)|([0-5]\\d)(?=\\s*(?:hrs?|hs?)?\\b)|\\s*(?:hrs?|hs?))';
     const re = new RegExp(
-      `\\b${timeTok}\\s*h?\\s*(?:as|a|ate|-|–|—)\\s*${timeTok}\\s*h?\\b`
+      `\\b${timeTok}\\s*(?:hrs?|hs?)?\\s*(?:as|a|ate|-|–|—)\\s*${timeTok}\\s*(?:hrs?|hs?)?\\b`
     );
     const m = src.match(re);
     if (!m) return null;
@@ -1632,12 +1655,17 @@ function parseSingleBlockToShift(params: {
     avisos.push({ campo: 'Documento', nivel: 'AVISO', mensagem: w });
   }
 
-  // 1. Date (prioriza linha "DATA: DD/MM/AAAA" logo abaixo do título da equipe)
+  // 1. Date (prioriza exclusivamente o campo "DATA: DD/MM/AAAA" do documento, como "DATA: 19/12/2026 HORÁRIO: 0700 h ás 19:00 h")
+  const rawExplicitDataM = rawBlockText.match(
+    /DATA(?:\s+DO\s+PLANT[ÃA]O)?\s*[:\-]\s*(\d{1,2}[/\-.]\d{1,2}[/\-.](?:20\d{2}|\d{2})|20\d{2}[/\-]\d{1,2}[/\-]\d{1,2})/i
+  );
   const dateSource = explicitFields?.dataPlantao
     ? stripInstitutionalNoiseAndSeiFooter(explicitFields.dataPlantao)
     : blockText;
   const explicitDataLabelM = dateSource.match(/DATA(?:\s+DO\s+PLANT[ÃA]O)?\s*[:\-]\s*([^\n]{6,40})/i);
   let dataPlantao =
+    (explicitFields?.dataPlantao ? parseDateStringToIso(dateSource) : null) ||
+    (rawExplicitDataM?.[1] ? parseDateStringToIso(rawExplicitDataM[1]) : null) ||
     (explicitDataLabelM?.[1] ? parseDateStringToIso(explicitDataLabelM[1]) : null) ||
     parseDateStringToIso(dateSource);
   if (!dataPlantao) {
@@ -1646,12 +1674,20 @@ function parseSingleBlockToShift(params: {
       campo: 'Data do Plantão',
       nivel: 'ERRO',
       mensagem:
-        'Não foi possível identificar uma data clara no trecho importado. Foi preenchida a data atual para revisão manual.'
+        'Não foi possível identificar a data no campo "DATA:" do documento importado. Foi preenchida a data atual para revisão manual.'
     });
   }
 
-  // 2. Shift & Time (suporta "HORÁRIO: 0700 h ás 19:00 h", "07:00 às 19:00", etc.)
-  const turnoSource = [explicitFields?.turno, explicitFields?.horario, blockText].filter(Boolean).join('\n');
+  // 2. Shift & Time (prioriza "HORÁRIO: 0700 h ás 19:00 h" da linha de data/horário do documento)
+  const rawHorarioLineM = rawBlockText.match(/HOR[ÁA]RIO\s*[:\-]\s*([^\n]{4,60})/i);
+  const turnoSource = [
+    explicitFields?.turno,
+    explicitFields?.horario,
+    rawHorarioLineM ? `HORÁRIO: ${rawHorarioLineM[1]}` : '',
+    blockText
+  ]
+    .filter(Boolean)
+    .join('\n');
   const { turno, horaInicio, horaFim, confident: turnoConfident } = extractTurnoAndHorario(turnoSource);
   if (!turnoConfident) {
     avisos.push({
@@ -1662,82 +1698,158 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 3. Team matching (priorizando "RELATÓRIO DE PLANTÃO / EQUIPE ECHO" extraído do cabeçalho)
-  const teamSearchText = normalizeStr(explicitFields?.equipe || headerEquipeHint || blockText);
+  // 3. Team matching
+  // Em unidades operacionais: considera EXCLUSIVAMENTE o cabeçalho com a palavra obrigatória "EQUIPE" antes do nome
+  // (ex.: "EQUIPE ECHO" -> interpretado como "ECHO").
   let matchedEquipe: EquipeUnidade | null = null;
   let equipeNome = '';
   let equipeAbreviacao = '';
 
-  const explicitTeamLabelMatch = (explicitFields?.equipe || blockText).match(
-    /(?:equipe(?:\s+de\s+plant[aã]o)?|plant[aã]o\s+da\s+equipe)\s*[:\-]\s*([^\n,;]{2,80})/i
-  );
-  const extractedTeamHint =
-    explicitFields?.equipe?.trim() ||
-    headerEquipeHint ||
-    explicitTeamLabelMatch?.[1]?.trim() ||
-    '';
+  const stripLeadingEquipeWord = (val: string): string =>
+    String(val || '')
+      .replace(/^\s*EQUIPE(?:\s*[:\-])?\s+/i, '')
+      .replace(/[.\s]+$/, '')
+      .trim();
 
-  for (const eq of unitEquipes) {
-    const eqNameNorm = normalizeStr(eq.nome);
-    const eqAbbrNorm = normalizeStr(eq.abreviacao || '');
+  if (isOperacionalUnit && !explicitFields?.equipe) {
+    const extractedTeamHint = stripLeadingEquipeWord(headerEquipeHint);
     if (extractedTeamHint) {
       const hintNorm = normalizeStr(extractedTeamHint);
+      // 3.1 Exact match on normalized name (with or without leading "equipe ") or abbreviation
+      for (const eq of unitEquipes) {
+        const eqNameNorm = normalizeStr(eq.nome);
+        const eqCoreNorm = normalizeStr(stripLeadingEquipeWord(eq.nome));
+        const eqAbbrNorm = normalizeStr(eq.abreviacao || '');
+        if (
+          hintNorm === eqCoreNorm ||
+          hintNorm === eqNameNorm ||
+          (eqAbbrNorm && eqAbbrNorm.length >= 2 && hintNorm === eqAbbrNorm)
+        ) {
+          matchedEquipe = eq;
+          break;
+        }
+      }
+      // 3.2 Word-boundary match strictly against the extracted hint (never scanning the body text)
+      if (!matchedEquipe) {
+        const escapedHint = hintNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        for (const eq of unitEquipes) {
+          const eqCoreNorm = normalizeStr(stripLeadingEquipeWord(eq.nome));
+          const eqAbbrNorm = normalizeStr(eq.abreviacao || '');
+          if (
+            (eqCoreNorm &&
+              (new RegExp(`\\b${escapedHint}\\b`).test(eqCoreNorm) ||
+                new RegExp(`\\b${eqCoreNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))) ||
+            (eqAbbrNorm &&
+              eqAbbrNorm.length >= 2 &&
+              new RegExp(`\\b${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))
+          ) {
+            matchedEquipe = eq;
+            break;
+          }
+        }
+      }
+
+      if (matchedEquipe) {
+        equipeNome = stripLeadingEquipeWord(matchedEquipe.nome) || extractedTeamHint;
+        equipeAbreviacao = matchedEquipe.abreviacao || '';
+      } else {
+        equipeNome = extractedTeamHint.slice(0, 140);
+        avisos.push({
+          campo: 'Equipe',
+          nivel: 'AVISO',
+          mensagem: `Equipe "${equipeNome}" extraída do cabeçalho do documento não corresponde exatamente a nenhuma equipe cadastrada na unidade. Verifique o vínculo.`
+        });
+      }
+    } else {
+      equipeNome = '';
+      avisos.push({
+        campo: 'Equipe',
+        nivel: 'ERRO',
+        mensagem:
+          'Não foi possível identificar o nome da equipe no cabeçalho do documento. Deve constar obrigatoriamente a palavra "EQUIPE" antes do nome da equipe (ex.: "EQUIPE ECHO").'
+      });
+    }
+  } else {
+    const teamSearchText = normalizeStr(explicitFields?.equipe || headerEquipeHint || blockText);
+    const explicitTeamLabelMatch = (explicitFields?.equipe || blockText).match(
+      /(?:equipe(?:\s+de\s+plant[aã]o)?|plant[aã]o\s+da\s+equipe)\s*[:\-]\s*([^\n,;]{2,80})/i
+    );
+    const extractedTeamHint = stripLeadingEquipeWord(
+      explicitFields?.equipe?.trim() ||
+        headerEquipeHint ||
+        explicitTeamLabelMatch?.[1]?.trim() ||
+        ''
+    );
+
+    for (const eq of unitEquipes) {
+      const eqNameNorm = normalizeStr(eq.nome);
+      const eqCoreNorm = normalizeStr(stripLeadingEquipeWord(eq.nome));
+      const eqAbbrNorm = normalizeStr(eq.abreviacao || '');
+      if (extractedTeamHint) {
+        const hintNorm = normalizeStr(extractedTeamHint);
+        if (
+          (eqCoreNorm && (hintNorm === eqCoreNorm || hintNorm.includes(eqCoreNorm) || eqCoreNorm.includes(hintNorm))) ||
+          (eqNameNorm && (hintNorm === eqNameNorm || hintNorm.includes(eqNameNorm) || eqNameNorm.includes(hintNorm))) ||
+          (eqAbbrNorm &&
+            eqAbbrNorm.length >= 2 &&
+            new RegExp(`\\b${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))
+        ) {
+          matchedEquipe = eq;
+          break;
+        }
+      }
+      if (eqNameNorm && teamSearchText.includes(eqNameNorm)) {
+        matchedEquipe = eq;
+        break;
+      }
       if (
-        (eqNameNorm && (hintNorm === eqNameNorm || hintNorm.includes(eqNameNorm) || eqNameNorm.includes(hintNorm))) ||
-        (eqAbbrNorm &&
-          eqAbbrNorm.length >= 2 &&
-          new RegExp(`\\b${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hintNorm))
+        eqAbbrNorm &&
+        eqAbbrNorm.length >= 2 &&
+        new RegExp(`\\bequipe\\s+${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(teamSearchText)
       ) {
         matchedEquipe = eq;
         break;
       }
     }
-    if (eqNameNorm && teamSearchText.includes(eqNameNorm)) {
-      matchedEquipe = eq;
-      break;
-    }
-    if (
-      eqAbbrNorm &&
-      eqAbbrNorm.length >= 2 &&
-      new RegExp(`\\bequipe\\s+${eqAbbrNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(teamSearchText)
-    ) {
-      matchedEquipe = eq;
-      break;
+
+    if (matchedEquipe) {
+      equipeNome = isOperacionalUnit
+        ? stripLeadingEquipeWord(matchedEquipe.nome) || matchedEquipe.nome
+        : matchedEquipe.nome;
+      equipeAbreviacao = matchedEquipe.abreviacao || '';
+    } else if (extractedTeamHint) {
+      equipeNome = extractedTeamHint.slice(0, 140);
+      avisos.push({
+        campo: 'Equipe',
+        nivel: 'AVISO',
+        mensagem: `Equipe "${equipeNome}" encontrada no documento não corresponde exatamente a nenhuma equipe cadastrada na unidade. Verifique o vínculo.`
+      });
+    } else {
+      equipeNome = unitEquipes[0]?.nome || 'Equipe Importada';
+      avisos.push({
+        campo: 'Equipe',
+        nivel: 'ERRO',
+        mensagem:
+          'Não foi possível identificar o nome da equipe no documento. Informe ou selecione a equipe correta antes de confirmar.'
+      });
     }
   }
 
-  if (matchedEquipe) {
-    equipeNome = matchedEquipe.nome;
-    equipeAbreviacao = matchedEquipe.abreviacao || '';
-  } else if (extractedTeamHint) {
-    equipeNome = extractedTeamHint.slice(0, 140);
-    avisos.push({
-      campo: 'Equipe',
-      nivel: 'AVISO',
-      mensagem: `Equipe "${equipeNome}" encontrada no documento não corresponde exatamente a nenhuma equipe cadastrada na unidade. Verifique o vínculo.`
-    });
-  } else {
-    equipeNome = unitEquipes[0]?.nome || 'Equipe Importada';
-    avisos.push({
-      campo: 'Equipe',
-      nivel: 'ERRO',
-      mensagem:
-        'Não foi possível identificar o nome da equipe no documento. Informe ou selecione a equipe correta antes de confirmar.'
-    });
-  }
-
-  // 3b. Confronto com a Escala Oficial de Plantão da unidade
-  const scaleMismatch = evaluateScaleMismatchForImportedShift({
-    dataPlantao,
-    turno,
-    matchedEquipe,
-    equipeNome,
-    unitEscalas,
-    unitEquipes,
-    allUsers,
-    feriasList,
-    afastamentosList
-  });
+  // 3b. Em unidades operacionais, considera-se exclusivamente a data e o horário citados no documento,
+  //     sem gerar erro caso não coincida com a previsão da escala de plantão.
+  const scaleMismatch: ParsedScaleMismatchInfo | null = isOperacionalUnit
+    ? null
+    : evaluateScaleMismatchForImportedShift({
+        dataPlantao,
+        turno,
+        matchedEquipe,
+        equipeNome,
+        unitEscalas,
+        unitEquipes,
+        allUsers,
+        feriasList,
+        afastamentosList
+      });
   if (scaleMismatch?.detected) {
     avisos.push({
       campo: 'Escala / Equipe',
@@ -2286,13 +2398,19 @@ function parseSingleBlockToShift(params: {
     });
   }
 
-  // 8. Check duplicate shift already saved in DB
-  const dup = existingReports.find((r) => r.dataPlantao === dataPlantao && r.turno === turno);
+  // 8. Check duplicate shift already saved in DB (same day and time/turno)
+  const dup = existingReports.find(
+    (r) =>
+      r.dataPlantao === dataPlantao &&
+      (r.turno === turno || (r.horaInicio === horaInicio && r.horaFim === horaFim))
+  );
   if (dup) {
+    const dataBr = dataPlantao.split('-').reverse().join('/');
+    const dupHorario = `${dup.horaInicio || horaInicio} às ${dup.horaFim || horaFim}`;
     avisos.push({
       campo: 'Duplicidade',
       nivel: 'ERRO',
-      mensagem: `Já existe um relatório salvo para ${dataPlantao.split('-').reverse().join('/')} (${turno}) — ${dup.comunicacaoNumero}. Em importação em lote este turno será ignorado.`
+      mensagem: `Já possui relatório para o dia ${dataBr} no horário ${dupHorario} (${dup.comunicacaoNumero}). Não é permitido inserir dois relatórios para o mesmo dia e hora — caso necessário, realize a alteração no relatório já existente.`
     });
   }
 
@@ -2326,6 +2444,7 @@ function parseSingleBlockToShift(params: {
     imagensSinopse: [...imagensSinopse],
     avisosDuvidosos: avisos,
     alreadyExistsComunicacao: dup?.comunicacaoNumero || null,
+    alreadyExistsReportId: dup?.id || null,
     scaleMismatch,
     divergentMembers,
     removedParentheticalMembers,

@@ -65,6 +65,7 @@ interface ModalImportarTranscreverPlantaoProps {
   isOperacionalUnit?: boolean;
   onClose: () => void;
   onLoadSingleIntoForm: (shift: ParsedRelatorioPlantaoShift, origem: 'IMPORTACAO' | 'TRANSCRICAO') => void;
+  onOpenExistingReportForEdit?: (report: RelatorioPlantaoRecord) => void;
   onSavedSuccessfully: (info: { count: number; isBatch: boolean; message: string }) => Promise<void> | void;
 }
 
@@ -85,6 +86,7 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   isOperacionalUnit = false,
   onClose,
   onLoadSingleIntoForm,
+  onOpenExistingReportForEdit,
   onSavedSuccessfully
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -296,6 +298,18 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
     }
   };
 
+  const findDuplicateExistingReport = (
+    dataPlantao: string,
+    turno: RelatorioPlantaoTurno,
+    horaInicio: string,
+    horaFim: string
+  ): RelatorioPlantaoRecord | undefined =>
+    existingReports.find(
+      (r) =>
+        r.dataPlantao === dataPlantao &&
+        (r.turno === turno || (r.horaInicio === horaInicio && r.horaFim === horaFim))
+    );
+
   const updateShiftField = <K extends keyof ParsedRelatorioPlantaoShift>(
     tempId: string,
     field: K,
@@ -308,6 +322,27 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
         if (field === 'turno') {
           next.horaInicio = value === 'DIURNO' ? '07:00' : '19:00';
           next.horaFim = value === 'DIURNO' ? '19:00' : '07:00';
+        }
+        if (field === 'dataPlantao' || field === 'turno' || field === 'horaInicio' || field === 'horaFim') {
+          const dup = findDuplicateExistingReport(
+            next.dataPlantao,
+            next.turno,
+            next.horaInicio,
+            next.horaFim
+          );
+          const filteredAvisos = next.avisosDuvidosos.filter((a) => a.campo !== 'Duplicidade');
+          if (dup) {
+            const dupHora = `${dup.horaInicio || next.horaInicio} às ${dup.horaFim || next.horaFim}`;
+            filteredAvisos.push({
+              campo: 'Duplicidade',
+              nivel: 'ERRO',
+              mensagem: `Já possui relatório para o dia ${formatDateBr(next.dataPlantao)} no horário ${dupHora} (${dup.comunicacaoNumero}). Não é permitido inserir dois relatórios para o mesmo dia e hora — caso necessário, realize a alteração no relatório já existente.`
+            });
+          }
+          next.alreadyExistsComunicacao = dup?.comunicacaoNumero || null;
+          next.alreadyExistsReportId = dup?.id || null;
+          next.avisosDuvidosos = filteredAvisos;
+          if (dup) next.selected = false;
         }
         return next;
       })
@@ -521,7 +556,10 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   };
 
   const getUnresolvedBlockReason = (shift: ParsedRelatorioPlantaoShift): string | null => {
-    if (shift.scaleMismatch?.detected && shift.scaleMismatch.resolution === 'PENDING') {
+    if (shift.alreadyExistsComunicacao) {
+      return `Já possui relatório para o dia ${formatDateBr(shift.dataPlantao)} no horário ${shift.horaInicio} às ${shift.horaFim} (${shift.alreadyExistsComunicacao}). Caso necessário, realize a alteração no relatório já existente.`;
+    }
+    if (!isOperacionalUnit && shift.scaleMismatch?.detected && shift.scaleMismatch.resolution === 'PENDING') {
       return 'Resolva a divergência entre a equipe do documento e a escala de plantão antes de salvar.';
     }
     const pendingDiv = (shift.divergentMembers || []).find((d) => d.resolution === 'PENDING');
@@ -534,6 +572,18 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
   const handleConfirmSingleSave = async (encerrarAgora: boolean) => {
     const shift = shifts[0];
     if (!shift) return;
+    const dupLocal = findDuplicateExistingReport(
+      shift.dataPlantao,
+      shift.turno,
+      shift.horaInicio,
+      shift.horaFim
+    );
+    if (dupLocal) {
+      setErrorMsg(
+        `Já possui relatório para o dia ${formatDateBr(shift.dataPlantao)} no horário ${dupLocal.horaInicio || shift.horaInicio} às ${dupLocal.horaFim || shift.horaFim} (${dupLocal.comunicacaoNumero}). Caso necessário, realize a alteração no relatório já existente.`
+      );
+      return;
+    }
     const blockReason = getUnresolvedBlockReason(shift);
     if (blockReason) {
       setErrorMsg(blockReason);
@@ -921,6 +971,51 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
               {/* SINGLE SHIFT DETAILED PREVIEW + DOUBTFUL ITEMS + INLINE FIX */}
               {singleShift && (
                 <div className="space-y-4">
+                  {/* Prominent Duplicate Same Day/Time Alert */}
+                  {singleShift.alreadyExistsComunicacao && (() => {
+                    const existingRepObj =
+                      existingReports.find((r) => r.id === singleShift.alreadyExistsReportId) ||
+                      findDuplicateExistingReport(
+                        singleShift.dataPlantao,
+                        singleShift.turno,
+                        singleShift.horaInicio,
+                        singleShift.horaFim
+                      );
+                    return (
+                      <div className="p-4 rounded-xl bg-rose-500/15 border-2 border-rose-500/50 space-y-2.5">
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                          <div className="space-y-1 text-xs text-rose-100">
+                            <p className="font-black text-rose-200 uppercase tracking-wider">
+                              Já possui relatório para o dia {formatDateBr(singleShift.dataPlantao)} no horário{' '}
+                              {existingRepObj?.horaInicio || singleShift.horaInicio} às{' '}
+                              {existingRepObj?.horaFim || singleShift.horaFim}
+                            </p>
+                            <p className="text-rose-100/90">
+                              O sistema não permite cadastrar dois relatórios para o mesmo dia e hora (já registrado:{' '}
+                              <strong className="font-mono text-white">{singleShift.alreadyExistsComunicacao}</strong>).
+                              Caso necessário, realize a alteração no relatório já existente.
+                            </p>
+                          </div>
+                        </div>
+                        {existingRepObj && onOpenExistingReportForEdit && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onOpenExistingReportForEdit(existingRepObj);
+                                onClose();
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition"
+                            >
+                              Abrir Relatório Existente para Alterar
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Doubtful / Warning Section */}
                   {singleShift.avisosDuvidosos.length > 0 ? (
                     <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-2">
@@ -1744,12 +1839,13 @@ export const ModalImportarTranscreverPlantao: React.FC<ModalImportarTranscreverP
                 </span>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || Boolean(singleShift.alreadyExistsComunicacao)}
                   onClick={() => {
+                    if (singleShift.alreadyExistsComunicacao) return;
                     onLoadSingleIntoForm(singleShift, mode === 'IMPORTAR' ? 'IMPORTACAO' : 'TRANSCRICAO');
                     onClose();
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold"
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-600 text-slate-100 text-xs font-bold"
                 >
                   Carregar no Formulário para Ajustar
                 </button>

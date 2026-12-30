@@ -38857,12 +38857,19 @@ apiRouter.post('/relatorios-plantao', async (req: Request, res: Response) => {
     }
 
     const [existingRows]: any = await pool.query(
-      'SELECT ID_RELATORIO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
-      [unitId, dataPlantao, turno]
+      `SELECT ID_RELATORIO, COMUNICACAO_NUMERO, HORA_INICIO, HORA_FIM
+       FROM RELATORIOS_PLANTAO
+       WHERE UNIDADE_ID = ?
+         AND DATA_PLANTAO = ?
+         AND (TURNO = ? OR (HORA_INICIO = ? AND HORA_FIM = ?))
+       LIMIT 1`,
+      [unitId, dataPlantao, turno, horaInicio, horaFim]
     );
     if (existingRows && existingRows.length > 0) {
+      const dataBr = dataPlantao.split('-').reverse().join('/');
+      const existingHora = `${existingRows[0].HORA_INICIO || horaInicio} às ${existingRows[0].HORA_FIM || horaFim}`;
       return res.status(409).json({
-        error: 'Já existe um relatório de plantão registrado para esta data e turno nesta unidade. Abra o relatório existente para continuar editando.'
+        error: `Já possui relatório para o dia ${dataBr} no horário ${existingHora} (${existingRows[0].COMUNICACAO_NUMERO}). Não é permitido cadastrar dois relatórios para o mesmo dia e hora — caso necessário, realize a alteração no relatório já existente.`
       });
     }
 
@@ -39112,19 +39119,6 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
         continue;
       }
 
-      const [dupRows]: any = await pool.query(
-        'SELECT ID_RELATORIO, COMUNICACAO_NUMERO FROM RELATORIOS_PLANTAO WHERE UNIDADE_ID = ? AND DATA_PLANTAO = ? AND TURNO = ? LIMIT 1',
-        [unitId, dataPlantao, turno]
-      );
-      if (dupRows && dupRows.length > 0) {
-        skipped.push({
-          dataPlantao,
-          turno,
-          motivo: `Já existe relatório registrado (${dupRows[0].COMUNICACAO_NUMERO}).`
-        });
-        continue;
-      }
-
       const horaInicio = /^\d{2}:\d{2}$/.test(String(item.horaInicio || '').trim())
         ? String(item.horaInicio).trim()
         : turno === 'DIURNO'
@@ -39135,6 +39129,26 @@ apiRouter.post('/relatorios-plantao/lote', async (req: Request, res: Response) =
         : turno === 'DIURNO'
         ? '19:00'
         : '07:00';
+
+      const [dupRows]: any = await pool.query(
+        `SELECT ID_RELATORIO, COMUNICACAO_NUMERO, HORA_INICIO, HORA_FIM
+         FROM RELATORIOS_PLANTAO
+         WHERE UNIDADE_ID = ?
+           AND DATA_PLANTAO = ?
+           AND (TURNO = ? OR (HORA_INICIO = ? AND HORA_FIM = ?))
+         LIMIT 1`,
+        [unitId, dataPlantao, turno, horaInicio, horaFim]
+      );
+      if (dupRows && dupRows.length > 0) {
+        const dataBr = dataPlantao.split('-').reverse().join('/');
+        const existingHora = `${dupRows[0].HORA_INICIO || horaInicio} às ${dupRows[0].HORA_FIM || horaFim}`;
+        skipped.push({
+          dataPlantao,
+          turno,
+          motivo: `Já possui relatório para o dia ${dataBr} no horário ${existingHora} (${dupRows[0].COMUNICACAO_NUMERO}). Caso necessário, realize a alteração no relatório já existente.`
+        });
+        continue;
+      }
 
       const equipeNome = String(item.equipeNome || 'Equipe Importada').trim().slice(0, 140) || 'Equipe Importada';
       const equipeId = item.equipeId ? String(item.equipeId).trim().slice(0, 64) : null;

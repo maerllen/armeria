@@ -2434,6 +2434,21 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
       }
     }
 
+    if (!editingReportId) {
+      const existingSameSlot = relatoriosList.find(
+        (r) =>
+          r.dataPlantao === dataPlantao &&
+          (r.turno === turno || (r.horaInicio === horaInicio && r.horaFim === horaFim))
+      );
+      if (existingSameSlot) {
+        const dupHora = `${existingSameSlot.horaInicio || horaInicio} às ${existingSameSlot.horaFim || horaFim}`;
+        setFeedbackError(
+          `Já possui relatório para o dia ${formatDateBr(dataPlantao)} no horário ${dupHora} (${existingSameSlot.comunicacaoNumero}). Não é permitido cadastrar dois relatórios para o mesmo dia e hora — caso necessário, realize a alteração no relatório já existente.`
+        );
+        return;
+      }
+    }
+
     const enrichIntegranteWithFerias = (m: RelatorioPlantaoIntegrante): RelatorioPlantaoIntegrante => {
       const liveFerias = getActiveFeriasForUserOnDate(m.userId, dataPlantao, feriasList);
       if (!liveFerias) return m;
@@ -6968,6 +6983,14 @@ export const ModuloRelatorioPlantao: React.FC<ModuloRelatorioPlantaoProps> = ({
           isOperacionalUnit={!isPatrimonialUnit}
           onClose={() => setImportModalMode(null)}
           onLoadSingleIntoForm={handleLoadImportedShiftIntoForm}
+          onOpenExistingReportForEdit={(existingRep) => {
+            populateFormFromReport(existingRep);
+            setActiveSubTab('RELATAR');
+            setFeedbackSuccess(
+              `Relatório existente ${existingRep.comunicacaoNumero} (${formatDateBr(existingRep.dataPlantao)} • ${existingRep.horaInicio} às ${existingRep.horaFim}) aberto para alteração.`
+            );
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
           onSavedSuccessfully={async (info) => {
             setFeedbackSuccess(info.message);
             await loadUnitWorkspace(activeUnitButton.id, historyYear);
