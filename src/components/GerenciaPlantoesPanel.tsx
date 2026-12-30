@@ -48,6 +48,7 @@ import {
   PLANTAO_SHIFT_PERIOD_THEME,
   PlantaoActiveVacationTransfer,
   PlantaoMandatoryVacancy,
+  PlantaoPrintMonthItem,
   PlantaoShiftSlotInfo,
   PlantaoVacationRebalancingSuggestion,
   buildPlantaoCompetitorsWithSubstitute,
@@ -65,6 +66,11 @@ import {
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { TopLayerAlert } from './TopLayerAlert';
+import {
+  ModalImprimirEscala,
+  PrintEscalaOptions,
+  enumerateYearMonths
+} from './ModalImprimirEscala';
 
 interface GerenciaPlantoesPanelProps {
   currentUser: User;
@@ -148,6 +154,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const [monthYearPickerMode, setMonthYearPickerMode] = useState<'closed' | 'month' | 'year'>('closed');
   const [pickerYear, setPickerYear] = useState<number>(todayDate.getFullYear());
   const pickerContainerRef = useRef<HTMLDivElement | null>(null);
+  const [showPrintModal, setShowPrintModal] = useState(false);
 
   useEffect(() => {
     if (monthYearPickerMode === 'closed') return;
@@ -1282,12 +1289,49 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
   const handlePrint = () => {
     if (!selectedUnit) return;
-    const printCfg = activeDisplayVersion;
-    const printDiurno = printCfg?.horaInicioDiurno || horaInicioDiurno;
-    const printNoturno = printCfg?.horaInicioNoturno || horaInicioNoturno;
-    const printStartDate = printCfg?.dataInicio || dataInicio;
-    const printStartCompId = printCfg?.competidorInicioId || effectiveStartCompetitorId;
-    const startComp = displayCompetitors.find((c) => c.id === printStartCompId);
+    setShowPrintModal(true);
+  };
+
+  const handleConfirmPrint = (options: PrintEscalaOptions) => {
+    if (!selectedUnit) return;
+    const holidayLocation = { estado: selectedUnit.estado, cidade: selectedUnit.cidade };
+    const yearMonths = enumerateYearMonths(
+      options.startYear,
+      options.startMonth,
+      options.endYear,
+      options.endMonth
+    );
+
+    const monthsToPrint: PlantaoPrintMonthItem[] = yearMonths.map(({ year, month }) => {
+      const res = generatePlantaoTimelineCalendarMonth({
+        versions: effectiveVersionsForCalendar,
+        year,
+        month,
+        equipes: unitEquipes,
+        allUsersById,
+        feriasList,
+        afastamentosList,
+        isPatrimonial: isPatrimonialUnit,
+        holidayLocation
+      });
+      const mCfg = res.primaryVersion;
+      const mComps = res.competitors.length > 0 ? res.competitors : competitors;
+      const mStartCompId = mCfg?.competidorInicioId || effectiveStartCompetitorId;
+      const startComp = mComps.find((c) => c.id === mStartCompId);
+      return {
+        titulo: (mCfg?.nome || nomeEscala).trim() || 'Escala de Plantões',
+        dataInicio: mCfg?.dataInicio || dataInicio,
+        horaDiurno: mCfg?.horaInicioDiurno || horaInicioDiurno,
+        horaNoturno: mCfg?.horaInicioNoturno || horaInicioNoturno,
+        competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
+        schedule: res.schedule,
+        competitors: mComps
+      };
+    });
+
+    const firstItem = monthsToPrint[0];
+    if (!firstItem) return;
+
     const activeIndTeam =
       tipoEscala === 'ESCALA_INDIVIDUAL'
         ? equipesModoIndividual.find((eq) => eq.id === equipeUnicaId)
@@ -1298,16 +1342,18 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
         : `Escala da Equipe Atual (${activeIndTeam ? getEquipeCitationName(activeIndTeam) : 'Individual'})`;
 
     printPlantaoEscala({
-      titulo: (printCfg?.nome || nomeEscala).trim() || 'Escala de Plantões',
+      titulo: firstItem.titulo,
       unidadeNome: getUnitDisplayName(selectedUnit),
       departamentoNome: selectedDepartment?.name,
       tipoEscalaLabel: tipoLabel,
-      dataInicio: printStartDate,
-      horaDiurno: printDiurno,
-      horaNoturno: printNoturno,
-      competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
-      schedule,
-      competitors: displayCompetitors,
+      dataInicio: firstItem.dataInicio,
+      horaDiurno: firstItem.horaDiurno,
+      horaNoturno: firstItem.horaNoturno,
+      competidorInicioLabel: firstItem.competidorInicioLabel,
+      schedule: firstItem.schedule,
+      competitors: firstItem.competitors,
+      months: monthsToPrint,
+      incluirComponentes: options.incluirComponentes,
       feriasList,
       afastamentosList,
       geradoPorNome: currentUser.name
@@ -3630,6 +3676,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           </div>
         </div>
       )}
+
+      <ModalImprimirEscala
+        isOpen={showPrintModal}
+        onClose={() => setShowPrintModal(false)}
+        onConfirm={handleConfirmPrint}
+        currentViewYear={viewYear}
+        currentViewMonth={viewMonth}
+        scaleTitle={(activeDisplayVersion?.nome || nomeEscala).trim() || 'Escala de Plantões'}
+      />
     </div>
   );
 };

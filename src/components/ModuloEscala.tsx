@@ -33,6 +33,7 @@ import { formatMasp } from '../utils/masks';
 import {
   PLANTAO_NEUTRAL_COMPETITOR_STYLE,
   PLANTAO_SHIFT_PERIOD_THEME,
+  PlantaoPrintMonthItem,
   PlantaoShiftSlotInfo,
   formatDateBr,
   formatNightHoursFromMinutes,
@@ -45,6 +46,11 @@ import {
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
+import {
+  ModalImprimirEscala,
+  PrintEscalaOptions,
+  enumerateYearMonths
+} from './ModalImprimirEscala';
 
 interface ModuloEscalaProps {
   currentUser: User;
@@ -93,6 +99,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const [filterMode, setFilterMode] = useState<'TODOS' | 'MINHA_EQUIPE'>('TODOS');
   const [selectedManagerFilter, setSelectedManagerFilter] = useState<string>('TODOS');
   const [showMinhasFeriasModal, setShowMinhasFeriasModal] = useState(false);
+  const [showPrintModal, setShowPrintModal] = useState(false);
 
   // Opens on current month (mês vigente)
   const nowRef = new Date();
@@ -633,10 +640,67 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     return allTableCompetitors;
   }, [isAnyFilterActive, activeFilterCompetitorIds, allTableCompetitors]);
 
+  const filterLabelForPrint = isAnyFilterActive
+    ? canViewManagerScales && selectedManagerFilter !== 'TODOS'
+      ? `${isTeamScale ? 'Equipe' : 'Plantonista'}: ${activeFilterDisplayLabel}`
+      : `Apenas ${isTeamScale ? 'Minha Equipe' : 'Meus Plantões'} (${myTeamDisplayLabel})`
+    : undefined;
+
   const handlePrint = () => {
     if (!activeScale || !schedule) return;
+    setShowPrintModal(true);
+  };
+
+  const handleConfirmPrint = (options: PrintEscalaOptions) => {
+    if (!activeScale || !schedule) return;
+    const isPat = Boolean(
+      activeScale.unit?.possuiPlantao && activeScale.unit?.tipoPlantao === 'PATRIMONIAL'
+    );
+    const holidayLocation = activeScale.unit
+      ? { estado: activeScale.unit.estado, cidade: activeScale.unit.cidade }
+      : undefined;
+
+    const yearMonths = enumerateYearMonths(
+      options.startYear,
+      options.startMonth,
+      options.endYear,
+      options.endMonth
+    );
+
+    const monthsToPrint: PlantaoPrintMonthItem[] = yearMonths.map(({ year, month }) => {
+      const res = generatePlantaoTimelineCalendarMonth({
+        versions: activeScale.versions,
+        year,
+        month,
+        equipes: unitEquipes,
+        allUsersById,
+        feriasList,
+        afastamentosList,
+        isPatrimonial: isPat,
+        holidayLocation
+      });
+      const mCfg = res.primaryVersion || activeScale.config;
+      const mComps = res.competitors;
+      const startId =
+        mCfg.competidorInicioId && mComps.some((c) => c.id === mCfg.competidorInicioId)
+          ? mCfg.competidorInicioId
+          : mComps[0]?.id || '';
+      const startComp = mComps.find((c) => c.id === startId);
+      return {
+        titulo: mCfg.nome || 'Escala de Plantões',
+        dataInicio: mCfg.dataInicio,
+        horaDiurno: mCfg.horaInicioDiurno || '07:00',
+        horaNoturno: mCfg.horaInicioNoturno || '19:00',
+        competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
+        schedule: res.schedule,
+        competitors: mComps
+      };
+    });
+
+    const firstItem = monthsToPrint[0];
+    if (!firstItem) return;
+
     const cfg = activeVersionForMonth || activeScale.config;
-    const startComp = competitors.find((c) => c.id === effectiveStartCompId);
     const activeIndTeam =
       cfg.tipoEscala === 'ESCALA_INDIVIDUAL'
         ? unitEquipes.find((eq) => eq.id === cfg.equipeUnicaId)
@@ -646,23 +710,19 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
         ? 'Escala de Equipes'
         : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
 
-    const filterLabelForPrint = isAnyFilterActive
-      ? canViewManagerScales && selectedManagerFilter !== 'TODOS'
-        ? `${isTeamScale ? 'Equipe' : 'Plantonista'}: ${activeFilterDisplayLabel}`
-        : `Apenas ${isTeamScale ? 'Minha Equipe' : 'Meus Plantões'} (${myTeamDisplayLabel})`
-      : undefined;
-
     printPlantaoEscala({
-      titulo: cfg.nome || 'Escala de Plantões',
+      titulo: firstItem.titulo,
       unidadeNome: activeScale.unit ? getUnitDisplayName(activeScale.unit) : 'Unidade',
       departamentoNome: activeScale.department?.name,
       tipoEscalaLabel: tipoLabel,
-      dataInicio: cfg.dataInicio,
-      horaDiurno: cfg.horaInicioDiurno || '07:00',
-      horaNoturno: cfg.horaInicioNoturno || '19:00',
-      competidorInicioLabel: startComp ? `${startComp.nome} (${startComp.abreviacao})` : '—',
-      schedule,
-      competitors,
+      dataInicio: firstItem.dataInicio,
+      horaDiurno: firstItem.horaDiurno,
+      horaNoturno: firstItem.horaNoturno,
+      competidorInicioLabel: firstItem.competidorInicioLabel,
+      schedule: firstItem.schedule,
+      competitors: firstItem.competitors,
+      months: monthsToPrint,
+      incluirComponentes: options.incluirComponentes,
       feriasList,
       afastamentosList,
       geradoPorNome: currentUser.name,
@@ -1608,6 +1668,16 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
           onChanged={() => loadAbsencesForActiveUnit(activeScale?.config.unitId)}
         />
       )}
+
+      <ModalImprimirEscala
+        isOpen={showPrintModal}
+        onClose={() => setShowPrintModal(false)}
+        onConfirm={handleConfirmPrint}
+        currentViewYear={viewYear}
+        currentViewMonth={viewMonth}
+        scaleTitle={activeVersionForMonth?.nome || activeScale?.config.nome || 'Escala de Plantões'}
+        filterLabel={filterLabelForPrint}
+      />
     </div>
   );
 };

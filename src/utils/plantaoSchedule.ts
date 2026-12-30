@@ -3209,9 +3209,20 @@ const escapeHtml = (value: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+export interface PlantaoPrintMonthItem {
+  titulo: string;
+  dataInicio: string;
+  horaDiurno: string;
+  horaNoturno: string;
+  competidorInicioLabel: string;
+  schedule: PlantaoMonthScheduleResult;
+  competitors: PlantaoCompetitor[];
+}
+
 /**
- * Imprime a escala mensal (calendário + aviso Oficial/Previsão + tabela detalhada com marcações de Férias/Afastado/Substituto)
- * utilizando iframe oculto (sem window.open).
+ * Imprime a escala mensal (ou múltiplos meses), separando o calendário da relação
+ * de equipes/plantonistas e integrantes em páginas distintas, com opção de imprimir
+ * escala + componentes ou somente o calendário, utilizando iframe oculto (sem window.open).
  */
 export function printPlantaoEscala(params: {
   titulo: string;
@@ -3224,6 +3235,8 @@ export function printPlantaoEscala(params: {
   competidorInicioLabel: string;
   schedule: PlantaoMonthScheduleResult;
   competitors: PlantaoCompetitor[];
+  months?: PlantaoPrintMonthItem[];
+  incluirComponentes?: boolean;
   feriasList?: UsuarioFerias[];
   afastamentosList?: UsuarioAfastamento[];
   geradoPorNome?: string;
@@ -3241,12 +3254,29 @@ export function printPlantaoEscala(params: {
     competidorInicioLabel,
     schedule,
     competitors,
+    months,
+    incluirComponentes = true,
     feriasList = [],
     afastamentosList = [],
     geradoPorNome,
     filterByCompetitorIds,
     filterLabel
   } = params;
+
+  const itemsToPrint: PlantaoPrintMonthItem[] =
+    months && months.length > 0
+      ? months
+      : [
+          {
+            titulo,
+            dataInicio,
+            horaDiurno,
+            horaNoturno,
+            competidorInicioLabel,
+            schedule,
+            competitors
+          }
+        ];
 
   const filterSet =
     filterByCompetitorIds && filterByCompetitorIds.length > 0
@@ -3276,10 +3306,13 @@ export function printPlantaoEscala(params: {
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
-      const vacDot = slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
+      const vacDot =
+        slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
+      const afastDot =
+        slot.afastadoVisibleMemberNames.length > 0 && !slot.isSubstitution ? ' • Afast.' : '';
       return `<div class="shift-row" style="background:${periodTheme.printBg};border-color:${periodTheme.printBorder};color:${periodTheme.printText};">
         <span class="shift-tag">${iconSvg}<span>${prefix} (${escapeHtml(hora)})</span></span>
-        <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}</strong>
+        <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}${escapeHtml(afastDot)}</strong>
       </div>`;
     }
     if (slot.isVacationVacant && slot.replacedCompetitor) {
@@ -3297,236 +3330,389 @@ export function printPlantaoEscala(params: {
     return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span><span>Vago</span></div>`;
   };
 
-  const calendarRowsHtml = schedule.weeks
-    .map((week) => {
-      const cells = week
-        .map((day) => {
-          if (!day.isCurrentMonth) {
-            return `<td class="cell-muted"><div class="day-num muted">${day.dayOfMonth}</div></td>`;
-          }
-          const isSaturday = day.dayOfWeek === 6;
-          const isSunday = day.dayOfWeek === 0;
-          const isHoliday = Boolean(day.holidayName);
-          const specialCellClass = isHoliday
-            ? 'cell-holiday'
-            : isSunday
-            ? 'cell-sunday'
-            : isSaturday
-            ? 'cell-saturday'
-            : '';
-          const dayNumClass = isHoliday
-            ? ' day-num-holiday'
-            : isSunday
-            ? ' day-num-sunday'
-            : isSaturday
-            ? ' day-num-saturday'
-            : '';
-          const badges: string[] = [];
-          if (isHoliday) {
-            badges.push(
-              `<span class="special-badge badge-holiday" title="${escapeHtml(day.holidayName || '')}">FERIADO</span>`
-            );
-          }
-          if (isSunday) {
-            badges.push('<span class="special-badge badge-sunday">DOMINGO</span>');
-          } else if (isSaturday) {
-            badges.push('<span class="special-badge badge-saturday">SÁBADO</span>');
-          }
-          const dayHeaderHtml = `<div class="day-header"><span class="day-num${dayNumClass}">${String(day.dayOfMonth).padStart(2, '0')}</span>${badges.length > 0 ? `<span class="day-badges">${badges.join('')}</span>` : ''}</div>`;
-          if (day.isBeforeStart) {
-            return `
-              <td class="cell-before ${specialCellClass}">
-                ${dayHeaderHtml}
-                <div class="before-lbl">Antes do início</div>
-              </td>
-            `;
-          }
-          if (filterSet) {
-            const showD = slotMatchesFilter(day.diurnoInfo);
-            const showN = slotMatchesFilter(day.noturnoInfo);
-            if (!showD && !showN) {
+  const issuedAtStr = new Date().toLocaleString('pt-BR');
+
+  const pagesHtml = itemsToPrint
+    .map((item) => {
+      const itemSchedule = item.schedule;
+      const itemCompetitors = item.competitors;
+      const itemTitulo = item.titulo || titulo;
+      const itemHoraDiurno = item.horaDiurno || horaDiurno;
+      const itemHoraNoturno = item.horaNoturno || horaNoturno;
+      const itemDataInicio = item.dataInicio || dataInicio;
+      const itemCompetidorInicioLabel = item.competidorInicioLabel || competidorInicioLabel;
+      const officialBannerClass = itemSchedule.officialStatus.isOfficial
+        ? 'status-oficial'
+        : 'status-previsao';
+
+      const calendarRowsHtml = itemSchedule.weeks
+        .map((week) => {
+          const cells = week
+            .map((day) => {
+              if (!day.isCurrentMonth) {
+                return `<td class="cell-muted"><div class="day-num muted">${day.dayOfMonth}</div></td>`;
+              }
+              const isSaturday = day.dayOfWeek === 6;
+              const isSunday = day.dayOfWeek === 0;
+              const isHoliday = Boolean(day.holidayName);
+              const specialCellClass = isHoliday
+                ? 'cell-holiday'
+                : isSunday
+                ? 'cell-sunday'
+                : isSaturday
+                ? 'cell-saturday'
+                : '';
+              const dayNumClass = isHoliday
+                ? ' day-num-holiday'
+                : isSunday
+                ? ' day-num-sunday'
+                : isSaturday
+                ? ' day-num-saturday'
+                : '';
+              const badges: string[] = [];
+              if (isHoliday) {
+                badges.push(
+                  `<span class="special-badge badge-holiday" title="${escapeHtml(day.holidayName || '')}">FERIADO</span>`
+                );
+              }
+              if (isSunday) {
+                badges.push('<span class="special-badge badge-sunday">DOMINGO</span>');
+              } else if (isSaturday) {
+                badges.push('<span class="special-badge badge-saturday">SÁBADO</span>');
+              }
+              const dayHeaderHtml = `<div class="day-header"><span class="day-num${dayNumClass}">${String(day.dayOfMonth).padStart(2, '0')}</span>${badges.length > 0 ? `<span class="day-badges">${badges.join('')}</span>` : ''}</div>`;
+              if (day.isBeforeStart) {
+                return `
+                  <td class="cell-before ${specialCellClass}">
+                    ${dayHeaderHtml}
+                    <div class="before-lbl">Antes do início</div>
+                  </td>
+                `;
+              }
+              if (filterSet) {
+                const showD = slotMatchesFilter(day.diurnoInfo);
+                const showN = slotMatchesFilter(day.noturnoInfo);
+                if (!showD && !showN) {
+                  return `
+                    <td class="cell-day ${specialCellClass}">
+                      ${dayHeaderHtml}
+                      <div class="before-lbl">Folga</div>
+                    </td>
+                  `;
+                }
+                return `
+                  <td class="cell-day ${specialCellClass}">
+                    ${dayHeaderHtml}
+                    ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                    ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                  </td>
+                `;
+              }
               return `
                 <td class="cell-day ${specialCellClass}">
                   ${dayHeaderHtml}
-                  <div class="before-lbl">Folga</div>
+                  ${renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno)}
+                  ${renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno)}
                 </td>
               `;
-            }
-            return `
-              <td class="cell-day ${specialCellClass}">
-                ${dayHeaderHtml}
-                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
-                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
-              </td>
-            `;
-          }
-          return `
-            <td class="cell-day ${specialCellClass}">
-              ${dayHeaderHtml}
-              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno)}
-              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno)}
-            </td>
-          `;
+            })
+            .join('');
+          return `<tr>${cells}</tr>`;
         })
         .join('');
-      return `<tr>${cells}</tr>`;
-    })
-    .join('');
 
-  const baseTableCompetitors = schedule.substituteCompetitor
-    ? [...competitors, schedule.substituteCompetitor]
-    : competitors;
-  const allTableCompetitors = filterSet
-    ? baseTableCompetitors.filter((c) => filterSet.has(c.id))
-    : baseTableCompetitors;
+      const calendarPageHtml = `
+        <section class="print-page">
+          <div class="header">
+            <div>
+              <h1 class="title">${escapeHtml(itemTitulo)} — ${escapeHtml(itemSchedule.monthLabel)}</h1>
+              <div class="subtitle">
+                <strong>Unidade:</strong> ${escapeHtml(unidadeNome)}
+                ${departamentoNome ? ` &nbsp;|&nbsp; <strong>Departamento:</strong> ${escapeHtml(departamentoNome)}` : ''}
+              </div>
+            </div>
+            <div class="meta-box">
+              <div><strong>Modalidade:</strong> ${escapeHtml(tipoEscalaLabel)}</div>
+              <div><strong>Início da Escala:</strong> ${escapeHtml(formatDateBr(itemDataInicio))} (${escapeHtml(itemCompetidorInicioLabel)})</div>
+              ${filterLabel ? `<div><strong>Visualização:</strong> ${escapeHtml(filterLabel)}</div>` : ''}
+            </div>
+          </div>
 
-  const teamsRowsHtml = allTableCompetitors
-    .map((c) => {
-      // If individual competitor is hidden due to afastamento (exibirNaEscala === false), skip from table!
-      if (c.tipo === 'USUARIO') {
-        const stMonth = getUserMonthlyStatuses({
-          userId: c.id,
-          year: schedule.year,
-          month: schedule.month,
-          feriasList,
-          afastamentosList
-        });
-        if (stMonth.shouldHideFromScale) return '';
+          <div class="status-banner ${officialBannerClass}">
+            <span>${escapeHtml(itemSchedule.officialStatus.badgeLabel)} — ${escapeHtml(itemSchedule.officialStatus.titleLabel)}</span>
+            <span style="font-weight:500;">${escapeHtml(itemSchedule.officialStatus.notice)}</span>
+          </div>
+
+          <div class="regime-bar">
+            <span><strong>Regime:</strong> 12h trabalho • 24h descanso • 12h trabalho • ${itemSchedule.longRestHours}h descanso</span>
+            <span><span class="legend-swatch legend-day"></span><strong>Diurno (D):</strong> ${escapeHtml(itemHoraDiurno)} às ${escapeHtml(itemHoraNoturno)} &nbsp;|&nbsp; <span class="legend-swatch legend-night"></span><strong>Noturno (N):</strong> ${escapeHtml(itemHoraNoturno)} às ${escapeHtml(itemHoraDiurno)} &nbsp;|&nbsp; <span class="special-badge badge-saturday">SÁBADO</span> <span class="special-badge badge-sunday">DOMINGO</span> <span class="special-badge badge-holiday">FERIADO</span></span>
+          </div>
+
+          <table class="cal">
+            <thead>
+              <tr>
+                ${weekdayHeaders.map((w) => `<th>${w}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${calendarRowsHtml}
+            </tbody>
+          </table>
+
+          <div class="footer">
+            <span>Emitido em ${escapeHtml(issuedAtStr)}${geradoPorNome ? ` por ${escapeHtml(geradoPorNome)}` : ''}</span>
+            <span>Calendário — ${escapeHtml(itemSchedule.monthLabel)} • ${escapeHtml(itemSchedule.officialStatus.badgeLabel)} — Polícia Civil de Minas Gerais</span>
+          </div>
+        </section>
+      `;
+
+      if (!incluirComponentes) {
+        return calendarPageHtml;
       }
 
-      const st = schedule.statsByCompetitorId.get(c.id);
+      const baseTableCompetitors = itemSchedule.substituteCompetitor
+        ? [...itemCompetitors, itemSchedule.substituteCompetitor]
+        : itemCompetitors;
+      const allTableCompetitors = filterSet
+        ? baseTableCompetitors.filter((c) => filterSet.has(c.id))
+        : baseTableCompetitors;
 
-      const visibleMembers = c.membros.filter((m) => {
-        const mStatus = getUserMonthlyStatuses({
-          userId: m.userId,
-          year: schedule.year,
-          month: schedule.month,
-          feriasList,
-          afastamentosList
-        });
-        return !mStatus.shouldHideFromScale;
-      });
+      const teamsRowsHtml = allTableCompetitors
+        .map((c) => {
+          if (c.tipo === 'USUARIO') {
+            const stMonth = getUserMonthlyStatuses({
+              userId: c.id,
+              year: itemSchedule.year,
+              month: itemSchedule.month,
+              feriasList,
+              afastamentosList
+            });
+            if (stMonth.shouldHideFromScale) return '';
+          }
 
-      const membrosHtml =
-        visibleMembers.length > 0
-          ? visibleMembers
-              .map((m) => {
-                const mStatus = getUserMonthlyStatuses({
-                  userId: m.userId,
-                  year: schedule.year,
-                  month: schedule.month,
-                  feriasList,
-                  afastamentosList
-                });
-                const roleSuffix = m.isChefe
-                  ? ' <strong>[Chefe]</strong>'
-                  : m.isSegundoChefe
-                  ? ' <strong>[2º Chefe]</strong>'
-                  : '';
-                const feriasTag =
-                  mStatus.feriasInMonth.length > 0
-                    ? ` <span class="tag-ferias">(Férias: ${mStatus.feriasInMonth
+          const st = itemSchedule.statsByCompetitorId.get(c.id);
+
+          const visibleMembers = c.membros.filter((m) => {
+            const mStatus = getUserMonthlyStatuses({
+              userId: m.userId,
+              year: itemSchedule.year,
+              month: itemSchedule.month,
+              feriasList,
+              afastamentosList
+            });
+            return !mStatus.shouldHideFromScale;
+          });
+
+          const teamFeriasSummaries: string[] = [];
+          const teamAfastSummaries: string[] = [];
+
+          const membrosHtml =
+            visibleMembers.length > 0
+              ? visibleMembers
+                  .map((m) => {
+                    const mStatus = getUserMonthlyStatuses({
+                      userId: m.userId,
+                      year: itemSchedule.year,
+                      month: itemSchedule.month,
+                      feriasList,
+                      afastamentosList
+                    });
+                    const displayMemberShort = m.scaleDisplayName || m.name;
+                    if (mStatus.feriasInMonth.length > 0) {
+                      const periods = mStatus.feriasInMonth
                         .map((f) => `${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)}`)
-                        .join('; ')})</span>`
-                    : '';
-                const afastTag =
-                  mStatus.afastamentosInMonth.length > 0
-                    ? ` <span class="tag-afast">(Afastado)</span>`
-                    : '';
-                const maspPart = m.masp ? ` — MASP ${escapeHtml(m.masp)}` : '';
-                const cargoPart = m.cargo ? ` (${escapeHtml(m.cargo)})` : '';
-                const formattedMemberNameHtml = formatFullNameWithBoldScaleNameHtml(m.name, m.scaleDisplayName);
-                return `<div class="member-line">• ${formattedMemberNameHtml}${roleSuffix}${cargoPart}${maspPart}${feriasTag}${afastTag}</div>`;
-              })
-              .join('')
-          : '<span class="muted">Sem integrantes ativos exibidos</span>';
+                        .join('; ');
+                      teamFeriasSummaries.push(
+                        `${escapeHtml(displayMemberShort)} (${escapeHtml(periods)})`
+                      );
+                    }
+                    if (mStatus.afastamentosInMonth.length > 0) {
+                      const periods = mStatus.afastamentosInMonth
+                        .map((a) => {
+                          const range = a.dataFim
+                            ? `${formatDateBr(a.dataInicio)} a ${formatDateBr(a.dataFim)}`
+                            : `desde ${formatDateBr(a.dataInicio)}`;
+                          return a.motivo ? `${range} — ${a.motivo}` : range;
+                        })
+                        .join('; ');
+                      teamAfastSummaries.push(
+                        `${escapeHtml(displayMemberShort)} (${escapeHtml(periods)})`
+                      );
+                    }
+                    const roleSuffix = m.isChefe
+                      ? ' <strong>[Chefe]</strong>'
+                      : m.isSegundoChefe
+                      ? ' <strong>[2º Chefe]</strong>'
+                      : '';
+                    const feriasTag =
+                      mStatus.feriasInMonth.length > 0
+                        ? ` <span class="tag-ferias">(Férias: ${mStatus.feriasInMonth
+                            .map((f) => `${formatDateBr(f.dataInicio)} a ${formatDateBr(f.dataRetorno)}`)
+                            .join('; ')})</span>`
+                        : '';
+                    const afastTag =
+                      mStatus.afastamentosInMonth.length > 0
+                        ? ` <span class="tag-afast">(Afastado)</span>`
+                        : '';
+                    const maspPart = m.masp ? ` — MASP ${escapeHtml(m.masp)}` : '';
+                    const cargoPart = m.cargo ? ` (${escapeHtml(m.cargo)})` : '';
+                    const formattedMemberNameHtml = formatFullNameWithBoldScaleNameHtml(
+                      m.name,
+                      m.scaleDisplayName
+                    );
+                    return `<div class="member-line">• ${formattedMemberNameHtml}${roleSuffix}${cargoPart}${maspPart}${feriasTag}${afastTag}</div>`;
+                  })
+                  .join('')
+              : '<span class="muted">Sem integrantes ativos exibidos</span>';
 
-      const compNomeHtml =
-        c.tipo === 'USUARIO' && c.membros[0]
-          ? isCustomScaleDisplayName(c.nome, c.membros[0].scaleDisplayName)
-            ? formatFullNameWithBoldScaleNameHtml(c.nome, c.membros[0].scaleDisplayName)
-            : `<strong>${escapeHtml(c.nome)}</strong>`
-          : c.isBinomio && c.membros.length >= 2 && c.nome.includes(' / ')
-            ? c.membros
-                .map((m) =>
-                  isCustomScaleDisplayName(m.name, m.scaleDisplayName)
-                    ? formatFullNameWithBoldScaleNameHtml(m.name, m.scaleDisplayName)
-                    : `<strong>${escapeHtml(m.name)}</strong>`
-                )
-                .join(' / ')
-            : `<strong>${escapeHtml(c.nome)}</strong>`;
+          const teamAbsencesHtml = [
+            teamFeriasSummaries.length > 0
+              ? `<div class="team-absence team-absence-ferias"><strong>Férias (${escapeHtml(itemSchedule.monthLabel)}):</strong> ${teamFeriasSummaries.join('; ')}</div>`
+              : '',
+            teamAfastSummaries.length > 0
+              ? `<div class="team-absence team-absence-afast"><strong>Afastamento (${escapeHtml(itemSchedule.monthLabel)}):</strong> ${teamAfastSummaries.join('; ')}</div>`
+              : ''
+          ]
+            .filter(Boolean)
+            .join('');
 
-      return `
-        <tr>
-          <td style="text-align:center;">
-            <span class="abrev-pill" style="background:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBg};border:1px solid ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBorder};color:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printText};">
-              ${escapeHtml(c.abreviacao)}
-            </span>
-            ${c.isSubstitute ? '<div class="sub-meta"><strong>6º Substituto</strong></div>' : ''}
-          </td>
-          <td>
-            ${compNomeHtml}
-            ${c.isSubstitute ? '<div class="sub-meta">Substituto de férias/afastamentos</div>' : ''}
-            ${c.chefeNome ? `<div class="sub-meta">Chefe: ${escapeHtml(c.chefeNome)}</div>` : ''}
-            ${c.segundoChefeNome ? `<div class="sub-meta">2º Chefe: ${escapeHtml(c.segundoChefeNome)}</div>` : ''}
-          </td>
-          <td>${membrosHtml}</td>
-          <td style="text-align:center;font-family:monospace;">
-            <div><strong>${st?.totalPlantoes || 0}</strong> plantões (${st?.totalHoras || 0}h)</div>
-            <div class="sub-meta">${st?.diurnos || 0}D / ${st?.noturnos || 0}N</div>
-            <div class="sub-meta night-hrs">${escapeHtml(formatNightHoursFromMinutes(st?.horasNoturnasMinutos || 0))} noturnas (22h–05h)</div>
-            ${st?.substituicoesAssumidas ? `<div class="sub-meta">${st.substituicoesAssumidas} subst.</div>` : ''}
-          </td>
-        </tr>
+          const compNomeHtml =
+            c.tipo === 'USUARIO' && c.membros[0]
+              ? isCustomScaleDisplayName(c.nome, c.membros[0].scaleDisplayName)
+                ? formatFullNameWithBoldScaleNameHtml(c.nome, c.membros[0].scaleDisplayName)
+                : `<strong>${escapeHtml(c.nome)}</strong>`
+              : c.isBinomio && c.membros.length >= 2 && c.nome.includes(' / ')
+                ? c.membros
+                    .map((m) =>
+                      isCustomScaleDisplayName(m.name, m.scaleDisplayName)
+                        ? formatFullNameWithBoldScaleNameHtml(m.name, m.scaleDisplayName)
+                        : `<strong>${escapeHtml(m.name)}</strong>`
+                    )
+                    .join(' / ')
+                : `<strong>${escapeHtml(c.nome)}</strong>`;
+
+          return `
+            <tr>
+              <td style="text-align:center;">
+                <span class="abrev-pill" style="background:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBg};border:1px solid ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBorder};color:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printText};">
+                  ${escapeHtml(c.abreviacao)}
+                </span>
+                ${c.isSubstitute ? '<div class="sub-meta"><strong>6º Substituto</strong></div>' : ''}
+              </td>
+              <td>
+                ${compNomeHtml}
+                ${c.isSubstitute ? '<div class="sub-meta">Substituto de férias/afastamentos</div>' : ''}
+                ${c.chefeNome ? `<div class="sub-meta">Chefe: ${escapeHtml(c.chefeNome)}</div>` : ''}
+                ${c.segundoChefeNome ? `<div class="sub-meta">2º Chefe: ${escapeHtml(c.segundoChefeNome)}</div>` : ''}
+                ${teamAbsencesHtml}
+              </td>
+              <td>${membrosHtml}</td>
+              <td style="text-align:center;font-family:monospace;">
+                <div><strong>${st?.totalPlantoes || 0}</strong> plantões (${st?.totalHoras || 0}h)</div>
+                <div class="sub-meta">${st?.diurnos || 0}D / ${st?.noturnos || 0}N</div>
+                <div class="sub-meta night-hrs">${escapeHtml(formatNightHoursFromMinutes(st?.horasNoturnasMinutos || 0))} noturnas (22h–05h)</div>
+                ${st?.substituicoesAssumidas ? `<div class="sub-meta">${st.substituicoesAssumidas} subst.</div>` : ''}
+              </td>
+            </tr>
+          `;
+        })
+        .filter(Boolean)
+        .join('');
+
+      const scaleNameByUserId = new Map<string, string>();
+      for (const c of allTableCompetitors) {
+        for (const m of c.membros) {
+          if (m.scaleDisplayName) scaleNameByUserId.set(m.userId, m.scaleDisplayName);
+        }
+      }
+
+      const fridayNotesHtml =
+        itemSchedule.fridayToSaturdayNotes.length > 0
+          ? `<div class="note-box">
+               <strong>Regra de Retorno de Férias (Sexta → Sábado):</strong>
+               ${itemSchedule.fridayToSaturdayNotes
+                 .map(
+                   (n) =>
+                     `${formatFullNameWithBoldScaleNameHtml(n.userName, scaleNameByUserId.get(n.userId))} (retorno original em sexta ${escapeHtml(formatDateBr(n.originalReturnDate))} transferido para o plantão da equipe em sábado ${escapeHtml(formatDateBr(n.effectiveSaturdayDate))})`
+                 )
+                 .join('; ')}.
+             </div>`
+          : '';
+
+      const rebalancingTransfersForPrint = (
+        itemSchedule.rebalancingPlan?.activeTransfers || []
+      ).filter((tr) => !tr.retornoConfirmado);
+      const rebalancingNotesHtml =
+        rebalancingTransfersForPrint.length > 0
+          ? `<div class="note-box" style="margin-top:6px;background:#f0f9ff;border-color:#0284c7;color:#0c4a6e;">
+               <strong>Remanejamentos Temporários de Férias / Distribuição nas Equipes:</strong>
+               ${rebalancingTransfersForPrint
+                 .map((tr) =>
+                   tr.vacationUserId
+                     ? `${formatFullNameWithBoldScaleNameHtml(tr.donorUserName, scaleNameByUserId.get(tr.donorUserId))} (saído de ${escapeHtml(tr.donorCompetitorLabel)}) assume plantões de ${formatFullNameWithBoldScaleNameHtml(tr.vacationUserName, scaleNameByUserId.get(tr.vacationUserId))} (${escapeHtml(tr.targetCompetitorLabel)}) de ${escapeHtml(formatDateBr(tr.dataInicio))} a ${escapeHtml(formatDateBr(tr.dataRetorno))} — retorno à escala original em ${escapeHtml(formatDateBr(tr.dataRetorno))}`
+                     : `${formatFullNameWithBoldScaleNameHtml(tr.donorUserName, scaleNameByUserId.get(tr.donorUserId))} (saído de ${escapeHtml(tr.donorCompetitorLabel)}) remanejado para ${escapeHtml(tr.targetCompetitorLabel)} (${escapeHtml(tr.motivo || 'distribuição nas equipes')}) de ${escapeHtml(formatDateBr(tr.dataInicio))} a ${escapeHtml(formatDateBr(tr.dataRetorno))} — retorno à escala original em ${escapeHtml(formatDateBr(tr.dataRetorno))}`
+                 )
+                 .join('; ')}.
+             </div>`
+          : '';
+
+      const componentsPageHtml = `
+        <section class="print-page">
+          <div class="header">
+            <div>
+              <h1 class="title">${escapeHtml(itemTitulo)} — ${escapeHtml(itemSchedule.monthLabel)}</h1>
+              <div class="subtitle">
+                <strong>Componentes / Integrantes das Equipes e Plantonistas</strong> &nbsp;|&nbsp;
+                <strong>Unidade:</strong> ${escapeHtml(unidadeNome)}
+                ${departamentoNome ? ` &nbsp;|&nbsp; <strong>Departamento:</strong> ${escapeHtml(departamentoNome)}` : ''}
+              </div>
+            </div>
+            <div class="meta-box">
+              <div><strong>Modalidade:</strong> ${escapeHtml(tipoEscalaLabel)}</div>
+              <div><strong>Referência:</strong> ${escapeHtml(itemSchedule.monthLabel)} (${escapeHtml(itemSchedule.officialStatus.badgeLabel)})</div>
+              ${filterLabel ? `<div><strong>Visualização:</strong> ${escapeHtml(filterLabel)}</div>` : ''}
+            </div>
+          </div>
+
+          <div class="section-title">Relação de Equipes / Plantonistas, Integrantes e Férias / Afastamentos (${escapeHtml(itemSchedule.monthLabel)})</div>
+          <table class="teams">
+            <thead>
+              <tr>
+                <th style="width: 11%; text-align:center;">Sigla / Nome</th>
+                <th style="width: 26%;">Equipe / Plantonista e Férias / Afastamentos</th>
+                <th style="width: 48%;">Integrantes</th>
+                <th style="width: 15%; text-align:center;">Plantões no Mês</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${teamsRowsHtml}
+            </tbody>
+          </table>
+
+          ${fridayNotesHtml}
+          ${rebalancingNotesHtml}
+
+          <div class="footer">
+            <span>Emitido em ${escapeHtml(issuedAtStr)}${geradoPorNome ? ` por ${escapeHtml(geradoPorNome)}` : ''}</span>
+            <span>Componentes / Integrantes — ${escapeHtml(itemSchedule.monthLabel)} • ${escapeHtml(itemSchedule.officialStatus.badgeLabel)} — Polícia Civil de Minas Gerais</span>
+          </div>
+        </section>
       `;
+
+      return `${calendarPageHtml}${componentsPageHtml}`;
     })
-    .filter(Boolean)
     .join('');
 
-  const scaleNameByUserId = new Map<string, string>();
-  for (const c of allTableCompetitors) {
-    for (const m of c.membros) {
-      if (m.scaleDisplayName) scaleNameByUserId.set(m.userId, m.scaleDisplayName);
-    }
-  }
-
-  const fridayNotesHtml =
-    schedule.fridayToSaturdayNotes.length > 0
-      ? `<div class="note-box">
-           <strong>Regra de Retorno de Férias (Sexta → Sábado):</strong>
-           ${schedule.fridayToSaturdayNotes
-             .map(
-               (n) =>
-                 `${formatFullNameWithBoldScaleNameHtml(n.userName, scaleNameByUserId.get(n.userId))} (retorno original em sexta ${escapeHtml(formatDateBr(n.originalReturnDate))} transferido para o plantão da equipe em sábado ${escapeHtml(formatDateBr(n.effectiveSaturdayDate))})`
-             )
-             .join('; ')}.
-         </div>`
-      : '';
-
-  const rebalancingTransfersForPrint = (schedule.rebalancingPlan?.activeTransfers || []).filter(
-    (tr) => !tr.retornoConfirmado
-  );
-  const rebalancingNotesHtml =
-    rebalancingTransfersForPrint.length > 0
-      ? `<div class="note-box" style="margin-top:6px;background:#f0f9ff;border-color:#0284c7;color:#0c4a6e;">
-           <strong>Remanejamentos Temporários de Férias / Distribuição nas Equipes:</strong>
-           ${rebalancingTransfersForPrint
-             .map((tr) =>
-               tr.vacationUserId
-                 ? `${formatFullNameWithBoldScaleNameHtml(tr.donorUserName, scaleNameByUserId.get(tr.donorUserId))} (saído de ${escapeHtml(tr.donorCompetitorLabel)}) assume plantões de ${formatFullNameWithBoldScaleNameHtml(tr.vacationUserName, scaleNameByUserId.get(tr.vacationUserId))} (${escapeHtml(tr.targetCompetitorLabel)}) de ${escapeHtml(formatDateBr(tr.dataInicio))} a ${escapeHtml(formatDateBr(tr.dataRetorno))} — retorno à escala original em ${escapeHtml(formatDateBr(tr.dataRetorno))}`
-                 : `${formatFullNameWithBoldScaleNameHtml(tr.donorUserName, scaleNameByUserId.get(tr.donorUserId))} (saído de ${escapeHtml(tr.donorCompetitorLabel)}) remanejado para ${escapeHtml(tr.targetCompetitorLabel)} (${escapeHtml(tr.motivo || 'distribuição nas equipes')}) de ${escapeHtml(formatDateBr(tr.dataInicio))} a ${escapeHtml(formatDateBr(tr.dataRetorno))} — retorno à escala original em ${escapeHtml(formatDateBr(tr.dataRetorno))}`
-             )
-             .join('; ')}.
-         </div>`
-      : '';
-
-  const officialBannerClass = schedule.officialStatus.isOfficial ? 'status-oficial' : 'status-previsao';
+  const docTitlePeriod =
+    itemsToPrint.length === 1
+      ? itemsToPrint[0].schedule.monthLabel
+      : `${itemsToPrint[0].schedule.monthLabel} a ${itemsToPrint[itemsToPrint.length - 1].schedule.monthLabel}`;
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <title>${escapeHtml(titulo)} — ${escapeHtml(schedule.monthLabel)}</title>
+  <title>${escapeHtml(titulo)} — ${escapeHtml(docTitlePeriod)}</title>
   <style>
     @page { size: A4 landscape; margin: 10mm; }
     * { box-sizing: border-box; }
@@ -3538,6 +3724,14 @@ export function printPlantaoEscala(params: {
       font-size: 11px;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
+    }
+    .print-page {
+      page-break-after: always;
+      break-after: page;
+    }
+    .print-page:last-child {
+      page-break-after: auto;
+      break-after: auto;
     }
     .header {
       border-bottom: 2px solid #0f172a;
@@ -3588,7 +3782,7 @@ export function printPlantaoEscala(params: {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     table.cal th {
       background: #0f172a;
@@ -3602,7 +3796,7 @@ export function printPlantaoEscala(params: {
       border: 1px solid #cbd5e1;
       vertical-align: top;
       padding: 4px;
-      height: 58px;
+      height: 62px;
     }
     .cell-muted { background: #f8fafc; }
     .cell-before { background: #f8fafc; color: #94a3b8; }
@@ -3653,10 +3847,10 @@ export function printPlantaoEscala(params: {
     .shift-ferias { background: #fef3c7; color: #92400e; border-color: #f59e0b; border-style: dashed; }
     .shift-afast { background: #ffe4e6; color: #9f1239; border-color: #e11d48; border-style: dashed; }
     .section-title {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 800;
       text-transform: uppercase;
-      margin: 10px 0 6px 0;
+      margin: 6px 0 6px 0;
       padding-bottom: 3px;
       border-bottom: 1.5px solid #334155;
       page-break-after: avoid;
@@ -3688,6 +3882,23 @@ export function printPlantaoEscala(params: {
       font-weight: 800;
       font-size: 10.5px;
     }
+    .team-absence {
+      margin-top: 4px;
+      padding: 3px 5px;
+      border-radius: 4px;
+      font-size: 8.5px;
+      line-height: 1.35;
+    }
+    .team-absence-ferias {
+      background: #fffbeb;
+      border: 1px solid #f59e0b;
+      color: #92400e;
+    }
+    .team-absence-afast {
+      background: #fff1f2;
+      border: 1px solid #e11d48;
+      color: #9f1239;
+    }
     .member-line { line-height: 1.4; }
     .tag-ferias { color: #b45309; font-weight: 700; }
     .tag-afast { color: #be123c; font-weight: 700; }
@@ -3715,64 +3926,7 @@ export function printPlantaoEscala(params: {
   </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <h1 class="title">${escapeHtml(titulo)} — ${escapeHtml(schedule.monthLabel)}</h1>
-      <div class="subtitle">
-        <strong>Unidade:</strong> ${escapeHtml(unidadeNome)}
-        ${departamentoNome ? ` &nbsp;|&nbsp; <strong>Departamento:</strong> ${escapeHtml(departamentoNome)}` : ''}
-      </div>
-    </div>
-    <div class="meta-box">
-      <div><strong>Modalidade:</strong> ${escapeHtml(tipoEscalaLabel)}</div>
-      <div><strong>Início da Escala:</strong> ${escapeHtml(formatDateBr(dataInicio))} (${escapeHtml(competidorInicioLabel)})</div>
-      ${filterLabel ? `<div><strong>Visualização:</strong> ${escapeHtml(filterLabel)}</div>` : ''}
-    </div>
-  </div>
-
-  <div class="status-banner ${officialBannerClass}">
-    <span>${escapeHtml(schedule.officialStatus.badgeLabel)} — ${escapeHtml(schedule.officialStatus.titleLabel)}</span>
-    <span style="font-weight:500;">${escapeHtml(schedule.officialStatus.notice)}</span>
-  </div>
-
-  <div class="regime-bar">
-    <span><strong>Regime:</strong> 12h trabalho • 24h descanso • 12h trabalho • ${schedule.longRestHours}h descanso</span>
-    <span><span class="legend-swatch legend-day"></span><strong>Diurno (D):</strong> ${escapeHtml(horaDiurno)} às ${escapeHtml(horaNoturno)} &nbsp;|&nbsp; <span class="legend-swatch legend-night"></span><strong>Noturno (N):</strong> ${escapeHtml(horaNoturno)} às ${escapeHtml(horaDiurno)} &nbsp;|&nbsp; <span class="special-badge badge-saturday">SÁBADO</span> <span class="special-badge badge-sunday">DOMINGO</span> <span class="special-badge badge-holiday">FERIADO</span></span>
-  </div>
-
-  <table class="cal">
-    <thead>
-      <tr>
-        ${weekdayHeaders.map((w) => `<th>${w}</th>`).join('')}
-      </tr>
-    </thead>
-    <tbody>
-      ${calendarRowsHtml}
-    </tbody>
-  </table>
-
-  <div class="section-title">Relação de Equipes / Plantonistas e Integrantes</div>
-  <table class="teams">
-    <thead>
-      <tr>
-        <th style="width: 11%; text-align:center;">Sigla / Nome</th>
-        <th style="width: 22%;">Equipe / Plantonista</th>
-        <th style="width: 52%;">Integrantes</th>
-        <th style="width: 15%; text-align:center;">Plantões no Mês</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${teamsRowsHtml}
-    </tbody>
-  </table>
-
-  ${fridayNotesHtml}
-  ${rebalancingNotesHtml}
-
-  <div class="footer">
-    <span>Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}${geradoPorNome ? ` por ${escapeHtml(geradoPorNome)}` : ''}</span>
-    <span>${escapeHtml(schedule.officialStatus.badgeLabel)} — Polícia Civil de Minas Gerais</span>
-  </div>
+  ${pagesHtml}
 </body>
 </html>`;
 
