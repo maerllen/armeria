@@ -21,6 +21,11 @@ import {
   getShiftWeatherCondition,
   renderWeatherConditionSvgHtml
 } from './plantaoWeather';
+import {
+  isMobilePrintEnvironment,
+  openMobileDesktopPrintExperience,
+  printDesktopHtmlViaIframe
+} from './plantaoMobilePrint';
 export type { HolidayLocationContext };
 
 export interface PlantaoCompetitorMember {
@@ -537,7 +542,7 @@ export function renderLunarPhaseSvgHtml(
     : info.litPathD
     ? `<path d="${info.litPathD}" fill="${color}"/>`
     : '';
-  return `<svg class="shift-icon" viewBox="0 0 24 24" width="${size}" height="${size}" aria-label="${titleText}"><title>${titleText}</title><circle cx="12" cy="12" r="9" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="1.9"/>${litEl}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="shift-icon" viewBox="0 0 24 24" width="${size}" height="${size}" aria-label="${titleText}"><title>${titleText}</title><circle cx="12" cy="12" r="9" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="1.9"/>${litEl}</svg>`;
 }
 
 // ============================================================================
@@ -3431,7 +3436,7 @@ export function printPlantaoEscala(params: {
   const weekdayHeaders = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
   const sunSvg =
-    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
 
   const renderShiftCellHtml = (
     slot: PlantaoShiftSlotInfo,
@@ -3853,26 +3858,49 @@ export function printPlantaoEscala(params: {
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1122, initial-scale=1.0" />
   <title>${escapeHtml(titulo)} — ${escapeHtml(docTitlePeriod)}</title>
   <style>
     @page { size: A4 landscape; margin: 10mm; }
     * { box-sizing: border-box; }
+    html {
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+    }
     body {
       font-family: 'Segoe UI', Arial, sans-serif;
       color: #0f172a;
+      background: #ffffff;
       margin: 0;
       padding: 0;
       font-size: 11px;
+      width: 1047px;
+      min-width: 1047px;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
     .print-page {
+      width: 1047px;
+      min-width: 1047px;
+      margin: 0 auto;
       page-break-after: always;
       break-after: page;
     }
     .print-page:last-child {
       page-break-after: auto;
       break-after: auto;
+    }
+    @media print {
+      html, body {
+        width: 277mm !important;
+        min-width: 277mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      .print-page {
+        width: 277mm !important;
+        min-width: 277mm !important;
+      }
     }
     .header {
       border-bottom: 2px solid #0f172a;
@@ -4071,33 +4099,17 @@ export function printPlantaoEscala(params: {
 </body>
 </html>`;
 
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  document.body.appendChild(iframe);
+  const fullDocTitle = `${titulo} — ${docTitlePeriod}`;
+  const fileNameBase = `escala-plantao-${unidadeNome}-${docTitlePeriod}`;
 
-  const frameDoc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!frameDoc || !iframe.contentWindow) {
-    iframe.remove();
+  if (isMobilePrintEnvironment()) {
+    void openMobileDesktopPrintExperience({
+      html,
+      docTitle: fullDocTitle,
+      fileNameBase
+    });
     return;
   }
 
-  frameDoc.open();
-  frameDoc.write(html);
-  frameDoc.close();
-
-  window.setTimeout(() => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
-      window.setTimeout(() => {
-        iframe.remove();
-      }, 1500);
-    }
-  }, 250);
+  printDesktopHtmlViaIframe(html);
 }
