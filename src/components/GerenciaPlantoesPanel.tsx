@@ -55,8 +55,10 @@ import {
   extractSelectableNameTokens,
   formatDateBr,
   formatDateStr,
+  formatHolidayBadgeLabel,
   formatNightHoursFromMinutes,
   generatePlantaoTimelineCalendarMonth,
+  getLunarPhaseInfo,
   getPhoneticTeamName,
   getPlantaoTrackKey,
   getUserMonthlyStatuses,
@@ -65,6 +67,7 @@ import {
   sortPlantaoTrackVersions,
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
+import { LunarPhaseIcon } from './LunarPhaseIcon';
 import { TopLayerAlert } from './TopLayerAlert';
 import {
   ModalImprimirEscala,
@@ -1360,12 +1363,12 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     });
   };
 
-  const renderShiftPrefix = (prefix: 'D' | 'N') => (
+  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => (
     <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
       {prefix === 'D' ? (
         <Sun className="w-3 h-3 text-amber-300 shrink-0" />
       ) : (
-        <Moon className="w-3 h-3 text-emerald-300 shrink-0" />
+        <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
       )}
       <span>{prefix}</span>
     </span>
@@ -1375,8 +1378,10 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
     horaStr: string,
-    specialDayLabel?: string | null
+    specialDayLabel?: string | null,
+    dateStr?: string
   ) => {
+    const lunarInfo = prefix === 'N' && dateStr ? getLunarPhaseInfo(dateStr) : null;
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const tooltipParts = [
@@ -1384,6 +1389,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       ];
       if (specialDayLabel) {
         tooltipParts.push(specialDayLabel);
+      }
+      if (lunarInfo) {
+        tooltipParts.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
       }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(
@@ -1405,7 +1413,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
           title={tooltipParts.join('\n')}
           className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${periodTheme.bgClass} ${periodTheme.borderClass} ${periodTheme.textClass}`}
         >
-          {renderShiftPrefix(prefix)}
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -1425,32 +1433,47 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     }
 
     if (slot.isVacationVacant && slot.replacedCompetitor) {
+      const vacTooltip = [
+        `${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`
+      ];
+      if (lunarInfo) {
+        vacTooltip.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
+      }
       return (
         <div
-          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`}
+          title={vacTooltip.join('\n')}
           className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
         >
-          {renderShiftPrefix(prefix)}
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="truncate font-bold">Vago • {slot.replacedCompetitor.abreviacao}</span>
         </div>
       );
     }
 
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
+      const afastTooltip = [
+        `${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`
+      ];
+      if (lunarInfo) {
+        afastTooltip.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
+      }
       return (
         <div
-          title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`}
+          title={afastTooltip.join('\n')}
           className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
         >
-          {renderShiftPrefix(prefix)}
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-        {renderShiftPrefix(prefix)}
+      <div
+        title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+        className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500"
+      >
+        {renderShiftPrefix(prefix, dateStr)}
         <span>Vago</span>
       </div>
     );
@@ -3369,9 +3392,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                               {isHoliday && (
                                 <span
                                   title={`Feriado: ${day.holidayName}`}
-                                  className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300"
+                                  className="text-[8px] leading-tight font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300 text-right"
                                 >
-                                  FERIADO
+                                  {formatHolidayBadgeLabel(day.holidayName, 13)}
                                 </span>
                               )}
                               {isSunday && (
@@ -3402,13 +3425,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                                 day.diurnoInfo,
                                 'D',
                                 `${horaInicioDiurno}–${horaInicioNoturno}`,
-                                specialDayLabel
+                                specialDayLabel,
+                                day.dateStr
                               )}
                               {renderShiftCell(
                                 day.noturnoInfo,
                                 'N',
                                 `${horaInicioNoturno}–${horaInicioDiurno}`,
-                                specialDayLabel
+                                specialDayLabel,
+                                day.dateStr
                               )}
                             </div>
                           )}

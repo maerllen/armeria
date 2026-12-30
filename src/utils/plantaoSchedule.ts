@@ -404,6 +404,137 @@ export function getHolidayName(
   return map.get(dateStr) || null;
 }
 
+/**
+ * Formata o nome do feriado limitando em até 13 caracteres (com "..." quando exceder).
+ */
+export function formatHolidayShortName(holidayName?: string | null, maxChars = 13): string {
+  const clean = String(holidayName || '').trim();
+  if (!clean) return '';
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars).trimEnd()}...`;
+}
+
+/**
+ * Retorna o rótulo padrão de feriado: "FERIADO (Nome...)" limitado a 13 caracteres no nome.
+ */
+export function formatHolidayBadgeLabel(holidayName?: string | null, maxChars = 13): string {
+  const shortName = formatHolidayShortName(holidayName, maxChars);
+  return shortName ? `FERIADO (${shortName})` : 'FERIADO';
+}
+
+// ============================================================================
+// CÁLCULO DE FASE LUNAR (HEMISFÉRIO SUL / BRASIL)
+// ============================================================================
+export interface LunarPhaseInfo {
+  /** Fração do ciclo sinódico [0..1): 0 = Lua Nova, 0.25 = Quarto Crescente, 0.5 = Lua Cheia, 0.75 = Quarto Minguante */
+  phaseFraction: number;
+  /** Porcentagem de iluminação [0..100] */
+  illuminationPct: number;
+  /** Nome em português da fase lunar */
+  label: string;
+  /** Idade da lua em dias [0..29.53) */
+  ageDays: number;
+  /** Caminho SVG da face iluminada (orientado para o Hemisfério Sul em viewBox 0 0 24 24, centro 12,12, r=9) */
+  litPathD: string | null;
+  /** true quando Lua Cheia (disco totalmente iluminado) */
+  isFull: boolean;
+  /** true quando Lua Nova (disco sem iluminação) */
+  isNew: boolean;
+}
+
+const SYNODIC_MONTH_DAYS = 29.530588853;
+const KNOWN_NEW_MOON_UTC_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
+
+export function getLunarPhaseInfo(dateStr?: string | null): LunarPhaseInfo {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  // Avalia no início da noite no horário de Brasília (~20:00 BRT = 23:00 UTC)
+  const targetUtcMs = m
+    ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 0, 0)
+    : Date.now();
+
+  const diffDays = (targetUtcMs - KNOWN_NEW_MOON_UTC_MS) / 86400000;
+  const ageDays = ((diffDays % SYNODIC_MONTH_DAYS) + SYNODIC_MONTH_DAYS) % SYNODIC_MONTH_DAYS;
+  const phaseFraction = ageDays / SYNODIC_MONTH_DAYS;
+  const illumination = (1 - Math.cos(2 * Math.PI * phaseFraction)) / 2;
+  const illuminationPct = Math.round(illumination * 100);
+
+  let label = 'Lua Nova';
+  if (phaseFraction < 0.0625 || phaseFraction >= 0.9375) {
+    label = 'Lua Nova';
+  } else if (phaseFraction < 0.1875) {
+    label = 'Lua Crescente';
+  } else if (phaseFraction < 0.3125) {
+    label = 'Quarto Crescente';
+  } else if (phaseFraction < 0.4375) {
+    label = 'Crescente Gibosa';
+  } else if (phaseFraction < 0.5625) {
+    label = 'Lua Cheia';
+  } else if (phaseFraction < 0.6875) {
+    label = 'Minguante Gibosa';
+  } else if (phaseFraction < 0.8125) {
+    label = 'Quarto Minguante';
+  } else {
+    label = 'Lua Minguante';
+  }
+
+  const r = 9;
+  const isNew = illumination <= 0.03;
+  const isFull = illumination >= 0.97;
+  let litPathD: string | null = null;
+
+  if (!isNew && !isFull) {
+    const rx = Math.abs(Math.cos(2 * Math.PI * phaseFraction)) * r;
+    const rxStr = rx.toFixed(2);
+    if (phaseFraction < 0.5) {
+      // Hemisfério Sul: Lua Crescente iluminada à ESQUERDA (forma de "C")
+      const outerArc = `M 12 3 A ${r} ${r} 0 0 0 12 21`;
+      if (rx < 0.15) {
+        litPathD = `${outerArc} L 12 3 Z`;
+      } else {
+        const innerSweep = phaseFraction < 0.25 ? 1 : 0;
+        litPathD = `${outerArc} A ${rxStr} ${r} 0 0 ${innerSweep} 12 3 Z`;
+      }
+    } else {
+      // Hemisfério Sul: Lua Minguante iluminada à DIREITA (forma de "D")
+      const outerArc = `M 12 3 A ${r} ${r} 0 0 1 12 21`;
+      if (rx < 0.15) {
+        litPathD = `${outerArc} L 12 3 Z`;
+      } else {
+        const innerSweep = phaseFraction < 0.75 ? 1 : 0;
+        litPathD = `${outerArc} A ${rxStr} ${r} 0 0 ${innerSweep} 12 3 Z`;
+      }
+    }
+  }
+
+  return {
+    phaseFraction,
+    illuminationPct,
+    label,
+    ageDays,
+    litPathD,
+    isFull,
+    isNew
+  };
+}
+
+/**
+ * Gera SVG inline da fase lunar de uma data para uso na impressão HTML da escala.
+ */
+export function renderLunarPhaseSvgHtml(
+  dateStr?: string | null,
+  color = '#059669',
+  size = 11
+): string {
+  const info = getLunarPhaseInfo(dateStr);
+  const titleText = escapeHtml(`${info.label} (${info.illuminationPct}%)`);
+  const litEl = info.isFull
+    ? `<circle cx="12" cy="12" r="9" fill="${color}"/>`
+    : info.litPathD
+    ? `<path d="${info.litPathD}" fill="${color}"/>`
+    : '';
+  return `<svg class="shift-icon" viewBox="0 0 24 24" width="${size}" height="${size}" aria-label="${titleText}"><title>${titleText}</title><circle cx="12" cy="12" r="9" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="1.9"/>${litEl}</svg>`;
+}
+
 // ============================================================================
 // CÁLCULO DE HORAS NOTURNAS (22:00 ÀS 05:00)
 // ============================================================================
@@ -3294,15 +3425,15 @@ export function printPlantaoEscala(params: {
 
   const sunSvg =
     '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const moonSvg =
-    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
 
   const renderShiftCellHtml = (
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
-    hora: string
+    hora: string,
+    dateStr?: string
   ): string => {
-    const iconSvg = prefix === 'D' ? sunSvg : moonSvg;
+    const iconSvg =
+      prefix === 'D' ? sunSvg : renderLunarPhaseSvgHtml(dateStr, '#059669', 11);
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
@@ -3372,7 +3503,7 @@ export function printPlantaoEscala(params: {
               const badges: string[] = [];
               if (isHoliday) {
                 badges.push(
-                  `<span class="special-badge badge-holiday" title="${escapeHtml(day.holidayName || '')}">FERIADO</span>`
+                  `<span class="special-badge badge-holiday" title="${escapeHtml(day.holidayName || '')}">${escapeHtml(formatHolidayBadgeLabel(day.holidayName, 13))}</span>`
                 );
               }
               if (isSunday) {
@@ -3403,16 +3534,16 @@ export function printPlantaoEscala(params: {
                 return `
                   <td class="cell-day ${specialCellClass}">
                     ${dayHeaderHtml}
-                    ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
-                    ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                    ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno, day.dateStr) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                    ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno, day.dateStr) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
                   </td>
                 `;
               }
               return `
                 <td class="cell-day ${specialCellClass}">
                   ${dayHeaderHtml}
-                  ${renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno)}
-                  ${renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno)}
+                  ${renderShiftCellHtml(day.diurnoInfo, 'D', itemHoraDiurno, day.dateStr)}
+                  ${renderShiftCellHtml(day.noturnoInfo, 'N', itemHoraNoturno, day.dateStr)}
                 </td>
               `;
             })

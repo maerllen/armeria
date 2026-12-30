@@ -36,8 +36,10 @@ import {
   PlantaoPrintMonthItem,
   PlantaoShiftSlotInfo,
   formatDateBr,
+  formatHolidayBadgeLabel,
   formatNightHoursFromMinutes,
   generatePlantaoTimelineCalendarMonth,
+  getLunarPhaseInfo,
   getPlantaoTrackKey,
   getUserMonthlyStatuses,
   isCustomScaleDisplayName,
@@ -45,6 +47,7 @@ import {
   sortPlantaoTrackVersions,
   splitFullNameForBoldScaleName
 } from '../utils/plantaoSchedule';
+import { LunarPhaseIcon } from './LunarPhaseIcon';
 import { ModalFeriasAfastamentoUsuario } from './ModalFeriasAfastamentoUsuario';
 import {
   ModalImprimirEscala,
@@ -731,12 +734,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     });
   };
 
-  const renderShiftPrefix = (prefix: 'D' | 'N') => (
+  const renderShiftPrefix = (prefix: 'D' | 'N', dateStr?: string) => (
     <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
       {prefix === 'D' ? (
         <Sun className="w-3 h-3 text-amber-300 shrink-0" />
       ) : (
-        <Moon className="w-3 h-3 text-emerald-300 shrink-0" />
+        <LunarPhaseIcon dateStr={dateStr} className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
       )}
       <span>{prefix}</span>
     </span>
@@ -746,9 +749,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
     horaStr: string,
-    specialDayLabel?: string | null
+    specialDayLabel?: string | null,
+    dateStr?: string
   ) => {
     const mine = isSlotMine(slot);
+    const lunarInfo = prefix === 'N' && dateStr ? getLunarPhaseInfo(dateStr) : null;
     if (slot.competitor) {
       const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const tooltipParts = [
@@ -756,6 +761,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       ];
       if (specialDayLabel) {
         tooltipParts.push(specialDayLabel);
+      }
+      if (lunarInfo) {
+        tooltipParts.push(`Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)`);
       }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(`6º Substituto cobrindo: ${slot.replacedCompetitor.nome}`);
@@ -773,7 +781,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
             mine ? 'ring-2 ring-sky-400/90' : ''
           }`}
         >
-          {renderShiftPrefix(prefix)}
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -788,8 +796,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return (
-        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200">
-          {renderShiftPrefix(prefix)}
+        <div
+          title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200"
+        >
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Férias)</span>
         </div>
       );
@@ -797,16 +808,22 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return (
-        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200">
-          {renderShiftPrefix(prefix)}
+        <div
+          title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
+        >
+          {renderShiftPrefix(prefix, dateStr)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-        {renderShiftPrefix(prefix)}
+      <div
+        title={lunarInfo ? `Fase lunar: ${lunarInfo.label} (${lunarInfo.illuminationPct}%)` : undefined}
+        className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500"
+      >
+        {renderShiftPrefix(prefix, dateStr)}
         <span>Vago</span>
       </div>
     );
@@ -1360,9 +1377,9 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                 {isHoliday && (
                                   <span
                                     title={`Feriado: ${day.holidayName}`}
-                                    className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300"
+                                    className="text-[8px] leading-tight font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300 text-right"
                                   >
-                                    FERIADO
+                                    {formatHolidayBadgeLabel(day.holidayName, 13)}
                                   </span>
                                 )}
                                 {isSunday && (
@@ -1398,7 +1415,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                     day.diurnoInfo,
                                     'D',
                                     `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`,
-                                    specialDayLabel
+                                    specialDayLabel,
+                                    day.dateStr
                                   )
                                 ) : (
                                   <div
@@ -1411,7 +1429,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                                     day.noturnoInfo,
                                     'N',
                                     `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`,
-                                    specialDayLabel
+                                    specialDayLabel,
+                                    day.dateStr
                                   )
                                 ) : (
                                   <div
