@@ -536,6 +536,12 @@ export function registerWebAuthnRoutes(apiRouter: Router, deps: WebAuthnRouteDep
           error: 'Usuário sem permissão de acesso ao sistema.'
         });
       }
+      if (!String(formattedUser.unitId || '').trim() && !String(formattedUser.departmentId || '').trim()) {
+        return res.status(403).json({
+          success: false,
+          error: 'Usuário sem unidade, favor solicitar acesso junto a sua unidade.'
+        });
+      }
 
       await pool.query(
         'UPDATE USUARIOS_BIOMETRIA SET SIGN_COUNT = ?, ULTIMO_USO_EM = NOW() WHERE ID = ?',

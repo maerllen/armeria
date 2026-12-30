@@ -1969,6 +1969,61 @@ class StorageService {
     return true;
   }
 
+  public async unlinkUserFromUnit(id: string): Promise<boolean> {
+    const res = await fetch(`/api/users/${encodeURIComponent(id)}/desvincular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actor: this.state.currentUser })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao desvincular usuário.');
+    await this.refreshFromServer();
+    return true;
+  }
+
+  public async linkUserToUnit(
+    id: string,
+    payload: { unitId?: string; departmentId?: string }
+  ): Promise<{ success: boolean; unitId: string; departmentId: string; unitName: string; departmentName: string }> {
+    const res = await fetch(`/api/users/${encodeURIComponent(id)}/vincular-unidade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        unitId: payload.unitId || '',
+        departmentId: payload.departmentId || '',
+        actor: this.state.currentUser
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao incluir policial na unidade.');
+    await this.refreshFromServer();
+    return data;
+  }
+
+  public async lookupUserByMasp(masp: string): Promise<{
+    id: string;
+    masp: string;
+    name: string;
+    cargo: string;
+    departmentId: string;
+    unitId: string;
+    unitName: string;
+    departmentName: string;
+    isUnlinked: boolean;
+    hasSystemAccess: boolean;
+    isTeacher: boolean;
+  } | null> {
+    const digits = String(masp || '').replace(/\D/g, '').trim();
+    if (!digits) return null;
+    try {
+      const res = await fetch(`/api/users/search-by-masp/${encodeURIComponent(digits)}`);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
   // --- COURSES ---
   public getCourses(): Course[] {
     return this.state.courses;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -7,17 +7,20 @@ import {
   ArrowUp,
   Calendar as CalendarIcon,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Info,
   Layers,
+  Moon,
   Plus,
   Printer,
   RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  Sun,
   Trash2,
   UserCheck,
   Users
@@ -140,6 +143,30 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   const todayDate = new Date();
   const [viewYear, setViewYear] = useState<number>(todayDate.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(todayDate.getMonth() + 1);
+  const [monthYearPickerMode, setMonthYearPickerMode] = useState<'closed' | 'month' | 'year'>('closed');
+  const [pickerYear, setPickerYear] = useState<number>(todayDate.getFullYear());
+  const pickerContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (monthYearPickerMode === 'closed') return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        pickerContainerRef.current &&
+        !pickerContainerRef.current.contains(event.target as Node)
+      ) {
+        setMonthYearPickerMode('closed');
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMonthYearPickerMode('closed');
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [monthYearPickerMode]);
 
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -1281,6 +1308,17 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     });
   };
 
+  const renderShiftPrefix = (prefix: 'D' | 'N') => (
+    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-90 shrink-0">
+      {prefix === 'D' ? (
+        <Sun className="w-3 h-3 text-amber-300 shrink-0" />
+      ) : (
+        <Moon className="w-3 h-3 text-sky-300 shrink-0" />
+      )}
+      <span>{prefix}</span>
+    </span>
+  );
+
   const renderShiftCell = (slot: PlantaoShiftSlotInfo, prefix: 'D' | 'N', horaStr: string) => {
     if (slot.competitor) {
       const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
@@ -1305,9 +1343,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={tooltipParts.join('\n')}
-          className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
         >
-          <span className="text-[9px] font-mono opacity-80 shrink-0">{prefix}</span>
+          {renderShiftPrefix(prefix)}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -1330,9 +1368,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`}
-          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
         >
-          <span className="font-mono shrink-0 font-black">{prefix}</span>
+          {renderShiftPrefix(prefix)}
           <span className="truncate font-bold">Vago • {slot.replacedCompetitor.abreviacao}</span>
         </div>
       );
@@ -1342,17 +1380,17 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`}
-          className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
         >
-          <span className="font-mono shrink-0">{prefix}</span>
+          {renderShiftPrefix(prefix)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-        <span className="font-mono">{prefix}</span>
+      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+        {renderShiftPrefix(prefix)}
         <span>Vago</span>
       </div>
     );
@@ -2949,8 +2987,8 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
       {/* Calendar Display */}
       {competitors.length > 0 && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-          <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm">
+          <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 rounded-t-2xl flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -2960,9 +2998,187 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <h3 className="text-base font-bold text-slate-100 min-w-[175px] text-center">
-                {schedule.monthLabel}
-              </h3>
+
+              {/* Clickable Month & Year Calendar Picker */}
+              <div className="relative" ref={pickerContainerRef}>
+                <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-700 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerYear(viewYear);
+                      setMonthYearPickerMode((prev) => (prev === 'month' ? 'closed' : 'month'));
+                    }}
+                    className={`px-2.5 py-1 text-sm font-bold transition inline-flex items-center gap-1 ${
+                      monthYearPickerMode === 'month'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'text-slate-100 hover:bg-slate-800 hover:text-amber-300'
+                    }`}
+                    title="Clique para selecionar o mês da escala"
+                  >
+                    <span>
+                      {[
+                        'Janeiro',
+                        'Fevereiro',
+                        'Março',
+                        'Abril',
+                        'Maio',
+                        'Junho',
+                        'Julho',
+                        'Agosto',
+                        'Setembro',
+                        'Outubro',
+                        'Novembro',
+                        'Dezembro'
+                      ][viewMonth - 1]}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                  </button>
+                  <span className="text-slate-600 text-xs select-none">/</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerYear(viewYear);
+                      setMonthYearPickerMode((prev) => (prev === 'year' ? 'closed' : 'year'));
+                    }}
+                    className={`px-2.5 py-1 text-sm font-bold font-mono transition inline-flex items-center gap-1 ${
+                      monthYearPickerMode === 'year'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'text-slate-100 hover:bg-slate-800 hover:text-amber-300'
+                    }`}
+                    title="Clique para selecionar o ano da escala"
+                  >
+                    <span>{viewYear}</span>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                  </button>
+                </div>
+
+                {monthYearPickerMode !== 'closed' && (
+                  <div className="absolute left-0 top-full mt-2 w-72 bg-slate-950 border border-slate-700 rounded-2xl shadow-2xl p-3.5 z-40">
+                    <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPickerYear((y) => (monthYearPickerMode === 'year' ? y - 12 : y - 1))
+                        }
+                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                        title={monthYearPickerMode === 'year' ? 'Anos anteriores' : 'Ano anterior'}
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMonthYearPickerMode((m) => (m === 'month' ? 'year' : 'month'))
+                        }
+                        className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-black text-amber-300 font-mono transition"
+                        title={
+                          monthYearPickerMode === 'month'
+                            ? 'Clique para escolher o ano'
+                            : 'Voltar para meses'
+                        }
+                      >
+                        {monthYearPickerMode === 'year'
+                          ? `${pickerYear - 4} – ${pickerYear + 7}`
+                          : pickerYear}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPickerYear((y) => (monthYearPickerMode === 'year' ? y + 12 : y + 1))
+                        }
+                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                        title={monthYearPickerMode === 'year' ? 'Próximos anos' : 'Próximo ano'}
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {monthYearPickerMode === 'month' ? (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'].map(
+                          (label, idx) => {
+                            const mNum = idx + 1;
+                            const isSelected = pickerYear === viewYear && mNum === viewMonth;
+                            const isCurrent =
+                              pickerYear === todayDate.getFullYear() &&
+                              mNum === todayDate.getMonth() + 1;
+                            return (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => {
+                                  setViewYear(pickerYear);
+                                  setViewMonth(mNum);
+                                  setMonthYearPickerMode('closed');
+                                }}
+                                className={`py-2 px-2 rounded-xl text-xs font-bold transition border ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                                    : isCurrent
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                    : 'bg-slate-900 text-slate-200 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {Array.from({ length: 12 }, (_, idx) => pickerYear - 4 + idx).map(
+                          (yr) => {
+                            const isSelected = yr === viewYear;
+                            const isCurrent = yr === todayDate.getFullYear();
+                            return (
+                              <button
+                                key={yr}
+                                type="button"
+                                onClick={() => {
+                                  setPickerYear(yr);
+                                  setViewYear(yr);
+                                  setMonthYearPickerMode('month');
+                                }}
+                                className={`py-2 px-2 rounded-xl text-xs font-bold font-mono transition border ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                                    : isCurrent
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                    : 'bg-slate-900 text-slate-200 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
+                                }`}
+                              >
+                                {yr}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    )}
+
+                    <div className="mt-3 pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleJumpToCurrentMonth();
+                          setMonthYearPickerMode('closed');
+                        }}
+                        className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 transition"
+                      >
+                        Mês Vigente
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMonthYearPickerMode('closed')}
+                        className="text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition"
+                      >
+                        Fechar
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={handleNextMonth}
@@ -2989,17 +3205,17 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
               <span className="flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <strong>D</strong> = Diurno ({horaInicioDiurno}–{horaInicioNoturno})
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-sky-400" />
+                <Moon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <strong>N</strong> = Noturno ({horaInicioNoturno}–{horaInicioDiurno})
               </span>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-b-2xl">
             <div className="min-w-[720px]">
               {/* Weekday Headers */}
               <div className="grid grid-cols-7 bg-slate-950 border-b border-slate-800">

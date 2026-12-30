@@ -253,6 +253,21 @@ export const UserModule: React.FC<UserModuleProps> = ({
   const [showPromoteTeacherModal, setShowPromoteTeacherModal] = useState(false);
   const [existingMaspUser, setExistingMaspUser] = useState<User | null>(null);
   const [promoteSubject, setPromoteSubject] = useState<'MEAF' | 'TAP' | 'DP'>('MEAF');
+  const [unlinkTargetUser, setUnlinkTargetUser] = useState<User | null>(null);
+  const [unlinkingUser, setUnlinkingUser] = useState(false);
+  const [maspLookupResult, setMaspLookupResult] = useState<{
+    id: string;
+    masp: string;
+    name: string;
+    cargo: string;
+    departmentId: string;
+    unitId: string;
+    unitName: string;
+    departmentName: string;
+    isUnlinked: boolean;
+  } | null>(null);
+  const [maspLookupLoading, setMaspLookupLoading] = useState(false);
+  const [linkingUnlinkedUser, setLinkingUnlinkedUser] = useState(false);
 
   // Course Management Form states
   const [showCourseAddForm, setShowCourseAddForm] = useState(false);
@@ -854,6 +869,8 @@ export const UserModule: React.FC<UserModuleProps> = ({
   // Open User Modal
   const handleOpenUserModal = (usr?: User) => {
     setErrorMsg('');
+    setMaspLookupResult(null);
+    setMaspLookupLoading(false);
     if (usr) {
       setEditingUser(usr);
       const todayIsoModal = new Date().toISOString().slice(0, 10);
@@ -1072,30 +1089,158 @@ export const UserModule: React.FC<UserModuleProps> = ({
 
   const canEditOtherUserMasp = isGeral && Boolean(editingUser) && editingUser?.id !== currentUser.id;
 
+  const resolveLookupExistingMasp = async (cleanDigits: string) => {
+    const serverFound = await storage.lookupUserByMasp(cleanDigits);
+    if (serverFound) {
+      const deptFallback =
+        serverFound.departmentName ||
+        storage.getAllDepartments().find(d => d.id === serverFound.departmentId)?.name ||
+        departments.find(d => d.id === serverFound.departmentId)?.name ||
+        '';
+      const unitFallbackObj =
+        allSystemUnitsUnfiltered.find(un => un.id === serverFound.unitId) ||
+        units.find(un => un.id === serverFound.unitId);
+      const unitFallback = serverFound.unitName || (unitFallbackObj ? getUnitDisplayName(unitFallbackObj) : '');
+      return {
+        ...serverFound,
+        departmentName: deptFallback,
+        unitName: unitFallback,
+        isUnlinked: Boolean(serverFound.isUnlinked ?? (!serverFound.unitId && !serverFound.departmentId))
+      };
+    }
+
+    const localFound =
+      allSystemUsersUnfiltered.find(u => cleanMasp(u.masp) === cleanDigits) ||
+      users.find(u => cleanMasp(u.masp) === cleanDigits);
+    if (!localFound) return null;
+
+    const unitObj =
+      allSystemUnitsUnfiltered.find(un => un.id === localFound.unitId) ||
+      units.find(un => un.id === localFound.unitId);
+    const deptIdResolved = localFound.departmentId || unitObj?.departmentId || '';
+    const deptObj =
+      storage.getAllDepartments().find(d => d.id === deptIdResolved) ||
+      departments.find(d => d.id === deptIdResolved);
+    return {
+      id: localFound.id,
+      masp: formatMasp(localFound.masp),
+      name: localFound.name,
+      cargo: localFound.cargo,
+      departmentId: deptIdResolved,
+      unitId: localFound.unitId || '',
+      unitName: unitObj ? getUnitDisplayName(unitObj) : '',
+      departmentName: deptObj?.name || '',
+      isUnlinked: !String(localFound.unitId || '').trim() && !String(localFound.departmentId || '').trim()
+    };
+  };
+
   // MASP blur check
-  const handleMaspBlur = () => {
+  const handleMaspBlur = async () => {
     const clean = cleanMasp(maspRaw);
-    if (!clean) return;
+    if (!clean) {
+      setMaspLookupResult(null);
+      return;
+    }
 
     if (editingUser) {
       if (!canEditOtherUserMasp) return;
       if (clean === cleanMasp(editingUser.masp)) return;
-      const duplicate = users.find(u => cleanMasp(u.masp) === clean && u.id !== editingUser.id);
+      const duplicate =
+        allSystemUsersUnfiltered.find(u => cleanMasp(u.masp) === clean && u.id !== editingUser.id) ||
+        users.find(u => cleanMasp(u.masp) === clean && u.id !== editingUser.id);
       if (duplicate) {
         setErrorMsg(`Já existe outro policial cadastrado (${duplicate.name}) com o MASP ${formatMasp(clean)}.`);
       }
       return;
     }
 
-    const existing = users.find(u => cleanMasp(u.masp) === clean);
-    if (existing) {
-      if (canManageTeachers) {
-        setExistingMaspUser(existing);
-        setPromoteSubject('MEAF');
-        setShowPromoteTeacherModal(true);
-      } else {
-        setErrorMsg(`O policial ${existing.name} (MASP: ${formatMasp(existing.masp)}) já está cadastrado no sistema.`);
+    setMaspLookupLoading(true);
+    setErrorMsg('');
+    try {
+      const existing = await resolveLookupExistingMasp(clean);
+      if (!existing) {
+        setMaspLookupResult(null);
+        return;
       }
+      setMaspLookupResult(existing);
+
+      if (!existing.isUnlinked) {
+        const deptLabel = existing.departmentName || 'Não informado';
+        const unitLabel = existing.unitName || 'Sede do Departamento';
+        setErrorMsg(
+          `O policial ${existing.name} (MASP: ${formatMasp(existing.masp)}) já está cadastrado no sistema — Departamento: ${deptLabel} | Unidade: ${unitLabel}.`
+        );
+        if (canManageTeachers) {
+          const localUserMatch =
+            allSystemUsersUnfiltered.find(u => u.id === existing.id) ||
+            users.find(u => u.id === existing.id);
+          if (localUserMatch) {
+            setExistingMaspUser(localUserMatch);
+            setPromoteSubject('MEAF');
+            setShowPromoteTeacherModal(true);
+          }
+        }
+      }
+    } finally {
+      setMaspLookupLoading(false);
+    }
+  };
+
+  const handleConfirmIncludeUnlinkedUser = async () => {
+    if (!maspLookupResult || !maspLookupResult.isUnlinked) return;
+    const targetUnitId =
+      unitId && unitId !== '__SEM_UNIDADE__'
+        ? unitId
+        : selectedUnitId && selectedUnitId !== '__SEM_UNIDADE__'
+          ? selectedUnitId
+          : currentUser.unitId || '';
+    const targetDeptId =
+      deptId ||
+      selectedUnitObj?.departmentId ||
+      currentUser.departmentId ||
+      '';
+
+    if (!targetUnitId && !targetDeptId) {
+      setErrorMsg('Selecione uma unidade válida para incluir este policial.');
+      return;
+    }
+
+    setLinkingUnlinkedUser(true);
+    setErrorMsg('');
+    try {
+      const res = await storage.linkUserToUnit(maspLookupResult.id, {
+        unitId: targetUnitId,
+        departmentId: targetDeptId
+      });
+      setSuccessMsg(
+        `O policial ${maspLookupResult.name} (MASP: ${formatMasp(maspLookupResult.masp)}) foi incluído na unidade ${res.unitName || selectedUnitObj?.name || 'selecionada'} com sucesso!`
+      );
+      setMaspLookupResult(null);
+      setShowUserModal(false);
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao incluir policial na unidade.');
+    } finally {
+      setLinkingUnlinkedUser(false);
+    }
+  };
+
+  const handleConfirmUnlinkUser = async () => {
+    if (!unlinkTargetUser) return;
+    setUnlinkingUser(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await storage.unlinkUserFromUnit(unlinkTargetUser.id);
+      setSuccessMsg(
+        `O policial ${unlinkTargetUser.name} (MASP: ${formatMasp(unlinkTargetUser.masp)}) foi desvinculado da unidade e permanece no banco de dados sem unidade vinculada.`
+      );
+      setUnlinkTargetUser(null);
+      onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Erro ao desvincular usuário.');
+    } finally {
+      setUnlinkingUser(false);
     }
   };
 
@@ -1111,6 +1256,7 @@ export const UserModule: React.FC<UserModuleProps> = ({
       setShowPromoteTeacherModal(false);
       setShowUserModal(false);
       setExistingMaspUser(null);
+      setMaspLookupResult(null);
       onRefresh();
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao promover policial para professor.');
@@ -1126,6 +1272,25 @@ export const UserModule: React.FC<UserModuleProps> = ({
     if (!cleanMaspInput) {
       setErrorMsg('Informe o MASP contendo apenas números.');
       return;
+    }
+    if (!editingUser) {
+      const existingCheck =
+        maspLookupResult && cleanMasp(maspLookupResult.masp) === cleanMaspInput
+          ? maspLookupResult
+          : await resolveLookupExistingMasp(cleanMaspInput);
+      if (existingCheck) {
+        setMaspLookupResult(existingCheck);
+        if (existingCheck.isUnlinked) {
+          setErrorMsg(
+            `O policial ${existingCheck.name} (MASP: ${formatMasp(existingCheck.masp)}) já está cadastrado sem unidade. Clique em "Sim, incluir nessa unidade" acima para vinculá-lo.`
+          );
+        } else {
+          setErrorMsg(
+            `O policial ${existingCheck.name} (MASP: ${formatMasp(existingCheck.masp)}) já está cadastrado no sistema — Departamento: ${existingCheck.departmentName || 'Não informado'} | Unidade: ${existingCheck.unitName || 'Sede do Departamento'}.`
+          );
+        }
+        return;
+      }
     }
     if (editingUser && canEditOtherUserMasp && cleanMaspInput !== cleanMasp(editingUser.masp)) {
       const duplicate = users.find(u => cleanMasp(u.masp) === cleanMaspInput && u.id !== editingUser.id);
@@ -3939,10 +4104,24 @@ export const UserModule: React.FC<UserModuleProps> = ({
                             <button
                               onClick={() => handleOpenUserModal(usr)}
                               className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition"
-                              title="Editar Policial"
+                              title="Alterar / Editar Policial"
                             >
                               <Edit2 className="w-4 h-4" />
                             </button>
+                            {!isPlantaoEscalaOnlyManager &&
+                              usr.id !== currentUser.id &&
+                              (Boolean(usr.unitId) || Boolean(usr.departmentId)) &&
+                              (isGeral || !(usr.role === 'Geral' || (usr.roles || []).includes('Geral'))) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setUnlinkTargetUser(usr)}
+                                  className="px-2 py-1 text-orange-300 hover:text-orange-200 bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 rounded-lg transition text-[10px] font-bold flex items-center gap-1"
+                                  title="Desvincular usuário desta unidade (mantém no banco de dados sem unidade)"
+                                >
+                                  <Unlink className="w-3.5 h-3.5" />
+                                  <span>Desvincular</span>
+                                </button>
+                              )}
                             {isGeral && (
                               <button
                                 onClick={() => handleDeleteUser(usr)}
@@ -4301,14 +4480,17 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 {/* MASP */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
-                    MASP (Apenas números)
+                    MASP (x.xxx.xxx-x ou xxx.xxx-x)
                   </label>
                   <input
                     type="text"
                     value={formatMasp(maspRaw)}
-                    onChange={(e) => setMaspRaw(cleanMasp(e.target.value))}
+                    onChange={(e) => {
+                      setMaspRaw(cleanMasp(e.target.value));
+                      setMaspLookupResult(null);
+                    }}
                     onBlur={handleMaspBlur}
-                    placeholder="MASP com dígito"
+                    placeholder="Ex: 1.255.748-0 ou 125.574-8"
                     maxLength={11}
                     disabled={!!editingUser && !canEditOtherUserMasp}
                     className={`w-full border rounded-xl px-3.5 py-2 text-sm font-mono ${
@@ -4319,13 +4501,15 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     required
                   />
                   <p className="text-[10px] text-slate-500 mt-0.5">
-                    {editingUser
-                      ? canEditOtherUserMasp
-                        ? 'Perfil Geral: você pode alterar o MASP deste usuário. Duplicidade será verificada.'
-                        : isGeral && editingUser.id === currentUser.id
-                          ? 'O próprio MASP não pode ser alterado. Apenas o MASP de outros usuários pode ser editado.'
-                          : 'O número de MASP só pode ser alterado por usuários com perfil Geral.'
-                      : 'Armazenado apenas números. Ao sair da caixa, verifica duplicidade.'}
+                    {maspLookupLoading
+                      ? 'Verificando MASP na base de dados...'
+                      : editingUser
+                        ? canEditOtherUserMasp
+                          ? 'Perfil Geral: você pode alterar o MASP deste usuário. Duplicidade será verificada.'
+                          : isGeral && editingUser.id === currentUser.id
+                            ? 'O próprio MASP não pode ser alterado. Apenas o MASP de outros usuários pode ser editado.'
+                            : 'O número de MASP só pode ser alterado por usuários com perfil Geral.'
+                        : 'Ao sair do campo, verifica se o MASP já está cadastrado no sistema.'}
                   </p>
                 </div>
 
@@ -4343,6 +4527,71 @@ export const UserModule: React.FC<UserModuleProps> = ({
                     required
                   />
                 </div>
+
+                {/* Alerta de MASP já cadastrado (vinculado ou desvinculado) */}
+                {!editingUser && maspLookupResult && (
+                  <div className="md:col-span-2">
+                    {maspLookupResult.isUnlinked ? (
+                      <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3.5 space-y-2.5">
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <div className="text-xs text-amber-100 space-y-1">
+                            <div className="font-bold text-amber-300">
+                              Policial já cadastrado no sistema sem unidade ou departamento vinculado
+                            </div>
+                            <p className="text-amber-100/90">
+                              <strong>{maspLookupResult.name}</strong> (MASP:{' '}
+                              <span className="font-mono">{formatMasp(maspLookupResult.masp)}</span>
+                              {maspLookupResult.cargo ? ` • ${maspLookupResult.cargo}` : ''}) já possui cadastro na base, mas atualmente está desvinculado.
+                            </p>
+                            <p className="font-bold text-amber-200 pt-0.5">
+                              Incluir Policial nessa unidade?
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setMaspLookupResult(null)}
+                            disabled={linkingUnlinkedUser}
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition disabled:opacity-50"
+                          >
+                            Não
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleConfirmIncludeUnlinkedUser}
+                            disabled={linkingUnlinkedUser}
+                            className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow transition disabled:opacity-50"
+                          >
+                            {linkingUnlinkedUser ? 'Incluindo...' : 'Sim, Incluir Policial nessa unidade'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-rose-500/10 border border-rose-500/40 rounded-xl p-3.5 flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                        <div className="text-xs text-rose-100 space-y-1">
+                          <div className="font-bold text-rose-300">
+                            Usuário já cadastrado no sistema
+                          </div>
+                          <p className="text-rose-100/90">
+                            <strong>{maspLookupResult.name}</strong> (MASP:{' '}
+                            <span className="font-mono">{formatMasp(maspLookupResult.masp)}</span>) já está cadastrado e vinculado a:
+                          </p>
+                          <div className="flex flex-wrap gap-2 pt-0.5">
+                            <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/35 text-rose-200 font-semibold">
+                              Departamento: {maspLookupResult.departmentName || 'Não informado'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/35 text-rose-200 font-semibold">
+                              Unidade: {maspLookupResult.unitName || 'Não informada'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Cargo */}
                 <div>
@@ -5772,6 +6021,63 @@ export const UserModule: React.FC<UserModuleProps> = ({
                 className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-xl shadow transition"
               >
                 Sim, Tornar Professor
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Confirmar Desvincular Usuário */}
+      {unlinkTargetUser && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900 border border-orange-500/40 rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
+            <div className="flex items-center space-x-3 text-orange-400">
+              <div className="p-2 rounded-xl bg-orange-500/15 border border-orange-500/40">
+                <Unlink className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-100">Desvincular Usuário</h3>
+                <p className="text-[11px] text-orange-200/80">Mantém o cadastro no banco de dados sem unidade</p>
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-300 leading-relaxed">
+              <p>
+                Confirma desvincular o policial{' '}
+                <strong className="text-white">{unlinkTargetUser.name}</strong> (MASP:{' '}
+                <span className="font-mono text-amber-300">{formatMasp(unlinkTargetUser.masp)}</span>)?
+              </p>
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300 space-y-1">
+                <div>
+                  • O policial continuará cadastrado no banco de dados, porém sem unidade e sem departamento vinculados.
+                </div>
+                <div>
+                  • Ao tentar acessar o sistema, verá o aviso:{' '}
+                  <em className="text-amber-200">&ldquo;Usuário sem unidade, favor solicitar acesso junto a sua unidade.&rdquo;</em>
+                </div>
+                <div>
+                  • Posteriormente, outra unidade poderá incluí-lo informando o MASP ao criar um usuário.
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end space-x-3 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={unlinkingUser}
+                onClick={() => setUnlinkTargetUser(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-slate-200 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={unlinkingUser}
+                onClick={handleConfirmUnlinkUser}
+                className="bg-orange-500 hover:bg-orange-400 disabled:opacity-50 text-slate-950 font-black text-xs px-4 py-2 rounded-xl shadow transition inline-flex items-center gap-1.5"
+              >
+                <Unlink className="w-3.5 h-3.5" />
+                <span>{unlinkingUser ? 'Desvinculando...' : 'Confirmar Desvinculação'}</span>
               </button>
             </div>
           </div>

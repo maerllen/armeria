@@ -3121,33 +3121,39 @@ export function printPlantaoEscala(params: {
 
   const weekdayHeaders = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
+  const sunSvg =
+    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  const moonSvg =
+    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#0284c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
   const renderShiftCellHtml = (
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
     hora: string
   ): string => {
+    const iconSvg = prefix === 'D' ? sunSvg : moonSvg;
     if (slot.competitor) {
       const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
       const vacDot = slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
       return `<div class="shift-row" style="background:${pal.printBg};border-color:${pal.printBorder};color:${pal.printText};">
-        <span class="shift-tag">${prefix} (${escapeHtml(hora)})</span>
+        <span class="shift-tag">${iconSvg}<span>${prefix} (${escapeHtml(hora)})</span></span>
         <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}</strong>
       </div>`;
     }
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return `<div class="shift-row shift-ferias">
-        <span class="shift-tag">${prefix}</span>
+        <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Férias)</strong>
       </div>`;
     }
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return `<div class="shift-row shift-afast">
-        <span class="shift-tag">${prefix}</span>
+        <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Afastado)</strong>
       </div>`;
     }
-    return `<div class="shift-row shift-vago"><span class="shift-tag">${prefix}</span><span>Vago</span></div>`;
+    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span><span>Vago</span></div>`;
   };
 
   const calendarRowsHtml = schedule.weeks
@@ -3168,12 +3174,19 @@ export function printPlantaoEscala(params: {
           if (filterSet) {
             const showD = slotMatchesFilter(day.diurnoInfo);
             const showN = slotMatchesFilter(day.noturnoInfo);
+            if (!showD && !showN) {
+              return `
+                <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
+                  <div class="day-num">${day.dayOfMonth}</div>
+                  <div class="before-lbl">Folga</div>
+                </td>
+              `;
+            }
             return `
               <td class="cell-day ${day.dayOfWeek === 0 || day.dayOfWeek === 6 ? 'cell-weekend' : ''}">
                 <div class="day-num">${day.dayOfMonth}</div>
-                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : ''}
-                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : ''}
-                ${!showD && !showN ? '<div class="before-lbl">Folga</div>' : ''}
+                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
               </td>
             `;
           }
@@ -3437,8 +3450,12 @@ export function printPlantaoEscala(params: {
       padding: 2px 4px;
       margin-bottom: 2.5px;
       font-size: 9.5px;
+      min-height: 18px;
+      box-sizing: border-box;
     }
-    .shift-tag { font-size: 8px; opacity: 0.85; font-family: monospace; }
+    .shift-placeholder { visibility: hidden; border-color: transparent; background: transparent; }
+    .shift-tag { display: inline-flex; align-items: center; gap: 2.5px; font-size: 8px; opacity: 0.9; font-family: monospace; }
+    .shift-icon { flex-shrink: 0; vertical-align: middle; }
     .shift-abrev { font-size: 9.5px; font-weight: 800; }
     .shift-vago { background: #f1f5f9; color: #64748b; border-style: dashed; }
     .shift-ferias { background: #fef3c7; color: #92400e; border-color: #f59e0b; border-style: dashed; }

@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar as CalendarIcon,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Filter,
   Info,
+  Moon,
   Printer,
   RefreshCw,
   Shield,
@@ -50,6 +52,21 @@ interface ModuloEscalaProps {
 }
 
 const WEEKDAY_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MONTH_NAMES_PT = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro'
+];
+const MONTH_SHORT_PT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
 interface ResolvedUserScaleItem {
   id: string;
@@ -72,12 +89,37 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   const [loading, setLoading] = useState(true);
   const [selectedScaleId, setSelectedScaleId] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'TODOS' | 'MINHA_EQUIPE'>('TODOS');
+  const [selectedManagerFilter, setSelectedManagerFilter] = useState<string>('TODOS');
   const [showMinhasFeriasModal, setShowMinhasFeriasModal] = useState(false);
 
   // Opens on current month (mês vigente)
   const nowRef = new Date();
   const [viewYear, setViewYear] = useState<number>(nowRef.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(nowRef.getMonth() + 1);
+  const [monthYearPickerMode, setMonthYearPickerMode] = useState<'closed' | 'month' | 'year'>('closed');
+  const [pickerYear, setPickerYear] = useState<number>(nowRef.getFullYear());
+  const pickerContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (monthYearPickerMode === 'closed') return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        pickerContainerRef.current &&
+        !pickerContainerRef.current.contains(event.target as Node)
+      ) {
+        setMonthYearPickerMode('closed');
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMonthYearPickerMode('closed');
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [monthYearPickerMode]);
 
   const [allEquipes, setAllEquipes] = useState<EquipeUnidade[]>(() => storage.getEquipesUnidade());
   const allUnits = useMemo(() => {
@@ -399,6 +441,60 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     [competitors, substituteCompetitor]
   );
 
+  const isTeamScale =
+    (activeVersionForMonth?.tipoEscala || activeScale?.config.tipoEscala) === 'ESCALA_EQUIPES';
+
+  // Manager filter dropdown options: teams (ESCALA_EQUIPES) or shift users (ESCALA_INDIVIDUAL)
+  const managerFilterOptions = useMemo(() => {
+    if (!canViewManagerScales) return [] as Array<{ value: string; label: string }>;
+    if (isTeamScale) {
+      return allTableCompetitors.map((c) => ({
+        value: `COMP:${c.id}`,
+        label: `${c.nome}${c.abreviacao && c.abreviacao !== c.nome ? ` (${c.abreviacao})` : ''}${c.isSubstitute ? ' — 6º Substituto' : ''}`
+      }));
+    }
+    const byUserId = new Map<string, { userId: string; name: string; extra?: string }>();
+    for (const c of allTableCompetitors) {
+      if (c.membros && c.membros.length > 0) {
+        for (const m of c.membros) {
+          if (!byUserId.has(m.userId)) {
+            byUserId.set(m.userId, {
+              userId: m.userId,
+              name: m.name,
+              extra: c.isSubstitute ? '6º Substituto' : c.isBinomio ? c.abreviacao : undefined
+            });
+          }
+        }
+      } else if (!byUserId.has(c.id)) {
+        byUserId.set(c.id, {
+          userId: c.id,
+          name: c.nome,
+          extra: c.isSubstitute ? '6º Substituto' : undefined
+        });
+      }
+    }
+    return Array.from(byUserId.values())
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+      .map((u) => ({
+        value: `USER:${u.userId}`,
+        label: u.extra ? `${u.name} (${u.extra})` : u.name
+      }));
+  }, [canViewManagerScales, isTeamScale, allTableCompetitors]);
+
+  // Reset manager filter when switching scales or if selected option no longer exists
+  useEffect(() => {
+    setSelectedManagerFilter('TODOS');
+  }, [activeScale?.id]);
+
+  useEffect(() => {
+    if (
+      selectedManagerFilter !== 'TODOS' &&
+      !managerFilterOptions.some((opt) => opt.value === selectedManagerFilter)
+    ) {
+      setSelectedManagerFilter('TODOS');
+    }
+  }, [selectedManagerFilter, managerFilterOptions]);
+
   const myCompetitors = useMemo(
     () =>
       allTableCompetitors.filter((c) =>
@@ -419,23 +515,72 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
   }, [myCompetitors.length, filterMode]);
 
   const myTeamDisplayLabel = useMemo(() => {
-    if (myCompetitors.length === 0) return 'Minha Equipe';
+    if (myCompetitors.length === 0) return isTeamScale ? 'Minha Equipe' : 'Meus Plantões';
     return myCompetitors.map((c) => c.nome).join(' / ');
-  }, [myCompetitors]);
+  }, [myCompetitors, isTeamScale]);
 
   const myTeamShortBadge = useMemo(() => {
     if (myCompetitors.length === 0) return '';
     return myCompetitors.map((c) => c.abreviacao).join('/');
   }, [myCompetitors]);
 
-  const myMonthlyStats = useMemo(() => {
+  const activeFilterCompetitorIds = useMemo<Set<string> | null>(() => {
+    if (canViewManagerScales && selectedManagerFilter !== 'TODOS') {
+      if (selectedManagerFilter.startsWith('COMP:')) {
+        const compId = selectedManagerFilter.slice(5);
+        return new Set([compId]);
+      }
+      if (selectedManagerFilter.startsWith('USER:')) {
+        const uid = selectedManagerFilter.slice(5);
+        const matchingIds = allTableCompetitors
+          .filter((c) => c.id === uid || c.membros.some((m) => m.userId === uid))
+          .map((c) => c.id);
+        return new Set(matchingIds.length > 0 ? matchingIds : [uid]);
+      }
+    }
+    if (filterMode === 'MINHA_EQUIPE' && myCompetitorIds.size > 0) {
+      return myCompetitorIds;
+    }
+    return null;
+  }, [canViewManagerScales, selectedManagerFilter, allTableCompetitors, filterMode, myCompetitorIds]);
+
+  const activeFilterUserId = useMemo<string | null>(() => {
+    if (canViewManagerScales && selectedManagerFilter.startsWith('USER:')) {
+      return selectedManagerFilter.slice(5);
+    }
+    if (!canViewManagerScales && filterMode === 'MINHA_EQUIPE') {
+      return currentUser.id;
+    }
+    if (canViewManagerScales && selectedManagerFilter === 'TODOS' && filterMode === 'MINHA_EQUIPE') {
+      return currentUser.id;
+    }
+    return null;
+  }, [canViewManagerScales, selectedManagerFilter, filterMode, currentUser.id]);
+
+  const isAnyFilterActive = activeFilterCompetitorIds !== null && activeFilterCompetitorIds.size > 0;
+
+  const activeFilterDisplayLabel = useMemo(() => {
+    if (canViewManagerScales && selectedManagerFilter !== 'TODOS') {
+      const opt = managerFilterOptions.find((o) => o.value === selectedManagerFilter);
+      return opt?.label || '';
+    }
+    if (filterMode === 'MINHA_EQUIPE' && myCompetitors.length > 0) {
+      return myTeamDisplayLabel;
+    }
+    return '';
+  }, [canViewManagerScales, selectedManagerFilter, managerFilterOptions, filterMode, myCompetitors.length, myTeamDisplayLabel]);
+
+  const summaryStats = useMemo(() => {
     let diurnos = 0;
     let noturnos = 0;
     let totalPlantoes = 0;
     let totalHoras = 0;
     if (!schedule) return { diurnos, noturnos, totalPlantoes, totalHoras };
-    for (const c of myCompetitors) {
-      const st = schedule.statsByCompetitorId.get(c.id);
+    const targetIds = isAnyFilterActive
+      ? Array.from(activeFilterCompetitorIds!)
+      : myCompetitors.map((c) => c.id);
+    for (const cid of targetIds) {
+      const st = schedule.statsByCompetitorId.get(cid);
       if (st) {
         diurnos += st.diurnos;
         noturnos += st.noturnos;
@@ -444,7 +589,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       }
     }
     return { diurnos, noturnos, totalPlantoes, totalHoras };
-  }, [schedule, myCompetitors]);
+  }, [schedule, isAnyFilterActive, activeFilterCompetitorIds, myCompetitors]);
 
   const isSlotMine = (slot: PlantaoShiftSlotInfo): boolean => {
     if (slot.competitor) {
@@ -454,21 +599,32 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
     return false;
   };
 
-  const isSlotForMyTeamFilter = (slot: PlantaoShiftSlotInfo): boolean => {
-    if (isSlotMine(slot)) return true;
+  const isSlotMatchingActiveFilter = (slot: PlantaoShiftSlotInfo): boolean => {
+    if (!isAnyFilterActive || !activeFilterCompetitorIds) return true;
+    if (slot.competitor) {
+      if (activeFilterCompetitorIds.has(slot.competitor.id)) return true;
+      if (activeFilterUserId && slot.competitor.membros.some((m) => m.userId === activeFilterUserId)) {
+        return true;
+      }
+    }
     if (slot.replacedCompetitor) {
-      if (myCompetitorIds.has(slot.replacedCompetitor.id)) return true;
-      if (slot.replacedCompetitor.membros.some((m) => m.userId === currentUser.id)) return true;
+      if (activeFilterCompetitorIds.has(slot.replacedCompetitor.id)) return true;
+      if (
+        activeFilterUserId &&
+        slot.replacedCompetitor.membros.some((m) => m.userId === activeFilterUserId)
+      ) {
+        return true;
+      }
     }
     return false;
   };
 
   const displayedTableCompetitors = useMemo(() => {
-    if (filterMode === 'MINHA_EQUIPE' && myCompetitors.length > 0) {
-      return myCompetitors;
+    if (isAnyFilterActive && activeFilterCompetitorIds) {
+      return allTableCompetitors.filter((c) => activeFilterCompetitorIds.has(c.id));
     }
     return allTableCompetitors;
-  }, [filterMode, myCompetitors, allTableCompetitors]);
+  }, [isAnyFilterActive, activeFilterCompetitorIds, allTableCompetitors]);
 
   const handlePrint = () => {
     if (!activeScale || !schedule) return;
@@ -483,7 +639,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
         ? 'Escala de Equipes'
         : `Escala da Equipe Atual (${activeIndTeam?.nome || 'Individual'})`;
 
-    const isFiltered = filterMode === 'MINHA_EQUIPE' && myCompetitorIds.size > 0;
+    const filterLabelForPrint = isAnyFilterActive
+      ? canViewManagerScales && selectedManagerFilter !== 'TODOS'
+        ? `${isTeamScale ? 'Equipe' : 'Plantonista'}: ${activeFilterDisplayLabel}`
+        : `Apenas ${isTeamScale ? 'Minha Equipe' : 'Meus Plantões'} (${myTeamDisplayLabel})`
+      : undefined;
 
     printPlantaoEscala({
       titulo: cfg.nome || 'Escala de Plantões',
@@ -499,10 +659,21 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       feriasList,
       afastamentosList,
       geradoPorNome: currentUser.name,
-      filterByCompetitorIds: isFiltered ? Array.from(myCompetitorIds) : undefined,
-      filterLabel: isFiltered ? `Apenas Minha Equipe (${myTeamDisplayLabel})` : undefined
+      filterByCompetitorIds: isAnyFilterActive ? Array.from(activeFilterCompetitorIds!) : undefined,
+      filterLabel: filterLabelForPrint
     });
   };
+
+  const renderShiftPrefix = (prefix: 'D' | 'N') => (
+    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-90 shrink-0">
+      {prefix === 'D' ? (
+        <Sun className="w-3 h-3 text-amber-300 shrink-0" />
+      ) : (
+        <Moon className="w-3 h-3 text-sky-300 shrink-0" />
+      )}
+      <span>{prefix}</span>
+    </span>
+  );
 
   const renderShiftCell = (slot: PlantaoShiftSlotInfo, prefix: 'D' | 'N', horaStr: string) => {
     const mine = isSlotMine(slot);
@@ -523,11 +694,11 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
       return (
         <div
           title={tooltipParts.join('\n')}
-          className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass} ${
+          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass} ${
             mine ? 'ring-2 ring-emerald-400/80' : ''
           }`}
         >
-          <span className="text-[9px] font-mono opacity-80 shrink-0">{prefix}</span>
+          {renderShiftPrefix(prefix)}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -542,8 +713,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return (
-        <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200">
-          <span className="font-mono shrink-0">{prefix}</span>
+        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-amber-500/50 bg-amber-500/10 text-[10px] text-amber-200">
+          {renderShiftPrefix(prefix)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Férias)</span>
         </div>
       );
@@ -551,16 +722,16 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
 
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return (
-        <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200">
-          <span className="font-mono shrink-0">{prefix}</span>
+        <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200">
+          {renderShiftPrefix(prefix)}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
-        <span className="font-mono">{prefix}</span>
+      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
+        {renderShiftPrefix(prefix)}
         <span>Vago</span>
       </div>
     );
@@ -716,7 +887,7 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
             </div>
           )}
 
-          {/* Filter Bar: Escala Completa vs. Apenas Minha Equipe */}
+          {/* Filter Bar: Escala Completa vs. Filtro de Equipe/Plantonista (Gerentes) ou Apenas Minha Equipe */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mr-1">
@@ -726,9 +897,12 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
               <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
                 <button
                   type="button"
-                  onClick={() => setFilterMode('TODOS')}
+                  onClick={() => {
+                    setFilterMode('TODOS');
+                    setSelectedManagerFilter('TODOS');
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
-                    filterMode === 'TODOS'
+                    !isAnyFilterActive
                       ? 'bg-cyan-500 text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
                   }`}
@@ -738,41 +912,76 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFilterMode('MINHA_EQUIPE')}
+                  onClick={() => {
+                    setSelectedManagerFilter('TODOS');
+                    setFilterMode('MINHA_EQUIPE');
+                  }}
                   disabled={myCompetitors.length === 0}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-40 ${
-                    filterMode === 'MINHA_EQUIPE'
+                    filterMode === 'MINHA_EQUIPE' && selectedManagerFilter === 'TODOS'
                       ? 'bg-emerald-500 text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
                   }`}
                 >
                   <UserCheck className="w-3.5 h-3.5" />
                   <span>
-                    Apenas Minha Equipe
+                    {isTeamScale ? 'Apenas Minha Equipe' : 'Apenas Meus Plantões'}
                     {myTeamShortBadge ? ` (${myTeamShortBadge})` : ''}
                   </span>
                 </button>
               </div>
+
+              {canViewManagerScales && managerFilterOptions.length > 0 && (
+                <div className="flex items-center gap-2 ml-1">
+                  <label className="text-[11px] font-bold text-slate-400 whitespace-nowrap">
+                    {isTeamScale ? 'Equipe:' : 'Plantonista:'}
+                  </label>
+                  <select
+                    value={selectedManagerFilter}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedManagerFilter(val);
+                      if (val !== 'TODOS') {
+                        setFilterMode('TODOS');
+                      }
+                    }}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-100 focus:outline-none focus:border-amber-500 max-w-[260px]"
+                  >
+                    <option value="TODOS">
+                      {isTeamScale ? 'Todas as Equipes' : 'Todos os Plantonistas'}
+                    </option>
+                    {managerFilterOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
-            {myCompetitors.length > 0 && (
+            {(isAnyFilterActive || myCompetitors.length > 0) && (
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <span className="text-slate-400">
-                  {filterMode === 'MINHA_EQUIPE' ? 'Exibindo somente:' : 'Sua equipe:'}
+                  {isAnyFilterActive
+                    ? 'Exibindo somente:'
+                    : isTeamScale
+                    ? 'Sua equipe:'
+                    : 'Seus plantões:'}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-bold">
-                  {myTeamDisplayLabel}
+                  {isAnyFilterActive ? activeFilterDisplayLabel : myTeamDisplayLabel}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 font-mono font-bold">
-                  {myMonthlyStats.totalPlantoes} plantões ({myMonthlyStats.totalHoras}h) • {myMonthlyStats.diurnos}D / {myMonthlyStats.noturnos}N
+                  {summaryStats.totalPlantoes} plantões ({summaryStats.totalHoras}h) • {summaryStats.diurnos}D / {summaryStats.noturnos}N
                 </span>
               </div>
             )}
           </div>
 
           {/* Calendar Card */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-            <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm">
+            <div className="bg-slate-950/80 px-5 py-3.5 border-b border-slate-800 rounded-t-2xl flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -782,9 +991,170 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <h2 className="text-base font-bold text-slate-100 min-w-[175px] text-center">
-                  {schedule.monthLabel}
-                </h2>
+
+                {/* Clickable Month & Year Calendar Picker */}
+                <div className="relative" ref={pickerContainerRef}>
+                  <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-700 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickerYear(viewYear);
+                        setMonthYearPickerMode((prev) => (prev === 'month' ? 'closed' : 'month'));
+                      }}
+                      className={`px-2.5 py-1 text-sm font-bold transition inline-flex items-center gap-1 ${
+                        monthYearPickerMode === 'month'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'text-slate-100 hover:bg-slate-800 hover:text-amber-300'
+                      }`}
+                      title="Clique para selecionar o mês da escala"
+                    >
+                      <span>{MONTH_NAMES_PT[viewMonth - 1]}</span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+                    <span className="text-slate-600 text-xs select-none">/</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPickerYear(viewYear);
+                        setMonthYearPickerMode((prev) => (prev === 'year' ? 'closed' : 'year'));
+                      }}
+                      className={`px-2.5 py-1 text-sm font-bold font-mono transition inline-flex items-center gap-1 ${
+                        monthYearPickerMode === 'year'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'text-slate-100 hover:bg-slate-800 hover:text-amber-300'
+                      }`}
+                      title="Clique para selecionar o ano da escala"
+                    >
+                      <span>{viewYear}</span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+                  </div>
+
+                  {monthYearPickerMode !== 'closed' && (
+                    <div className="absolute left-0 top-full mt-2 w-72 bg-slate-950 border border-slate-700 rounded-2xl shadow-2xl p-3.5 z-40">
+                      <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickerYear((y) => (monthYearPickerMode === 'year' ? y - 12 : y - 1))
+                          }
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                          title={monthYearPickerMode === 'year' ? 'Anos anteriores' : 'Ano anterior'}
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMonthYearPickerMode((m) => (m === 'month' ? 'year' : 'month'))
+                          }
+                          className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-black text-amber-300 font-mono transition"
+                          title={
+                            monthYearPickerMode === 'month'
+                              ? 'Clique para escolher o ano'
+                              : 'Voltar para meses'
+                          }
+                        >
+                          {monthYearPickerMode === 'year'
+                            ? `${pickerYear - 4} – ${pickerYear + 7}`
+                            : pickerYear}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickerYear((y) => (monthYearPickerMode === 'year' ? y + 12 : y + 1))
+                          }
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition"
+                          title={monthYearPickerMode === 'year' ? 'Próximos anos' : 'Próximo ano'}
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {monthYearPickerMode === 'month' ? (
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {MONTH_SHORT_PT.map((label, idx) => {
+                            const mNum = idx + 1;
+                            const isSelected = pickerYear === viewYear && mNum === viewMonth;
+                            const isCurrent =
+                              pickerYear === nowRef.getFullYear() &&
+                              mNum === nowRef.getMonth() + 1;
+                            return (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => {
+                                  setViewYear(pickerYear);
+                                  setViewMonth(mNum);
+                                  setMonthYearPickerMode('closed');
+                                }}
+                                className={`py-2 px-2 rounded-xl text-xs font-bold transition border ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                                    : isCurrent
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                    : 'bg-slate-900 text-slate-200 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {Array.from({ length: 12 }, (_, idx) => pickerYear - 4 + idx).map(
+                            (yr) => {
+                              const isSelected = yr === viewYear;
+                              const isCurrent = yr === nowRef.getFullYear();
+                              return (
+                                <button
+                                  key={yr}
+                                  type="button"
+                                  onClick={() => {
+                                    setPickerYear(yr);
+                                    setViewYear(yr);
+                                    setMonthYearPickerMode('month');
+                                  }}
+                                  className={`py-2 px-2 rounded-xl text-xs font-bold font-mono transition border ${
+                                    isSelected
+                                      ? 'bg-amber-500 text-slate-950 border-amber-400 shadow'
+                                      : isCurrent
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                      : 'bg-slate-900 text-slate-200 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
+                                  }`}
+                                >
+                                  {yr}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      )}
+
+                      <div className="mt-3 pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleJumpCurrentMonth();
+                            setMonthYearPickerMode('closed');
+                          }}
+                          className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 transition"
+                        >
+                          Mês Vigente
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMonthYearPickerMode('closed')}
+                          className="text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition"
+                        >
+                          Fechar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={handleNextMonth}
@@ -810,17 +1180,17 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                   </span>
                 )}
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
+                  <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <strong>D</strong> ({activeVersionForMonth?.horaInicioDiurno || '07:00'}–{activeVersionForMonth?.horaInicioNoturno || '19:00'})
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block w-2 h-2 rounded-full bg-sky-400" />
+                  <Moon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   <strong>N</strong> ({activeVersionForMonth?.horaInicioNoturno || '19:00'}–{activeVersionForMonth?.horaInicioDiurno || '07:00'})
                 </span>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto rounded-b-2xl">
               <div className="min-w-[720px]">
                 <div className="grid grid-cols-7 bg-slate-950 border-b border-slate-800">
                   {WEEKDAY_SHORT.map((wd, i) => (
@@ -840,10 +1210,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                     <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
                       {week.map((day) => {
                         const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
-                        const isFilteredOnlyMine =
-                          filterMode === 'MINHA_EQUIPE' && myCompetitors.length > 0;
-                        const showDiurno = !isFilteredOnlyMine || isSlotForMyTeamFilter(day.diurnoInfo);
-                        const showNoturno = !isFilteredOnlyMine || isSlotForMyTeamFilter(day.noturnoInfo);
+                        const showDiurno = !isAnyFilterActive || isSlotMatchingActiveFilter(day.diurnoInfo);
+                        const showNoturno = !isAnyFilterActive || isSlotMatchingActiveFilter(day.noturnoInfo);
                         const hasMyShift =
                           !day.isBeforeStart &&
                           (isSlotMine(day.diurnoInfo) || isSlotMine(day.noturnoInfo));
@@ -884,27 +1252,39 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
                             </div>
 
                             {day.isBeforeStart ? (
-                              <div className="text-[10px] text-slate-600 italic my-auto text-center">
+                              <div className="min-h-[56px] flex items-center justify-center text-[10px] text-slate-600 italic text-center">
                                 Antes do início
                               </div>
-                            ) : isFilteredOnlyMine && !showDiurno && !showNoturno ? (
-                              <div className="text-[10px] text-slate-500 my-auto text-center font-medium">
+                            ) : isAnyFilterActive && !showDiurno && !showNoturno ? (
+                              <div className="min-h-[56px] flex items-center justify-center text-[10px] text-slate-500 text-center font-medium">
                                 Folga
                               </div>
                             ) : (
                               <div className="space-y-1">
-                                {showDiurno &&
+                                {showDiurno ? (
                                   renderShiftCell(
                                     day.diurnoInfo,
                                     'D',
                                     `${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}–${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}`
-                                  )}
-                                {showNoturno &&
+                                  )
+                                ) : (
+                                  <div
+                                    className="min-h-[26px] rounded-lg border border-transparent"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {showNoturno ? (
                                   renderShiftCell(
                                     day.noturnoInfo,
                                     'N',
                                     `${activeVersionForMonth?.horaInicioNoturno || activeScale.config.horaInicioNoturno || '19:00'}–${activeVersionForMonth?.horaInicioDiurno || activeScale.config.horaInicioDiurno || '07:00'}`
-                                  )}
+                                  )
+                                ) : (
+                                  <div
+                                    className="min-h-[26px] rounded-lg border border-transparent"
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </div>
                             )}
                           </div>
@@ -938,8 +1318,8 @@ export const ModuloEscala: React.FC<ModuloEscalaProps> = ({
               <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
                 <Shield className="w-4 h-4" />
                 <span>
-                  {filterMode === 'MINHA_EQUIPE'
-                    ? `Minha Equipe e Integrantes (${schedule.monthLabel})`
+                  {isAnyFilterActive
+                    ? `${activeFilterDisplayLabel || 'Filtro Ativo'} — Integrantes (${schedule.monthLabel})`
                     : `Equipes / Plantonistas e Integrantes (${schedule.monthLabel})`}
                 </span>
               </h3>

@@ -1128,6 +1128,15 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Senha incorreta.' });
     }
 
+    const dbUserHasUnit = Boolean(String(dbUser.unit_id || '').trim());
+    const dbUserHasDept = Boolean(String(dbUser.department_id || '').trim());
+    if (!dbUserHasUnit && !dbUserHasDept) {
+      return res.status(403).json({
+        success: false,
+        error: 'Usuário sem unidade, favor solicitar acesso junto a sua unidade.'
+      });
+    }
+
     // Auto-encrypt and upgrade password in MariaDB to secure salted hash on successful login
     if (!isHashMatch) {
       await pool.query('UPDATE USUARIOS SET SENHA_USUARIOS = ? WHERE ID_USUARIOS = ?', [hashedInput, dbUser.id]);
@@ -3914,6 +3923,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
     const [rows]: any = await pool.query(
       `SELECT u.ID_USUARIOS as id, u.MASP_USUARIOS as masp, u.NOME_USUARIOS as name, u.CARGO_USUARIOS as cargo,
               u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
+              u.TEM_ACESSO_SISTEMA_USUARIOS as hasSystemAccess,
               u.EH_PROFESSOR_USUARIOS as isTeacher, u.DISCIPLINA_PROFESSOR_USUARIOS as teacherSubject,
               u.PROFESSOR_MATERIAS_JSON as teacherSubjectsJson, u.NIVEL_PROFESSOR_USUARIOS as teacherLevel,
               u.SIGLA_PROFESSOR_USUARIOS as professorSigla, u.PROFESSOR_LOTACAO as professorLotacao,
@@ -3929,6 +3939,7 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
     }
     const u = rows[0];
     const normLotacao = u.professorLotacao === 'RMBH' || u.professorLotacao === 'Interior' ? u.professorLotacao : undefined;
+    const isUnlinked = !String(u.unitId || '').trim() && !String(u.departmentId || '').trim();
     return res.json({
       id: u.id,
       masp: formatMaspServer(u.masp),
@@ -3938,6 +3949,8 @@ apiRouter.get('/users/search-by-masp/:masp', async (req: Request, res: Response)
       unitId: u.unitId || '',
       unitName: u.unitName || '',
       departmentName: u.departmentName || '',
+      isUnlinked,
+      hasSystemAccess: Boolean(u.hasSystemAccess),
       isTeacher: Boolean(u.isTeacher),
       teacherSubject: u.teacherSubject || undefined,
       teacherSubjects: parseTeacherSubjectsServer(u.teacherSubjectsJson, u.teacherSubject),
@@ -4619,6 +4632,285 @@ apiRouter.put('/users/:id/photo', async (req: Request, res: Response) => {
     return res.json({ success: true, fotoUrl: cleanFoto });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Erro ao atualizar foto do perfil.' });
+  }
+});
+
+// Desvincular usuário da unidade/departamento mantendo-o no banco de dados
+apiRouter.post('/users/:id/desvincular', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const actor = req.body?.actor;
+    const actorId = String(actor?.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'Usuário inválido.' });
+    if (!actorId) return res.status(401).json({ error: 'Usuário autenticado não informado.' });
+
+    const pool = getPool();
+    const [actorRows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              PERFIL_USUARIOS as role, ROLES_USUARIOS as roles_json,
+              DEPARTAMENTO_ID_USUARIOS as departmentId, UNIDADE_ID_USUARIOS as unitId,
+              ABRANGENCIA_GESTAO_USUARIOS as managementScope
+       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [actorId]
+    );
+    if (!actorRows || actorRows.length === 0) {
+      return res.status(403).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    const dbActor = actorRows[0];
+    const actorRoles = parseUserRoles(dbActor.roles_json, dbActor.role);
+    const actorIsGeral = actorRoles.includes('Geral') || dbActor.role === 'Geral';
+    const actorCanManageUsers =
+      actorIsGeral ||
+      actorRoles.includes('Administrador') ||
+      actorRoles.includes('Administrativo') ||
+      actorRoles.includes('Armeiro') ||
+      actorRoles.includes('Explosivista');
+
+    if (!actorCanManageUsers) {
+      return res.status(403).json({ error: 'Você não possui permissão para desvincular usuários.' });
+    }
+    if (String(dbActor.id) === id) {
+      return res.status(400).json({ error: 'Não é permitido desvincular o próprio usuário.' });
+    }
+
+    const [targetRows]: any = await pool.query(
+      `SELECT u.ID_USUARIOS as id, u.NOME_USUARIOS as name, u.MASP_USUARIOS as masp,
+              u.PERFIL_USUARIOS as role, u.ROLES_USUARIOS as roles_json,
+              u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
+              un.NOME_UNIDADES as unitName, dp.NOME_DEPARTAMENTOS as departmentName
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       LEFT JOIN DEPARTAMENTOS dp ON dp.ID_DEPARTAMENTOS = COALESCE(u.DEPARTAMENTO_ID_USUARIOS, un.DEPARTAMENTO_ID_UNIDADES)
+       WHERE u.ID_USUARIOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!targetRows || targetRows.length === 0) {
+      return res.status(404).json({ error: 'Usuário não encontrado.' });
+    }
+    const target = targetRows[0];
+    const targetRoles = parseUserRoles(target.roles_json, target.role);
+    if (!actorIsGeral && targetRoles.includes('Geral')) {
+      return res.status(403).json({ error: 'Apenas usuários com perfil Geral podem desvincular um usuário Geral.' });
+    }
+
+    if (!actorIsGeral) {
+      const actorDeptId = String(dbActor.departmentId || '').trim();
+      const actorUnitId = String(dbActor.unitId || '').trim();
+      const targetDeptId = String(target.departmentId || '').trim();
+      const targetUnitId = String(target.unitId || '').trim();
+      const isDeptAdmin =
+        actorRoles.includes('Administrador') ||
+        actorRoles.includes('Administrativo') ||
+        dbActor.managementScope === 'department';
+      const inSameUnit = Boolean(actorUnitId) && actorUnitId === targetUnitId;
+      const inSameDept = isDeptAdmin && Boolean(actorDeptId) && actorDeptId === targetDeptId;
+      if (!inSameUnit && !inSameDept) {
+        return res.status(403).json({
+          error: 'Você só pode desvincular usuários pertencentes à sua unidade ou departamento sob sua gestão.'
+        });
+      }
+    }
+
+    try {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET UNIDADE_ID_USUARIOS = NULL,
+             DEPARTAMENTO_ID_USUARIOS = NULL,
+             NIVEL_VINCULO_USUARIOS = 'UNIDADE'
+         WHERE ID_USUARIOS = ?`,
+        [id]
+      );
+    } catch {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET UNIDADE_ID_USUARIOS = NULL,
+             DEPARTAMENTO_ID_USUARIOS = NULL
+         WHERE ID_USUARIOS = ?`,
+        [id]
+      );
+    }
+
+    // Remove o usuário desvinculado de equipes da unidade antiga (se aplicável)
+    if (target.unitId) {
+      try {
+        await pool.query(
+          'DELETE FROM EQUIPES_UNIDADE_MEMBROS WHERE USUARIO_ID = ? AND UNIDADE_ID = ?',
+          [id, target.unitId]
+        );
+        await pool.query(
+          'UPDATE EQUIPES_UNIDADE SET CHEFE_EQUIPE_ID = NULL WHERE UNIDADE_ID = ? AND CHEFE_EQUIPE_ID = ?',
+          [target.unitId, id]
+        );
+        await pool.query(
+          'UPDATE EQUIPES_UNIDADE SET SEGUNDO_CHEFE_EQUIPE_ID = NULL WHERE UNIDADE_ID = ? AND SEGUNDO_CHEFE_EQUIPE_ID = ?',
+          [target.unitId, id]
+        );
+      } catch {
+        // Tabelas auxiliares opcionais
+      }
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Desvincular',
+      `Policial ${target.name} (MASP: ${formatMaspServer(target.masp)}) desvinculado da unidade ${target.unitName || target.unitId || 'N/A'} (${target.departmentName || target.departmentId || 'N/A'}) por ${dbActor.name}.`,
+      actor,
+      req.ip
+    );
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao desvincular usuário.' });
+  }
+});
+
+// Vincular usuário sem unidade/departamento a uma unidade selecionada
+apiRouter.post('/users/:id/vincular-unidade', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const { unitId, departmentId, actor } = req.body || {};
+    const actorId = String(actor?.id || '').trim();
+    const cleanUnitId = String(unitId || '').trim();
+    const cleanDeptIdInput = String(departmentId || '').trim();
+
+    if (!id) return res.status(400).json({ error: 'Usuário inválido.' });
+    if (!actorId) return res.status(401).json({ error: 'Usuário autenticado não informado.' });
+    if (!cleanUnitId && !cleanDeptIdInput) {
+      return res.status(400).json({ error: 'Informe a unidade de destino para inclusão do policial.' });
+    }
+
+    const pool = getPool();
+    const [actorRows]: any = await pool.query(
+      `SELECT ID_USUARIOS as id, NOME_USUARIOS as name, MASP_USUARIOS as masp,
+              PERFIL_USUARIOS as role, ROLES_USUARIOS as roles_json,
+              DEPARTAMENTO_ID_USUARIOS as departmentId, UNIDADE_ID_USUARIOS as unitId,
+              ABRANGENCIA_GESTAO_USUARIOS as managementScope
+       FROM USUARIOS WHERE ID_USUARIOS = ? LIMIT 1`,
+      [actorId]
+    );
+    if (!actorRows || actorRows.length === 0) {
+      return res.status(403).json({ error: 'Usuário autenticado não encontrado.' });
+    }
+    const dbActor = actorRows[0];
+    const actorRoles = parseUserRoles(dbActor.roles_json, dbActor.role);
+    const actorIsGeral = actorRoles.includes('Geral') || dbActor.role === 'Geral';
+    const actorCanManageUsers =
+      actorIsGeral ||
+      actorRoles.includes('Administrador') ||
+      actorRoles.includes('Administrativo') ||
+      actorRoles.includes('Armeiro') ||
+      actorRoles.includes('Explosivista');
+
+    if (!actorCanManageUsers) {
+      return res.status(403).json({ error: 'Você não possui permissão para incluir policiais em unidades.' });
+    }
+
+    let resolvedUnitId: string | null = null;
+    let resolvedDeptId: string | null = null;
+    let resolvedUnitName = '';
+    let resolvedDeptName = '';
+
+    if (cleanUnitId) {
+      const [uRows]: any = await pool.query(
+        `SELECT un.ID_UNIDADES as id, un.NOME_UNIDADES as name,
+                un.DEPARTAMENTO_ID_UNIDADES as departmentId, dp.NOME_DEPARTAMENTOS as departmentName
+         FROM UNIDADES un
+         LEFT JOIN DEPARTAMENTOS dp ON dp.ID_DEPARTAMENTOS = un.DEPARTAMENTO_ID_UNIDADES
+         WHERE un.ID_UNIDADES = ? LIMIT 1`,
+        [cleanUnitId]
+      );
+      if (!uRows || uRows.length === 0) {
+        return res.status(404).json({ error: 'Unidade de destino não encontrada.' });
+      }
+      resolvedUnitId = String(uRows[0].id);
+      resolvedDeptId = uRows[0].departmentId ? String(uRows[0].departmentId) : cleanDeptIdInput || null;
+      resolvedUnitName = String(uRows[0].name || '');
+      resolvedDeptName = String(uRows[0].departmentName || '');
+    } else if (cleanDeptIdInput) {
+      const [dRows]: any = await pool.query(
+        'SELECT ID_DEPARTAMENTOS as id, NOME_DEPARTAMENTOS as name FROM DEPARTAMENTOS WHERE ID_DEPARTAMENTOS = ? LIMIT 1',
+        [cleanDeptIdInput]
+      );
+      if (!dRows || dRows.length === 0) {
+        return res.status(404).json({ error: 'Departamento de destino não encontrado.' });
+      }
+      resolvedDeptId = String(dRows[0].id);
+      resolvedDeptName = String(dRows[0].name || '');
+    }
+
+    if (!actorIsGeral) {
+      const actorDeptId = String(dbActor.departmentId || '').trim();
+      const actorUnitId = String(dbActor.unitId || '').trim();
+      const isDeptAdmin =
+        actorRoles.includes('Administrador') ||
+        actorRoles.includes('Administrativo') ||
+        dbActor.managementScope === 'department';
+      const inSameUnit = Boolean(resolvedUnitId) && actorUnitId === resolvedUnitId;
+      const inSameDept = isDeptAdmin && Boolean(resolvedDeptId) && actorDeptId === resolvedDeptId;
+      if (!inSameUnit && !inSameDept) {
+        return res.status(403).json({
+          error: 'Você só pode incluir policiais sem unidade na sua própria unidade ou departamento.'
+        });
+      }
+    }
+
+    const [targetRows]: any = await pool.query(
+      `SELECT u.ID_USUARIOS as id, u.NOME_USUARIOS as name, u.MASP_USUARIOS as masp,
+              u.DEPARTAMENTO_ID_USUARIOS as departmentId, u.UNIDADE_ID_USUARIOS as unitId,
+              un.NOME_UNIDADES as unitName, dp.NOME_DEPARTAMENTOS as departmentName
+       FROM USUARIOS u
+       LEFT JOIN UNIDADES un ON un.ID_UNIDADES = u.UNIDADE_ID_USUARIOS
+       LEFT JOIN DEPARTAMENTOS dp ON dp.ID_DEPARTAMENTOS = COALESCE(u.DEPARTAMENTO_ID_USUARIOS, un.DEPARTAMENTO_ID_UNIDADES)
+       WHERE u.ID_USUARIOS = ? LIMIT 1`,
+      [id]
+    );
+    if (!targetRows || targetRows.length === 0) {
+      return res.status(404).json({ error: 'Usuário não encontrado.' });
+    }
+    const target = targetRows[0];
+    if (String(target.unitId || '').trim() || String(target.departmentId || '').trim()) {
+      return res.status(409).json({
+        error: `Este policial já está vinculado ao departamento ${target.departmentName || target.departmentId || '—'} / unidade ${target.unitName || target.unitId || '—'}.`
+      });
+    }
+
+    const nextNivelVinculo = resolvedUnitId ? 'UNIDADE' : 'DEPARTAMENTO';
+    try {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET UNIDADE_ID_USUARIOS = ?,
+             DEPARTAMENTO_ID_USUARIOS = ?,
+             NIVEL_VINCULO_USUARIOS = ?
+         WHERE ID_USUARIOS = ?`,
+        [resolvedUnitId, resolvedDeptId, nextNivelVinculo, id]
+      );
+    } catch {
+      await pool.query(
+        `UPDATE USUARIOS
+         SET UNIDADE_ID_USUARIOS = ?,
+             DEPARTAMENTO_ID_USUARIOS = ?
+         WHERE ID_USUARIOS = ?`,
+        [resolvedUnitId, resolvedDeptId, id]
+      );
+    }
+
+    await insertAuditLog(
+      'Usuários',
+      'Vincular Unidade',
+      `Policial ${target.name} (MASP: ${formatMaspServer(target.masp)}) incluído na unidade ${resolvedUnitName || 'Sede do Departamento'} (${resolvedDeptName || resolvedDeptId || 'N/A'}) por ${dbActor.name}.`,
+      actor,
+      req.ip
+    );
+
+    return res.json({
+      success: true,
+      unitId: resolvedUnitId || '',
+      departmentId: resolvedDeptId || '',
+      unitName: resolvedUnitName,
+      departmentName: resolvedDeptName
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Erro ao incluir policial na unidade.' });
   }
 });
 
