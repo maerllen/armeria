@@ -200,6 +200,37 @@ export interface PlantaoMonthScheduleResult {
   rebalancingPlan?: PlantaoVacationRebalancingPlan;
 }
 
+export const PLANTAO_SHIFT_PERIOD_THEME = {
+  D: {
+    // Amarelo padronizado para o plantão Diurno
+    bgClass: 'bg-amber-500/20',
+    borderClass: 'border-amber-500/60',
+    textClass: 'text-amber-200',
+    swatchClass: 'bg-amber-500/35 border-amber-500/75',
+    printBg: '#fef3c7',
+    printBorder: '#d97706',
+    printText: '#92400e'
+  },
+  N: {
+    // Verde padronizado para o plantão Noturno
+    bgClass: 'bg-emerald-500/20',
+    borderClass: 'border-emerald-500/60',
+    textClass: 'text-emerald-200',
+    swatchClass: 'bg-emerald-500/35 border-emerald-500/75',
+    printBg: '#d1fae5',
+    printBorder: '#059669',
+    printText: '#065f46'
+  }
+} as const;
+
+export const PLANTAO_NEUTRAL_COMPETITOR_STYLE = {
+  chipClass: 'bg-slate-950/75 border-slate-700 text-slate-100',
+  badgeClass: 'bg-slate-800 border border-slate-600/80 text-slate-100',
+  printBg: '#f1f5f9',
+  printBorder: '#94a3b8',
+  printText: '#0f172a'
+} as const;
+
 export const PLANTAO_COLOR_PALETTE = [
   {
     name: 'amber',
@@ -3234,43 +3265,36 @@ export function printPlantaoEscala(params: {
   const sunSvg =
     '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#d97706" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
   const moonSvg =
-    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#0284c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+    '<svg class="shift-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#059669" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
 
   const renderShiftCellHtml = (
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
-    hora: string,
-    isHighlightDay = false
+    hora: string
   ): string => {
     const iconSvg = prefix === 'D' ? sunSvg : moonSvg;
-    const redBandHtml = isHighlightDay
-      ? '<span class="weekend-holiday-band" aria-hidden="true"></span>'
-      : '';
     if (slot.competitor) {
-      const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
+      const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const subSuffix = slot.isSubstitution ? ' (Subst.)' : '';
       const vacDot = slot.vacationMemberNames.length > 0 && !slot.isSubstitution ? ' • Férias' : '';
-      return `<div class="shift-row" style="background:${pal.printBg};border-color:${pal.printBorder};color:${pal.printText};">
+      return `<div class="shift-row" style="background:${periodTheme.printBg};border-color:${periodTheme.printBorder};color:${periodTheme.printText};">
         <span class="shift-tag">${iconSvg}<span>${prefix} (${escapeHtml(hora)})</span></span>
-        ${redBandHtml}
         <strong class="shift-abrev">${escapeHtml(slot.competitor.abreviacao)}${escapeHtml(subSuffix)}${escapeHtml(vacDot)}</strong>
       </div>`;
     }
     if (slot.isVacationVacant && slot.replacedCompetitor) {
       return `<div class="shift-row shift-ferias">
         <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
-        ${redBandHtml}
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Férias)</strong>
       </div>`;
     }
     if (slot.isAfastadoVacant && slot.replacedCompetitor && !slot.hiddenAfastado) {
       return `<div class="shift-row shift-afast">
         <span class="shift-tag">${iconSvg}<span>${prefix}</span></span>
-        ${redBandHtml}
         <strong>${escapeHtml(slot.replacedCompetitor.abreviacao)} (Afastado)</strong>
       </div>`;
     }
-    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span>${redBandHtml}<span>Vago</span></div>`;
+    return `<div class="shift-row shift-vago"><span class="shift-tag">${iconSvg}<span>${prefix}</span></span><span>Vago</span></div>`;
   };
 
   const calendarRowsHtml = schedule.weeks
@@ -3280,16 +3304,38 @@ export function printPlantaoEscala(params: {
           if (!day.isCurrentMonth) {
             return `<td class="cell-muted"><div class="day-num muted">${day.dayOfMonth}</div></td>`;
           }
-          const isHighlightDay =
-            day.isWeekendOrHoliday ??
-            (day.dayOfWeek === 0 || day.dayOfWeek === 6 || Boolean(day.holidayName));
-          const holidayBadgeHtml = day.holidayName
-            ? `<span class="holiday-badge" title="${escapeHtml(day.holidayName)}">Feriado</span>`
+          const isSaturday = day.dayOfWeek === 6;
+          const isSunday = day.dayOfWeek === 0;
+          const isHoliday = Boolean(day.holidayName);
+          const specialCellClass = isHoliday
+            ? 'cell-holiday'
+            : isSunday
+            ? 'cell-sunday'
+            : isSaturday
+            ? 'cell-saturday'
             : '';
-          const dayHeaderHtml = `<div class="day-header"><span class="day-num${day.holidayName ? ' day-num-holiday' : ''}">${day.dayOfMonth}</span>${holidayBadgeHtml}</div>`;
+          const dayNumClass = isHoliday
+            ? ' day-num-holiday'
+            : isSunday
+            ? ' day-num-sunday'
+            : isSaturday
+            ? ' day-num-saturday'
+            : '';
+          const badges: string[] = [];
+          if (isHoliday) {
+            badges.push(
+              `<span class="special-badge badge-holiday" title="${escapeHtml(day.holidayName || '')}">FERIADO</span>`
+            );
+          }
+          if (isSunday) {
+            badges.push('<span class="special-badge badge-sunday">DOMINGO</span>');
+          } else if (isSaturday) {
+            badges.push('<span class="special-badge badge-saturday">SÁBADO</span>');
+          }
+          const dayHeaderHtml = `<div class="day-header"><span class="day-num${dayNumClass}">${String(day.dayOfMonth).padStart(2, '0')}</span>${badges.length > 0 ? `<span class="day-badges">${badges.join('')}</span>` : ''}</div>`;
           if (day.isBeforeStart) {
             return `
-              <td class="cell-before">
+              <td class="cell-before ${specialCellClass}">
                 ${dayHeaderHtml}
                 <div class="before-lbl">Antes do início</div>
               </td>
@@ -3300,25 +3346,25 @@ export function printPlantaoEscala(params: {
             const showN = slotMatchesFilter(day.noturnoInfo);
             if (!showD && !showN) {
               return `
-                <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+                <td class="cell-day ${specialCellClass}">
                   ${dayHeaderHtml}
                   <div class="before-lbl">Folga</div>
                 </td>
               `;
             }
             return `
-              <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+              <td class="cell-day ${specialCellClass}">
                 ${dayHeaderHtml}
-                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno, isHighlightDay) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
-                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno, isHighlightDay) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                ${showD ? renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
+                ${showN ? renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno) : '<div class="shift-row shift-placeholder" aria-hidden="true">&nbsp;</div>'}
               </td>
             `;
           }
           return `
-            <td class="cell-day ${isHighlightDay ? 'cell-weekend' : ''}">
+            <td class="cell-day ${specialCellClass}">
               ${dayHeaderHtml}
-              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno, isHighlightDay)}
-              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno, isHighlightDay)}
+              ${renderShiftCellHtml(day.diurnoInfo, 'D', horaDiurno)}
+              ${renderShiftCellHtml(day.noturnoInfo, 'N', horaNoturno)}
             </td>
           `;
         })
@@ -3348,7 +3394,6 @@ export function printPlantaoEscala(params: {
         if (stMonth.shouldHideFromScale) return '';
       }
 
-      const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
       const st = schedule.statsByCompetitorId.get(c.id);
 
       const visibleMembers = c.membros.filter((m) => {
@@ -3414,7 +3459,7 @@ export function printPlantaoEscala(params: {
       return `
         <tr>
           <td style="text-align:center;">
-            <span class="abrev-pill" style="background:${pal.printBg};border:1px solid ${pal.printBorder};color:${pal.printText};">
+            <span class="abrev-pill" style="background:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBg};border:1px solid ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printBorder};color:${PLANTAO_NEUTRAL_COMPETITOR_STYLE.printText};">
               ${escapeHtml(c.abreviacao)}
             </span>
             ${c.isSubstitute ? '<div class="sub-meta"><strong>6º Substituto</strong></div>' : ''}
@@ -3560,13 +3605,21 @@ export function printPlantaoEscala(params: {
       height: 58px;
     }
     .cell-muted { background: #f8fafc; }
-    .cell-weekend { background: #f8fafc; }
     .cell-before { background: #f8fafc; color: #94a3b8; }
-    .day-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
+    .cell-saturday { background: #eef2ff; border-top: 2.5px solid #4f46e5 !important; }
+    .cell-sunday { background: #fff1f2; border-top: 2.5px solid #e11d48 !important; }
+    .cell-holiday { background: #fef2f2; border-top: 2.5px solid #dc2626 !important; }
+    .day-header { display: flex; align-items: center; justify-content: space-between; gap: 3px; margin-bottom: 3px; }
+    .day-badges { display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
     .day-num { font-size: 10.5px; font-weight: 800; color: #0f172a; }
     .day-num.muted { color: #cbd5e1; margin-bottom: 3px; }
-    .day-num-holiday { color: #dc2626; }
-    .holiday-badge { font-size: 7.5px; font-weight: 800; text-transform: uppercase; color: #b91c1c; background: #fee2e2; border: 1px solid #fca5a5; border-radius: 3px; padding: 0 3px; }
+    .day-num-saturday { color: #3730a3; }
+    .day-num-sunday { color: #be123c; }
+    .day-num-holiday { color: #b91c1c; }
+    .special-badge { font-size: 7px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.02em; border-radius: 3px; padding: 1px 4px; line-height: 1.1; }
+    .badge-saturday { color: #3730a3; background: #e0e7ff; border: 1px solid #a5b4fc; }
+    .badge-sunday { color: #be123c; background: #ffe4e6; border: 1px solid #fda4af; }
+    .badge-holiday { color: #b91c1c; background: #fee2e2; border: 1px solid #fca5a5; }
     .before-lbl { font-size: 8.5px; font-style: italic; color: #94a3b8; }
     .shift-row {
       display: flex;
@@ -3582,23 +3635,16 @@ export function printPlantaoEscala(params: {
       box-sizing: border-box;
       overflow: hidden;
     }
-    .weekend-holiday-band {
+    .legend-swatch {
       display: inline-block;
-      width: 14px;
-      align-self: stretch;
-      margin: -2px 0;
-      background: #dc2626;
-      flex-shrink: 0;
-    }
-    .legend-red-band {
-      display: inline-block;
-      width: 12px;
+      width: 11px;
       height: 8px;
-      background: #dc2626;
       border-radius: 2px;
       vertical-align: middle;
       margin-right: 3px;
     }
+    .legend-day { background: #fef3c7; border: 1px solid #d97706; }
+    .legend-night { background: #d1fae5; border: 1px solid #059669; }
     .shift-placeholder { visibility: hidden; border-color: transparent; background: transparent; }
     .shift-tag { display: inline-flex; align-items: center; gap: 2.5px; font-size: 8px; opacity: 0.9; font-family: monospace; }
     .shift-icon { flex-shrink: 0; vertical-align: middle; }
@@ -3691,7 +3737,7 @@ export function printPlantaoEscala(params: {
 
   <div class="regime-bar">
     <span><strong>Regime:</strong> 12h trabalho • 24h descanso • 12h trabalho • ${schedule.longRestHours}h descanso</span>
-    <span><strong>Diurno (D):</strong> ${escapeHtml(horaDiurno)} às ${escapeHtml(horaNoturno)} &nbsp;|&nbsp; <strong>Noturno (N):</strong> ${escapeHtml(horaNoturno)} às ${escapeHtml(horaDiurno)} &nbsp;|&nbsp; <span class="legend-red-band"></span><strong>Sáb / Dom / Feriado</strong></span>
+    <span><span class="legend-swatch legend-day"></span><strong>Diurno (D):</strong> ${escapeHtml(horaDiurno)} às ${escapeHtml(horaNoturno)} &nbsp;|&nbsp; <span class="legend-swatch legend-night"></span><strong>Noturno (N):</strong> ${escapeHtml(horaNoturno)} às ${escapeHtml(horaDiurno)} &nbsp;|&nbsp; <span class="special-badge badge-saturday">SÁBADO</span> <span class="special-badge badge-sunday">DOMINGO</span> <span class="special-badge badge-holiday">FERIADO</span></span>
   </div>
 
   <table class="cal">

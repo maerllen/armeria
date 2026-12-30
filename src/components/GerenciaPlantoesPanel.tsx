@@ -44,7 +44,8 @@ import {
 import { storage } from '../services/storage';
 import { formatMasp } from '../utils/masks';
 import {
-  PLANTAO_COLOR_PALETTE,
+  PLANTAO_NEUTRAL_COMPETITOR_STYLE,
+  PLANTAO_SHIFT_PERIOD_THEME,
   PlantaoActiveVacationTransfer,
   PlantaoMandatoryVacancy,
   PlantaoShiftSlotInfo,
@@ -1314,11 +1315,11 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
   };
 
   const renderShiftPrefix = (prefix: 'D' | 'N') => (
-    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-90 shrink-0">
+    <span className="inline-flex items-center gap-1 text-[9px] font-mono opacity-95 shrink-0">
       {prefix === 'D' ? (
         <Sun className="w-3 h-3 text-amber-300 shrink-0" />
       ) : (
-        <Moon className="w-3 h-3 text-sky-300 shrink-0" />
+        <Moon className="w-3 h-3 text-emerald-300 shrink-0" />
       )}
       <span>{prefix}</span>
     </span>
@@ -1328,25 +1329,15 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
     slot: PlantaoShiftSlotInfo,
     prefix: 'D' | 'N',
     horaStr: string,
-    isHighlightDay = false,
-    holidayName?: string | null
+    specialDayLabel?: string | null
   ) => {
-    const highlightBand = isHighlightDay ? (
-      <span
-        className="-my-1 self-stretch w-5 sm:w-6 bg-red-500 shrink-0"
-        aria-hidden="true"
-      />
-    ) : null;
-
     if (slot.competitor) {
-      const pal = PLANTAO_COLOR_PALETTE[slot.competitor.colorIndex % PLANTAO_COLOR_PALETTE.length];
+      const periodTheme = PLANTAO_SHIFT_PERIOD_THEME[prefix];
       const tooltipParts = [
         `${prefix === 'D' ? 'Diurno' : 'Noturno'} (${horaStr}): ${slot.competitor.nome}`
       ];
-      if (holidayName) {
-        tooltipParts.push(`Feriado: ${holidayName}`);
-      } else if (isHighlightDay) {
-        tooltipParts.push('Fim de semana (Sábado / Domingo)');
+      if (specialDayLabel) {
+        tooltipParts.push(specialDayLabel);
       }
       if (slot.isSubstitution && slot.replacedCompetitor) {
         tooltipParts.push(
@@ -1366,10 +1357,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={tooltipParts.join('\n')}
-          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border overflow-hidden text-[11px] ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+          className={`min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${periodTheme.bgClass} ${periodTheme.borderClass} ${periodTheme.textClass}`}
         >
           {renderShiftPrefix(prefix)}
-          {highlightBand}
           <span className="font-black truncate flex items-center gap-1">
             <span className="truncate">{slot.competitor.abreviacao}</span>
             {slot.isSubstitution && (
@@ -1392,10 +1382,9 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.statusNote || `${slot.replacedCompetitor.nome} em Férias`} — Dia sem plantonista! Substituição obrigatória.`}
-          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 overflow-hidden text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border-2 border-dashed border-rose-500/80 bg-rose-500/15 text-[10px] text-rose-200"
         >
           {renderShiftPrefix(prefix)}
-          {highlightBand}
           <span className="truncate font-bold">Vago • {slot.replacedCompetitor.abreviacao}</span>
         </div>
       );
@@ -1405,19 +1394,17 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
       return (
         <div
           title={`${prefix === 'D' ? 'Diurno' : 'Noturno'}: ${slot.replacedCompetitor.nome} Afastado`}
-          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 overflow-hidden text-[10px] text-rose-200"
+          className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-rose-500/50 bg-rose-500/10 text-[10px] text-rose-200"
         >
           {renderShiftPrefix(prefix)}
-          {highlightBand}
           <span className="truncate font-semibold">{slot.replacedCompetitor.abreviacao} (Afast.)</span>
         </div>
       );
     }
 
     return (
-      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 overflow-hidden text-[10px] text-slate-500">
+      <div className="min-h-[26px] flex items-center justify-between gap-1 px-2 py-1 rounded-lg border border-dashed border-slate-700 text-[10px] text-slate-500">
         {renderShiftPrefix(prefix)}
-        {highlightBand}
         <span>Vago</span>
       </div>
     );
@@ -1895,14 +1882,13 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
             </div>
             <div className="flex flex-wrap gap-2">
               {competitors.map((c, idx) => {
-                const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
                 const isStart = c.id === effectiveStartCompetitorId;
                 return (
                   <div
                     key={c.id}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${pal.bgClass} ${pal.borderClass} ${pal.textClass}`}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.chipClass}`}
                   >
-                    <span className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${pal.badgeClass}`}>
+                    <span className={`px-1.5 py-0.5 rounded font-mono font-black text-[10px] ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.badgeClass}`}>
                       {c.abreviacao}
                     </span>
                     <span className="font-semibold">{c.nome}</span>
@@ -2291,7 +2277,6 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {gruposLivres.map((g, idx) => {
                     const teamName = g.nome || getPhoneticTeamName(idx);
-                    const pal = PLANTAO_COLOR_PALETTE[idx % PLANTAO_COLOR_PALETTE.length];
                     return (
                       <div
                         key={g.id}
@@ -2300,7 +2285,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <span className={`px-2 py-0.5 rounded-md font-mono font-black text-xs ${pal.badgeClass}`}>
+                              <span className={`px-2 py-0.5 rounded-md font-mono font-black text-xs ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.badgeClass}`}>
                                 {teamName}
                               </span>
                               <span className="text-[10px] text-slate-400">
@@ -3232,16 +3217,27 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
 
             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
               <span className="flex items-center gap-1.5">
-                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className={`inline-flex items-center justify-center w-4 h-4 rounded border ${PLANTAO_SHIFT_PERIOD_THEME.D.swatchClass}`}>
+                  <Sun className="w-2.5 h-2.5 text-amber-300" />
+                </span>
                 <strong>D</strong> = Diurno ({horaInicioDiurno}–{horaInicioNoturno})
               </span>
               <span className="flex items-center gap-1.5">
-                <Moon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className={`inline-flex items-center justify-center w-4 h-4 rounded border ${PLANTAO_SHIFT_PERIOD_THEME.N.swatchClass}`}>
+                  <Moon className="w-2.5 h-2.5 text-emerald-300" />
+                </span>
                 <strong>N</strong> = Noturno ({horaInicioNoturno}–{horaInicioDiurno})
               </span>
-              <span className="flex items-center gap-1.5">
-                <span className="inline-block w-3.5 h-2.5 rounded-[2px] bg-red-500 shrink-0" />
-                <span>Sáb / Dom / Feriado</span>
+              <span className="flex items-center gap-1">
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/45 text-indigo-300">
+                  SÁBADO
+                </span>
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-rose-300">
+                  DOMINGO
+                </span>
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300">
+                  FERIADO
+                </span>
               </span>
             </div>
           </div>
@@ -3254,7 +3250,11 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                   <div
                     key={wd}
                     className={`py-2 px-2 text-center text-[11px] font-bold uppercase tracking-wider ${
-                      i === 0 || i === 6 ? 'text-amber-400/80' : 'text-slate-400'
+                      i === 0
+                        ? 'text-rose-400'
+                        : i === 6
+                        ? 'text-indigo-400'
+                        : 'text-slate-400'
                     }`}
                   >
                     {wd}
@@ -3267,9 +3267,16 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                 {schedule.weeks.map((week, wIdx) => (
                   <div key={wIdx} className="grid grid-cols-7 divide-x divide-slate-800">
                     {week.map((day) => {
-                      const isWeekend = day.dayOfWeek === 0 || day.dayOfWeek === 6;
-                      const isHighlightDay =
-                        day.isWeekendOrHoliday ?? (isWeekend || Boolean(day.holidayName));
+                      const isSunday = day.dayOfWeek === 0;
+                      const isSaturday = day.dayOfWeek === 6;
+                      const isHoliday = Boolean(day.holidayName);
+                      const specialDayLabel = isHoliday
+                        ? `Feriado: ${day.holidayName}`
+                        : isSunday
+                        ? 'Domingo'
+                        : isSaturday
+                        ? 'Sábado'
+                        : null;
                       const isStartDay = day.dateStr === dataInicio;
                       if (!day.isCurrentMonth) {
                         return (
@@ -3282,38 +3289,53 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                         );
                       }
 
+                      const dayCellAccentClass = isHoliday
+                        ? 'border-t-[3px] border-t-red-500 bg-red-500/[0.08]'
+                        : isSunday
+                        ? 'border-t-[3px] border-t-rose-500/80 bg-rose-500/[0.06]'
+                        : isSaturday
+                        ? 'border-t-[3px] border-t-indigo-500/80 bg-indigo-500/[0.06]'
+                        : 'bg-slate-900';
+
+                      const dayNumberClass = isStartDay
+                        ? 'text-amber-300'
+                        : isHoliday
+                        ? 'text-red-400'
+                        : isSunday
+                        ? 'text-rose-400'
+                        : isSaturday
+                        ? 'text-indigo-400'
+                        : 'text-slate-200';
+
                       return (
                         <div
                           key={day.dateStr}
-                          className={`min-h-[100px] p-2 flex flex-col justify-between gap-1.5 transition ${
-                            isStartDay
-                              ? 'bg-amber-500/10 ring-1 ring-inset ring-amber-400/60'
-                              : isHighlightDay
-                              ? 'bg-slate-950/60'
-                              : 'bg-slate-900'
+                          title={specialDayLabel || undefined}
+                          className={`min-h-[104px] p-2 flex flex-col justify-between gap-1.5 transition ${dayCellAccentClass} ${
+                            isStartDay ? 'ring-1 ring-inset ring-amber-400/60' : ''
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className={`text-xs font-mono font-black ${
-                                isStartDay
-                                  ? 'text-amber-300'
-                                  : day.holidayName
-                                  ? 'text-red-400'
-                                  : isWeekend
-                                  ? 'text-slate-300'
-                                  : 'text-slate-200'
-                              }`}
-                            >
+                          <div className="flex items-start justify-between gap-1">
+                            <span className={`text-xs font-mono font-black ${dayNumberClass}`}>
                               {String(day.dayOfMonth).padStart(2, '0')}
                             </span>
-                            <div className="flex items-center gap-1">
-                              {day.holidayName && (
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {isHoliday && (
                                 <span
                                   title={`Feriado: ${day.holidayName}`}
-                                  className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/45 text-red-300 truncate max-w-[72px]"
+                                  className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/50 text-red-300"
                                 >
-                                  Feriado
+                                  FERIADO
+                                </span>
+                              )}
+                              {isSunday && (
+                                <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-rose-300">
+                                  DOMINGO
+                                </span>
+                              )}
+                              {isSaturday && (
+                                <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/45 text-indigo-300">
+                                  SÁBADO
                                 </span>
                               )}
                               {isStartDay && (
@@ -3334,15 +3356,13 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                                 day.diurnoInfo,
                                 'D',
                                 `${horaInicioDiurno}–${horaInicioNoturno}`,
-                                isHighlightDay,
-                                day.holidayName
+                                specialDayLabel
                               )}
                               {renderShiftCell(
                                 day.noturnoInfo,
                                 'N',
                                 `${horaInicioNoturno}–${horaInicioDiurno}`,
-                                isHighlightDay,
-                                day.holidayName
+                                specialDayLabel
                               )}
                             </div>
                           )}
@@ -3410,7 +3430,6 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                     if (compSt.shouldHideFromScale) return null;
                   }
 
-                  const pal = PLANTAO_COLOR_PALETTE[c.colorIndex % PLANTAO_COLOR_PALETTE.length];
                   const st = schedule.statsByCompetitorId.get(c.id);
                   const visibleMembers = c.membros.filter((m) => {
                     const mSt = getUserMonthlyStatuses({
@@ -3427,7 +3446,7 @@ export const GerenciaPlantoesPanel: React.FC<GerenciaPlantoesPanelProps> = ({
                     <tr key={c.id} className="hover:bg-slate-800/30 transition">
                       <td className="py-3 px-4 text-center align-top">
                         <span
-                          className={`inline-block px-2.5 py-1 rounded-lg font-mono font-black text-xs ${pal.badgeClass}`}
+                          className={`inline-block px-2.5 py-1 rounded-lg font-mono font-black text-xs ${PLANTAO_NEUTRAL_COMPETITOR_STYLE.badgeClass}`}
                         >
                           {c.abreviacao}
                         </span>
